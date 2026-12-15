@@ -155,14 +155,14 @@ export function DetailHeader({
   switchTitle?: string;
 }) {
   return (
-    <div className="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-1">
+    <div data-provider-header className="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-1">
       <span aria-hidden className="flex size-4 shrink-0 items-center justify-center">{logo}</span>
       <div className="flex min-w-0 items-baseline gap-2">
         <h3 className="truncate text-body font-semibold text-foreground">{name}</h3>
         {tag && <span className="shrink-0 text-caption text-subtle-foreground">{tag}</span>}
         {version && <span className="shrink-0 font-mono text-label text-subtle-foreground">{version}</span>}
       </div>
-      <span className="sr-only">{status.label}</span>
+      <span data-provider-status className="sr-only">{status.label}</span>
       <span className="flex-1" />
       {actions}
       {onEnabledChange && (

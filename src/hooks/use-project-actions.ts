@@ -8,13 +8,16 @@ import {
   listDirectory,
 } from "@/tauri/commands";
 import { pickFolder } from "@/lib/file-dialog";
+import { activateWorkspaceInteraction } from "@/lib/perf/instrumented-activate";
 import { toast } from "@/lib/toast";
 import { useAppStore } from "@/stores/app-store";
-import { useChatDraftStore } from "@/stores/chat-draft-store";
+import { selectActiveDraft, useChatDraftStore } from "@/stores/chat-draft-store";
+import { useMobileNavigationStore } from "@/stores/mobile-navigation-store";
 import { useDraftComposerFocusStore } from "@/stores/draft-composer-focus-store";
 import { useFeatureFlags } from "@/stores/feature-flags";
 import { useUIStore, type AddProjectTab } from "@/stores/ui-store";
 import { basename } from "@/lib/path";
+import { isMobileLayout } from "./use-mobile-layout";
 
 function shouldSkipOnboarding(): boolean {
   if (useUIStore.getState().hasSeenOnboarding) return true;
@@ -37,14 +40,43 @@ export async function openProjectFlow(): Promise<OpenProjectResult> {
 async function addProjectWorkspace(
   folder: string,
   beforeActivate?: (workspaceId: string) => void,
+  shouldOpen?: () => boolean,
 ): Promise<void> {
   await dbAddRecentProject(folder, basename(folder));
 
   const hasWorkspaces = (useAppStore.getState().appState?.workspaces.length ?? 0) > 0;
-  const wsId = await createEmptyWorkspace(folder);
+  const wsId = shouldOpen
+    ? await createEmptyWorkspace(folder, { select: false })
+    : await createEmptyWorkspace(folder);
+  if (shouldOpen && !shouldOpen()) {
+    // The phone may now be editing a different project. A completed
+    // background clone must not move that draft or take over the screen.
+    toast.success(`Cloned ${basename(folder)}`, {
+      action: {
+        label: "Open",
+        onClick: () => void activateWorkspaceInteraction(wsId).catch((error) =>
+          toast.error("Could not open project", { description: String(error) }),
+        ),
+      },
+    });
+    return;
+  }
+  if (isMobileLayout() && !beforeActivate) {
+    const navigation = useMobileNavigationStore.getState();
+    const draft = selectActiveDraft(useChatDraftStore.getState());
+    // The phone keeps a draft mounted behind the workspace list. Only
+    // redirect its prompt if the user was actually looking at the draft.
+    if (!navigation.home && draft?.target.kind === "home") {
+      await activateWorkspace(wsId);
+      if (useChatDraftStore.getState().activeDraftId === draft.draftId) pointHomeDraftAt(folder);
+    } else {
+      await activateWorkspaceInteraction(wsId);
+    }
+    return;
+  }
   beforeActivate?.(wsId);
   await activateWorkspace(wsId);
-  if (!hasWorkspaces && !shouldSkipOnboarding()) {
+  if (!hasWorkspaces && !isMobileLayout() && !shouldSkipOnboarding()) {
     useUIStore.getState().setOnboardingProjectDir(folder);
   }
 }
@@ -72,9 +104,9 @@ export async function openDroppedFolder(path: string): Promise<boolean> {
   }
 }
 
-export async function cloneProjectFlow(url: string, targetDir: string) {
+export async function cloneProjectFlow(url: string, targetDir: string, shouldOpen?: () => boolean) {
   const clonedPath = await gitCloneRepo(url, targetDir);
-  await addProjectWorkspace(clonedPath);
+  await addProjectWorkspace(clonedPath, undefined, shouldOpen);
   return { path: clonedPath, name: basename(clonedPath) };
 }
 

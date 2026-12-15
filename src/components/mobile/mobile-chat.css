@@ -1,0 +1,622 @@
+html[data-mobile] [data-transcript-viewport] {
+  overscroll-behavior: contain;
+}
+
+/* Dense metadata is secondary on a phone, but remains available by scrolling. */
+html[data-mobile] [data-mobile-scope-strip] {
+  height: auto;
+  min-height: 44px;
+  gap: 4px;
+  padding: 4px;
+  scrollbar-width: none;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  justify-content: flex-start;
+}
+html[data-mobile] [data-mobile-scope-strip] > div {
+  min-width: 0;
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+}
+html[data-mobile] [data-mobile-scope-strip] > div:first-child {
+  display: none;
+}
+
+/* One row, never wrapped: the composer's width ladder shortens labels to
+   fit, and a wrapped row would hide the overflow it measures. The padding
+   keeps the 44px attach/send circles inside the card's rounded corners. */
+html[data-mobile] [data-testid="composer-controls-row"] {
+  --text-label: clamp(13px, 0.8125rem, 15px);
+  height: auto;
+  min-height: 52px;
+  padding: 4px;
+  font-size: 13px;
+}
+html[data-mobile] [data-testid="composer-gap"] {
+  min-width: 0;
+  padding: 0;
+  gap: 0;
+}
+html[data-mobile] [data-testid="context-usage-trigger"] {
+  min-width: 44px;
+  padding-inline: 5px;
+  gap: 4px;
+  font-size: clamp(13px, 0.8125rem, 14px);
+}
+@container mobile-content (width < 380px) {
+  /* Workflows is also in the add menu. Leave room for delivery and Stop. */
+  html[data-mobile] [data-testid="composer-workflows-toggle"] {
+    display: none;
+  }
+}
+
+html[data-mobile] [data-testid="composer-body"] textarea {
+  min-height: 48px !important;
+}
+html[data-mobile] :is([data-composer-input], [data-testid="composer-highlight-mirror"]) {
+  font-size: max(16px, 1rem, var(--font-size-conversation, 14px)) !important;
+}
+html[data-mobile] [data-mobile-scope-strip]::-webkit-scrollbar {
+  display: none;
+}
+
+html[data-mobile] [data-mobile-draft-scope] button {
+  min-height: 44px;
+  max-width: 100%;
+  padding-inline: 5px;
+  gap: 5px;
+  font-size: clamp(13px, 0.8125rem, 15px);
+  white-space: nowrap;
+}
+html[data-mobile] [data-mobile-draft-scope] svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+/* Streamdown lists use list-inside, which wraps a long bullet under its own
+   marker. Phones wrap nearly every bullet, so hang the marker instead. */
+html[data-mobile] .chat-markdown :is(ul, ol) {
+  list-style-position: outside;
+  padding-left: 1.25rem;
+}
+html[data-mobile] .chat-markdown li {
+  padding-left: 0.25rem;
+}
+html[data-mobile] .chat-markdown [data-chat-code-actions] button {
+  width: 44px;
+  height: 44px;
+}
+html[data-mobile] .chat-markdown [data-chat-code-actions] svg,
+html[data-mobile] .chat-message-actions svg {
+  width: 16px;
+  height: 16px;
+}
+html[data-mobile] .chat-message-actions {
+  gap: 4px;
+  flex-wrap: wrap;
+}
+html[data-mobile] .chat-message-actions button {
+  min-width: 44px;
+  min-height: 44px;
+  justify-content: center;
+  gap: 5px;
+  padding-inline: 8px;
+  font-size: 13px;
+}
+html[data-mobile] .chat-message-actions button:enabled {
+  pointer-events: auto;
+}
+html[data-mobile] .chat-message-actions button:enabled:not(:active) {
+  opacity: 1;
+}
+
+/* Glanceable shortcuts above the composer (changed files, PR). Centered,
+   pill-shaped, and opted back into pointer events inside the docked region. */
+.mobile-composer-chips {
+  pointer-events: auto;
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 12px 8px;
+}
+.mobile-composer-chips button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: 9999px;
+  background: color-mix(in oklab, var(--card) 88%, transparent);
+  backdrop-filter: blur(12px);
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+/* Balance the question across lines on narrow screens. */
+html[data-mobile] [data-chat-landing] h1 {
+  display: block;
+  max-width: 100%;
+  font-size: clamp(21px, min(7vw, 1.65rem), 32px);
+  line-height: 1.28;
+  text-wrap: balance;
+}
+/* Conversation type is independent of the desktop interface scale. */
+html[data-mobile] :is([data-agent-chat-pane], [data-draft-surface]) {
+  --composer-text-limit: max(48px, calc(var(--mobile-height, 100dvh) * 0.32 - 24px));
+  --text-label: 0.8rem;
+  --text-body-sm: 0.875rem;
+}
+html[data-mobile] .conversation-text {
+  font-size: max(1rem, var(--font-size-conversation, 14px));
+}
+/* The activity title and disclosure always stay together. Cost and
+   duration can take another line instead of squeezing the title away. */
+html[data-mobile] [data-slot="trace"] button:has(> [data-slot="trace-line"]) {
+  min-height: 44px;
+}
+html[data-mobile] [data-slot="trace-line"]:has([data-slot="trace-title"]:not(:last-child)) {
+  flex-wrap: wrap;
+  gap: 3px 8px;
+}
+html[data-mobile] [data-slot="trace-title"]:not(:last-child) {
+  flex: 1 1 min(6em, calc(100% - 32px));
+}
+html[data-mobile] [data-slot="trace-description"],
+html[data-mobile] [data-subagent-line] > .text-label {
+  max-width: 100%;
+  flex-wrap: wrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+  gap: 2px 6px;
+  font-size: clamp(12px, 0.8rem, 14px);
+}
+html[data-mobile] [data-subagent-line] > [data-slot="trace-title"] {
+  flex-basis: calc(100% - 32px);
+}
+html[data-mobile] [data-slot="trace-collapsible-trigger"] [data-subagent-line] > [data-slot="trace-icon"]:last-child {
+  display: none;
+}
+html[data-mobile] button[data-subagent-id] [data-subagent-line] {
+  position: relative;
+  padding-right: 22px;
+}
+html[data-mobile] button[data-subagent-id] [data-slot="trace-icon"]:last-child {
+  position: absolute;
+  right: 0;
+  top: 2px;
+}
+@container mobile-content (width < 400px) {
+  html[data-mobile] [data-subagent-preview] {
+    display: none;
+  }
+  html[data-mobile] [data-slot="trace-collapsible-content-inner"] {
+    padding-left: 10px;
+  }
+}
+html[data-mobile] [data-composer-column] {
+  padding: 0 10px 8px;
+}
+html[data-mobile] [data-composer-region] {
+  display: flex;
+  flex-direction: column-reverse;
+  padding-top: 6px;
+  max-height: 100%;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-width: none;
+}
+html[data-mobile] [data-composer-region]:has([data-testid="slash-command-popup"]) {
+  overflow: visible;
+}
+html[data-mobile] [data-testid="composer-wrapper"] {
+  border-radius: 20px;
+}
+html[data-mobile] [data-testid="composer-controls-row"] > div:last-child > button:last-child,
+html[data-mobile] [data-testid="composer-attach-button"] {
+  border-radius: 50%;
+}
+html[data-mobile] [data-testid="composer-controls-row"] > div:last-child > button:last-child > svg,
+html[data-mobile] [data-testid="composer-attach-button"] > svg {
+  width: 19px;
+  height: 19px;
+}
+html[data-mobile] [data-testid="composer-attach-button"] {
+  background: var(--secondary);
+}
+html[data-mobile] [data-testid="composer-strip"] {
+  padding-inline: 0;
+}
+html[data-mobile] [data-testid="composer-strip-row"] > div:first-child {
+  min-height: 44px;
+  height: auto;
+  gap: 4px 8px;
+  flex-wrap: wrap;
+  padding-inline: 8px;
+}
+html[data-mobile] [data-testid="composer-strip-row"] > div > span:nth-child(2) {
+  max-width: 62%;
+}
+html[data-mobile] [data-testid="composer-strip-row"] button:not([aria-label^="Open subagent"]),
+html[data-mobile] [data-testid="composer-strip-tasks"] {
+  min-height: 40px;
+  min-width: 40px;
+}
+html[data-mobile] [data-testid="composer-strip-row"] > div > button {
+  max-width: 100%;
+  font-size: 13px;
+}
+html[data-mobile] [data-testid="composer-strip-toggle"] {
+  margin-left: auto;
+}
+html[data-mobile] [data-testid="composer-attachment-strip"] {
+  max-height: min(20dvh, 128px);
+  overflow-y: auto;
+}
+/* Keep the draft in view, even when adding a batch of photos. */
+html[data-mobile] [data-testid="composer-attachment-strip"]:has([data-attachment-kind], .mobile-attachment-summary) {
+  padding: 6px 6px 0;
+}
+.mobile-attachment-summary {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  min-height: 44px;
+  width: 100%;
+  padding: 4px 8px 4px 4px;
+  gap: 8px;
+  border-radius: 12px;
+  background: var(--secondary);
+  font-size: 14px;
+  font-weight: 500;
+}
+.mobile-attachment-stack {
+  display: flex;
+  flex-shrink: 0;
+}
+.mobile-attachment-stack > * {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  object-fit: cover;
+  background: var(--card);
+  border-radius: 9px;
+  border: 2px solid var(--secondary);
+}
+.mobile-attachment-stack > * + * {
+  margin-left: -12px;
+}
+/* Preview, error details and removal have separate touch targets. */
+html[data-mobile] [data-testid="composer-continue-run-chip"] {
+  height: 44px;
+}
+html[data-mobile] [data-attachment-kind] {
+  min-width: 0;
+  max-width: 100%;
+  height: 44px;
+  border-radius: 12px;
+  padding: 0 0 0 8px;
+  gap: 4px;
+  font-size: clamp(13px, 0.875rem, 16px);
+}
+html[data-mobile] [data-attachment-kind][data-preview] {
+  padding-left: 5px;
+  gap: 0;
+}
+html[data-mobile] [data-attachment-kind] > button {
+  flex-shrink: 0;
+  margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 44px;
+  width: 44px;
+}
+html[data-mobile] [data-attachment-kind] button > svg {
+  width: 17px;
+  height: 17px;
+}
+html[data-mobile] [data-attachment-kind] > [data-testid="attachment-chip-preview-trigger"] {
+  flex-shrink: 1;
+  width: auto;
+  justify-content: flex-start;
+}
+html[data-mobile] [data-attachment-kind] img {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+}
+html[data-mobile] .mobile-picker-sheet:has(.mobile-attachment-problem, .mobile-attachment-list) {
+  height: auto;
+}
+.mobile-attachment-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-block: 4px 8px;
+}
+html[data-mobile] .mobile-attachment-list [data-attachment-kind],
+html[data-mobile] .mobile-attachment-list [data-attachment-kind] > button {
+  min-height: 44px;
+  height: auto;
+}
+html[data-mobile] .mobile-attachment-list :is([data-testid="attachment-chip-preview-trigger"], [data-attachment-kind] > .truncate) {
+  flex: 1;
+}
+html[data-mobile] .mobile-attachment-list .truncate {
+  max-width: none;
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.mobile-attachment-problem {
+  display: grid;
+  gap: 12px;
+  padding: 0 8px 8px;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+html[data-mobile] [data-chat-landing] > div {
+  padding: 16px 0;
+  gap: 16px;
+}
+html[data-mobile] [data-chat-landing] [data-composer-column] {
+  padding-inline: 16px;
+}
+html[data-keyboard="true"] :is(.mobile-composer-chips, [data-testid="composer-strip-tasks"]) {
+  display: none;
+}
+html[data-keyboard="true"] [data-chat-landing] > div {
+  margin: auto 0 0;
+  padding-block: 4px;
+  gap: 4px;
+}
+/* Tapping Send or a picker blurs the textarea before the click arrives.
+   Restore the heading and scope with the viewport, never mid-tap. */
+html[data-keyboard="true"] [data-chat-landing]:has([data-composer-input]) {
+  flex-direction: column-reverse;
+  overscroll-behavior-y: contain;
+}
+html[data-keyboard="true"] [data-chat-landing]:has([data-composer-input])
+  :is([data-backdrop-calm], [data-first-project-actions]) {
+  display: none;
+}
+html[data-keyboard="true"] [data-composer-region] {
+  padding-top: 0;
+}
+html[data-keyboard="true"] [data-composer-column] {
+  padding-bottom: 4px;
+}
+
+html[data-mobile] [data-testid="slash-command-popup"] kbd {
+  display: none !important;
+}
+html[data-mobile] [data-testid="slash-command-popup"] [cmdk-item] {
+  min-height: 44px;
+}
+html[data-mobile] [data-testid="slash-command-popup"] [data-command-arguments] {
+  max-width: 30%;
+}
+html[data-mobile] [data-testid="composer-command-chip"] :is([data-command-arguments], .font-medium) {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+html[data-mobile] [data-testid="composer-command-chip"] .font-medium {
+  max-width: 80%;
+}
+html[data-mobile] [data-testid="composer-command-chip"] [data-command-arguments] {
+  flex: 1;
+}
+html[data-mobile] [data-testid="composer-command-chip"] [data-command-arguments] + span {
+  display: none;
+}
+@media (max-width: 520px) {
+  html[data-mobile] [cmdk-item][data-slash-command] {
+    display: grid;
+    grid-template-columns: 16px fit-content(75%) minmax(0, 1fr);
+    align-content: center;
+    row-gap: 1px;
+    padding-block: 6px;
+    height: auto;
+  }
+  html[data-mobile] [data-slash-command] > :first-child:not([data-command-name]) {
+    grid-row: 1 / 3;
+  }
+  html[data-mobile] [data-slash-command] [data-command-name] {
+    grid-area: 1 / 2;
+    width: auto;
+    font-size: 14px;
+  }
+  html[data-mobile] [data-testid="slash-command-popup"] [data-command-arguments] {
+    grid-area: 1 / 3;
+    max-width: 100%;
+  }
+  html[data-mobile] [data-slash-command] [data-command-description] {
+    grid-area: 2 / 2 / 3 / -1;
+    font-size: 13px;
+  }
+}
+html[data-mobile] [data-chat-landing] [data-composer-input] {
+  min-height: 84px !important;
+}
+html[data-keyboard="true"] [data-chat-landing] [data-composer-input] {
+  min-height: 48px !important;
+}
+html[data-mobile] [data-testid="composer-controls-row"] [data-testid="multi-provider-model-picker-trigger"] {
+  max-width: 100%;
+  min-width: 44px;
+  gap: 6px;
+  padding-inline: 5px;
+}
+@container mobile-content (height < 320px) {
+  html[data-keyboard="true"] [data-chat-landing] [data-mobile-draft-scope],
+  html[data-mobile] [data-composer-region] :is(.mobile-composer-chips, [data-testid="composer-strip-tasks"]) {
+    display: none;
+  }
+  html[data-mobile] [data-testid="composer-attachment-strip"] {
+    max-height: 50px;
+  }
+  html[data-mobile] [data-testid="composer-wrapper"]:has([data-testid="slash-command-popup"])
+    [data-testid="composer-attachment-strip"]:has(> [data-testid="composer-command-chip"]:only-child) {
+    display: none;
+  }
+  html[data-mobile] [data-testid="slash-command-popup"] [cmdk-group-heading] {
+    display: none;
+  }
+}
+html[data-mobile] [data-testid="composer-strip-row"][data-kind="usage"] > div:first-child {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  gap: 4px;
+  padding-inline: 4px;
+}
+html[data-mobile] [data-kind="usage"] [data-testid="composer-strip-usage-countdown"] {
+  grid-area: 2 / 1 / 3 / -1;
+  white-space: normal;
+}
+html[data-mobile] [data-kind="usage"] [data-testid="composer-strip-toggle"] {
+  grid-area: 1 / 4;
+}
+html[data-mobile] [data-kind="usage"] [data-testid="composer-strip-usage-choose-account"] {
+  grid-column: 1 / 3;
+}
+html[data-mobile] [data-kind="usage"] [data-testid="composer-strip-usage-switch-account"] {
+  grid-column: 3 / -1;
+}
+html[data-mobile] [data-testid="composer-strip-row"][data-kind="usage"] > div > :nth-child(2) {
+  max-width: none;
+}
+html[data-mobile] [data-testid="suggested-tasks-card"] button {
+  min-height: 44px;
+}
+html[data-mobile] [data-testid="suggested-task-row"] > div,
+html[data-mobile] [data-testid="suggested-tasks-card"] > div:first-child {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+html[data-mobile] [data-testid="suggested-task-row"] p[title] {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+html[data-mobile] [data-testid="suggested-task-status"] > span[title]:not([data-testid]),
+html[data-mobile] [data-testid="suggested-task-run"] {
+  flex-basis: 100%;
+}
+html[data-mobile] [data-testid="suggested-task-model"] {
+  flex: 1;
+  max-width: none;
+}
+html[data-mobile] [data-testid="suggested-task-open"] {
+  order: -1;
+}
+html[data-mobile] [data-testid="suggested-task-status"] > span:first-child {
+  order: -2;
+}
+html[data-mobile] [data-testid="composer-strip-row"][data-kind="delegation"] > div > span:nth-child(2) {
+  max-width: calc(100% - 24px);
+  white-space: normal;
+}
+html[data-mobile] [data-testid="composer-strip-row"] button[aria-label^="Open subagent"] {
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+}
+
+/* The header, safe area and reconnect banner can leave even a portrait
+   keyboard too little room for a second row. Size to the space left. */
+@container mobile-content (height < 228px) {
+  html[data-mobile] [data-testid="composer-wrapper"] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
+  html[data-mobile] [data-testid="composer-wrapper"] > :not(
+    [data-testid="composer-body"], [data-testid="composer-controls-row"]
+  ),
+  html[data-mobile] [data-testid="composer-body"] > :not(:last-child) {
+    grid-column: 1 / -1;
+    overflow-wrap: anywhere;
+  }
+  /* Only the textarea shares a row with Send. Errors and attachments
+     above it can use the full width of the card. */
+  html[data-mobile] [data-testid="composer-body"] {
+    display: contents;
+  }
+  html[data-mobile] [data-testid="composer-body"] > :not(
+    :last-child, [data-testid="composer-attachment-strip"]
+  ) {
+    order: -1;
+  }
+  html[data-mobile] [data-testid="composer-gap"] {
+    display: none;
+  }
+  html[data-keyboard="true"] [data-chat-landing] {
+    --composer-text-limit: calc(max(16px, 1rem, var(--font-size-conversation, 14px)) * 2.75 + 8px);
+  }
+  html[data-keyboard="true"] [data-chat-landing] > div {
+    padding-block: 0;
+  }
+  html[data-keyboard="true"] [data-chat-landing] :is([data-composer-input], [data-testid="composer-highlight-mirror"]) {
+    padding-block: 4px;
+    line-height: 1.375;
+    align-content: safe center;
+  }
+  html[data-keyboard="true"] [data-chat-landing] [data-composer-column] {
+    padding-inline: 10px;
+    padding-bottom: 0;
+  }
+}
+@container mobile-content (height < 184px) {
+  html[data-keyboard="true"] [data-chat-landing]:has([data-attachment-kind], .mobile-attachment-summary)
+    :is([data-composer-input], [data-testid="composer-highlight-mirror"]) {
+    --composer-text-limit: 52px;
+    line-height: 24px;
+    padding-block: 2px;
+  }
+}
+/* In landscape, put attachments, text and actions side by side. */
+@container mobile-content (height < 184px) and (width >= 540px) {
+  html[data-keyboard="true"] [data-testid="composer-wrapper"]:has([data-attachment-kind], .mobile-attachment-summary) {
+    grid-template-columns: minmax(172px, min(33%, 236px)) minmax(0, 1fr) auto;
+  }
+  html[data-keyboard="true"] [data-testid="composer-body"] > [data-testid="composer-attachment-strip"]:has(
+    [data-attachment-kind], .mobile-attachment-summary
+  ) {
+    grid-column: 1;
+    padding: 4px;
+    max-height: 52px;
+  }
+  html[data-keyboard="true"] .mobile-attachment-stack > :nth-child(n+2) {
+    display: none;
+  }
+}
+/* A landscape keyboard can leave just 125px of the screen. Keep the
+   controls steady while focus moves from the text field to a button. */
+html[data-short-viewport] [data-testid="slash-item-source"],
+html[data-short-viewport] [data-testid="composer-command-menu"] [cmdk-group-heading] {
+  display: none;
+}
+html[data-short-viewport][data-keyboard="true"] .mobile-header:has(
+  ~ .mobile-content :is([data-testid="composer-wrapper"], [data-mobile-editor]):is(:focus-within, :active)
+) {
+  position: absolute;
+  bottom: 0;
+  min-height: 51px;
+  right: var(--mobile-safe-right);
+  padding: 0;
+  border-bottom: 0;
+  z-index: 20;
+}
+html[data-short-viewport][data-keyboard="true"] .mobile-header:has(
+  ~ .mobile-content :is([data-testid="composer-wrapper"], [data-mobile-editor]):is(:focus-within, :active)
+) > :not(.mobile-keyboard-dismiss) {
+  display: none;
+}
+html[data-short-viewport] .mobile-content:has([data-testid="composer-wrapper"]:is(:focus-within, :active)) [data-composer-column] {
+  padding-right: 48px;
+}

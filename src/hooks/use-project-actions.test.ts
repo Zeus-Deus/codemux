@@ -1,5 +1,7 @@
 /// <reference types="@testing-library/jest-dom/vitest" />
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { mockMobileLayout } from "@/components/mobile/test-layout";
+import { useMobileNavigationStore } from "@/stores/mobile-navigation-store";
 import { renderHook, act } from "@testing-library/react";
 import type { AppStateSnapshot, WorkspaceSnapshot } from "@/tauri/types";
 
@@ -21,6 +23,7 @@ import {
   activateWorkspace,
 } from "@/tauri/commands";
 import {
+  cloneProjectFlow,
   createProjectFlow,
   openProjectAtPath,
   pointHomeDraftAt,
@@ -229,6 +232,65 @@ describe("createProjectFlow", () => {
     expect(draft?.promoting).toBe(false);
     expect(activeDraftAtActivation).toBe(drafts.activeDraftId);
     expect(useDraftComposerFocusStore.getState().request?.draftId).toBe(draft?.draftId);
+  });
+});
+
+describe("phone project destinations", () => {
+  beforeEach(() => {
+    mockMobileLayout();
+    document.documentElement.dataset.mobile = "true";
+    useMobileNavigationStore.setState({ home: true });
+    useChatDraftStore.setState({
+      activeDraftId: null, activeHomeDraftId: null, projectDraftIdByPath: {}, draftsById: {},
+    });
+    useAppStore.setState({ appState: makeAppState([]), pendingActiveWorkspaceId: null });
+  });
+  afterEach(() => {
+    delete document.documentElement.dataset.mobile;
+    vi.unstubAllGlobals();
+    useAppStore.setState({ pendingActiveWorkspaceId: null });
+  });
+
+  it("opens a project from the list without moving the hidden draft into that project", async () => {
+    const state = useChatDraftStore.getState();
+    const draft = state.getOrCreateHomeDraft({ lockedToHome: true });
+    state.updateDraftInput(draft.draftId, "A different idea");
+    state.setActiveDraft(draft.draftId);
+    await openProjectAtPath("/projects/new");
+    expect(useMobileNavigationStore.getState().home).toBe(false);
+    const next = useChatDraftStore.getState();
+    expect(next.activeDraftId).toBeNull();
+    expect(next.draftsById[draft.draftId]).toMatchObject({
+      target: { kind: "home" }, inputDraft: "A different idea",
+    });
+    expect(useUIStore.getState().onboardingProjectDir).toBeNull();
+  });
+
+  it("keeps the visible composer and points it at the project chosen for it", async () => {
+    const state = useChatDraftStore.getState();
+    const draft = state.getOrCreateHomeDraft({ lockedToHome: true });
+    state.updateDraftInput(draft.draftId, "Update this project");
+    state.setActiveDraft(draft.draftId);
+    useMobileNavigationStore.setState({ home: false });
+    await openProjectAtPath("/projects/chosen");
+    const next = useChatDraftStore.getState();
+    expect(next.activeDraftId).toBe(draft.draftId);
+    expect(next.draftsById[draft.draftId]).toMatchObject({
+      target: { kind: "project", projectPath: "/projects/chosen" }, inputDraft: "Update this project",
+    });
+  });
+
+  it("adds a completed background clone without leaving a draft for another project", async () => {
+    const state = useChatDraftStore.getState();
+    const draft = state.getOrCreateProjectDraft("/projects/current");
+    state.setActiveDraft(draft.draftId);
+    state.updateDraftInput(draft.draftId, "Continue here");
+    useMobileNavigationStore.setState({ home: false });
+    mockGitCloneRepo.mockResolvedValueOnce("/projects/new");
+    await cloneProjectFlow("https://example.com/new.git", "/projects/new", () => false);
+    expect(mockCreateEmptyWorkspace).toHaveBeenCalledWith("/projects/new", { select: false });
+    expect(mockActivateWorkspace).not.toHaveBeenCalled();
+    expect(useChatDraftStore.getState().activeDraftId).toBe(draft.draftId);
   });
 });
 

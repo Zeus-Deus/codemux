@@ -17,7 +17,7 @@ export function MobilePaneContainer({
   const selected =
     leaves.find((p) => p.pane_id === surface.active_pane_id) ?? leaves[0];
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="flex h-full min-h-0 flex-col" data-mobile-sole-pane={leaves.length === 1 || undefined}>
       <div className="min-h-0 flex-1">
         {selected && (
           <PaneNode
@@ -25,7 +25,7 @@ export function MobilePaneContainer({
             activePaneId={selected.pane_id}
             visible
             workspaceId={workspace.workspace_id}
-            isSurfaceRoot
+            isSurfaceRoot={selected.kind !== "terminal" || leaves.length === 1}
           />
         )}
       </div>

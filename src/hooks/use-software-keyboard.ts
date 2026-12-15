@@ -20,6 +20,7 @@ export function createSoftwareKeyboardStore(win: KeyboardWindow | undefined) {
   // along with the keyboard, so the drop is measured against this instead.
   // Keyed by width so rotating back still compares to that orientation.
   const tallest = new Map<number, number>();
+  let previousWidth = 0;
   let open = false;
 
   const measure = (): boolean => {
@@ -33,10 +34,19 @@ export function createSoftwareKeyboardStore(win: KeyboardWindow | undefined) {
     }
     const viewport = win.visualViewport;
     if (!viewport) return false;
-    if (Math.abs(viewport.scale - 1) > 0.01) return open;
+    // Pinch zoom and transient zero sizes during suspension tell us
+    // nothing about the keyboard. Keep the last reliable answer.
+    if (Math.abs(viewport.scale - 1) > 0.01 || viewport.height <= 0 || viewport.width <= 0) return open;
     const width = Math.round(viewport.width);
     const height = Math.round(viewport.height);
-    const baseline = Math.max(tallest.get(width) ?? 0, height);
+    // On the first rotation with Android's keyboard already up, both
+    // viewports arrive shortened. The old width is the unobscured height
+    // in the new orientation. Allow for the address bar on the other axis,
+    // but don't carry a phone's dimensions across an unrelated resize.
+    const rotated = open && width !== previousWidth &&
+      Math.abs(width - (tallest.get(previousWidth) ?? 0)) < SOFTWARE_KEYBOARD_THRESHOLD;
+    const baseline = Math.max(tallest.get(width) ?? (rotated ? previousWidth : 0), height);
+    previousWidth = width;
     tallest.set(width, baseline);
     // iOS keeps the layout viewport (`innerHeight`) and only shrinks the
     // visual one, which also covers a keyboard already open at mount.

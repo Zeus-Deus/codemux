@@ -24,3 +24,20 @@ export function remoteClientId(): string {
 }
 
 export function remoteViewHost(): string { return hostKey; }
+
+/** Before hosted drafts were scoped, each store had a single key. Keep it
+ * in place for one desktop instead of copying private prompts to every host. */
+export function hostedDraftKey(storage: "localStorage" | "sessionStorage", key: string, host: string): string {
+  const owner = `${key}:desktop`;
+  const scoped = `${owner}:${host}`;
+  try {
+    const store = window[storage];
+    if (store.getItem(scoped) === null && store.getItem(key) !== null) {
+      if (!store.getItem(owner)) store.setItem(owner, host);
+      if (store.getItem(owner) === host) return key;
+    }
+  } catch {
+    // Private mode may only allow an in-memory draft.
+  }
+  return scoped;
+}

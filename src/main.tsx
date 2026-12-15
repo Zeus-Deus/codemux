@@ -1,4 +1,7 @@
 import { initializeBrowserApp } from "./remote/pwa";
+import { remoteViewHost } from "./remote/client-view";
+import { isRemoteClient } from "@/components/remote/is-remote-client";
+import { restoreHostedDrafts } from "@/stores/chat-draft-store";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -114,7 +117,10 @@ async function installRuntimeShim(): Promise<void> {
 }
 
 initializeBrowserApp();
-void installRuntimeShim().then(() => {
+void installRuntimeShim().then(async () => {
+  if (isRemoteClient() && remoteViewHost() !== window.location.origin) {
+    await restoreHostedDrafts(remoteViewHost());
+  }
   markStartup("runtime-shim-ready");
   mountApp();
 });

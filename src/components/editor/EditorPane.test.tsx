@@ -1,8 +1,10 @@
 /// <reference types="@testing-library/jest-dom/vitest" />
+import { mockMobileLayout } from "@/components/mobile/test-layout";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
 import { undo } from "@codemirror/commands";
+import { createRef } from "react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 
 // A one-file fake disk: `signature` moves with every write, like size+mtime.
@@ -27,7 +29,7 @@ vi.mock("@/lib/editor-languages", async () => ({
   loadLanguage: async () => null,
 }));
 
-import { EditorPane } from "./EditorPane";
+import { EditorPane, type EditorPaneHandle } from "./EditorPane";
 import { useEditorStore } from "@/stores/editor-store";
 import { closeTab, fileSignature, readFile } from "@/tauri/commands";
 
@@ -92,6 +94,74 @@ beforeEach(() => {
 });
 
 afterEach(() => cleanup());
+
+describe("phone editing", () => {
+  beforeEach(mockMobileLayout);
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("restores selection and undo history on returning to an edited file without opening the keyboard", async () => {
+    const original = await openEditor(true);
+    type(original, "// draft");
+    const draft = original.state.doc.toString();
+    act(() => original.dispatch({ selection: { anchor: draft.length, head: disk.content.length } }));
+    cleanup();
+    expect(localStorage.getItem("codemux-editor")).not.toContain("draft");
+    const restored = await openEditor(true, draft);
+    expect(restored.state.selection.main).toMatchObject({ anchor: draft.length, head: disk.content.length });
+    expect(restored.hasFocus).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Undo edit" }));
+    expect(restored.state.doc.toString()).toBe(disk.content);
+    expect(screen.getByRole("group", { name: "Editing controls" })).toHaveAttribute("data-visible", "true");
+    fireEvent.click(screen.getByRole("button", { name: "Redo edit" }));
+    expect(restored.state.doc.toString()).toBe(draft);
+    expect(writeFile).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Save file" }));
+    await waitFor(() => expect(disk.content).toBe(draft));
+    expect(useEditorStore.getState().tabs[TAB].suspendedView).toBeUndefined();
+  });
+
+  it("uses the current buffer for Copy and offers touch undo, redo, indentation and an explicit save", async () => {
+    const ref = createRef<EditorPaneHandle>();
+    const { container } = render(<EditorPane ref={ref} tabId={TAB} embedded />);
+    await waitFor(() => expect(ref.current?.readText()).toBe(disk.content));
+    const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
+    const button = (name: string) => screen.getByRole("button", { name });
+    const saveButton = button("Save file");
+    expect(saveButton).toBeDisabled();
+    type(view, "// edit");
+    const edited = disk.content + "// edit";
+    expect(ref.current?.readText()).toBe(edited);
+    fireEvent.click(button("Undo edit"));
+    expect(ref.current?.readText()).toBe(disk.content);
+    fireEvent.click(button("Redo edit"));
+    fireEvent.click(button("Increase indent"));
+    expect(ref.current?.readText()).not.toBe(edited);
+    fireEvent.click(button("Decrease indent"));
+    expect(ref.current?.readText()).toBe(edited);
+    expect(writeFile).not.toHaveBeenCalled();
+    fireEvent.click(saveButton);
+    await waitFor(() => expect(disk.content).toBe(edited));
+    expect(writeFile).toHaveBeenCalledOnce();
+    expect(saveButton).toBeDisabled();
+    expect(screen.getByRole("status")).toHaveTextContent("Saved");
+  });
+
+  it("leaves a revealed line unfocused and blocks a touch save over a changed file", async () => {
+    useEditorStore.getState().requestReveal(TAB, 1, 2, 4);
+    const view = await openEditor(true);
+    expect(view.hasFocus).toBe(false);
+    type(view, "// draft");
+    agentWrites("// another edit");
+    await checkDisk();
+    expect(await screen.findByRole("alert")).toBeVisible();
+    const saveButton = screen.getByRole("button", { name: "Save file" });
+    expect(saveButton).toBeDisabled();
+    fireEvent.click(saveButton);
+    expect(writeFile).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+    expect(saveButton).toBeEnabled();
+  });
+});
 
 describe("EditorPane disk sync", () => {
   it("restores unsaved edits after switching away and lets the user save them", async () => {

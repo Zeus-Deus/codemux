@@ -39,8 +39,11 @@ export const overlayStyle: React.CSSProperties = {
   justifyContent: "center",
   overflowY: "auto",
   padding:
-    "max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right)) " +
-    "max(24px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left))",
+    "max(var(--connect-gutter, 24px), var(--mobile-safe-top, env(safe-area-inset-top))) " +
+    "max(var(--connect-gutter, 24px), var(--mobile-safe-right, env(safe-area-inset-right))) " +
+    "max(var(--connect-gutter, 24px), var(--mobile-safe-bottom, env(safe-area-inset-bottom))) " +
+    "max(var(--connect-gutter, 24px), var(--mobile-safe-left, env(safe-area-inset-left)))",
+  overflowWrap: "anywhere",
   background: BOOT_BG,
   color: BOOT_FG,
   fontFamily: "var(--font-sans, system-ui, -apple-system, sans-serif)",
@@ -52,7 +55,8 @@ export const cardStyle: React.CSSProperties = {
   background: BOOT_SURFACE,
   border: `1px solid ${BOOT_HAIRLINE}`,
   borderRadius: 14,
-  padding: 28,
+  minWidth: 0,
+  padding: "var(--connect-card-padding, 28px)",
   boxShadow: "0 10px 30px rgba(0,0,0,0.18)",
 };
 

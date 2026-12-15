@@ -443,6 +443,9 @@ function SignInForm(props: {
       <form onSubmit={submit}>
         <input
           type="email"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
           value={email}
           autoComplete="username"
           disabled={busy}
@@ -517,10 +520,10 @@ function DevicePicker(props: {
             onClick={() => void props.flow.select(device)}
             style={deviceRowStyle}
           >
-            <span style={{ fontWeight: 600, fontSize: 13.5 }}>{device.name}</span>
+            <span style={{ fontWeight: 600, fontSize: "var(--connect-text, 13.5px)" }}>{device.name}</span>
             <span
               style={{
-                fontSize: 11.5,
+                fontSize: "var(--connect-small, 11.5px)",
                 color: bootstrapColors.mutedForeground,
               }}
             >
@@ -649,7 +652,7 @@ const wordmarkStyle: React.CSSProperties = {
 
 const taglineStyle: React.CSSProperties = {
   margin: "6px 0 0",
-  fontSize: 13,
+  fontSize: "var(--connect-text, 13px)",
   lineHeight: 1.5,
   color: bootstrapColors.mutedForeground,
 };
@@ -666,7 +669,7 @@ const footerStyle: React.CSSProperties = {
 
 const footerLineStyle: React.CSSProperties = {
   margin: 0,
-  fontSize: 12.5,
+  fontSize: "var(--connect-small, 12.5px)",
   lineHeight: 1.5,
   color: bootstrapColors.mutedForeground,
 };
@@ -685,14 +688,14 @@ const inlineCodeStyle: React.CSSProperties = {
 };
 
 const titleStyle: React.CSSProperties = {
-  fontSize: 14.5,
+  fontSize: "var(--connect-title, 14.5px)",
   fontWeight: 600,
   letterSpacing: "-0.01em",
   marginBottom: 6,
 };
 
 const subtitleStyle: React.CSSProperties = {
-  fontSize: 13,
+  fontSize: "var(--connect-text, 13px)",
   lineHeight: 1.5,
   color: bootstrapColors.mutedForeground,
   marginBottom: 18,
@@ -735,7 +738,7 @@ const dividerTextStyle: React.CSSProperties = {
 
 const derivationNoteStyle: React.CSSProperties = {
   marginTop: 14,
-  fontSize: 11,
+  fontSize: "var(--connect-small, 11px)",
   lineHeight: 1.45,
   color: bootstrapColors.mutedForeground,
 };

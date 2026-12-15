@@ -20,6 +20,7 @@ import { useFeatureFlags } from "@/stores/feature-flags";
 import { useChatDraftStore } from "@/stores/chat-draft-store";
 import { startNewHomeAgent } from "@/lib/agent-chat/new-home-agent";
 import { openProjectFlow } from "@/hooks/use-project-actions";
+import { isMobileLayout } from "@/hooks/use-mobile-layout";
 import { useResolvedKeybinds } from "@/hooks/use-resolved-keybinds";
 import { normalizeKeyCombo } from "@/lib/keybind-utils";
 import { escapeClaimedElsewhere } from "@/lib/escape-guard";
@@ -194,7 +195,9 @@ export function dispatch(actionId: string, event?: KeyboardEvent): boolean {
 
   if (actionId === "newAgent") {
     const flags = useFeatureFlags.getState();
-    if (!flags.enableAgentChat) {
+    // Let MobileShell reveal its composer even if this draft was already
+    // selected behind the workspace list.
+    if (isMobileLayout() || !flags.enableAgentChat) {
       ui.setShowNewWorkspaceDialog(true);
       return true;
     }
@@ -289,7 +292,7 @@ export function dispatch(actionId: string, event?: KeyboardEvent): boolean {
   if (actionId === "newWorkspaceInProject") {
     const projectPath = ws.project_root ?? ws.cwd;
     const flags = useFeatureFlags.getState();
-    if (!flags.enableAgentChat) {
+    if (isMobileLayout() || !flags.enableAgentChat) {
       ui.setShowNewWorkspaceDialog(true, projectPath);
       return true;
     }
@@ -313,7 +316,10 @@ export function dispatch(actionId: string, event?: KeyboardEvent): boolean {
   }
 
   if (actionId === "newTab") {
-    createTab(ws.workspace_id, "terminal").catch(reportFailure("Couldn't open a terminal tab"));
+    const panel = isMobileLayout() && ui.getRightPanelTab(ws.workspace_id);
+    createTab(ws.workspace_id, "terminal").then(() => {
+      if (panel && ui.getRightPanelTab(ws.workspace_id) === panel) ui.collapseRightPanel(ws.workspace_id);
+    }).catch(reportFailure("Couldn't open a terminal tab"));
     return true;
   }
   if (actionId === "closeTab") {

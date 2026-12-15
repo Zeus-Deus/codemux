@@ -1,3 +1,4 @@
+import { setRemoteViewHost, remoteViewHost } from "@/remote/client-view";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const mockDbGetAllSettings = vi.fn();
@@ -58,6 +59,30 @@ describe("settings-store", () => {
     mockDbSetSetting.mockResolvedValue(undefined);
 
     mockSyncedGetState.mockReturnValue(mockSyncedState);
+  });
+
+  it("remembers browser preferences per paired desktop without writing machine settings", async () => {
+    const host = remoteViewHost();
+    vi.stubGlobal("__CODEMUX_REMOTE__", true);
+    mockDbGetAllSettings.mockResolvedValue({ "appearance.density": "comfortable" });
+    try {
+      const { set, load, get } = useSettingsStore.getState();
+      setRemoteViewHost("phone-test-a");
+      set("appearance.density", "compact");
+      set("agents.auto_resume_usage_limit", "false");
+      setRemoteViewHost("phone-test-b");
+      await load();
+      expect(get("appearance.density")).toBe("comfortable");
+      setRemoteViewHost("phone-test-a");
+      await load();
+      expect(get("appearance.density")).toBe("compact");
+      expect(get("agents.auto_resume_usage_limit")).toBe("true");
+      expect(mockDbSetSetting).not.toHaveBeenCalled();
+    } finally {
+      localStorage.removeItem("codemux.remote.preference:phone-test-a:appearance.density");
+      setRemoteViewHost(host);
+      vi.unstubAllGlobals();
+    }
   });
 
   describe("machine-local defaults", () => {

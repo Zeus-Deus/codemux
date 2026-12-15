@@ -71,6 +71,16 @@ describe("WebhookPanel", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("explains desktop-only setup without requesting credentials from a paired device", () => {
+    vi.stubGlobal("__CODEMUX_REMOTE__", true);
+    render(<WebhookPanel automation={automation()} onChanged={vi.fn()} />);
+    expect(screen.getByText(/on the desktop to copy its webhook URL/)).toBeVisible();
+    expect(commands.automationsWebhookCredentials).not.toHaveBeenCalled();
+    expect(commands.webRemoteStatus).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("webhook-url")).toBeNull();
   });
 
   it("masks the URL token until revealed", async () => {

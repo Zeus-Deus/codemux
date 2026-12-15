@@ -46,15 +46,20 @@ self.addEventListener("notificationclick", (event) => {
     const candidate = new URL(event.notification.data?.url);
     if (candidate.origin === self.location.origin) url = candidate;
   } catch {}
-  event.waitUntil(
+  event.waitUntil(Promise.all([
+    updateAppBadge(),
     (async () => {
       const windows = await self.clients.matchAll({
         type: "window",
         includeUncontrolled: true,
       });
-      await updateAppBadge();
+      // Prefer a window already on this desktop. The live page rechecks
+      // the device before opening a workspace. Don't delay focus on badges.
+      const device = url.searchParams.get("device");
       const target =
         windows.find((client) => client.url === url.href) ??
+        windows.find((client) =>
+          device && new URL(client.url).searchParams.get("device") === device) ??
         windows.find((client) => client.focused) ??
         windows.find((client) => client.visibilityState === "visible") ??
         windows[0];
@@ -64,9 +69,14 @@ self.addEventListener("notificationclick", (event) => {
       } catch {
         /* some browsers refuse focus; the message still routes the link */
       }
-      target.postMessage({ type: "codemux:notification-click", url: url.href });
+      try {
+        target.postMessage({ type: "codemux:notification-click", url: url.href });
+      } catch {
+        // The OS may have discarded the tab between enumeration and focus.
+        return self.clients.openWindow(url.href);
+      }
     })(),
-  );
+  ]));
 });
 const OFFLINE_PAGE = `<!doctype html>
 <html lang="en">
@@ -74,13 +84,21 @@ const OFFLINE_PAGE = `<!doctype html>
 <meta name="theme-color" content="#0c0a09">
 <title>Codemux · Offline</title>
 <style>
-:root{--bg:#0c0a09;--fg:#fafaf9;color-scheme:dark;background:var(--bg)}
+:root{--bg:#0c0a09;--fg:#fafaf9;color-scheme:dark;background:var(--bg);-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,-apple-system,sans-serif;display:grid;place-items:center;min-height:100dvh;box-sizing:border-box;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
 main{max-width:28rem;padding:24px}
 p{opacity:.72}
 a{display:inline-block;margin-top:8px;padding:14px 20px;color:var(--bg);background:var(--fg);border-radius:12px;text-decoration:none;font-weight:600}
 </style>
 <script>
+window.addEventListener("online", () => location.reload(), { once: true });
+navigator.serviceWorker?.addEventListener("message", (event) => {
+  if (event.data?.type !== "codemux:notification-click") return;
+  try {
+    const url = new URL(event.data.url);
+    if (url.origin === location.origin) location.replace(url.href);
+  } catch {}
+});
 try {
   const t = JSON.parse(localStorage.getItem("codemux:appearance-theme:v1") || "null");
   const ok = (v) => typeof v === "string" && CSS.supports("color", v);

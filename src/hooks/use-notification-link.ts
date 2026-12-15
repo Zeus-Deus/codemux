@@ -3,7 +3,7 @@ import { useAppStore } from "@/stores/app-store";
 import { remoteViewHost } from "@/remote/client-view";
 import { setNotificationNavigator } from "@/remote/pwa";
 import { isRemoteClient } from "@/components/remote/is-remote-client";
-import { openNotificationTarget } from "@/lib/open-notification-target";
+import { canFollowNotification, openNotificationTarget } from "@/lib/open-notification-target";
 import { toast } from "@/lib/toast";
 
 function openLink(params: URLSearchParams): Promise<boolean> | false {
@@ -23,7 +23,9 @@ export function useNotificationLink() {
     if (!ready || !isRemoteClient()) return;
     setNotificationNavigator((url) => {
       if (!url.searchParams.get("workspace")) return;
-      if (openLink(url.searchParams) === false) location.assign(url.href);
+      if (openLink(url.searchParams) === false && canFollowNotification({ switchDesktop: true })) {
+        location.assign(url.href);
+      }
     });
     return () => setNotificationNavigator(null);
   }, [ready]);
@@ -39,12 +41,11 @@ export function useNotificationLink() {
       );
       return;
     }
-    void opening.then((opened) => {
-      if (!opened) return;
-      const url = new URL(location.href);
-      url.searchParams.delete("workspace");
-      url.searchParams.delete("pane");
-      history.replaceState(history.state, "", url);
-    });
+    // Consume this launch intent before mobile history adds a chat entry.
+    // A slow response mustn't leave an actionable link behind on Back.
+    const url = new URL(location.href);
+    url.searchParams.delete("workspace");
+    url.searchParams.delete("pane");
+    history.replaceState(history.state, "", url);
   }, [ready]);
 }

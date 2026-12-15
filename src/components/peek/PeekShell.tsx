@@ -6,6 +6,10 @@ import { cn } from "@/lib/utils";
 import { selectReduceMotion, useSettingsStore } from "@/stores/settings-store";
 import { clampPeekSize, useBrowserPeekStore, type PeekSize, type PeekStatusKind } from "@/stores/browser-peek-store";
 import { PeekStatus } from "./PeekStatus";
+import { browserUrlCrumb } from "@/components/browser/browser-nav";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
+import { MobileSheetContent } from "@/components/mobile/mobile-sheet";
+import { Sheet, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 
 export interface PeekContent {
   id: string;
@@ -58,12 +62,67 @@ function reducedMotion() {
   return typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
-/** One chrome implementation for browser and plugin bodies. */
-export function PeekShell({ content, workspaceId, allowExit = true }: {
+interface PeekShellProps {
   content: PeekContent | null;
   workspaceId: string | null;
   allowExit?: boolean;
-}) {
+}
+
+export function PeekShell(props: PeekShellProps) {
+  if (useMobileLayout()) {
+    return props.content ? <MobilePeek content={props.content} /> : null;
+  }
+  return <FloatingPeek {...props} />;
+}
+
+/** Give the preview one accessible surface, sized to its actual sheet. */
+function MobilePeek({ content }: { content: PeekContent }) {
+  const [size, setSize] = useState<PeekSize>(windowSize);
+  const title = useRef<HTMLHeadingElement>(null);
+  const [body, setBody] = useState<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    if (!body || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect;
+      setSize({ width, height });
+    });
+    observer.observe(body);
+    return () => observer.disconnect();
+  }, [body]);
+
+  return (
+    <Sheet open onOpenChange={(open) => { if (!open) content.close(); }}>
+      <MobileSheetContent
+        className="mobile-peek"
+        onDismiss={content.close}
+        aria-describedby={undefined}
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          title.current?.focus({ preventScroll: true });
+        }}
+      >
+        <SheetHeader>
+          <PeekStatus status={content.status} label={content.statusLabel} />
+          {content.icon}
+          <SheetTitle ref={title} tabIndex={-1} aria-label={content.ariaLabel}
+            className={cn("min-w-0 flex-1 truncate", content.titlePresentation === "url" && "font-mono")}>
+            {content.titlePresentation === "url" ? browserUrlCrumb(content.title) : content.title}
+          </SheetTitle>
+          {content.dock && (
+            <button type="button" onClick={content.dock} aria-label="Open in workspace tools">
+              Open
+            </button>
+          )}
+        </SheetHeader>
+        <div ref={setBody} className="min-h-0 flex-1 overflow-auto">
+          {content.render({ size, visible: true })}
+        </div>
+      </MobileSheetContent>
+    </Sheet>
+  );
+}
+
+function FloatingPeek({ content, workspaceId, allowExit = true }: PeekShellProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const resizeCleanup = useRef<(() => void) | null>(null);
   const appReducedMotion = useSettingsStore(selectReduceMotion);

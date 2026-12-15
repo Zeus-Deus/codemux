@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 
 import { host, status } from "@/components/devices/host-fixtures.test-utils";
+import { mockMobileLayout } from "@/components/mobile/test-layout";
 import type { HostStatusView, HostView } from "@/tauri/commands";
 
 let hosts: HostView[] = [];
@@ -28,7 +29,10 @@ import { DeviceControl, WorkspaceControl } from "./RunContextControl";
 import type { ComponentProps } from "react";
 import { useAddDeviceDialogStore } from "@/stores/add-device-dialog-store";
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 beforeEach(() => {
   hosts = [];
@@ -67,6 +71,38 @@ function trigger() {
 }
 
 describe("RunContextControl", () => {
+  it("names the paired desktop and lets a phone edit a worktree without committing on Back", async () => {
+    mockMobileLayout();
+    vi.stubGlobal("__CODEMUX_REMOTE__", true);
+    hosts = [host(7, "homelab")];
+    const user = userEvent.setup();
+    const { onChangeWorktreeName, onChangeCheckoutMode } = renderControl({
+      showWorkspace: true,
+      checkoutMode: "current",
+    });
+    expect(trigger()).toHaveAccessibleName("Run on: Paired desktop");
+    await user.click(trigger());
+    const sheet = await screen.findByRole("dialog", { name: "Run on" });
+    expect(within(sheet).getByText("paired desktop")).toBeInTheDocument();
+    await user.click(within(sheet).getByText("paired desktop"));
+    await user.click(screen.getByRole("button", { name: "Workspace: Current checkout" }));
+    const workspace = await screen.findByRole("dialog", { name: "Workspace" });
+    await user.click(within(workspace).getByRole("button", { name: "Rename worktree" }));
+    const input = screen.getByRole("textbox", { name: "Worktree name" });
+    expect(input).toHaveFocus();
+    await user.type(input, "scratch");
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    expect(onChangeCheckoutMode).not.toHaveBeenCalled();
+    expect(onChangeWorktreeName).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Rename worktree" }));
+    await user.type(screen.getByRole("textbox"), " layout-audit ");
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    expect(onChangeCheckoutMode).toHaveBeenCalledWith("worktree");
+    expect(onChangeWorktreeName).toHaveBeenCalledTimes(1);
+    expect(onChangeWorktreeName).toHaveBeenCalledWith("layout-audit");
+  });
+
   describe("device", () => {
     it("names this device generically, while the menu row carries the hostname", async () => {
       const user = userEvent.setup();

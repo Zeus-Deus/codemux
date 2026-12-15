@@ -127,9 +127,18 @@ describe("ContextUsageMeter on the phone layout", () => {
     layout.mobile = true;
     render(<ContextUsageMeter usage={snapshot({ used_tokens: 82_000 })} />);
     const trigger = screen.getByTestId("context-usage-trigger");
-    expect(trigger).toHaveTextContent("Context 41%");
+    expect(trigger).toHaveTextContent(/^41%$/);
     expect(trigger).toHaveAccessibleName("Context window 41% used");
     expect(trigger.className).not.toContain("text-bad");
+  });
+
+  it("keeps the warning and full details behind a compact percentage", () => {
+    layout.mobile = true;
+    open(baseProps());
+    const trigger = screen.getByRole("button", { name: "Context window 94% used" });
+    expect(trigger).toHaveTextContent(/^94%$/);
+    expect(trigger).toHaveClass("text-bad");
+    expect(screen.getByTestId("context-usage-readout")).toHaveTextContent("94% · 188k/200k");
   });
 
   it("falls back to the token count when the provider reports no window size", () => {

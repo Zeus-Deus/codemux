@@ -2,7 +2,9 @@ import { createContext, useContext, type ReactNode } from "react";
 import { ArrowLeft } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { MobileKeyboardDismiss } from "@/components/mobile/mobile-keyboard-dismiss";
 import { isRemoteClient } from "@/components/remote/is-remote-client";
+import { RemoteConnectionBanner } from "@/components/remote/remote-connection-indicator";
 import { useTitlebarOverlay } from "@/hooks/use-gui-chrome";
 import { WINDOW_CONTROLS_RESERVE } from "@/lib/titlebar-geometry";
 import { WindowChrome } from "./window-chrome";
@@ -41,7 +43,7 @@ export function UtilityPage({ title, backLabel, onBack, actions, children }: Uti
 
   if (standalone) {
     return (
-      <div className="relative flex h-screen flex-col bg-background">
+      <div data-standalone-page className="relative flex h-screen flex-col bg-background">
         <WindowChrome />
         {/* `mt-7` (= the 28px WindowChrome drag strip) keeps the back
             button's hit area entirely below the drag region. */}
@@ -57,8 +59,10 @@ export function UtilityPage({ title, backLabel, onBack, actions, children }: Uti
           </Button>
           <h1 className="min-w-0 truncate text-body font-semibold text-foreground">{title}</h1>
           <div className="min-w-0 flex-1" />
+          <MobileKeyboardDismiss />
           {actions}
         </div>
+        <RemoteConnectionBanner inline />
         <div className="flex min-h-0 flex-1 flex-col">{children}</div>
       </div>
     );

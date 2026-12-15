@@ -2,6 +2,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowUp,
+  Check,
   ChevronRight,
   File as FileIcon,
   Folder,
@@ -21,6 +22,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { getHomeDir, listDirectory } from "@/tauri/commands";
 import type { FileEntry } from "@/tauri/types";
 import { useHomeDir } from "@/stores/app-store";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { cn } from "@/lib/utils";
 
 import {
@@ -44,6 +46,7 @@ import { isRootPath, parentPath, pathBreadcrumbs } from "./path-utils";
  * works unchanged.
  */
 export function RemotePathPicker() {
+  const mobile = useMobileLayout();
   const request = useRemotePathPickerStore((s) => s.request);
   const finish = useRemotePathPickerStore((s) => s.finish);
   const cachedHome = useHomeDir();
@@ -59,6 +62,11 @@ export function RemotePathPicker() {
   // Monotonic token so a slow listing for a stale path can't clobber the
   // result of a newer navigation.
   const navToken = useRef(0);
+  const breadcrumbs = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const row = breadcrumbs.current;
+    if (row) row.scrollLeft = row.scrollWidth;
+  }, [currentPath]);
 
   const open = request !== null;
   const mode: PathPickerMode = request?.mode ?? "folder";
@@ -96,8 +104,13 @@ export function RemotePathPicker() {
   const requestId = request?.id;
   useEffect(() => {
     if (requestId === undefined) return;
+    const initial = ++navToken.current;
+    setCurrentPath("");
+    setPathInput("");
+    setEntries([]);
     setSelected(new Set());
     setShowHidden(false);
+    setLoading(true);
     void (async () => {
       let start = cachedHome;
       if (!start) {
@@ -107,8 +120,9 @@ export function RemotePathPicker() {
           start = "/";
         }
       }
-      await loadDir(start, false);
+      if (initial === navToken.current) await loadDir(start, false);
     })();
+    return () => { navToken.current++; };
     // Only re-run when a genuinely new request opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [requestId]);
@@ -157,7 +171,9 @@ export function RemotePathPicker() {
 
   const crumbs = currentPath ? pathBreadcrumbs(currentPath) : [];
   const atRoot = currentPath ? isRootPath(currentPath) : true;
-  const selectDisabled = isFileMode ? selected.size === 0 : !currentPath;
+  const selectDisabled = loading || (isFileMode
+    ? selected.size === 0
+    : !currentPath || pathInput.trim() !== currentPath || error !== null);
   const selectLabel = isFileMode
     ? selected.size > 0
       ? `Select ${selected.size} file${selected.size === 1 ? "" : "s"}`
@@ -167,6 +183,8 @@ export function RemotePathPicker() {
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent
+        data-mobile-path-picker
+        onOpenAutoFocus={(event) => { if (mobile) event.preventDefault(); }}
         showCloseButton
         className="sm:max-w-[560px] bg-popover p-0 gap-0 overflow-hidden"
       >
@@ -181,9 +199,9 @@ export function RemotePathPicker() {
           </DialogDescription>
         </DialogHeader>
 
-        <div className="px-5 pb-4 space-y-3">
+        <div data-path-browser className="px-5 pb-4 space-y-3">
           {/* Breadcrumb + up */}
-          <div className="flex items-center gap-1.5">
+          <div data-path-crumbs className="flex items-center gap-1.5">
             <Button
               variant="outline"
               size="icon-sm"
@@ -194,7 +212,7 @@ export function RemotePathPicker() {
             >
               <ArrowUp className="size-3.5" />
             </Button>
-            <div className="flex min-w-0 flex-1 items-center overflow-x-auto whitespace-nowrap rounded-md border border-line-strong bg-popover px-2 py-1 text-label text-muted-foreground">
+            <div ref={breadcrumbs} className="flex min-w-0 flex-1 items-center overflow-x-auto whitespace-nowrap rounded-md border border-line-strong bg-popover px-2 py-1 text-label text-muted-foreground">
               {crumbs.map((crumb, i) => (
                 <span key={crumb.path} className="flex items-center">
                   {i > 0 && (
@@ -202,6 +220,7 @@ export function RemotePathPicker() {
                   )}
                   <button
                     type="button"
+                    aria-current={i === crumbs.length - 1 ? "location" : undefined}
                     className={cn(
                       "rounded-sm px-1 py-0.5 hover:bg-muted hover:text-foreground",
                       i === crumbs.length - 1 && "text-foreground",
@@ -216,14 +235,23 @@ export function RemotePathPicker() {
           </div>
 
           {/* Manual path entry */}
-          <div className="flex gap-1.5">
+          <div data-path-input className="flex gap-1.5">
             <Input
+              aria-label="Folder path"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              autoComplete="off"
+              enterKeyHint="go"
               value={pathInput}
               onChange={(e) => setPathInput(e.target.value)}
               placeholder="/absolute/path"
               className="h-8 text-body flex-1 font-mono"
               onKeyDown={(e) => {
-                if (e.key === "Enter") handleManualGo();
+                if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+                e.preventDefault();
+                if (mobile) e.currentTarget.blur();
+                handleManualGo();
               }}
             />
             <Button
@@ -251,12 +279,14 @@ export function RemotePathPicker() {
           </div>
 
           {/* Listing */}
-          <div className="rounded-md border border-line-strong bg-popover">
-            <ScrollArea className="h-64">
+          <div data-path-list aria-busy={loading} className="rounded-md border border-line-strong bg-popover">
+            <ScrollArea key={currentPath} className="h-64">
               <div className="p-1">
-                {error ? (
-                  <div className="p-3 text-label text-bad">{error}</div>
-                ) : entries.length === 0 && !loading ? (
+                {loading ? (
+                  <div role="status" className="p-3 text-label text-muted-foreground">Loading folder…</div>
+                ) : error ? (
+                  <div role="alert" className="p-3 text-label text-bad">{error}</div>
+                ) : entries.length === 0 ? (
                   <div className="p-3 text-label text-muted-foreground">
                     This folder is empty.
                   </div>
@@ -269,6 +299,7 @@ export function RemotePathPicker() {
                         key={entry.path}
                         type="button"
                         disabled={!selectable}
+                        aria-pressed={isFileMode && !entry.is_dir ? isSelected : undefined}
                         onClick={() => handleEntryClick(entry)}
                         className={cn(
                           "flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-body",
@@ -294,6 +325,7 @@ export function RemotePathPicker() {
                         {entry.is_dir && (
                           <ChevronRight className="ml-auto size-3.5 shrink-0 opacity-30" />
                         )}
+                        {isSelected && <Check className="ml-auto size-4 shrink-0" aria-hidden />}
                       </button>
                     );
                   })
@@ -303,17 +335,18 @@ export function RemotePathPicker() {
           </div>
 
           {/* Footer */}
-          <div className="flex items-center justify-between pt-1">
+          <div data-path-actions className="flex items-center justify-between pt-1">
             <label className="flex select-none items-center gap-1.5 text-label text-muted-foreground">
               <Checkbox
                 checked={showHidden}
+                disabled={loading || !currentPath}
                 onCheckedChange={toggleHidden}
                 className="size-3.5"
               />
               Show hidden
             </label>
             <div className="flex gap-2">
-              <Button variant="outline" size="sm" onClick={() => finish(null)}>
+              <Button data-path-cancel variant="outline" size="sm" onClick={() => finish(null)}>
                 Cancel
               </Button>
               <Button
