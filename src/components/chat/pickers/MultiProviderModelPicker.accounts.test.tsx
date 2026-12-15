@@ -167,8 +167,10 @@ it("on a started chat, choosing another account moves it, but not while a turn r
   expect(other).toHaveAttribute("aria-disabled", "true");
   fireEvent.click(other);
   expect(switchThread).not.toHaveBeenCalled();
-  fireEvent.focus(other);
-  expect((await screen.findAllByText("Accounts can be switched once this turn finishes.")).length).toBeGreaterThan(0);
+  fireEvent.keyDown(document, { key: "Tab" });
+  act(() => other.focus());
+  expect(other).toHaveFocus();
+  expect(other).toHaveAccessibleDescription(/Accounts can be switched once this turn finishes/);
 });
 
 it("the rail's settings button opens Settings → Providers", async () => {

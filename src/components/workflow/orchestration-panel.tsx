@@ -188,6 +188,7 @@ export function OrchestrationPanel({ workspace, run, threadId }: Props) {
       </div>
 
       <ScrollArea className="flex-1 min-h-0">
+        {/* External: Radix uses display: table on the content wrapper, so unbroken paths can widen the viewport. */}
         <div className="w-px min-w-full">
         {level === "agent" && agentContext ? (
           <WorkflowAgentDetail

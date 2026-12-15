@@ -61,6 +61,7 @@ const setModeMock = vi.fn();
 const setModePriorMock = vi.fn();
 const setPermissionModeMock = vi.fn();
 const setInputDraftMock = vi.fn();
+const addStagedAttachmentMock = vi.fn();
 const markRequestResolvedMock = vi.fn();
 const setHasDebugActivityMock = vi.fn();
 const setDebugActivityResolvedMock = vi.fn();
@@ -612,7 +613,7 @@ vi.mock("@/stores/agent-chat-store", () => {
         migrateThreadId: noop,
         appendUserMessage: noop,
         removeUserMessageByNonce: noop,
-        addStagedAttachment: noop,
+        addStagedAttachment: addStagedAttachmentMock,
         updateStagedAttachment: noop,
         removeStagedAttachment: noop,
         clearStagedAttachments: noop,
@@ -964,6 +965,21 @@ describe("AgentChatPane real startup composer", () => {
     await waitFor(() => expect(input).toHaveFocus());
     expect(useProviderRuntimeIntent.getState().providers).toEqual({});
     expect(agentChatStartSession).not.toHaveBeenCalled();
+  });
+
+  it("rejects unsupported files even when the image picker ignores the accept filter", async () => {
+    const error = vi.spyOn(toast, "error").mockReturnValue("unsupported-image");
+    addStagedAttachmentMock.mockClear();
+    try {
+      const view = render(<TooltipProvider><AgentChatPane pane={pane} /></TooltipProvider>);
+      const input = await view.findByTestId("composer-image-file-input");
+      const file = new File(["<svg/>"], "diagram.svg", { type: "image/svg+xml" });
+      fireEvent.change(input, { target: { files: [file] } });
+      await waitFor(() => expect(error).toHaveBeenCalledWith("Image type not supported", expect.anything()));
+      expect(addStagedAttachmentMock).not.toHaveBeenCalled();
+    } finally {
+      error.mockRestore();
+    }
   });
 
   it("leaves focus with an existing input when a chat arrives late", async () => {
