@@ -1,36 +1,4 @@
 //! Headless account sign-in for the `codemux` CLI.
-//!
-//! Until this existed, signing a machine into a Codemux account was only
-//! possible from the desktop GUI (the `signin_email` / `start_oauth_flow`
-//! Tauri commands). That made relay-mode a chicken-and-egg problem on a
-//! VPS reached over SSH: device registration needs a signed-in account,
-//! but signing in needed a display. `codemux login` closes that loop —
-//! it runs standalone (no GUI, no running instance, no control socket)
-//! and writes **exactly** the state a GUI sign-in writes, so
-//! `build_headless_app()`, `codemux serve`, and a later GUI launch all
-//! read the session back through the ordinary `load_token` /
-//! `load_cached_user` path.
-//!
-//! Persisted-state parity with `commands::auth::signin_email`:
-//!
-//! | step                                    | GUI | CLI |
-//! |-----------------------------------------|-----|-----|
-//! | `derive_auth_secret(password, email)`   | yes | yes |
-//! | POST `/api/auth/desktop/signin`         | yes | yes |
-//! | Persist token, cached user, and auth method | yes | yes |
-//! | `AuthState::set_auth_method` (in-memory)| yes | n/a — no live app |
-//! | `auth-state-changed` / `sync-state-changed` events | yes | n/a — no webview |
-//!
-//! The two GUI-only steps are process-local (a `Mutex<Option<String>>` in
-//! the running app and two webview events); neither is persisted, and the
-//! persisted `auth_method` written here is what a cold-start `refresh_session`
-//! restores anyway. So the on-disk result is byte-for-byte the same record.
-//!
-//! Everything the raw password touches is confined to
-//! [`resolve_password`] and [`verify_email_sign_in`], which immediately stretch it into
-//! an [`AuthSecret`](crate::auth::AuthSecret) and drop the original — the
-//! typed boundary in `auth/api.rs` makes it a compile error to send the
-//! raw value to the server.
 
 use std::io::{BufRead, IsTerminal, Write};
 
@@ -47,12 +15,20 @@ use crate::auth::{
 };
 use crate::database::DatabaseStore;
 
+/// Environment variable accepted in place of an interactive prompt. Meant
+/// for container / CI harnesses that have no TTY; always warns, because a
+/// password in the environment is visible to anything that can read
+/// `/proc/<pid>/environ` and tends to end up in shell history.
 pub const PASSWORD_ENV: &str = "CODEMUX_PASSWORD";
 
 #[derive(Debug)]
 pub(crate) enum LoginError {
     Network(String),
+    /// The API rejected the credentials. Deliberately carries no detail.
     Credentials,
+    /// The API rejected a pasted bearer (`--token`). Like
+    /// [`LoginError::Credentials`], carries no server detail — expired and
+    /// invalid must be indistinguishable from the outside.
     Token,
     Config(String),
     Local(String),
@@ -98,6 +74,13 @@ pub(crate) fn classify_api_error(error: AuthApiError) -> LoginError {
     }
 }
 
+/// An API-verified email session waiting for a local settings write. `connect`
+/// can hold this across its ownership check without keeping the layout lock
+/// across the network request. `revision` is the saved-session revision read
+/// before verification, so a sign-in that completes elsewhere in between is
+/// not overwritten. With an instance running, `connect` hands it to that
+/// instance inside its owner-gated request, which saves it only after the
+/// request is authorized. It holds a session token: never log it.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct VerifiedEmailSignIn {
     revision: i64,
@@ -120,6 +103,8 @@ async fn verify_email_sign_in(
             "Email and password are required.".to_string(),
         ));
     }
+    // A local URL policy error must not be classified as a server-side
+    // rejection of the user's credentials.
     api_base_url().map_err(LoginError::Config)?;
 
     let revision = db.auth_session_revision().map_err(LoginError::Local)?;
@@ -148,6 +133,8 @@ async fn verify_email_sign_in(
     })
 }
 
+/// Persist a verified session through the same path as desktop sign-in,
+/// refusing it if the saved session changed since verification began.
 fn persist_email_sign_in(db: &DatabaseStore, verified: VerifiedEmailSignIn) -> Result<AuthUser, LoginError> {
     save_auth_at_revision(
         db,
@@ -196,6 +183,7 @@ struct VerifySession {
     expires_at: String,
 }
 
+// External: Verification errors can identify the account or distinguish expired tokens from unknown ones.
 async fn verify_bearer(token: &str) -> Result<(AuthUser, String), LoginError> {
     let base = api_base_url().map_err(LoginError::Config)?;
     let url = format!("{base}/api/auth/desktop/verify");
@@ -319,6 +307,12 @@ pub(crate) fn status_exit_code(report: &AuthStatusReport) -> i32 {
     }
 }
 
+/// Drop the encrypted auth record, reporting whether there was one.
+///
+/// Split out from [`sign_out`] so tests can exercise the part that owns
+/// state without also deleting the *real* settings-sync cache: that path
+/// resolves through `dirs::data_dir()` with no test seam, so calling it
+/// from a unit test would clobber the running developer's cache.
 pub(crate) fn clear_session_record(db: &DatabaseStore) -> Result<bool, String> {
     clear_session_record_at(db, &crate::auth::token_file_path())
 }
@@ -405,8 +399,12 @@ fn resolve_password() -> Result<String, String> {
     }
 }
 
+/// The `--token` value meaning "read the token from stdin". Also what a
+/// bare `--token` parses to, so the token never has to sit in argv, where
+/// any local user can read it from `/proc/<pid>/cmdline`.
 pub(crate) const TOKEN_FROM_STDIN: &str = "-";
 
+/// A session token is a few hundred bytes; cap a mistaken pipe.
 const MAX_TOKEN_INPUT: u64 = 8 * 1024;
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -542,6 +540,9 @@ pub(crate) enum PreparedConnectSignIn {
 }
 
 impl PreparedConnectSignIn {
+    /// The `session` field of a running instance's `web_remote_connect`
+    /// request: the verified session to save, or null when one already
+    /// existed.
     pub(crate) fn into_request(self) -> Result<serde_json::Value, String> {
         match self {
             Self::AlreadySignedIn => Ok(serde_json::Value::Null),
@@ -559,6 +560,9 @@ impl PreparedConnectSignIn {
     }
 }
 
+/// Step 1 of `codemux connect`: collect and verify credentials only when no
+/// live session exists. Nothing is persisted before the caller reacquires
+/// layout ownership.
 pub(crate) async fn prepare_connect_sign_in(
     db: &DatabaseStore,
     email: Option<String>,
@@ -585,6 +589,11 @@ pub(crate) async fn prepare_connect_sign_in(
     Ok(PreparedConnectSignIn::Verified(verified))
 }
 
+/// Finish `connect` sign-in while the caller holds layout ownership (no
+/// backend running). Re-read the account in case another login completed
+/// while credentials were checked; the save is bound to the session revision
+/// read before verification. A running instance uses
+/// [`commit_connect_sign_in_with_setting`] instead.
 pub(crate) fn commit_connect_sign_in(
     db: &DatabaseStore,
     prepared: PreparedConnectSignIn,
@@ -602,6 +611,11 @@ pub(crate) fn commit_connect_sign_in(
     Ok(SignInOutcome::SignedIn(user.email))
 }
 
+/// [`commit_connect_sign_in`] for a running instance: the verified session
+/// and the remote-access settings row (`setting`) are saved in one database
+/// transaction, at the session revision read before verification. With an
+/// account already saved, only the setting is written. On any error nothing
+/// is saved.
 pub(crate) fn commit_connect_sign_in_with_setting(
     db: &DatabaseStore,
     prepared: PreparedConnectSignIn,
@@ -683,6 +697,9 @@ mod tests {
         .to_string()
     }
 
+    /// Point `api_base_url()` at a mock for the duration of a test and
+    /// restore whatever was there before. Callers must be `#[serial]`
+    /// (the `mockserver` group) because this mutates process env.
     struct ApiUrlGuard(Option<String>);
     impl ApiUrlGuard {
         fn set(url: &str) -> Self {
@@ -1052,11 +1069,20 @@ mod tests {
     #[serial_test::serial(mockserver)]
     async fn a_rejected_token_persists_nothing_and_reveals_nothing() {
         let mut server = mockito::Server::new_async().await;
-        let mock = server
+        let expired = server
             .mock("GET", "/api/auth/desktop/verify")
+            .match_header("authorization", "Bearer sess_stale")
             .with_status(401)
             .with_header("content-type", "application/json")
             .with_body(r#"{"error":"Session expired for user 42"}"#)
+            .create_async()
+            .await;
+        let unknown = server
+            .mock("GET", "/api/auth/desktop/verify")
+            .match_header("authorization", "Bearer sess_unknown")
+            .with_status(403)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"error":"Unknown bearer"}"#)
             .create_async()
             .await;
         let _guard = ApiUrlGuard::set(&server.url());
@@ -1065,13 +1091,22 @@ mod tests {
         let err = sign_in_with_token(&db, "sess_stale")
             .await
             .expect_err("a 401 is an error");
-        mock.assert_async().await;
+        expired.assert_async().await;
 
         assert!(matches!(err, LoginError::Token));
         let msg = err.user_message();
         assert!(!msg.contains("42"), "leaked server detail: {msg}");
         assert!(!msg.contains("expired for"), "leaked server detail: {msg}");
         assert!(msg.contains("not accepted"), "unexpected copy: {msg}");
+        assert!(load_token(&db).is_none());
+        assert!(load_stored_auth_method(&db).is_none());
+
+        let err = sign_in_with_token(&db, "sess_unknown")
+            .await
+            .expect_err("a 403 is an error");
+        unknown.assert_async().await;
+        assert!(matches!(err, LoginError::Token));
+        assert_eq!(err.user_message(), msg);
         assert!(load_token(&db).is_none());
         assert!(load_stored_auth_method(&db).is_none());
     }
