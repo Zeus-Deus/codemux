@@ -528,6 +528,17 @@ describe("liveness", () => {
     expect(FakeWebSocket.instances).toHaveLength(3);
   });
 
+  it("checks a restored page's socket once, even if a visibility event follows", async () => {
+    vi.useFakeTimers();
+    const { transport } = newTransport();
+    const ws = await connect(transport);
+    window.dispatchEvent(new PageTransitionEvent("pageshow"));
+    expect(probes(ws)).toHaveLength(0);
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    setVisibility("visible");
+    expect(probes(ws)).toHaveLength(1);
+  });
+
   it("stops listening for wake events after close", async () => {
     vi.useFakeTimers();
     const { transport } = newTransport();

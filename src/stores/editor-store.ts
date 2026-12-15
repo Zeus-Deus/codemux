@@ -1,5 +1,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import type { EditorSelection } from "@codemirror/state";
+import type { EditorView } from "@codemirror/view";
 
 interface PendingSave {
   /** Live buffer while the captured version is being saved. */
@@ -20,6 +22,12 @@ export interface EditorTabState {
   isDirty: boolean;
   /** Unsaved buffer of an unmounted editor. Kept in memory only. */
   suspendedDraft?: string;
+  /** CodeMirror state for this exact draft, without retaining its view or DOM. */
+  suspendedView?: {
+    selection: EditorSelection;
+    history: unknown;
+    scroll: ReturnType<EditorView["scrollSnapshot"]>;
+  };
   pendingSave?: PendingSave;
   /** Shared by close requests once the backend close is committed. */
   closing?: Promise<unknown>;
@@ -41,7 +49,7 @@ interface EditorStore {
   setFilePath: (tabId: string, filePath: string) => void;
   setBaselineContent: (tabId: string, content: string) => void;
   setDirty: (tabId: string, dirty: boolean) => void;
-  suspendDraft: (tabId: string, filePath: string, content: string) => void;
+  suspendDraft: (tabId: string, filePath: string, content: string, view?: EditorTabState["suspendedView"]) => void;
   beginSave: (tabId: string, draft: string) => EditorSave;
   awaitPendingSaves: (tabId: string) => Promise<EditorTabState | undefined>;
   closeTab: (tabId: string, closeOnBackend: () => Promise<unknown>) => Promise<unknown>;
@@ -79,6 +87,7 @@ export const useEditorStore = create<EditorStore>()(
               baselineContent: content,
               isDirty: false,
               suspendedDraft: undefined,
+              suspendedView: undefined,
             },
           },
         })),
@@ -89,15 +98,20 @@ export const useEditorStore = create<EditorStore>()(
         set((s) => ({
           tabs: {
             ...s.tabs,
-            [tabId]: { ...(s.tabs[tabId] ?? DEFAULT_TAB), isDirty: dirty },
+            [tabId]: {
+              ...(s.tabs[tabId] ?? DEFAULT_TAB),
+              isDirty: dirty,
+              suspendedView: undefined,
+              suspendedDraft: undefined,
+            },
           },
         }));
       },
 
-      suspendDraft: (tabId, filePath, content) => {
+      suspendDraft: (tabId, filePath, content, view) => {
         const tab = get().tabs[tabId];
         if (!tab?.isDirty || tab.filePath !== filePath) return;
-        set((s) => ({ tabs: { ...s.tabs, [tabId]: { ...tab, suspendedDraft: content } } }));
+        set((s) => ({ tabs: { ...s.tabs, [tabId]: { ...tab, suspendedDraft: content, suspendedView: view } } }));
       },
 
       beginSave: (tabId, draft) => {
@@ -127,6 +141,7 @@ export const useEditorStore = create<EditorStore>()(
                 baselineContent,
                 isDirty,
                 suspendedDraft: isDirty ? pending.draft : undefined,
+                suspendedView: isDirty && pending.draft === tab.suspendedDraft ? tab.suspendedView : undefined,
                 pendingSave: pending.done === done ? undefined : pending,
               };
               set((s) => ({ tabs: { ...s.tabs, [tabId]: updated } }));

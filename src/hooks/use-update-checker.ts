@@ -10,6 +10,7 @@ import {
 } from "@/tauri/commands";
 import { onWebRemoteStateChanged } from "@/remote/web-remote-events";
 import { isRemoteClient } from "@/components/remote/is-remote-client";
+import { useMobileLayout } from "./use-mobile-layout";
 import type { WebRemoteStatus } from "@/tauri/types";
 import { describeUpdateError } from "@/lib/update-release";
 
@@ -32,11 +33,7 @@ interface UpdateCheckerResult {
   retry: () => void;
   dismiss: () => void;
   dismissed: boolean;
-  /**
-   * True on the web (remote) client. The remote client has no updater plugin,
-   * so its toast is a "desktop update available → update & restart desktop"
-   * variant driven entirely by {@link requestDesktopUpdate}.
-   */
+  /** The paired browser has no native updater plugin. */
   isRemote: boolean;
   /**
    * Desktop only: at least one remote device is attached right now. When an
@@ -45,8 +42,8 @@ interface UpdateCheckerResult {
    * deliberate choice rather than an automatic one.
    */
   remoteClientsConnected: boolean;
-  /** Web only: ask the desktop to run its update + restart flow. */
-  requestDesktopUpdate: () => void;
+  /** Unavailable when the desktop must be updated in person. */
+  requestDesktopUpdate: (() => void) | null;
   /** Web only: the user pressed "update & restart desktop". */
   updateRequested: boolean;
 }
@@ -152,6 +149,7 @@ export function isVersionDismissed(
 
 export function useUpdateChecker(): UpdateCheckerResult {
   const isRemote = isRemoteClient();
+  const mobile = useMobileLayout();
 
   const [state, setState] = useState<UpdateState>("idle");
   const [updateVersion, setUpdateVersion] = useState<string | null>(null);
@@ -374,9 +372,8 @@ export function useUpdateChecker(): UpdateCheckerResult {
 
   // ── Web: learn about desktop updates from the server status ────────
   //
-  // No updater plugin here. Availability comes from the `web_remote_status`
-  // snapshot on mount (covers a client that pairs after the update was found)
-  // plus live `web-remote-state-changed` deltas.
+  // Phones can display announcements, but the paired command policy does
+  // not grant desktop administration (querying server status or restarting).
   useEffect(() => {
     if (!isRemote) return;
     let cancelled = false;
@@ -395,7 +392,7 @@ export function useUpdateChecker(): UpdateCheckerResult {
       }
     };
 
-    webRemoteStatus().then(apply).catch(() => {});
+    if (!mobile) webRemoteStatus().then(apply).catch(() => {});
     onWebRemoteStateChanged(apply)
       .then((fn) => {
         if (cancelled) fn();
@@ -407,15 +404,16 @@ export function useUpdateChecker(): UpdateCheckerResult {
       cancelled = true;
       if (unlisten) unlisten();
     };
-  }, [isRemote]);
+  }, [isRemote, mobile]);
 
-  const requestDesktopUpdate = useCallback(() => {
+  const requestUpdate = useCallback(() => {
     setUpdateRequested(true);
     webRemoteRequestUpdate().catch((e) => {
       console.error("[update-checker] request desktop update failed:", e);
       setUpdateRequested(false);
     });
   }, []);
+  const requestDesktopUpdate = isRemote && mobile ? null : requestUpdate;
 
   // ── Publish to the shared status store ────────────────────────────
   //

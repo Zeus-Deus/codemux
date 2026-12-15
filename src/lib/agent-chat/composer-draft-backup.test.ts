@@ -1,10 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useAgentChatStore } from "@/stores/agent-chat-store";
 import {
   flushComposerDraftBackupForTests,
   resetComposerDraftBackupForTests,
   restoredComposerDraft,
+  saveComposerDraft,
+  scopeHostedComposerDrafts,
 } from "./composer-draft-backup";
 
 const KEY = "codemux:composer-drafts";
@@ -21,11 +23,50 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   resetComposerDraftBackupForTests();
   window.sessionStorage.clear();
 });
 
 describe("composer draft backup", () => {
+  it("isolates identical thread ids when a notification switches hosted desktops in the same tab", () => {
+    window.sessionStorage.setItem(KEY, JSON.stringify({ shared: "before upgrade" }));
+    scopeHostedComposerDrafts("laptop");
+    expect(restoredComposerDraft("shared")).toBe("before upgrade");
+    saveComposerDraft("shared", "unfinished on laptop");
+    scopeHostedComposerDrafts("office");
+    expect(restoredComposerDraft("shared")).toBe("");
+    saveComposerDraft("shared", "unfinished at work");
+    scopeHostedComposerDrafts("laptop");
+    expect(restoredComposerDraft("shared")).toBe("unfinished on laptop");
+    saveComposerDraft("shared", "");
+    scopeHostedComposerDrafts("office");
+    expect(restoredComposerDraft("shared")).toBe("unfinished at work");
+    scopeHostedComposerDrafts("laptop");
+    expect(restoredComposerDraft("shared")).toBe("");
+  });
+
+  it("writes the last keystroke when the phone puts the page in the background", () => {
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    useAgentChatStore.getState().setInputDraft("mobile", "unfinished");
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(saved()).toBeNull();
+    visibility.mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(saved()).toEqual({ mobile: "unfinished" });
+    useAgentChatStore.getState().setInputDraft("mobile", "");
+    window.dispatchEvent(new Event("pagehide"));
+    expect(saved()).toBeNull();
+  });
+
+  it("can still open a conversation when storage reads are denied", () => {
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new DOMException("Unavailable", "SecurityError");
+    });
+    scopeHostedComposerDrafts("paired");
+    expect(restoredComposerDraft("private")).toBe("");
+  });
+
   it("saves unsent composer text per thread", () => {
     const store = useAgentChatStore.getState();
     store.setInputDraft("t1", "half a thought");

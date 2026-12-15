@@ -1,10 +1,13 @@
+import { isRemoteClient } from "@/components/remote/is-remote-client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { usePrPollingActive } from "@/hooks/use-pr-polling-active";
 import { budgetApplies, prQueryRetry, usePrRefusal, useRateLimitPause } from "@/lib/pr-rate-limit";
 import { PR_CONVERSATION_POLL_MS } from "@/lib/pr-polling";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { toast } from "@/lib/toast";
+import { copyToClipboard } from "@/lib/clipboard";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   checkoutDefaultBranchInWorkspace,
@@ -246,6 +249,12 @@ export function ReviewDetail(props: ReviewDetailProps) {
   // review separate from the panel's on the same PR — two places to
   // type, two drafts, neither overwriting the other (binding rule 4).
   const key = makeDraftKey(workspaceId ?? `page:${projectRoot}`, pr.number);
+  const mobile = useMobileLayout();
+  // Provider operations describe the forge. A paired browser also has
+  // narrower desktop permissions for changing PR state and the checkout.
+  const remote = isRemoteClient();
+  const canChangeState = operations.draft_ready_close_reopen && !remote;
+  const scrollArea = useRef<HTMLDivElement>(null);
   const [activeTab, setActiveTab] = useState("summary");
   const [mergeSheetOpen, setMergeSheetOpen] = useState(false);
   const [merging, setMerging] = useState(false);
@@ -763,16 +772,14 @@ export function ReviewDetail(props: ReviewDetailProps) {
   );
 
   const copyDraft = useCallback(
-    (label: string) => {
+    async (label: string) => {
       const text = getReviewDraft(key);
       if (!text) {
         toast.info("Nothing typed to copy");
         return;
       }
-      navigator.clipboard
-        .writeText(text)
-        .then(() => toast.success(label))
-        .catch(() => toast.error("Couldn't copy"));
+      if (await copyToClipboard(text)) toast.success(label);
+      else toast.error("Couldn't copy");
     },
     [key],
   );
@@ -890,7 +897,7 @@ export function ReviewDetail(props: ReviewDetailProps) {
           ...(pending
             ? [{ label: "Copy notes", onClick: () => copyDraft("Notes copied") }]
             : []),
-          ...(workspaceId
+          ...(workspaceId && !remote
             ? [
                 {
                   label: `Switch to ${baseBranch}`,
@@ -918,7 +925,7 @@ export function ReviewDetail(props: ReviewDetailProps) {
           ...(pending
             ? [{ label: "Copy notes", onClick: () => copyDraft("Notes copied") }]
             : []),
-          ...(workspaceId
+          ...(workspaceId && !remote
             ? [
                 {
                   label: `Switch to ${baseBranch}`,
@@ -999,14 +1006,14 @@ export function ReviewDetail(props: ReviewDetailProps) {
             ...(onOpenChanges
               ? [{ label: "Review changes", onClick: onOpenChanges }]
               : []),
-            {
+            ...(remote ? [] : [{
               label: "Stash and pull",
               onClick: () => void stashAndPull(),
               busy: inFlight === "stash-pull",
               busyLabel: "Pulling",
               // track() drops this click while a bar state change runs.
               disabled: inFlight != null,
-            },
+            }]),
             ...(onOpenChanges
               ? [
                   {
@@ -1093,6 +1100,7 @@ export function ReviewDetail(props: ReviewDetailProps) {
   }, [
     key,
     workspaceId,
+    remote,
     merged,
     closed,
     readOnly,
@@ -1142,12 +1150,10 @@ export function ReviewDetail(props: ReviewDetailProps) {
       .finally(() => setCheckingOut(false));
   }, [checkingOut, projectRoot, pr.head_branch, pr.number, existingWorkspaceId]);
 
-  const copyBranch = useCallback(() => {
+  const copyBranch = useCallback(async () => {
     if (!pr.head_branch) return;
-    navigator.clipboard
-      .writeText(pr.head_branch)
-      .then(() => toast.success("Branch name copied"))
-      .catch(() => toast.error("Couldn't copy the branch name"));
+    if (await copyToClipboard(pr.head_branch)) toast.success("Branch name copied");
+    else toast.error("Couldn't copy the branch name");
   }, [pr.head_branch]);
 
   // The strip takes a list, so Timeline arrives without the layout below
@@ -1168,19 +1174,10 @@ export function ReviewDetail(props: ReviewDetailProps) {
     return <UnsupportedHostState provider={provider} url={pr.url} />;
   }
 
-  return (
-    /**
-     * The column owns the viewport height, not its content.
-     *
-     * Sized to content, the action bar landed wherever the description
-     * happened to end — halfway up a tall window, with the rest of the
-     * column empty below it. The bar is the thing you come back to; it
-     * belongs at the bottom edge of what you can see. So: the column is
-     * `h-full`, the tab body is the only part that scrolls, and the
-     * notice slot and bar are pinned under it at any window height.
-     */
-    <div className="flex h-full min-h-0 flex-col" data-testid="review-detail">
-      <div className="shrink-0">
+  // A phone can lose most of its height to the keyboard. Let the title
+  // and branch scroll away while the tabs and review action stay in reach.
+  const heading = (
+    <>
       <ReviewHeader
         pr={pr}
         provider={provider}
@@ -1202,189 +1199,215 @@ export function ReviewDetail(props: ReviewDetailProps) {
       <ReviewTabStrip
         tabs={tabs}
         activeId={activeTab}
-        onSelect={setActiveTab}
+        onSelect={(tab) => {
+          if (mobile && tab !== activeTab) {
+            // The sticky tabs share a single scroller. A deep offset in
+            // Summary should not skip the first file or timeline entries.
+            const viewport = scrollArea.current?.querySelector('[data-slot="scroll-area-viewport"]');
+            if (viewport) viewport.scrollTop = 0;
+          }
+          setActiveTab(tab);
+        }}
         trailing={
           activeTab === "timeline" ? (
             <TimelineFilterPicker value={timelineFilter} onChange={setTimelineFilter} />
           ) : undefined
         }
       />
-      </div>
+    </>
+  );
 
-      {/* The one scroll on this surface: header and tab strip stay put
-          above it, the notice slot and the bar stay put below it. */}
+  return (
+    <div className="flex h-full min-h-0 flex-col" data-testid="review-detail">
+      {!mobile && <div className="shrink-0">{heading}</div>}
       <ScrollArea
+        ref={scrollArea}
         className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:!block"
         data-testid="review-scroll"
       >
-      {activeTab === "timeline" ? (
-        <ReviewTimeline
-          entries={timelineEntries}
-          loading={timelineQuery.isFetching && !timelineQuery.data}
-          staleAgeMs={timelineStaleAgeMs}
-        />
-      ) : activeTab === "code" ? (
-        <ReviewCodeTab
-          // Keyed by draft, like the two sheets, and for the same reason:
-          // everything the tab holds locally — the live selection, the
-          // composer's text, which note is being edited or re-pinned — is
-          // about *this* pull request. `ReviewDetail` is not itself keyed
-          // by PR, so switching from one to another while a composer was
-          // open would otherwise hand the new PR the old one's paragraph
-          // the moment a row at the same coordinates existed.
-          key={key}
-          draftKey={key}
-          cwd={cwd}
-          prNumber={pr.number}
-          headOid={pr.head_ref_oid}
-          diffText={diffText}
-          // `isFetching`, not `isPending`: a query that isn't running
-          // reports "pending" forever, and a spinner that never resolves
-          // is a worse lie than an empty state.
-          loading={diffQuery.isFetching}
-          error={diffQuery.error ? String(diffQuery.error) : null}
-          // Rendered from the declaration, not from the host's name.
-          canDraftLineNotes={operations.line_comments && !readOnly}
-          canCommentNow={operations.line_comments && !readOnly}
-          onPosted={onRefresh}
-          intent={codeIntent}
-          onIntentHandled={clearCodeIntent}
-          threads={threads}
-          onSendToAgent={canHandOff ? sendThreadToAgent : undefined}
-          onReply={operations.thread_reply && !readOnly ? replyToThread : undefined}
-          onSetResolved={
-            operations.thread_resolve && !readOnly ? setThreadResolved : undefined
-          }
-          suggestionTargetFor={suggestionTargetFor}
-        />
-      ) : (
-      /* Status before description, deliberately: what you need to know
-         about this PR right now is whether it's healthy, not what its
-         author wrote about it a day ago. */
-      /* Full width, like the rest of the app's surfaces: the detail is
-         a working pane, not a document page. Only the border gutters
-         hold it off the edges. */
-      <div className="flex flex-1 flex-col gap-6 pt-2 pr-2.5 pb-5 pl-4.5">
-        <ReviewChecks
-          checks={checks}
-          isLoading={checksLoading}
-          cwd={cwd}
-          prNumber={pr.number}
-          onFixWithAgent={canHandOff ? fixCheckWithAgent : undefined}
-          handoffCaption={handoffCaption}
-        />
-
-        {!readOnly && (
-          <ReviewReviewers
-            pr={pr}
+        {mobile && heading}
+        {activeTab === "timeline" ? (
+          <ReviewTimeline
+            entries={timelineEntries}
+            loading={timelineQuery.isFetching && !timelineQuery.data}
+            staleAgeMs={timelineStaleAgeMs}
+          />
+        ) : activeTab === "code" ? (
+          <ReviewCodeTab
+            // Keyed by draft, like the two sheets, and for the same reason:
+            // everything the tab holds locally — the live selection, the
+            // composer's text, which note is being edited or re-pinned — is
+            // about *this* pull request. `ReviewDetail` is not itself keyed
+            // by PR, so switching from one to another while a composer was
+            // open would otherwise hand the new PR the old one's paragraph
+            // the moment a row at the same coordinates existed.
+            key={key}
+            draftKey={key}
             cwd={cwd}
-            // No 4d row of its own: requesting a review is a write to the
-            // conversation, which is exactly what `comment` declares.
-            canRequestReview={operations.comment}
-            onRequested={onRefresh}
+            prNumber={pr.number}
+            headOid={pr.head_ref_oid}
+            diffText={diffText}
+            // `isFetching`, not `isPending`: a query that isn't running
+            // reports "pending" forever, and a spinner that never resolves
+            // is a worse lie than an empty state.
+            loading={diffQuery.isFetching}
+            error={diffQuery.error ? String(diffQuery.error) : null}
+            // Rendered from the declaration, not from the host's name.
+            canDraftLineNotes={operations.line_comments && !readOnly}
+            canCommentNow={operations.line_comments && !readOnly}
+            onPosted={onRefresh}
+            intent={codeIntent}
+            onIntentHandled={clearCodeIntent}
+            threads={threads}
+            onSendToAgent={canHandOff ? sendThreadToAgent : undefined}
+            onReply={operations.thread_reply && !readOnly ? replyToThread : undefined}
+            onSetResolved={
+              operations.thread_resolve && !readOnly ? setThreadResolved : undefined
+            }
+            suggestionTargetFor={suggestionTargetFor}
+          />
+        ) : (
+          /* Status before description, deliberately: what you need to know
+             about this PR right now is whether it's healthy, not what its
+             author wrote about it a day ago. */
+          /* Full width, like the rest of the app's surfaces: the detail is
+             a working pane, not a document page. Only the border gutters
+             hold it off the edges. */
+          <div className="flex flex-1 flex-col gap-6 pt-2 pr-2.5 pb-5 pl-4.5">
+            <ReviewChecks
+              checks={checks}
+              isLoading={checksLoading}
+              cwd={cwd}
+              prNumber={pr.number}
+              onFixWithAgent={canHandOff ? fixCheckWithAgent : undefined}
+              handoffCaption={handoffCaption}
+            />
+
+            {!readOnly && (
+              <ReviewReviewers
+                pr={pr}
+                cwd={cwd}
+                // No 4d row of its own: requesting a review is a write to the
+                // conversation, which is exactly what `comment` declares.
+                canRequestReview={operations.comment}
+                onRequested={onRefresh}
+              />
+            )}
+
+            <ReviewDescription
+              body={pr.body}
+              cwd={cwd}
+              prNumber={pr.number}
+              draftKey={key}
+              canEdit={operations.comment && isAuthor}
+              readOnly={readOnly}
+              onSaved={onRefresh}
+            />
+
+            <ReviewThreads
+              draftKey={key}
+              reviews={reviews}
+              inlineComments={inlineComments}
+              threads={threads}
+              isLoading={commentsLoading || (threadsQuery.isFetching && !threadsQuery.data)}
+              onSendToAgent={canHandOff ? sendThreadToAgent : undefined}
+              // Undeclared ⇒ absent ⇒ never drawn. There is no disabled
+              // reply box and no Resolve button that answers with an
+              // apology; the thread list is simply something you read.
+              onReply={operations.thread_reply && !readOnly ? replyToThread : undefined}
+              onSetResolved={
+                operations.thread_resolve && !readOnly ? setThreadResolved : undefined
+              }
+              suggestionTargetFor={suggestionTargetFor}
+              onJumpToLine={jumpToLine}
+            />
+          </div>
+        )}
+      </ScrollArea>
+
+      <div data-review-footer className="shrink-0">
+        {/* Pending notes are named on every tab, not just the one they
+            were written on — a review nobody can see is easy to forget. */}
+        {lineDrafts.length > 0 && !readOnly && (
+          <ReviewDraftFooter
+            drafts={lineDrafts}
+            onDiscard={() => clearLineDrafts(key)}
+            onSubmit={() => setSubmitSheetOpen(true)}
           />
         )}
 
-        <ReviewDescription
-          body={pr.body}
-          cwd={cwd}
-          prNumber={pr.number}
-          draftKey={key}
-          canEdit={operations.comment && isAuthor}
-          readOnly={readOnly}
-          onSaved={onRefresh}
-        />
+        {/* One notice slot, directly above the bar. */}
+        {notice && <ReviewDriftNotice notice={notice} />}
 
-        <ReviewThreads
-          reviews={reviews}
-          inlineComments={inlineComments}
-          threads={threads}
-          isLoading={commentsLoading || (threadsQuery.isFetching && !threadsQuery.data)}
-          onSendToAgent={canHandOff ? sendThreadToAgent : undefined}
-          // Undeclared ⇒ absent ⇒ never drawn. There is no disabled
-          // reply box and no Resolve button that answers with an
-          // apology; the thread list is simply something you read.
-          onReply={operations.thread_reply && !readOnly ? replyToThread : undefined}
-          onSetResolved={
-            operations.thread_resolve && !readOnly ? setThreadResolved : undefined
-          }
-          suggestionTargetFor={suggestionTargetFor}
-          onJumpToLine={jumpToLine}
-        />
-      </div>
-      )}
-      </ScrollArea>
-
-      <div className="shrink-0">
-      {/* Pending notes are named on every tab, not just the one they
-          were written on — a review nobody can see is easy to forget. */}
-      {lineDrafts.length > 0 && !readOnly && (
-        <ReviewDraftFooter
-          drafts={lineDrafts}
-          onDiscard={() => clearLineDrafts(key)}
-          onSubmit={() => setSubmitSheetOpen(true)}
-        />
-      )}
-
-      {/* One notice slot, directly above the bar. */}
-      {notice && <ReviewDriftNotice notice={notice} />}
-
-      <ReviewActionBar
-        state={barState}
-        draftKey={key}
-        sentence={barSentence}
-        blockedByConflicts={conflicted}
-        blockedKind={
-          conflicted
-            ? "needs-you"
-            : failedCount > 0
-              ? "failed"
-              : runningCount > 0
-                ? "working"
-                : "idle"
-        }
-        merging={merging}
-        submitting={submitting}
-        mergeStrategy={strategy}
-        canRequestChanges={operations.request_changes}
-        canApprove={operations.approve}
-        canComment={operations.comment}
-        canMerge={operations.merge_with_strategies}
-        canChangeState={operations.draft_ready_close_reopen}
-        pending={inFlight}
-        // A verdict from the bar sends the pending line notes with it.
-        //
-        // The bar and the submit sheet are two doors onto the same act,
-        // and the bar used to go through the plain review call — so
-        // approving from it published the verdict and left every line
-        // note sitting in the draft store, invisible to the author and
-        // still marked pending here. With no drafts this is the same
-        // request it always was.
-        onSubmitReview={(event, body) =>
-          void (lineDrafts.length > 0
-            ? submitWithNotes(event, body)
-            : runSubmit(event, body))
-        }
-        onOpenMergeSheet={() => {
-          setMergeError(null);
-          setMergeSheetOpen(true);
-        }}
-        onPickStrategy={(next) => {
-          setStrategy(next);
-          setMergeStrategy(next);
-        }}
-        onReadyForReview={() => void markReady()}
-        onClose={() => void closePr()}
-        // Closed, not merged: the one record a state change can undo.
-        // Offered to the author, like Close itself.
-        onReopen={
-          closed && isAuthor && operations.draft_ready_close_reopen
-            ? () => void reopenPr()
-            : undefined
-        }
-        onRebase={() => openPrPath("/conflicts")}
-        onResolveConflicts={canHandOff ? resolveConflictsWithAgent : undefined}
-      />
+        {mobile && barState === "reviewer" ? (
+          lineDrafts.length === 0 && (operations.comment || operations.approve || operations.request_changes) && (
+            <button
+              type="button"
+              className="mobile-review-trigger"
+              disabled={submitting}
+              onClick={() => setSubmitSheetOpen(true)}
+            >
+              {getReviewDraft(key) ? "Continue review" : "Review pull request"}
+            </button>
+          )
+        ) : (
+          <ReviewActionBar
+            state={barState}
+            draftKey={key}
+            sentence={barSentence}
+            blockedByConflicts={conflicted}
+            blockedKind={
+              conflicted
+                ? "needs-you"
+                : failedCount > 0
+                  ? "failed"
+                  : runningCount > 0
+                    ? "working"
+                    : "idle"
+            }
+            merging={merging}
+            submitting={submitting}
+            mergeStrategy={strategy}
+            canRequestChanges={operations.request_changes}
+            canApprove={operations.approve}
+            canComment={operations.comment}
+            canMerge={operations.merge_with_strategies}
+            canChangeState={canChangeState}
+            pending={inFlight}
+            // A verdict from the bar sends the pending line notes with it.
+            //
+            // The bar and the submit sheet are two doors onto the same act,
+            // and the bar used to go through the plain review call — so
+            // approving from it published the verdict and left every line
+            // note sitting in the draft store, invisible to the author and
+            // still marked pending here. With no drafts this is the same
+            // request it always was.
+            onSubmitReview={(event, body) =>
+              void (lineDrafts.length > 0
+                ? submitWithNotes(event, body)
+                : runSubmit(event, body))
+            }
+            onOpenMergeSheet={() => {
+              setMergeError(null);
+              setMergeSheetOpen(true);
+            }}
+            onPickStrategy={(next) => {
+              setStrategy(next);
+              setMergeStrategy(next);
+            }}
+            onReadyForReview={() => void markReady()}
+            onClose={() => void closePr()}
+            // Closed, not merged: the one record a state change can undo.
+            // Offered to the author, like Close itself.
+            onReopen={
+              closed && isAuthor && canChangeState
+                ? () => void reopenPr()
+                : undefined
+            }
+            onRebase={() => openPrPath("/conflicts")}
+            onResolveConflicts={canHandOff ? resolveConflictsWithAgent : undefined}
+          />
+        )}
       </div>
 
       {submitSheetOpen && (
@@ -1400,6 +1423,7 @@ export function ReviewDetail(props: ReviewDetailProps) {
           // is the same text this review's body starts from.
           initialBody={getReviewDraft(key)}
           initialVerdict={getLastVerdict(key)}
+          canComment={operations.comment}
           canRequestChanges={operations.request_changes}
           canApprove={operations.approve}
           submitting={submitting}
@@ -1409,7 +1433,10 @@ export function ReviewDetail(props: ReviewDetailProps) {
             openCodeTab("repin");
           }}
           onCancel={() => setSubmitSheetOpen(false)}
-          onSubmit={(verdict, body) => void submitWithNotes(verdict, body)}
+          onSubmit={(verdict, body) => {
+            if (lineDrafts.length > 0) void submitWithNotes(verdict, body);
+            else void runSubmit(verdict, body).finally(() => setSubmitSheetOpen(false));
+          }}
         />
       )}
 

@@ -5,7 +5,7 @@
  * offered as a toast instead.
  */
 import { composerFor } from "@/contrib/composer-registry";
-import { mobileLayoutAvailable } from "@/hooks/use-mobile-layout";
+import { isMobileLayout } from "@/hooks/use-mobile-layout";
 import { openExternalUrl } from "@/lib/open-url";
 import { openNotificationTarget } from "@/lib/open-notification-target";
 import { toast } from "@/lib/toast";
@@ -76,13 +76,6 @@ export function parsePlatformPageId(id: string): { installationId: string; viewI
  */
 export const platformSidePanelId = (installationId: string, viewId: string) => `@${installationId}:view.${viewId}`;
 
-/** The phone layout, where the right panel is not shown (see `useMobileLayout`). */
-function phoneLayout(): boolean {
-  return (
-    mobileLayoutAvailable() && typeof window.matchMedia === "function" && window.matchMedia("(max-width: 1023px)").matches
-  );
-}
-
 /** Whether the captured chat is the one its workspace shows, with that workspace on screen. */
 function threadOnScreen(target: Pick<PluginInvocationTarget, "workspaceId" | "threadId">): boolean {
   if (selectActiveWorkspaceId(useAppStore.getState()) !== target.workspaceId) return false;
@@ -113,7 +106,7 @@ export async function openPlatformView(
   if (ui.showSettings) ui.setShowSettings(false);
   // A phone has no right panel: the side panel opens full screen beside the
   // same chat (`PlatformPluginPage` gives it the active chat's context).
-  if (besideChat && workspaceId !== null && !phoneLayout()) {
+  if (besideChat && workspaceId !== null && !isMobileLayout()) {
     ui.closeUtilityPages();
     if (ui.addProjectSheet) ui.setAddProjectSheet(null);
     ui.setRightPanelTab(workspaceId, `plugin:${platformSidePanelId(target.installation.installationId, view.id)}` as never);
@@ -152,7 +145,7 @@ export function pluginPreviewUrl(raw: string): string | null {
  * browser there.
  */
 export function pluginPreviewPane(target: Pick<PluginInvocationTarget, "workspaceId" | "threadId">): string | null {
-  if (target.workspaceId === null || target.threadId === null || phoneLayout()) return null;
+  if (target.workspaceId === null || target.threadId === null || isMobileLayout()) return null;
   if (selectActiveWorkspaceId(useAppStore.getState()) !== target.workspaceId) return null;
   const location = findThreadLocation(target.threadId);
   return location !== null && location.workspace.workspace_id === target.workspaceId ? location.paneId : null;

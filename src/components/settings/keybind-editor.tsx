@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from "react";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Ban, RotateCcw, ChevronDown, Search } from "lucide-react";
@@ -43,6 +44,7 @@ interface PendingConflict {
 }
 
 export function KeybindEditor() {
+  const mobile = useMobileLayout();
   const [search, setSearch] = useState("");
   const [recordingId, setRecordingId] = useState<string | null>(null);
   const [recordingTimedOut, setRecordingTimedOut] = useState(false);
@@ -87,6 +89,12 @@ export function KeybindEditor() {
     const timeout = setTimeout(() => setRecordingTimedOut(true), RECORDING_TIMEOUT_MS);
 
     const handler = (e: KeyboardEvent) => {
+      // Text entry in a search field must never become a global shortcut.
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+        setRecordingId(null);
+        setPendingConflict(null);
+        return;
+      }
       e.preventDefault();
       e.stopImmediatePropagation();
 
@@ -162,19 +170,25 @@ export function KeybindEditor() {
     );
 
   return (
-    <div>
+    <div data-keybind-editor>
       <SectionHeader
         title="Keyboard shortcuts"
-        description="Click a shortcut to rebind it. Press Escape to cancel."
+        description={mobile
+          ? "Tap a shortcut, then press the new keys on a hardware keyboard."
+          : "Click a shortcut to rebind it. Press Escape to cancel."}
         className="mb-0"
       />
 
-      <div className="sticky top-0 z-10 flex items-center gap-3 bg-background pt-3.5 pb-2">
+      <div data-mobile-search-header className="sticky top-0 z-10 flex items-center gap-3 bg-background pt-3.5 pb-2">
         <div className="relative min-w-0 flex-1">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-subtle-foreground" />
           <Input
             aria-label="Search shortcuts"
             placeholder="Search shortcuts…"
+            onFocus={cancelConflict}
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             className="pl-8"
@@ -201,6 +215,7 @@ export function KeybindEditor() {
                   <KeybindRow
                     key={entry.id}
                     entry={resolved}
+                    mobile={mobile}
                     isRecording={recordingId === entry.id}
                     recordingTimedOut={recordingId === entry.id && recordingTimedOut}
                     pendingConflict={
@@ -252,6 +267,7 @@ function CategoryGroup({
 
 function KeybindRow({
   entry,
+  mobile,
   isRecording,
   recordingTimedOut,
   pendingConflict,
@@ -262,6 +278,7 @@ function KeybindRow({
   onCancelConflict,
 }: {
   entry: ResolvedEntry;
+  mobile: boolean;
   isRecording: boolean;
   recordingTimedOut: boolean;
   pendingConflict: PendingConflict | null;
@@ -283,7 +300,7 @@ function KeybindRow({
   const isUnbound = activeKeys === "";
 
   return (
-    <div className="group/kb flex min-h-7.5 items-start justify-between gap-3 py-0.5">
+    <div data-keybind-row className="group/kb flex min-h-7.5 items-start justify-between gap-3 py-0.5">
       <div className="min-w-0 flex-1 py-0.5">
         <span className="text-body-sm leading-5.5 text-foreground">{entry.label}</span>
         {entry.description && (
@@ -292,11 +309,14 @@ function KeybindRow({
           </p>
         )}
 
+        {mobile && isRecording && !pendingConflict && !recordingTimedOut && (
+          <p role="status" className="text-label text-muted-foreground">Press keys…</p>
+        )}
         {/* Recording timeout hint */}
         {isRecording && recordingTimedOut && !pendingConflict && (
           <p className="mt-1 max-w-prose text-label leading-relaxed text-muted-foreground">
             Some shortcuts (e.g. Ctrl+W, Ctrl+T) are captured by the system and
-            can't be recorded. Press Escape to cancel.
+            can’t be recorded.{!mobile && " Press Escape to cancel."}
           </p>
         )}
 
@@ -386,7 +406,7 @@ function KeybindRow({
         )}
 
         {/* Key combo. Native shortcuts are fixed, so theirs is inert. */}
-        {entry.native ? (
+        {mobile && pendingConflict ? null : entry.native ? (
           <span
             title="Handled by the desktop app, so it works even when the interface is frozen. Can't be changed."
             className="inline-flex h-6.5 cursor-default items-center gap-3 px-2 font-mono text-label text-muted-foreground"
@@ -398,7 +418,7 @@ function KeybindRow({
           <button
             ref={badgeRef}
             type="button"
-            onClick={isRecording ? undefined : onStartRecording}
+            onClick={isRecording ? (mobile ? onCancelConflict : undefined) : onStartRecording}
             title={isRecording ? undefined : `Rebind ${entry.label}`}
             className={cn(
               "inline-flex h-6.5 items-center justify-center rounded-sm px-2 font-mono text-label transition-[color,background-color,box-shadow] duration-100",
@@ -411,7 +431,7 @@ function KeybindRow({
                     : "cursor-pointer text-muted-foreground hover:bg-sel hover:text-foreground",
             )}
           >
-            {isRecording
+            {mobile && isRecording ? "Cancel" : isRecording
               ? recordingTimedOut
                 ? "Not captured"
                 : "Press keys\u2026"

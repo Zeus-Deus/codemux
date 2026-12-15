@@ -25,6 +25,7 @@ import type { PrStateFilter, RootFailure } from "@/lib/pr-overview-query";
 import { PrRow } from "./pr-row";
 import { openProjectFlow } from "@/hooks/use-project-actions";
 import { useUIStore } from "@/stores/ui-store";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
 
 /**
  * Past this many rows the list stops rendering and says so.
@@ -113,6 +114,7 @@ export function PrList({
   onOpenDetail,
   onRefresh,
 }: PrListProps) {
+  const mobile = useMobileLayout();
   const [query, setQuery] = useState("");
   // null = the user hasn't chosen; the fold then follows the content:
   // Watching stays folded while Needs-your-review / Yours have rows,
@@ -224,7 +226,7 @@ export function PrList({
         focused={key === selectedKey && listFocused}
         moved={moved.has(key)}
         existingWorkspaceId={workspaceByBranch.get(branchKey) ?? null}
-        dense={dense}
+        dense={dense && !mobile}
         onSelect={() => select(row)}
       />
     );
@@ -253,13 +255,17 @@ export function PrList({
     <div className="flex h-full min-h-0 w-full flex-col" data-testid="pr-list">
       <div className="thin-scrollbar min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
         <div className="mx-auto flex w-full max-w-[808px] flex-col px-4 pb-12">
-          <div className="flex flex-wrap items-center gap-2 px-2 pb-1.5 pt-1">
+          <div data-pr-filters className="flex flex-wrap items-center gap-2 px-2 pb-1.5 pt-1">
             <label className="flex h-8.5 min-w-0 flex-1 basis-56 items-center gap-2 rounded-md border border-line-strong bg-popover px-2.5 transition-[border-color,box-shadow] duration-100 focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/24 focus-within:ring-inset">
               <Search aria-hidden className="size-3.5 shrink-0 text-subtle-foreground" />
               <input
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search pull requests, or is:draft ci:failing"
+                placeholder={mobile ? "Search pull requests" : "Search pull requests, or is:draft ci:failing"}
+                type={mobile ? "search" : "text"}
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
                 aria-label="Search pull requests"
                 data-testid="pr-search"
                 className="min-w-0 flex-1 bg-transparent text-body-sm text-foreground outline-none placeholder:text-subtle-foreground"

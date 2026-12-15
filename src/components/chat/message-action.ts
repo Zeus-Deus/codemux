@@ -42,4 +42,4 @@ export const MESSAGE_ACTION_CLASS = [
 ].join(" ");
 
 /** Gap between the strip's actions, and the strip's offset from the message. */
-export const MESSAGE_ACTION_ROW_CLASS = "flex items-center gap-2.5";
+export const MESSAGE_ACTION_ROW_CLASS = "chat-message-actions flex items-center gap-2.5";

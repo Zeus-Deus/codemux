@@ -10,6 +10,9 @@ import { Eyebrow } from "@/components/ui/eyebrow";
 import { cn } from "@/lib/utils";
 import { toast } from "@/lib/toast";
 import { CHATGPT_USAGE_URL } from "@/components/auth/chatgpt-connection";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
+import { Sheet } from "@/components/ui/sheet";
+import { MobilePickerContent } from "@/components/mobile/mobile-sheet";
 import { isRemoteClient } from "@/components/remote/is-remote-client";
 import { isLastDefaultProvider, setProviderEnabled, useDisabledProviders } from "@/lib/agent-chat/provider-enablement";
 import { useChatDraftStore } from "@/stores/chat-draft-store";
@@ -82,6 +85,7 @@ function healthStatus(report: ProviderHealthReport | null | undefined, pending: 
  */
 export function ProvidersSection() {
   const remote = isRemoteClient();
+  const mobile = useMobileLayout();
   const disabled = useDisabledProviders();
   const probed = useMemo(() => PROBED.filter((p) => !disabled.has(p)), [disabled]);
   const health = useProbedProviderHealth(probed, true);
@@ -91,6 +95,11 @@ export function ProvidersSection() {
   const catalogs = useCustomAcp((s) => s.catalogs);
   const acpWarning = useCustomAcpEvents();
   const [selected, setSelected] = useState<Selected>({ kind: "builtin", id: "claude" });
+  const [detailOpen, setDetailOpen] = useState(false);
+  const selectProvider = (provider: Selected) => {
+    setSelected(provider);
+    if (mobile) setDetailOpen(true);
+  };
   // A custom agent whose editor is open: its list switch stays inert so a
   // flag-only save cannot replace the definition being edited. Writes in
   // flight are locked per agent in `useAcpMutationLock`, independent of
@@ -145,14 +154,48 @@ export function ProvidersSection() {
     void Promise.all(probed.map((p) => refreshHealth(p, { force: true }))).finally(() => setChecking(false));
   };
 
+  const detail = (
+    <div data-provider-detail className="min-w-0">
+      {selected.kind === "builtin" && (
+        <BuiltInDetail
+          key={selected.id}
+          id={selected.id}
+          name={BUILT_IN.find((p) => p.id === selected.id)!.name}
+          report={health[selected.id]?.report ?? null}
+          status={statusFor(selected.id)}
+          enabled={!disabled.has(selected.id)}
+          lockedReason={isLastDefaultProvider(selected.id, disabled) ? LAST_PROVIDER_HINT : undefined}
+        />
+      )}
+      {selected.kind === "hermes" && (
+        <HermesProviderDetail
+          status={hermesStatus}
+          enabled={!disabled.has("hermes")}
+          onEnabledChange={(on) => toggleProvider("hermes", on)}
+        />
+      )}
+      {(selected.kind === "acp" || selected.kind === "acp-new") && (
+        <CustomAcpDetail
+          key={selected.kind === "acp" ? selected.id : "new"}
+          agentId={selected.kind === "acp" ? selected.id : null}
+          onSaved={(id) => setSelected({ kind: "acp", id })}
+          onCancelNew={() => mobile ? setDetailOpen(false) : setSelected({ kind: "builtin", id: "claude" })}
+          onEditingChange={onAgentEditing}
+        />
+      )}
+    </div>
+  );
+
   return (
     <div>
       <SectionHeader
         title="Providers"
-        description="The agents Codemux can run, and the accounts they use."
+        description={remote
+          ? "Select an agent to check its status and accounts. Switches control which providers appear in this browser."
+          : "The agents Codemux can run, and the accounts they use."}
       />
       <div className="@container">
-        <div className="grid grid-cols-1 gap-x-9 gap-y-8 @2xl:grid-cols-[15.5rem_minmax(0,1fr)]">
+        <div className={cn("grid grid-cols-1 gap-x-9 gap-y-8", !mobile && "@2xl:grid-cols-[15.5rem_minmax(0,1fr)]")}>
           <nav aria-label="Providers" className="-mx-2 flex flex-col gap-px">
             <Button
               variant="ghost"
@@ -171,7 +214,7 @@ export function ProvidersSection() {
                 logo={<ProviderLogo provider={p.id} className="size-4" />}
                 status={statusFor(p.id)}
                 selected={sameSelection(selected, { kind: "builtin", id: p.id })}
-                onSelect={() => setSelected({ kind: "builtin", id: p.id })}
+                onSelect={() => selectProvider({ kind: "builtin", id: p.id })}
                 enabled={!disabled.has(p.id)}
                 onEnabledChange={(on) => toggleProvider(p.id, on)}
                 lockedReason={isLastDefaultProvider(p.id, disabled) ? LAST_PROVIDER_HINT : undefined}
@@ -182,7 +225,7 @@ export function ProvidersSection() {
               logo={<ProviderLogo provider="hermes" className="size-4" />}
               status={hermesStatus}
               selected={selected.kind === "hermes"}
-              onSelect={() => setSelected({ kind: "hermes" })}
+              onSelect={() => selectProvider({ kind: "hermes" })}
               enabled={!disabled.has("hermes")}
               onEnabledChange={(on) => toggleProvider("hermes", on)}
             />
@@ -196,7 +239,7 @@ export function ProvidersSection() {
                     logo={<ProviderLogo provider="acp" className="size-4" />}
                     status={acpStatus(agent)}
                     selected={sameSelection(selected, { kind: "acp", id: agent.id })}
-                    onSelect={() => setSelected({ kind: "acp", id: agent.id })}
+                    onSelect={() => selectProvider({ kind: "acp", id: agent.id })}
                     enabled={agent.enabled}
                     switchDisabled={editingAgent === agent.id || !!mutatingAgents[agent.id]}
                     onEnabledChange={(on) => {
@@ -206,10 +249,10 @@ export function ProvidersSection() {
                 ))}
                 <button
                   type="button"
-                  onClick={() => setSelected({ kind: "acp-new" })}
+                  onClick={() => selectProvider({ kind: "acp-new" })}
                   className={cn(
                     "flex h-9 items-center gap-2.5 rounded-sm px-2 text-body-sm text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground",
-                    selected.kind === "acp-new" && "bg-sel text-foreground",
+                    !mobile && selected.kind === "acp-new" && "bg-sel text-foreground",
                   )}
                 >
                   <Plus className="size-3.5" />
@@ -219,35 +262,13 @@ export function ProvidersSection() {
               </>
             )}
           </nav>
-          <div className="min-w-0">
-            {selected.kind === "builtin" && (
-              <BuiltInDetail
-                key={selected.id}
-                id={selected.id}
-                name={BUILT_IN.find((p) => p.id === selected.id)!.name}
-                report={health[selected.id]?.report ?? null}
-                status={statusFor(selected.id)}
-                enabled={!disabled.has(selected.id)}
-                lockedReason={isLastDefaultProvider(selected.id, disabled) ? LAST_PROVIDER_HINT : undefined}
-              />
-            )}
-            {selected.kind === "hermes" && (
-              <HermesProviderDetail
-                status={hermesStatus}
-                enabled={!disabled.has("hermes")}
-                onEnabledChange={(on) => toggleProvider("hermes", on)}
-              />
-            )}
-            {(selected.kind === "acp" || selected.kind === "acp-new") && (
-              <CustomAcpDetail
-                key={selected.kind === "acp" ? selected.id : "new"}
-                agentId={selected.kind === "acp" ? selected.id : null}
-                onSaved={(id) => setSelected({ kind: "acp", id })}
-                onCancelNew={() => setSelected({ kind: "builtin", id: "claude" })}
-                onEditingChange={onAgentEditing}
-              />
-            )}
-          </div>
+          {mobile ? (
+            <Sheet open={detailOpen} onOpenChange={setDetailOpen}>
+              <MobilePickerContent title="Provider details" onDismiss={() => setDetailOpen(false)}>
+                {detail}
+              </MobilePickerContent>
+            </Sheet>
+          ) : detail}
         </div>
       </div>
     </div>
@@ -292,16 +313,19 @@ function ProviderListRow({
   /** Why the provider cannot be turned off right now. */
   lockedReason?: string;
 }) {
+  const mobile = useMobileLayout();
   return (
     <div
+      data-provider-row
       className={cn(
         "flex items-center gap-2 rounded-sm pr-2 transition-colors duration-100",
-        selected ? "bg-sel" : "hover:bg-sel",
+        selected && !mobile ? "bg-sel" : "hover:bg-sel",
       )}
     >
       <button
         type="button"
-        aria-current={selected ? "true" : undefined}
+        aria-current={selected && !mobile ? "true" : undefined}
+        aria-haspopup={mobile ? "dialog" : undefined}
         onClick={onSelect}
         className="flex min-w-0 flex-1 items-center gap-2.5 rounded-sm py-1.5 pl-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
       >

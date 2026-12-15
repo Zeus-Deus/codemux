@@ -1,6 +1,7 @@
 /// <reference types="@testing-library/jest-dom/vitest" />
+import { mockMobileLayout } from "@/components/mobile/test-layout";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { useAppStore } from "@/stores/app-store";
@@ -47,7 +48,57 @@ beforeEach(() => {
   useAppStore.setState({ appState: null });
 });
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe("phone browser toolbar", () => {
+  beforeEach(mockMobileLayout);
+
+  it("lets the user cancel an address edit and dismisses the keyboard on Go", async () => {
+    const { input } = renderToolbar({ currentUrl: "https://example.test" });
+    expect(input).toHaveAttribute("inputmode", "url");
+    expect(input).toHaveAttribute("enterkeyhint", "go");
+    await userEvent.type(input, "page");
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(input).toHaveValue("https://example.test");
+    expect(input).not.toHaveFocus();
+    expect(mocks.agentBrowserRun).not.toHaveBeenCalled();
+    await userEvent.clear(input);
+    await userEvent.type(input, "localhost:1420{Enter}");
+    expect(input).not.toHaveFocus();
+    expect(mocks.agentBrowserRun).toHaveBeenCalledWith("ws-abc", "open", { url: "http://localhost:1420" });
+  });
+
+  it("keeps forward, refresh and inspector accessible through More", async () => {
+    renderToolbar();
+    await userEvent.click(screen.getByRole("button", { name: "More browser actions" }));
+    expect(screen.getByRole("menuitem", { name: "Forward" })).toBeVisible();
+    expect(screen.getByRole("menuitem", { name: "Inspect element" })).toBeVisible();
+    await userEvent.click(screen.getByRole("menuitem", { name: "Refresh" }));
+    expect(mocks.agentBrowserRun).toHaveBeenCalledWith("ws-abc", "reload", {});
+  });
+
+  it("forwards committed text, deletion and Return without retaining a copy", async () => {
+    const send = vi.fn();
+    renderToolbar({ onPageKey: send });
+    await userEvent.click(screen.getByRole("button", { name: "Type on browser page" }));
+    const field = screen.getByLabelText("Browser page keyboard");
+    expect(field).toHaveFocus();
+    fireEvent.compositionStart(field);
+    fireEvent.input(field, { target: { value: "か" }, isComposing: true });
+    expect(send).not.toHaveBeenCalled();
+    fireEvent.compositionEnd(field, { data: "か" });
+    fireEvent.input(field, { target: { value: "" }, inputType: "deleteContentBackward" });
+    await userEvent.keyboard("a{Backspace}{Enter}");
+    expect(send.mock.calls.map(([key]) => key)).toEqual(["か", "Backspace", "a", "Backspace", "Enter"]);
+    expect(field).toHaveValue("\u200b");
+    await userEvent.click(screen.getByRole("button", { name: "Hide browser keyboard" }));
+    expect(field).not.toHaveFocus();
+    expect(mocks.agentBrowserRun).not.toHaveBeenCalled();
+  });
+});
 
 describe("BrowserToolbar", () => {
   it("surfaces a pending navigation without claiming the page opened", async () => {

@@ -1,8 +1,21 @@
 import type { Ref } from "react";
+import { DialogClose } from "@/components/ui/dialog";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
+import { openRightPanelDoc } from "@/lib/open-right-panel-doc";
+import { useChatDraftStore } from "@/stores/chat-draft-store";
+import { useMobileNavigationStore } from "@/stores/mobile-navigation-store";
 import { Input } from "@/components/ui/input";
 import { KeyHint } from "@/components/ui/key-hint";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
+
+// A search can start in the home palette, over a draft or inside a tool.
+// The phone has a single visible page, so reveal the document in that stack.
+export function openMobileSearchResult(workspaceId: string, filePath: string) {
+  useChatDraftStore.getState().setActiveDraft(null);
+  useMobileNavigationStore.getState().setHome(false);
+  return openRightPanelDoc(workspaceId, filePath);
+}
 
 /**
  * The query field both search dialogs share. The pending-search spinner
@@ -22,21 +35,30 @@ export function SearchQueryInput({
   placeholder: string;
   loading: boolean;
 }) {
+  const mobile = useMobileLayout();
   return (
-    <div className="relative">
-      <Input
-        ref={inputRef}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        placeholder={placeholder}
-        className="h-9 pr-8 text-body"
-      />
-      {loading && (
-        <Spinner
-          label="Searching"
-          className="pointer-events-none absolute top-1/2 right-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+    <div className="flex min-w-0 items-center gap-2">
+      <div className="relative min-w-0 flex-1">
+        <Input
+          ref={inputRef}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder={placeholder}
+          aria-label={placeholder}
+          autoCorrect="off"
+          autoCapitalize="none"
+          spellCheck={false}
+          enterKeyHint="search"
+          className="h-9 pr-8 text-body"
         />
-      )}
+        {loading && (
+          <Spinner
+            label="Searching"
+            className="pointer-events-none absolute top-1/2 right-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+          />
+        )}
+      </div>
+      {mobile && <DialogClose className="mobile-cancel">Cancel</DialogClose>}
     </div>
   );
 }
@@ -53,7 +75,7 @@ export function staleListClass(stale: boolean) {
 /** The key hints both dialogs end with, in the palette's footer chrome. */
 export function SearchFooter({ hints }: { hints: Array<{ keys: string; label: string }> }) {
   return (
-    <div className="flex h-9 flex-none items-center gap-3.5 px-3.5">
+    <div data-search-hints className="flex h-9 flex-none items-center gap-3.5 px-3.5">
       {hints.map((hint) => (
         <KeyHint key={hint.keys} keys={hint.keys} label={hint.label} />
       ))}

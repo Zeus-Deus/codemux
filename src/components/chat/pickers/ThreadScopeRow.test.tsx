@@ -7,6 +7,7 @@ import userEvent from "@testing-library/user-event";
 import type { BranchDetail, WorkspaceSnapshot } from "@/tauri/types";
 import type { HostView } from "@/tauri/commands";
 import { host } from "@/components/devices/host-fixtures.test-utils";
+import { mockMobileLayout } from "@/components/mobile/test-layout";
 
 // ── App-store mock — keep
 // the real grouping helper, stub the store hooks against a
@@ -81,7 +82,10 @@ vi.mock("@/tauri/commands", () => ({
 import { ThreadScopeRow, type ThreadScopeRowProps } from "./ThreadScopeRow";
 import { listBranchesDetailed } from "@/tauri/commands";
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 const NOW = Math.floor(Date.now() / 1000);
 
@@ -174,6 +178,21 @@ describe("ThreadScopeRow", () => {
       branch("main", { last_commit_unix: NOW - 3600 }),
       branch("develop", { last_commit_unix: NOW - 86400 }),
     ]);
+  });
+
+  it("opens branch search on a phone without raising the keyboard, then accepts a filtered result", async () => {
+    mockMobileLayout();
+    const user = userEvent.setup();
+    const { onChangeCheckoutMode, onChangeBaseBranch } = renderRow();
+    await user.click(screen.getByText("main"));
+    expect(await screen.findByRole("dialog", { name: "Choose branch" })).toBeInTheDocument();
+    const input = screen.getByRole("combobox", { name: "Search branches" });
+    expect(input).not.toHaveFocus();
+    await user.type(input, "dev");
+    await user.click(await screen.findByText("develop"));
+    expect(onChangeCheckoutMode).toHaveBeenCalledWith("worktree");
+    expect(onChangeBaseBranch).toHaveBeenCalledWith("develop");
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("keeps project and device available at Home without Git controls", () => {

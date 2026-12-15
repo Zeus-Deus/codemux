@@ -1,3 +1,4 @@
+import { isRemoteClient } from "@/components/remote/is-remote-client";
 import { useCallback, useState } from "react";
 
 import {
@@ -102,6 +103,7 @@ export function DevicesSection() {
     [setTransferError],
   );
 
+  const remote = isRemoteClient();
   const closeDevices = useCallback(() => setShowDevices(false), [setShowDevices]);
   const openHostSettings = useCallback(() => {
     setShowDevices(false);
@@ -118,14 +120,13 @@ export function DevicesSection() {
   }
 
   return (
-    <div className="thin-scrollbar h-full min-h-0 overflow-y-auto px-6 pb-6 pt-2">
+    <div data-devices className="thin-scrollbar h-full min-h-0 overflow-y-auto px-6 pb-6 pt-2">
       <div className="mx-auto flex max-w-[720px] flex-col gap-7">
         <div className="flex flex-col gap-3">
           <p className="text-label leading-4.5 text-subtle-foreground">
-            Remote Control lets you{" "}
-            <span className="font-medium text-muted-foreground">use</span> another device —
-            this page moves work{" "}
-            <span className="font-medium text-muted-foreground">between</span> them.
+            {remote
+              ? "View your synced workspaces here. Add devices and transfer work from the desktop app."
+              : "Remote Control lets you use another device. This page moves work between them."}
           </p>
           <ThisDeviceRow workspaceCount={localWorkspaceCount} />
         </div>
@@ -145,7 +146,7 @@ export function DevicesSection() {
           ))
         )}
 
-        <AddDeviceRow onClick={openHostSettings} />
+        {!remote && <AddDeviceRow onClick={openHostSettings} />}
       </div>
 
       <PullToDeviceDialog
@@ -161,6 +162,7 @@ export function DevicesSection() {
 // ── This device ─────────────────────────────────────────────────
 
 function ThisDeviceRow({ workspaceCount }: { workspaceCount: number }) {
+  const label = isRemoteClient() ? "Paired desktop" : "This device";
   const [sweepOpen, setSweepOpen] = useState(false);
   // The action appears with the count as soon as the backend says which
   // settled worktrees qualify; the "~1.2 GB" fragment sums whatever sizes
@@ -170,14 +172,14 @@ function ThisDeviceRow({ workspaceCount }: { workspaceCount: number }) {
 
   return (
     <section
-      aria-label="This device"
+      aria-label={label}
       className="flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1.5"
     >
       <LaptopGlyph className="size-4 shrink-0 text-muted-foreground" />
-      <span className="shrink-0 text-body font-semibold text-foreground">This device</span>
+      <span className="shrink-0 text-body font-semibold text-foreground">{label}</span>
       <span className="min-w-0 flex-[1_1_200px] truncate text-label text-subtle-foreground">
-        {workspaceCount} {workspaceCount === 1 ? "workspace" : "workspaces"} ·
-        managed in the sidebar
+        {workspaceCount} {workspaceCount === 1 ? "workspace" : "workspaces"}
+        {!isRemoteClient() && " · managed in the sidebar"}
       </span>
       {count > 0 && (
         <Button type="button" variant="outline" size="sm" onClick={() => setSweepOpen(true)}>
@@ -277,7 +279,7 @@ function DeviceCardView({
             />
           </span>
           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span className="flex min-w-0 items-center gap-2.5">
+            <span data-device-name className="flex min-w-0 items-center gap-2.5">
               <span
                 className={cn(
                   "truncate text-body",
@@ -333,7 +335,7 @@ function DeviceCardView({
       </div>
 
       {expanded && rowCount > 0 && (
-        <div className="flex flex-col gap-1 pl-7">
+        <div data-device-projects className="flex flex-col gap-1 pl-7">
           {card.projects.map((project, index) => (
             <ProjectCluster
               key={project.key}
@@ -385,7 +387,7 @@ function ProjectCluster({
 
   return (
     <div className="flex flex-col">
-      <div className="flex h-7.5 items-center gap-2">
+      <div data-device-project-header className="flex h-7.5 items-center gap-2">
         <button
           type="button"
           onClick={() => setExpanded((v) => !v)}
@@ -402,7 +404,7 @@ function ProjectCluster({
           <span className="truncate font-semibold">{project.name}</span>
           <span className="tabular-nums text-subtle-foreground">{project.rows.length}</span>
         </button>
-        {expanded && project.projectUid && (
+        {!isRemoteClient() && expanded && project.projectUid && (
           <Button
             type="button"
             variant="secondary"
@@ -501,7 +503,7 @@ function WorkspaceRow({
           Diverged
         </span>
       )}
-      <span className="min-w-0 flex-1 truncate text-right font-mono text-caption text-subtle-foreground">
+      <span data-device-branch className="min-w-0 flex-1 truncate text-right font-mono text-caption text-subtle-foreground">
         {sync.git_branch ?? ""}
       </span>
       {pullStartedAt !== null ? (
@@ -512,7 +514,7 @@ function WorkspaceRow({
             <span className="font-normal tabular-nums text-subtle-foreground">{elapsedSec}s</span>
           )}
         </span>
-      ) : (
+      ) : !isRemoteClient() && (
         // Revealed on hover or focus, so a long list is not a column of
         // repeated buttons; always shown where there is no hover.
         <span className="flex shrink-0 items-center opacity-0 transition-opacity duration-100 group-hover/row:opacity-100 group-focus-within/row:opacity-100 pointer-coarse:opacity-100">
@@ -563,8 +565,9 @@ function EmptyDevices() {
     <Empty className="px-6">
       <EmptyTitle>No devices yet</EmptyTitle>
       <EmptyDescription>
-        Add a device — your home desktop, an always-on box, or a cloud server
-        — then push work to it from any workspace's menu.
+        {isRemoteClient()
+          ? "Open Settings → Connections on your desktop to add one."
+          : "Add a device — your home desktop, an always-on box, or a cloud server — then push work to it from any workspace's menu."}
       </EmptyDescription>
     </Empty>
   );

@@ -49,7 +49,7 @@ export function WorkflowScriptEditor({ draft, scripts, settings, live, pending, 
           <Eyebrow tone="strong">Script</Eyebrow>
           {scripts.length > 0 && <NativeSelect size="sm" aria-label="Saved workflow script" data-testid="workflow-saved-script" className="w-auto max-w-[60%]" value="" onChange={(event) => { const script = scripts.find((item) => item.id === event.target.value); if (script) onChange({ source: script.source, title: script.title }); }}><option value="">Load saved…</option>{scripts.map((script) => <option key={script.id} value={script.id}>{script.title}</option>)}</NativeSelect>}
         </div>
-        <Textarea aria-label="Workflow JavaScript" data-testid="workflow-script" value={draft.source} onChange={(event) => onChange({ source: event.target.value })} spellCheck={false} rows={12} className="min-h-64 resize-y whitespace-pre font-mono text-label leading-relaxed" maxLength={128000} />
+        <Textarea aria-label="Workflow JavaScript" data-testid="workflow-script" value={draft.source} onChange={(event) => onChange({ source: event.target.value })} autoCapitalize="none" autoCorrect="off" spellCheck={false} rows={12} className="min-h-64 resize-y whitespace-pre font-mono text-label leading-relaxed" maxLength={128000} />
         <div className="flex flex-wrap items-center gap-1.5">
           <Button variant="outline" size="xs" data-testid="workflow-save-script" disabled={!draft.title.trim() || !draft.source.trim() || saving} onClick={onSave}><Save />{saving ? "Saving…" : "Save script"}</Button>
           <Button variant="ghost" size="xs" onClick={() => onChange({ source: WORKFLOW_STARTER })}><RotateCw />Reset to starter</Button>

@@ -20,6 +20,7 @@
 import { ArrowLeft, ArrowRight, RotateCw } from "lucide-react";
 
 import { BrowserPane } from "@/components/browser/BrowserPane";
+import { Button } from "@/components/ui/button";
 import { runBrowserNav } from "@/components/browser/browser-nav";
 import type { AgentBrowserSession } from "@/tauri/types";
 
@@ -70,11 +71,26 @@ export function BrowserPaneActions({ sessionName }: { sessionName: string }) {
 export function RightPanelBrowserPane({
   session,
   workspaceId,
+  mobile,
+  error,
+  onRetry,
 }: {
   session: AgentBrowserSession | null;
   workspaceId: string;
+  mobile: boolean;
+  error: string | null;
+  onRetry: () => void;
 }) {
   if (!session) {
+    if (error) {
+      return (
+        <div data-browser-pane role="alert" className="flex h-full flex-col items-center gap-3 overflow-auto px-6 py-4 text-center text-body-sm">
+          <strong className="mt-auto">Couldn't open the browser</strong>
+          <p className="wrap-anywhere text-muted-foreground">{error}</p>
+          <Button className="mb-auto" variant="outline" onClick={onRetry}>Retry</Button>
+        </div>
+      );
+    }
     return (
       <div
         data-testid="browser-pane-connecting"
@@ -91,7 +107,7 @@ export function RightPanelBrowserPane({
         workspaceId={workspaceId}
         focused
         visible
-        hideToolbar
+        hideToolbar={!mobile}
       />
     </div>
   );
