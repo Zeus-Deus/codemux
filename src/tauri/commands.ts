@@ -3,6 +3,7 @@ import type { MessageProvenance } from "./events";
 import { containsPane, projectRemotePanes, rememberRemotePane } from "@/remote/pane-selection";
 import type { MessageDelivery } from "@/lib/agent-chat/message-delivery";
 import { invoke, Channel } from "@tauri-apps/api/core";
+import { touchWorkspace } from "./desktop";
 
 import { bytesToBase64 } from "@/lib/agent-chat/attachment-block";
 import { isRemoteClient } from "@/components/remote/is-remote-client";
@@ -335,8 +336,6 @@ export const openProviderLoginTerminal = (
   provider: AgentChatProviderKind,
 ) => invoke("open_provider_login_terminal", { workspaceId, provider });
 
-/** Opens a terminal tab with `provider`'s install command typed at the
- *  prompt and not run. Claude Code, Codex and OpenCode only. */
 export const openProviderInstallTerminal = (
   workspaceId: string,
   provider: AgentChatProviderKind,
@@ -347,12 +346,11 @@ export const listLaunchGeminiModels = () =>
 
 export const reloadInterface = () => invoke<void>("reload_interface");
 
-
 export const activateWorkspace = async (workspaceId: string) => {
   const sequence = beginRemoteNavigation();
   noteLocalWorkspaceActivation(workspaceId);
   if (!isRemoteClient()) return invoke("activate_workspace", { workspaceId });
-  await invoke("touch_workspace", { workspaceId });
+  await touchWorkspace(workspaceId);
   const { useAppStore } = await import("@/stores/app-store");
   if (!useAppStore.getState().appState?.workspaces.some((w) => w.workspace_id === workspaceId)) {
     useAppStore.getState().setAppState(await getAppState());

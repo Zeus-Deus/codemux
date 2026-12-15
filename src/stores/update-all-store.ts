@@ -1,5 +1,11 @@
 import { create } from "zustand";
-import { invoke } from "@tauri-apps/api/core";
+import {
+  listDeviceUpdates,
+  listLocalUpdates,
+  updateDeviceHelper,
+  updateDeviceProvider,
+  updateLocalProvider,
+} from "@/tauri/provider-updates";
 import type { ProviderUpdateReport } from "@/stores/provider-update-store";
 import { updateTargetKey, useProviderUpdates } from "@/stores/provider-update-store";
 import type { AgentChatProviderKind } from "@/tauri/types";
@@ -14,27 +20,11 @@ import type { AgentChatProviderKind } from "@/tauri/types";
  * updater. The renderer only says which provider; it never sends a command.
  */
 
+export type { DeviceProvidersReport } from "@/tauri/provider-updates";
+
 export const LOCAL = "local";
 export type MachineKey = typeof LOCAL | `host:${number}`;
 export const hostKey = (id: number): MachineKey => `host:${id}`;
-
-export interface DeviceProvidersReport {
-  host_id: number;
-  helper_version: string | null;
-  running_version: string | null;
-  serve_alive: boolean | null;
-  app_version: string;
-  providers: ProviderUpdateReport[] | null;
-  error: string | null;
-}
-
-interface DeviceHelperUpdate {
-  host_id: number;
-  status: "current" | "upgraded" | "skipped";
-  from: string | null;
-  to: string | null;
-  message: string | null;
-}
 
 export interface MachineState {
   loading: boolean;
@@ -185,7 +175,7 @@ export const useUpdateAll = create<Store>((set, get) => {
       if (get().machines[LOCAL]?.loading) return;
       patchMachine(LOCAL, { loading: true, error: null });
       try {
-        const providers = await invoke<ProviderUpdateReport[]>("provider_updates_local", { force });
+        const providers = await listLocalUpdates(force);
         patchMachine(LOCAL, { providers, checkedAt: Date.now() });
       } catch (error) {
         patchMachine(LOCAL, { error: String(error) });
@@ -202,7 +192,7 @@ export const useUpdateAll = create<Store>((set, get) => {
       const isLatest = () => deviceRefreshGeneration.get(key) === generation;
       patchMachine(key, { loading: true });
       try {
-        const report = await invoke<DeviceProvidersReport>("provider_updates_device", { hostId, force });
+        const report = await listDeviceUpdates(hostId, force);
         if (isLatest()) {
           const previous = get().machines[key];
           patchMachine(key, {
@@ -237,19 +227,19 @@ export const useUpdateAll = create<Store>((set, get) => {
       try {
         if (item === "helper") {
           const hostId = Number(machine.slice(5));
-          const result = await invoke<DeviceHelperUpdate>("device_helper_update", { hostId });
+          const result = await updateDeviceHelper(hostId);
           if (result.status === "skipped") throw new Error(result.message ?? "The device couldn't be updated");
           patchItem(key, { phase: "updated", message: result.message ?? undefined });
           patchMachine(machine, { helperVersion: result.to ?? get().machines[machine]?.appVersion });
           await get().refreshDevice(hostId, true);
         } else if (machine === LOCAL) {
-          replaceReport(machine, await invoke<ProviderUpdateReport>("provider_update_local", { provider: item }));
+          replaceReport(machine, await updateLocalProvider(item));
           patchItem(key, { phase: "updated" });
         } else {
           const hostId = Number(machine.slice(5));
           let updated = false;
           try {
-            replaceReport(machine, await invoke<ProviderUpdateReport>("provider_update_device", { hostId, provider: item }));
+            replaceReport(machine, await updateDeviceProvider(hostId, item));
             patchItem(key, { phase: "updated" });
             updated = true;
           } catch (error) {

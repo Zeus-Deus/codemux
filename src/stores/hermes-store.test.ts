@@ -82,7 +82,17 @@ describe("loadProfiles", () => {
     const fresh = useHermes.getState().loadProfiles(true);
     expect(vi.mocked(invoke)).toHaveBeenCalledTimes(2);
     pending[1]([profile("new")]); await fresh;
-    pending[0]([profile("old")]); await stale;
+    pending[0]([profile("old")]);
+    await expect(stale).resolves.toEqual([profile("new")]);
     expect(useHermes.getState().profiles).toEqual([profile("new")]);
+  });
+  it("discards a failed old listing while a replacement is still loading", async () => {
+    let rejectOld!: (reason: Error) => void;
+    const old = new Promise<HermesProfile[]>((_, reject) => { rejectOld = reject; });
+    vi.mocked(invoke).mockReturnValueOnce(old).mockResolvedValueOnce([profile("new")]);
+    const first = useHermes.getState().loadProfiles();
+    const replacement = useHermes.getState().loadProfiles(true);
+    rejectOld(new Error("superseded"));
+    await expect(first).resolves.toEqual(await replacement);
   });
 });

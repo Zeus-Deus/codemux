@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { CheckIcon, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Eyebrow } from "@/components/ui/eyebrow";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
+import { agentChatSetPermissionMode } from "@/tauri/commands";
 import { useHermes, hermesProfileKey, hermesModelUnavailable, pickHermesProfile, type HermesProfile } from "@/stores/hermes-store";
 import { ScrollEdgeFade, useScrollEdges } from "@/components/ui/scroll-edge-fade";
 
@@ -38,7 +38,7 @@ export function HermesProfileModels({ threadId, projectPath, model, onSelect, on
     void (async () => {
       try {
         if (threadId) await useHermes.getState().restore(threadId);
-        const values = await invoke<HermesProfile[]>("hermes_profiles");
+        const values = await useHermes.getState().loadProfiles();
         if (disposed) return;
         setProfiles(values);
         const project = projectPath ?? "home";
@@ -93,7 +93,7 @@ export function HermesProfileModels({ threadId, projectPath, model, onSelect, on
         if (!threadId) return;
         void (async () => {
           try {
-            if (fixed) await invoke("agent_chat_set_permission_mode", {provider:"hermes", threadId, mode:value});
+            if (fixed) await agentChatSetPermissionMode("hermes", threadId, value);
             useHermes.setState(s => ({modes:{...s.modes,[threadId]:value}}));
           } catch (e) {setError(String(e));}
         })();

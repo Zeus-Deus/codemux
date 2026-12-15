@@ -1,31 +1,23 @@
 import { useEffect } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { create } from "zustand";
 
-import type { FeatureFlags } from "@/tauri/types";
+import { getFeatureFlags, setAgentChatEnabled } from "@/tauri/desktop";
 
 interface FeatureFlagsStore {
   enableAgentChat: boolean;
   enableLazyWorkspaceCreation: boolean;
-  /** True once the initial Tauri call has resolved. Consumers should
-   *  guard against rendering flag-dependent affordances until `loaded`
-   *  flips, so a flash-of-content doesn't appear on startup. */
   loaded: boolean;
   refresh: () => Promise<void>;
   setAgentChatEnabled: (enabled: boolean) => Promise<void>;
 }
 
 export const useFeatureFlags = create<FeatureFlagsStore>((set) => ({
-  // Pre-refresh state must mirror the backend default (GUI on), not
-  // the retired Beta default. Booting these `false` flashes the legacy
-  // CLI chrome for the frames before `get_feature_flags` resolves.
-  // `loaded` stays false so consumers that can wait still wait.
   enableAgentChat: true,
   enableLazyWorkspaceCreation: true,
   loaded: false,
   refresh: async () => {
     try {
-      const flags = await invoke<FeatureFlags>("get_feature_flags");
+      const flags = await getFeatureFlags();
       set({
         enableAgentChat: flags.enable_agent_chat,
         enableLazyWorkspaceCreation: flags.enable_lazy_workspace_creation,
@@ -40,7 +32,7 @@ export const useFeatureFlags = create<FeatureFlagsStore>((set) => ({
     }
   },
   setAgentChatEnabled: async (enabled: boolean) => {
-    await invoke<void>("set_agent_chat_enabled", { enabled });
+    await setAgentChatEnabled(enabled);
     set({
       enableAgentChat: enabled,
       enableLazyWorkspaceCreation: enabled,

@@ -1,5 +1,13 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { invoke } from "@tauri-apps/api/core";
+import {
+  closeSideChatSession,
+  listSideChats,
+  sendSideChatMessage,
+  startSideChatSession,
+  type SavedSideChat,
+  type SideChatStarted,
+  type SideChatTurn,
+} from "@/tauri/side-chat";
 import { create } from "zustand";
 
 import { randomUUID } from "@/lib/uuid";
@@ -7,6 +15,8 @@ import { useAgentChatStore } from "@/stores/agent-chat-store";
 import type { AgentChatProviderKind } from "@/tauri/types";
 import { sessionProviderLabel } from "./session-mentions";
 import { describeError } from "@/lib/describe-error";
+
+export type { SavedSideChat, SideChatStarted, SideChatTurn } from "@/tauri/side-chat";
 
 export const SIDE_CHAT_EVENT = "agent-chat-side-chat";
 
@@ -26,13 +36,6 @@ export function sideChatUnavailableMessage(provider: AgentChatProviderKind | nul
   return `Side chat isn't available for ${label} yet.`;
 }
 
-export interface SideChatTurn {
-  question: string;
-  answer: string;
-  status: "streaming" | "done" | "error";
-  error?: string;
-}
-
 export function lastSideChatTurn(chat: Pick<SideChatState, "turns"> | null | undefined): SideChatTurn | undefined {
   return chat ? chat.turns[chat.turns.length - 1] : undefined;
 }
@@ -48,16 +51,8 @@ export interface SideChatState {
   ended: boolean;
 }
 
-export interface SavedSideChat {
-  side_id: string;
-  provider: AgentChatProviderKind;
-  model: string | null;
-  effort: string | null;
-  turns: SideChatTurn[];
-}
-
 export async function listSavedSideChats(threadId: string): Promise<SavedSideChat[]> {
-  return (await invoke<SavedSideChat[]>("agent_chat_side_chat_list", { threadId })) ?? [];
+  return (await listSideChats(threadId)) ?? [];
 }
 
 export function openSavedSideChat(saved: SavedSideChat, threadId: string, workspaceId: string): void {
@@ -85,11 +80,6 @@ export function addSideAnswerToChat(threadId: string, answer: string): void {
   const draft = parent.inputDraft;
   const separator = !draft || draft.endsWith("\n\n") ? "" : draft.endsWith("\n") ? "\n" : "\n\n";
   store.setInputDraft(threadId, `${draft}${separator}${quote}`);
-}
-
-export interface SideChatStarted {
-  model: string | null;
-  effort: string | null;
 }
 
 type SideChatUpdate =
@@ -218,7 +208,7 @@ export function ensureSideChatListener(): Promise<UnlistenFn> {
 
 export async function closeSideChat(sideId: string): Promise<void> {
   useSideChatStore.getState().remove(sideId);
-  await invoke("agent_chat_side_chat_close", { sideId }).catch(() => {});
+  await closeSideChatSession(sideId).catch(() => {});
 }
 
 export async function startSideChat(args: {
@@ -246,13 +236,9 @@ export async function startSideChat(args: {
   try {
     await ensureSideChatListener();
     if (!isOpen()) return sideId;
-    const started = await invoke<SideChatStarted | null | undefined>("agent_chat_side_chat_start", {
-      sideId,
-      threadId: args.threadId,
-      text: args.question,
-    });
+    const started = await startSideChatSession(sideId, args.threadId, args.question);
     if (!isOpen()) {
-      await invoke("agent_chat_side_chat_close", { sideId }).catch(() => {});
+      await closeSideChatSession(sideId).catch(() => {});
       return sideId;
     }
     if (started && typeof started === "object") {
@@ -276,7 +262,7 @@ export async function sendSideChat(sideId: string, question: string): Promise<vo
   if (lastSideChatTurn(chat)?.status === "streaming") return;
   store.ask(sideId, question);
   try {
-    await invoke("agent_chat_side_chat_send", { sideId, text: question });
+    await sendSideChatMessage(sideId, question);
   } catch (error) {
     useSideChatStore.getState().fail(sideId, describeError(error));
   }

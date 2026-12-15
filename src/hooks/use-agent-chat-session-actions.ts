@@ -1,5 +1,4 @@
 import { useCallback } from "react";
-import { invoke } from "@tauri-apps/api/core";
 
 import { defaultModelForProvider } from "@/components/chat/pickers/ModelPicker";
 import { defaultPermissionModeForProvider } from "@/lib/agent-chat/capability-defaults";
@@ -11,7 +10,7 @@ import { resumeCursorForSession, sessionDisplayTitle } from "@/lib/agent-chat/se
 import { toast } from "@/lib/toast";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
 import { selectActiveWorkspaceId, useAppStore } from "@/stores/app-store";
-import { useHermes, pickHermesProfile, type HermesProfile } from "@/stores/hermes-store";
+import { useHermes, pickHermesProfile } from "@/stores/hermes-store";
 import {
   agentChatListMessagesAfter,
   agentChatStartSession,
@@ -156,7 +155,7 @@ export function useAgentChatSessionActions(
       if (provider === "hermes" && threadId) await useHermes.getState().restore(threadId);
       const hermesProfile = provider === "hermes"
         ? (threadId ? useHermes.getState().selections[threadId] : undefined)
-          ?? pickHermesProfile(await invoke<HermesProfile[]>("hermes_profiles"), cwd)
+          ?? pickHermesProfile(await useHermes.getState().loadProfiles(), cwd)
         : null;
       if (provider === "hermes" && !hermesProfile) {
         throw new Error("Choose a Hermes profile before starting a new chat.");

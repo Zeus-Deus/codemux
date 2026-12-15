@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { touchWorkspace } from "@/tauri/desktop";
 import { isRemoteClient } from "@/components/remote/is-remote-client";
 import { useEffect, useRef, useCallback } from "react";
 import { getAppState } from "@/tauri/commands";
@@ -48,7 +48,7 @@ export function useAppStateInit(skip = false) {
   const remoteBackend = useAppStore((s) => s.backendInstance);
   useEffect(() => {
     if (skip || !isRemoteClient() || !remoteWorkspaceId) return;
-    void invoke("touch_workspace", { workspaceId: remoteWorkspaceId }).catch(console.error);
+    void touchWorkspace(remoteWorkspaceId).catch(console.error);
   }, [skip, remoteWorkspaceId, remoteBackend]);
 
   const setAppState = useAppStore((s) => s.setAppState);

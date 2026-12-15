@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { invoke } from "@tauri-apps/api/core";
+import { getQuestionAttention } from "@/tauri/tasks";
 import {
   setQuestionAttention,
   type QuestionAttention,
@@ -19,9 +19,7 @@ export function useAsyncQuestionAttention() {
           return;
         }
         unlisten = stop;
-        const snapshot = await invoke<QuestionAttention>(
-          "agent_chat_question_attention",
-        );
+        const snapshot = await getQuestionAttention();
         if (!disposed && snapshot) setQuestionAttention(snapshot);
       })
       .catch((error) =>

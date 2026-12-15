@@ -1,17 +1,13 @@
 import { create } from "zustand";
-import { invoke } from "@tauri-apps/api/core";
-import type { AgentChatProviderKind } from "@/tauri/types";
+import {
+  checkProviderUpdate,
+  updateProvider,
+  type ProviderUpdateReport,
+  type UpdateTarget,
+} from "@/tauri/provider-updates";
 
-export interface ProviderUpdateReport {
-  provider: AgentChatProviderKind;
-  installed_version: string | null;
-  latest_version: string | null;
-  available: boolean;
-  manager: string;
-  can_update: boolean;
-  message: string | null;
-}
-export interface UpdateTarget { provider: AgentChatProviderKind; installation?: string }
+export type { ProviderUpdateReport, UpdateTarget } from "@/tauri/provider-updates";
+
 interface Slot {
   report?: ProviderUpdateReport;
   checkedAt?: number;
@@ -40,7 +36,7 @@ export const useProviderUpdates = create<Store>((set, get) => {
       if (slot?.checking || slot?.updating || slot?.updated || (slot?.checkedAt && Date.now() - slot.checkedAt < UPDATE_INTERVAL)) return;
       patch(key, { checking: true });
       try {
-        const report = await invoke<ProviderUpdateReport>("agent_chat_provider_update_check", { ...target });
+        const report = await checkProviderUpdate(target);
         patch(key, { report, checkedAt: Date.now() });
       } catch {
         patch(key, { checkedAt: Date.now() });
@@ -51,7 +47,7 @@ export const useProviderUpdates = create<Store>((set, get) => {
       if (get().slots[key]?.updating) return;
       patch(key, { updating: true, error: undefined });
       try {
-        const report = await invoke<ProviderUpdateReport>("agent_chat_provider_update", { ...target });
+        const report = await updateProvider(target);
         patch(key, { report, updated: true, checkedAt: Date.now() });
       } catch (error) {
         patch(key, { error: String(error) });

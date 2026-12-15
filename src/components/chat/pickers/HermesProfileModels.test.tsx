@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(), Channel: class {} }));
 import { invoke } from "@tauri-apps/api/core";
 import { HermesProfileModels } from "./HermesProfileModels";
 import { useHermes, HERMES_DEFAULT_PROFILE_SETTING, type HermesProfile } from "@/stores/hermes-store";
@@ -15,6 +15,20 @@ beforeEach(() => {
   vi.mocked(invoke).mockImplementation(async command => command === "hermes_binding" ? null : command === "hermes_profiles" ? [profile] : catalog);
 });
 afterEach(cleanup);
+it("shares an in-flight profile listing with Settings", async () => {
+  let finish!: (profiles: HermesProfile[]) => void;
+  const pending = new Promise<HermesProfile[]>(resolve => { finish = resolve; });
+  vi.mocked(invoke).mockImplementation(async command =>
+    command === "hermes_binding" ? null : command === "hermes_profiles" ? pending : catalog,
+  );
+  const settings = useHermes.getState().loadProfiles();
+  render(<HermesProfileModels threadId="draft" projectPath="/project" model={null} onSelect={vi.fn()} />);
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("hermes_binding", { threadId: "draft" }));
+  finish([profile]);
+  await settings;
+  await screen.findByRole("heading", { name: "Native service" });
+  expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "hermes_profiles")).toHaveLength(1);
+});
 it("starts with the only installed profile without remembering it for the project", async () => {
   render(<HermesProfileModels threadId="draft" projectPath="/project" model={null} onSelect={vi.fn()}/>);
   await screen.findByRole("heading",{name:"Native service"});

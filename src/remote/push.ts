@@ -7,6 +7,9 @@ export type PushCategories = {
   complete: boolean;
   failure: boolean;
 };
+export const getPushStatus = () => invoke<{ categories?: PushCategories }>("web_push_status");
+export const testPushNotification = () => invoke<void>("web_push_test");
+
 export const defaultCategories: PushCategories = {
   attention: true,
   complete: true,

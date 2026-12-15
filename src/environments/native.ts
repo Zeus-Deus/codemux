@@ -12,6 +12,9 @@
  */
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { IrohByteStream, IrohDialer } from "@/remote/iroh-transport";
+import type { EnvironmentDescriptor } from "./store";
+
+export const getEnvironmentInfo = () => invoke<EnvironmentDescriptor | null>("environment_info");
 
 interface AccountResponse {
   status: number;

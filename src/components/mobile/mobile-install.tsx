@@ -6,13 +6,14 @@ import {
   defaultCategories,
   disablePush,
   enablePush,
+  getPushStatus,
+  testPushNotification,
   isAppleMobile,
   isStandalone,
   pushUnavailableReason,
   updatePushCategories,
   type PushCategories,
 } from "@/remote/push";
-import { invoke } from "@tauri-apps/api/core";
 import {
   pendingInstallPrompt,
   clearInstallPrompt,
@@ -52,7 +53,7 @@ export function MobileInstall({ compact = false }: { compact?: boolean }) {
       }
       void Promise.all([
         currentSubscription(),
-        invoke<{ categories?: PushCategories }>("web_push_status"),
+        getPushStatus(),
       ])
         .then(([sub, value]) => {
           if (!mounted) return;
@@ -201,7 +202,7 @@ export function MobileInstall({ compact = false }: { compact?: boolean }) {
               disabled={busy}
               onClick={() => {
                 setBusy(true);
-                void invoke("web_push_test")
+                void testPushNotification()
                   .then(() => setMessage("Test notification sent."))
                   .catch((error) => setMessage(String(error)))
                   .finally(() => setBusy(false));

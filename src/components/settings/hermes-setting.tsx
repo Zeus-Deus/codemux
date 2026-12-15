@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { disconnectHermes } from "@/tauri/hermes";
 import { ChevronRight, MoreHorizontal, RefreshCw } from "lucide-react";
 import { Spinner } from "@/components/ui/spinner";
 import { Button } from "@/components/ui/button";
@@ -187,7 +187,7 @@ export function HermesSetting() {
             const profile = disconnectTarget;
             if (!profile) return;
             run(hermesProfileKey(profile), async () => {
-              await invoke("hermes_disconnect", { profile });
+              await disconnectHermes(profile);
               setStatus("Disconnected. Background learning completion is not guaranteed; worktrees are retained.");
             });
           }}>Disconnect</AlertDialogAction>

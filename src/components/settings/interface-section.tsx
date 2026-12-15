@@ -2,7 +2,7 @@ import { useState } from "react";
 
 import { ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { invoke } from "@tauri-apps/api/core";
+import { quitApp } from "@/tauri/desktop";
 
 import { Switch } from "@/components/ui/switch";
 import { SectionHeader } from "./settings-primitives";
@@ -48,7 +48,7 @@ export function InterfaceSection() {
         { duration: 4_000 },
       );
       window.setTimeout(() => {
-        void invoke<void>("quit_app").catch((err) => {
+        void quitApp().catch((err) => {
           console.error("[interface-section] quit_app failed:", err);
           toast.failure("Couldn't close Codemux automatically. Quit and reopen it.", err);
           setPending(false);
