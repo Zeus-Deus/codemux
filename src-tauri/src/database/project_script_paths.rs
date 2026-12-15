@@ -6,9 +6,6 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use std::ptr;
 use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
 
-/// Older Settings rows used the caller's path spelling. Only consult
-/// spellings derived from the verified project, rather than resolving old
-/// keys that might refer to a symlink since retargeted at this directory.
 pub(super) fn read_legacy(conn: &Connection, project_root: &Path) -> Option<ProjectScripts> {
     let short = short_path(project_root);
     let mut statement = conn
@@ -26,8 +23,6 @@ pub(super) fn read_legacy(conn: &Connection, project_root: &Path) -> Option<Proj
         if matches_project_root(candidate, project_root, short.as_deref()) {
             let scripts: ProjectScripts = serde_json::from_str(&value).ok()?;
             if saved.as_ref().is_some_and(|current| current != &scripts) {
-                // Ambiguous legacy approval. A new Settings save uses the
-                // canonical key and resolves the ambiguity explicitly.
                 return None;
             }
             saved = Some(scripts);

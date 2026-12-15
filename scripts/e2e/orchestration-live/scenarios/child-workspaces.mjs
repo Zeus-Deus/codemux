@@ -1,17 +1,3 @@
-// Child workspaces: a coordinator chat in a linked worktree starts two chats
-// with thread_launch (no workspace) and delegates one task. Each child must
-// become its own workspace, nested under the coordinator, in its folder and
-// titled with the task, while the populated, protected main checkout stays
-// as it was. Then the coordinator's checkout cannot be deleted while the
-// launched chats use it, and closing the coordinator closes the delegated
-// chat's workspace but not the launched ones. Last, with the checkout
-// reopened as its own workspace and both launched agents busy in it, their
-// workspaces close first and the checkout is deleted at once: the delete
-// must wait for those agents to stop (or refuse), never remove the files
-// under them.
-//
-// Run it on a restarted root (up.sh, down.sh, up.sh <root>): the seeded
-// checkout is stamped protected by the boot-time backfill.
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 
@@ -30,8 +16,6 @@ const TITLES = {
   delegated: "Delegated CI check",
 };
 
-/** A chat bound to a fresh thread in `workspaceId`, started and sent `text`,
- *  through the paired browser's remote transport. */
 async function startChat(ctx, { workspaceId, cwd, provider, model, effort = null, permissionMode = null, text }) {
   const threadId = randomUUID();
   const paneId = await ctx.driver.invoke("agent_chat_create_pane", {
@@ -59,10 +43,8 @@ async function startChat(ctx, { workspaceId, cwd, provider, model, effort = null
 }
 
 const BRANCH = "optimize-ci-threads";
-// A unique duration, so only these agents' commands match.
 const SLEEP = "time.sleep(240.0137)";
 
-/** Pids of this scenario's long-running agent commands, from /proc. */
 function sleepers() {
   return readdirSync("/proc").filter((pid) => {
     if (!/^\d+$/.test(pid)) return false;
@@ -80,7 +62,6 @@ const layoutOf = (ws) => JSON.stringify({ tabs: ws.tabs, surfaces: ws.surfaces, 
 
 export async function run(ctx) {
   const rootId = ctx.env.WORKSPACE_ID;
-  // The main checkout already holds an unrelated chat.
   await startChat(ctx, { workspaceId: rootId, cwd: ctx.env.REPO, provider: "claude", model: CLAUDE_MODEL });
   const created = await ctx.codemux("create_worktree_workspace", {
     repo_path: ctx.env.REPO, branch: BRANCH, new_branch: true, base: "main",
@@ -94,9 +75,6 @@ export async function run(ctx) {
   ctx.observe("coordinator workspace", { id: coordinatorId, cwd: coordinator.cwd });
   const rootBefore = layoutOf(root);
   const countBefore = (await workspaces(ctx)).length;
-  // thread_launch takes only a model id from the provider's catalog
-  // (`unsupported_model` otherwise). Claude's catalog lists aliases such as
-  // `haiku`, so take the cheap one from it, as providers.mjs does.
   const claudeCatalog = (await ctx.driver.invoke("list_chat_provider_capabilities", { provider: "claude", force: false, accountId: null }))
     .models.map((model) => model.id);
   const claudeLaunchModel = claudeCatalog.find((id) => id === CLAUDE_MODEL) ?? claudeCatalog.find((id) => /haiku/i.test(id));
@@ -127,7 +105,6 @@ export async function run(ctx) {
     ctx.check(`child "${title}": coordinator's folder, no worktree, same project`,
       child.cwd === coordinator.cwd && child.worktree_path == null && child.project_root === coordinator.project_root,
       { cwd: child.cwd, worktree_path: child.worktree_path, project_root: child.project_root });
-    // Opening it must show its chat, not the empty-workspace screen.
     const tab = child.tabs.find((t) => t.tab_id === child.active_tab_id);
     ctx.check(`child "${title}": its chat is selected inside it`,
       !!tab && tab.surface_id === child.active_surface_id && child.surfaces.some((s) => s.surface_id === child.active_surface_id),
@@ -149,15 +126,11 @@ export async function run(ctx) {
   const app = await ctx.codemux("get_app_state", {});
   ctx.check("focus never moved to a child", !children.some((w) => w.workspace_id === app.active_workspace_id), app.active_workspace_id);
 
-  // Projects view: children indented under the coordinator.
   await ctx.driver.clickSelector('[aria-label="Projects view"]').catch(() => {});
   await ctx.shot("child-workspaces-projects");
   await ctx.driver.clickSelector('[aria-label="Activity view"]').catch(() => {});
   await ctx.shot("child-workspaces-inbox");
 
-  // The launched chats still work in the coordinator's checkout: deleting
-  // its files refuses and changes nothing. Through the control socket (the
-  // MCP workspace_close path): the web remote never deletes files.
   const family = async () => (await workspaces(ctx))
     .filter((w) => w.workspace_id === coordinatorId || w.parent_workspace_id === coordinatorId).length;
   const deleteError = await ctx.codemux("close_workspace", {
@@ -167,12 +140,9 @@ export async function run(ctx) {
   ctx.check("deleting the coordinator's checkout refuses while launched chats use it",
     /2 workspaces still use this checkout/.test(deleteError ?? ""), deleteError);
   ctx.check("the refused delete closed nothing", (await family()) === 4);
-  // The sandbox's HOME is <root>/home on this side.
   const onHost = coordinator.worktree_path.replace(process.env.HOME, `${ctx.env.ROOT}/home`);
   ctx.check("the coordinator's files stay", existsSync(onHost), onHost);
 
-  // Closing the coordinator closes the chat it delegated, as its tab used
-  // to close with it; chats it launched are independent and stay.
   const delegatedId = children.find((w) => w.title === TITLES.delegated).workspace_id;
   await ctx.driver.invoke("close_workspace", { workspaceId: coordinatorId, forceDelete: false });
   const remaining = await ctx.waitFor(async () => {
@@ -188,10 +158,7 @@ export async function run(ctx) {
   await ctx.driver.clickSelector('[aria-label="Projects view"]').catch(() => {});
   await ctx.shot("child-workspaces-after-parent-close");
 
-  // A chat child workspace closed first can still be stopping its agent
-  // when the checkout's own workspace deletes the files.
   const launchedSessions = sessions.filter((s) => launched.some((w) => w.workspace_id === s.workspace_id));
-  // From the store: conversation_read only reaches the harness workspace.
   for (const s of launchedSessions) {
     await ctx.waitFor(async () => (await ctx.assert.sql(
       `SELECT 1 FROM agent_chat_search WHERE thread_id = '${s.thread_id}' AND role = 'assistant' AND content LIKE '%READY%'`,

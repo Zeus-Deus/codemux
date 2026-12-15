@@ -1,8 +1,3 @@
-//! `codemux connect` against a running instance decides the LAN listener on
-//! that instance's own saved switches. With both transports off and LAN
-//! explicitly turned off, a plain `connect` turns on only the relay, as the
-//! offline `connect` does; an explicit `--port` still opens the listener.
-
 #![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
@@ -40,8 +35,6 @@ fn live_connect_keeps_an_explicit_lan_off_choice() {
         .expect("local addr")
         .port();
     {
-        // Relay-only, then relay switched off: both transports off, with
-        // the LAN-off choice remembered.
         let db = codemux_lib::database::init_database().expect("open isolated db");
         web_remote::update_config_headless(&db, |cfg| {
             cfg.enabled = true;
@@ -70,7 +63,6 @@ fn live_connect_keeps_an_explicit_lan_off_choice() {
     .expect("bare serve startup succeeds");
     assert!(!started.status.lan_enabled && !started.status.running);
 
-    // A plain `connect` to the running instance: relay on, listener still off.
     let connected = tauri::async_runtime::block_on(web_remote::control_connect(&handle, None, None))
         .expect("live connect succeeds");
     assert!(connected.status.relay_mode_enabled, "connect turns the relay on");
@@ -81,7 +73,6 @@ fn live_connect_keeps_an_explicit_lan_off_choice() {
     let cfg = web_remote::load_config_from_db(&db);
     assert!(cfg.relay_mode_enabled && !cfg.lan_enabled && cfg.lan_explicitly_disabled, "{cfg:?}");
 
-    // An explicit `--port` asks for the listener, and gets it.
     let opened = tauri::async_runtime::block_on(web_remote::control_connect(&handle, None, Some(port)))
         .expect("live connect with a port succeeds");
     assert!(opened.status.lan_enabled && opened.status.running, "{:?}", opened.status);

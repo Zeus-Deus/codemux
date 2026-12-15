@@ -17,21 +17,13 @@ const PROJECT_SCOPES: [(&str, &str); 2] = [
     ("local", "settings.local.json"),
 ];
 
-// Unix directory handles keep a file anchored to its inode, but do not
-// prevent a concurrent rename from moving that inode outside the project.
 const READ_ONLY_SCOPES: &[&str] = if cfg!(unix) { &["project", "local"] } else { &[] };
 
-/// A single tool-permission rule, flattened across the three settings
-/// scopes the SDK reads (user, project-shared, project-local). The
-/// `scope` + `source_path` fields tell the UI which file to show next
-/// to each rule and let the remove path resolve which file to edit.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PermissionRule {
     pub tool_name: String,
     pub rule_content: Option<String>,
-    /// "allow" | "deny" | "ask"
     pub behavior: String,
-    /// "user" | "project" | "local"
     pub scope: String,
     pub source_path: String,
 }
@@ -56,12 +48,6 @@ pub enum ToolPermissionListResponse {
     Scoped(ToolPermissionList),
 }
 
-/// Read all tool-permission rules visible to the current session.
-///
-/// Order: user (~/.claude/settings.json) first, then project-shared
-/// (.claude/settings.json), then project-local (.claude/settings.local.json).
-/// A missing file is not an error — the SDK treats absent settings as
-/// "no rules", so we do the same.
 #[tauri::command]
 pub async fn list_tool_permissions(
     project_root: Option<String>,
@@ -197,9 +183,6 @@ fn remove_permission(
     }
 
     if !removed {
-        // Not finding the rule isn't fatal — the file may have been
-        // edited since the UI loaded — but we surface it so callers
-        // can refresh their list and report nothing changed.
         return Err(format!(
             "Rule not found in {} (the file may have been edited externally)",
             path.display()
@@ -290,11 +273,6 @@ fn parse_settings(content: &str, path: &Path, scope: &str) -> Result<Vec<Permiss
     Ok(rules)
 }
 
-/// SDK entries can take two shapes per the docs:
-///   - a string: `"Bash"` or `"Bash(git status:*)"`
-///   - an object: `{ "toolName": "Bash", "ruleContent": "git status:*" }`
-/// Stage 5 only writes the object shape, but the user's Claude CLI may
-/// have either, so we accept both.
 fn parse_rule_entry(
     entry: &serde_json::Value,
     behavior: &str,
@@ -408,8 +386,6 @@ mod tests {
     #[test]
     fn empty_missing_or_permissionless_files_yield_empty_vec() {
         let tmp = TempDir::new().unwrap();
-        // `permissions: null` and a non-object root fail the `as_object()`
-        // / `get` lookups and yield no rules rather than an error.
         for (i, contents) in ["", "{}", r#"{ "model": "x" }"#, r#"{ "permissions": null }"#, "[1,2,3]"]
             .into_iter()
             .enumerate()
@@ -479,9 +455,6 @@ mod tests {
         assert_eq!(arr.len(), 1);
         assert_eq!(arr[0]["toolName"], "Read");
 
-        // Atomic-write contract: after a successful remove there must be
-        // no `<file>.json.tmp` sidecar. A leftover would mean the rename
-        // never landed and the user's file is stale.
         let entries: Vec<_> = fs::read_dir(home.join(".claude"))
             .unwrap()
             .filter_map(|e| e.ok())
@@ -501,7 +474,6 @@ mod tests {
         crate::config_file::replace_if_unchanged(&path, Some(b"old"), b"new").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "new");
 
-        // No `.tmp` sidecar in the directory after success.
         let entries: Vec<_> = fs::read_dir(tmp.path())
             .unwrap()
             .filter_map(|e| e.ok())
@@ -612,7 +584,6 @@ mod tests {
             "settings.json",
             r#"{ "permissions": { "allow": [{ "toolName": "Read" }] } }"#,
         );
-        // An unknown behavior is rejected before the file is touched.
         for (behavior, expected) in [("allow", "not found"), ("weird", "Unknown behavior")] {
             let rule = PermissionRule {
                 tool_name: "Bash".into(),
@@ -638,18 +609,12 @@ mod tests {
         assert_eq!(local, PathBuf::from("/tmp/x/.claude/settings.local.json"));
 
         assert!(path_for_scope("project", None, None).is_err());
-        // Unknown scopes get a stable error, never a panic.
         for bad in ["", "garbage", "global", "USER", "Project", "💩"] {
             let err = path_for_scope(bad, Some("/tmp/x"), None).unwrap_err();
             assert!(err.contains("Unknown scope"), "scope `{bad}`: {err}");
         }
     }
 
-    // ----- Edge cases ----------------------------------------------------
-
-    /// `allow: "not-an-array"` — wrong type for the inner array. The
-    /// `as_array()` cast bails cleanly and that behavior's rules are
-    /// skipped without affecting siblings.
     #[test]
     fn parse_settings_file_handles_wrong_type_for_allow() {
         let tmp = TempDir::new().unwrap();
@@ -659,15 +624,11 @@ mod tests {
             r#"{ "permissions": { "allow": "not-an-array", "deny": [{ "toolName": "Bash" }] } }"#,
         );
         let rules = parse_settings_file(&path, "user").unwrap();
-        // The malformed `allow` is silently skipped, the well-formed
-        // `deny` still parses.
         assert_eq!(rules.len(), 1);
         assert_eq!(rules[0].tool_name, "Bash");
         assert_eq!(rules[0].behavior, "deny");
     }
 
-    /// Mixed string + object rules in the same array — both shapes are
-    /// supported per the SDK docs.
     #[test]
     fn parse_settings_file_handles_mixed_string_and_object_rules() {
         let tmp = TempDir::new().unwrap();
@@ -694,23 +655,18 @@ mod tests {
         assert_eq!(rules[2].rule_content, None);
     }
 
-    /// Truncated JSON should produce a parse error (not a panic) — the
-    /// file is corrupt, surface it to the caller.
     #[test]
     fn parse_settings_file_errors_on_malformed_json() {
         let tmp = TempDir::new().unwrap();
         let path = write_settings(
             tmp.path(),
             "settings.json",
-            r#"{ "permissions": { "allow": [ "#, // truncated
+            r#"{ "permissions": { "allow": [ "#,
         );
         let err = parse_settings_file(&path, "user").unwrap_err();
         assert!(err.contains("Failed to parse"));
     }
 
-    /// When the same `toolName` + `ruleContent` pair appears twice in
-    /// the array (e.g. user edited the file by hand), `Vec::retain`
-    /// removes EVERY match — both copies disappear in one call.
     #[test]
     fn remove_tool_permission_removes_all_duplicates() {
         let tmp = TempDir::new().unwrap();
@@ -741,14 +697,10 @@ mod tests {
         let after = fs::read_to_string(&path).unwrap();
         let v: serde_json::Value = serde_json::from_str(&after).unwrap();
         let arr = v["permissions"]["allow"].as_array().unwrap();
-        // Both Bash duplicates are gone in one call.
         assert_eq!(arr.len(), 1);
         assert_eq!(arr[0]["toolName"], "Read");
     }
 
-    /// Removing the only rule leaves an empty `allow: []` array; the
-    /// pretty-printed file should still contain the empty array (not
-    /// drop the key) so the JSON shape stays predictable.
     #[test]
     fn remove_tool_permission_preserves_empty_array_shape() {
         let tmp = TempDir::new().unwrap();
@@ -770,23 +722,17 @@ mod tests {
 
         let after = fs::read_to_string(&path).unwrap();
         let v: serde_json::Value = serde_json::from_str(&after).unwrap();
-        // The empty array survives — file is still parseable, the
-        // permissions key still exists, and parsing yields zero rules.
         assert!(v["permissions"]["allow"].is_array());
         assert_eq!(v["permissions"]["allow"].as_array().unwrap().len(), 0);
         let rules = parse_settings_file(&path, "local").unwrap();
         assert!(rules.is_empty());
     }
 
-    /// String rules split on the first `(` only when the rule ends with `)`;
-    /// documented so a future refactor can't silently change the edges.
     #[test]
     fn split_string_rule_edge_cases() {
         for (raw, tool, content) in [
             ("Bash()", "Bash", Some("")),
-            // The inner content keeps nested parens.
             ("Bash(nested(parens))", "Bash", Some("nested(parens)")),
-            // Malformed input is the whole tool name, never a garbage slice.
             ("Bash(oops", "Bash(oops", None),
         ] {
             let (t, c) = split_string_rule(raw);

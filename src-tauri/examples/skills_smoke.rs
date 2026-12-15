@@ -108,9 +108,6 @@ fn main() {
 
     let auth_secret_string = auth.expose_for_external_signin().to_string();
 
-    // 2. Try signin. If the user exists and is verified, this
-    //    returns a bearer token. If signin returns 401 we fall
-    //    through to signup → email-verify hint → re-run.
     let signin_url = format!("{api_url}/api/auth/desktop/signin");
     let signin = client
         .post(&signin_url)
@@ -160,7 +157,6 @@ fn main() {
         panic!("signin failed ({signin_status}): {signin_text}");
     };
 
-    // 3. POST /api/skills with a plaintext skill.
     let skill_name = "my-smoke-skill";
     let skill_content = "# My smoke skill\n\nThis content is stored server-side.";
     let upload = SkillUpload {
@@ -185,7 +181,6 @@ fn main() {
         serde_json::from_str(&post_text).expect("POST response shape");
     println!("[smoke] POST ok; remoteId = {}", created.skill.remote_id);
 
-    // 4. GET /api/skills
     let get_resp = client
         .get(&post_url)
         .bearer_auth(&bearer)
@@ -204,15 +199,12 @@ fn main() {
         .find(|s| s.remote_id == created.skill.remote_id)
         .expect("our skill not in GET response");
 
-    // 5. Plaintext round-trip check — the server returns exactly
-    //    what we stored.
     assert_eq!(our.name, skill_name, "name drifted on wire");
     assert_eq!(our.content, skill_content, "content drifted on wire");
     assert_eq!(our.provider, "claude");
     assert_eq!(our.scope, "user");
     println!("[smoke] name + content round-tripped byte-for-byte");
 
-    // 6. Clean up — delete the test skill so re-runs are idempotent.
     let del_url = format!("{api_url}/api/skills/{}", created.skill.remote_id);
     let del_resp = client
         .delete(&del_url)

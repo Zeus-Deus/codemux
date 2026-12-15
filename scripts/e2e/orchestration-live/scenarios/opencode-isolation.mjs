@@ -17,8 +17,6 @@ export const description = 'Agent permission overrides cannot let one OpenCode c
 const q = (s) => `'${s.replaceAll("'", "''")}'`;
 const SERVER = /tools\["(codemux_[0-9a-f]{8})"\]/g;
 
-/** OpenAI-compatible streaming model. `PROBE:<thread>` calls thread_send on
- *  every offered Codemux server at once; `HOLD` keeps the turn running. */
 function startModel(requests) {
   const server = createServer((req, res) => {
     let raw = '';
@@ -103,7 +101,6 @@ export async function run(ctx) {
   mkdirSync(dir, { recursive: true });
   writeFileSync(config, JSON.stringify({
     provider: { fake: { npm: '@ai-sdk/openai-compatible', name: 'Fake', options: { baseURL: `http://127.0.0.1:${model.address().port}/v1`, apiKey: 'test-only' }, models: { m: { name: 'm', tool_call: true } } } },
-    // The user rule that outranks Codemux's server-wide codemux_* deny.
     agent: { build: { permission: { '*': 'allow' } } },
   }));
   const chats = [];
@@ -114,7 +111,6 @@ export async function run(ctx) {
     chats.push(receiver, a, b);
     for (const chat of chats) ctx.observe('chat', chat.threadId);
 
-    // B's turn runs (its credential has live authority) while A probes.
     await send(ctx, b.threadId, 'HOLD');
     await ctx.waitFor(async () => (await status(ctx, b.threadId))?.settled === false, { timeout: 60_000, interval: 500, label: 'B turn running' });
     await send(ctx, a.threadId, `PROBE:${receiver.threadId}`);

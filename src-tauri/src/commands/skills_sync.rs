@@ -1,18 +1,3 @@
-// Tauri commands for the skills sync engine (Step 10).
-//
-// Two surfaces:
-//
-//   - `skills_sync_now`: trigger a full pull-then-push cycle.
-//     Called from the file watcher's "skills changed" listener and
-//     from the "Sync now" button.
-//   - `skills_sync_status`: read the engine's current state for
-//     UI rendering.
-//
-// Both are best-effort: when the user isn't signed in the commands
-// return a sensible "skipped" rather than failing the call. Callers
-// can rely on the frontend's `syncAvailable` boolean to gate the
-// trigger but shouldn't have to.
-
 use std::path::PathBuf;
 
 use tauri::State;
@@ -32,16 +17,10 @@ pub async fn skills_sync_now<R: tauri::Runtime>(
     db: State<'_, DatabaseStore>,
     engine: State<'_, SyncEngine>,
 ) -> Result<SyncResult, String> {
-    // Bail cleanly when there's no bearer token. Returning Ok with
-    // all-zero counts keeps the frontend's "Sync now" button from
-    // surfacing transient errors right after signin (when the auth
-    // state is still settling).
     let token = match load_token(&db) {
         Some((t, _expires)) => t,
         None => return Ok(SyncResult::default()),
     };
-    // The local↔remote mapping is per account; without a known
-    // account there is nowhere safe to record it.
     let account_id = match load_cached_user(&db) {
         Some(user) => user.id,
         None => return Ok(SyncResult::default()),
@@ -74,10 +53,6 @@ pub async fn skills_sync_now<R: tauri::Runtime>(
         }),
     );
 
-    // The engine walks `enumerate_scan_paths().user_paths` for
-    // its push pass; project + plugin paths are intentionally
-    // excluded (project sync is Step 10.5; plugins are never
-    // synced).
     let paths: Vec<std::path::PathBuf> = enumerate_scan_paths(None, false)
         .user_paths
         .into_iter()
@@ -86,10 +61,6 @@ pub async fn skills_sync_now<R: tauri::Runtime>(
 
     let result = engine.sync_now(&token, &account_id, paths).await;
 
-    // Always emit the post-cycle snapshot — Idle on success,
-    // Error on failure. Both transitions are interesting to the
-    // frontend (success clears any prior error banner; failure
-    // turns the icon red).
     let _ = app.emit("skills-sync-state-changed", &engine.snapshot());
 
     result
@@ -102,26 +73,11 @@ pub fn skills_sync_status(
     engine.snapshot()
 }
 
-// ────────────────────────────────────────────────────────────────
-// Stage 4 — local export / import / reset.
-// ────────────────────────────────────────────────────────────────
-
-/// Suggested default filename for the OS save dialog. Includes
-/// today's date so users can keep multiple backups distinguishable
-/// at a glance.
 #[tauri::command]
 pub fn get_export_recommended_filename() -> String {
     recommended_export_filename()
 }
 
-/// Pull every synced skill and atomic-write a plaintext JSON file.
-/// Frontend opens the OS save-dialog first and passes the
-/// user-chosen path here.
-///
-/// Errors when:
-///   - No bearer token (user signed out).
-///   - The user has no cached email (rare; means the auth token
-///     hasn't been verified at least once).
 #[tauri::command]
 pub async fn export_skills_to_file(
     db: State<'_, DatabaseStore>,
@@ -135,9 +91,6 @@ pub async fn export_skills_to_file(
     export_all_synced_skills(&token, &PathBuf::from(file_path), &user.email).await
 }
 
-/// Read a previously-exported file and re-push every skill to the
-/// server. Use case: restoring skills from a local backup, or
-/// seeding a fresh account.
 #[tauri::command]
 pub async fn import_skills_from_file(
     db: State<'_, DatabaseStore>,

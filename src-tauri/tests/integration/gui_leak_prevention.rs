@@ -1,5 +1,3 @@
-//! End-to-end tests for child-process GUI environment hygiene.
-
 use codemux_lib::execution::{
     gui_env_keys, gui_env_overrides, sanitize_gui_env_std, sanitize_gui_env_tokio,
 };

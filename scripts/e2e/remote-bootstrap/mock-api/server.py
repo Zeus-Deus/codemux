@@ -72,9 +72,7 @@ def record(entry):
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
-    # ── plumbing ────────────────────────────────────────────────────
-
-    def log_message(self, fmt, *args):  # quieter than the default
+    def log_message(self, fmt, *args):
         pass
 
     def _bearer(self):
@@ -119,8 +117,6 @@ class Handler(BaseHTTPRequestHandler):
             entry.update(extra)
         record(entry)
         return entry
-
-    # ── routes ──────────────────────────────────────────────────────
 
     def do_GET(self):
         if self.path.startswith("/_e2e/health"):
@@ -176,8 +172,6 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(400, {"error": "missing password"})
                 return
             if body.get("email") != EMAIL:
-                # Same non-enumerating stance the real API takes; the CLI
-                # collapses any 4xx into its generic credential error anyway.
                 self._send(401, {"error": "Invalid email or password"})
                 return
             self._send(
@@ -222,8 +216,6 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
-    # Truncate on boot so each `run.sh` invocation starts from an empty log and
-    # "no POST /api/devices arrived" can never be a leftover from last run.
     open(LOG_PATH, "w", encoding="utf-8").close()
     print(
         "[mock-api] listening on 0.0.0.0:%d  email=%s  token=%s  log=%s"

@@ -1,5 +1,3 @@
-//! Native GUI launch regression on a private Linux display and session bus.
-
 #![cfg(target_os = "linux")]
 
 use serde_json::{json, Value};
@@ -102,8 +100,6 @@ fn duplicate_desktop_launch_focuses_the_layout_owner() {
     if std::env::var_os(ISOLATED_DISPLAY).is_none() {
         let session = tempfile::tempdir().unwrap();
         let bus_config = session.path().join("dbus.conf");
-        // Allow the single-instance service without activating installed
-        // portals, keyrings, and other desktop services on the test bus.
         std::fs::write(
             &bus_config,
             r#"<busconfig>
@@ -141,8 +137,6 @@ fn duplicate_desktop_launch_focuses_the_layout_owner() {
     let root = root.path();
     let browser_run = root.join(".codemux/run");
     std::fs::create_dir_all(&browser_run).unwrap();
-    // Stay on the per-session browser adoption path even if a losing launch
-    // unexpectedly builds part of the backend.
     std::fs::write(
         browser_run.join("agent-browser-fixture.pid"),
         std::process::id().to_string(),

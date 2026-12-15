@@ -1,7 +1,3 @@
-//! A retained headless unit must not open a LAN listener after `connect off`.
-//! The unit runs a bare `serve`, so this exercises the same restart path with
-//! a persisted relay-only config after the relay has been disabled locally.
-
 #![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;

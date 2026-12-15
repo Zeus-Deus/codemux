@@ -42,34 +42,11 @@ impl Default for PresetKind {
     }
 }
 
-/// Structured configuration for an "agent launcher" preset.
-///
-/// When present, the preset was built with the structured editor (pick an
-/// agent, then its model / reasoning / context via the same launch pickers
-/// the New Workspace dialog uses, plus an optional prompt). These fields are
-/// the *source* the editor round-trips; the launchable command lives in
-/// [`TerminalPreset::commands`].
-///
-/// The model/reasoning/context are NOT baked into the command — they ride in
-/// [`model_selection`] and are spliced in at launch by
-/// [`crate::agent_capability::apply_model_selection`] (the exact mechanism
-/// the launch dialog uses), so stale flags can never desync from the picks.
-/// The prompt *is* baked into `commands[0]` as a trailing positional arg.
-///
-/// `None` on a preset means a plain raw-command preset — edit `commands`
-/// directly.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PresetLaunchConfig {
-    /// Base agent invocation — binary + autonomy flag, no prompt or model
-    /// (e.g. `claude --dangerously-skip-permissions`). Drives agent-family
-    /// detection for the model/reasoning pickers on re-open.
     pub agent_command: String,
-    /// Model / reasoning / context choice, applied at launch via
-    /// `apply_model_selection`. All-optional; empty means "agent default".
     #[serde(default)]
     pub model_selection: crate::agent_capability::ModelSelection,
-    /// Free-form prompt passed to the agent (may be empty). Baked into
-    /// `commands[0]` as a quoted positional argument.
     #[serde(default)]
     pub prompt: String,
 }
@@ -89,16 +66,8 @@ pub struct TerminalPreset {
     pub auto_run_on_workspace: bool,
     #[serde(default)]
     pub auto_run_on_new_tab: bool,
-    /// `Cli` for classic CLI presets, `ChatAgent` for presets that
-    /// spawn an `agent_chat` pane. See [`PresetKind`] for details.
-    /// Defaults to `Cli` so pre-existing persisted presets (which
-    /// lack this field) round-trip correctly.
     #[serde(default)]
     pub kind: PresetKind,
-    /// Structured agent-launcher configuration, when this preset was
-    /// built with the structured editor. `None` for raw command presets
-    /// and for presets persisted before this field existed. See
-    /// [`PresetLaunchConfig`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_config: Option<PresetLaunchConfig>,
 }
@@ -192,10 +161,6 @@ fn builtin_presets() -> Vec<TerminalPreset> {
             kind: PresetKind::Cli,
             launch_config: None,
         },
-        // Antigravity CLI — Google's successor to Gemini CLI (binary
-        // `agy`). `--dangerously-skip-permissions` is the verified
-        // skip-permissions flag (confirmed from `agy --help`); there is
-        // no `--yolo` flag on the CLI despite some third-party docs.
         TerminalPreset {
             id: "builtin-antigravity".into(),
             name: "Antigravity".into(),
@@ -211,9 +176,6 @@ fn builtin_presets() -> Vec<TerminalPreset> {
             kind: PresetKind::Cli,
             launch_config: None,
         },
-        // GitHub Copilot CLI. `--allow-all` is documented as the
-        // equivalent of `--allow-all-tools --allow-all-paths
-        // --allow-all-urls` (full auto-approve).
         TerminalPreset {
             id: "builtin-copilot".into(),
             name: "Copilot".into(),
@@ -229,8 +191,6 @@ fn builtin_presets() -> Vec<TerminalPreset> {
             kind: PresetKind::Cli,
             launch_config: None,
         },
-        // Cursor Agent CLI. `--yolo` is the documented alias for
-        // `--force` ("Run Everything").
         TerminalPreset {
             id: "builtin-cursor-agent".into(),
             name: "Cursor Agent".into(),
@@ -246,8 +206,6 @@ fn builtin_presets() -> Vec<TerminalPreset> {
             kind: PresetKind::Cli,
             launch_config: None,
         },
-        // Amp (Sourcegraph). `--dangerously-allow-all` disables all
-        // command confirmation prompts.
         TerminalPreset {
             id: "builtin-amp".into(),
             name: "Amp".into(),
@@ -263,8 +221,6 @@ fn builtin_presets() -> Vec<TerminalPreset> {
             kind: PresetKind::Cli,
             launch_config: None,
         },
-        // Grok CLI (xAI). `--always-approve` auto-approves all tool
-        // executions.
         TerminalPreset {
             id: "builtin-grok".into(),
             name: "Grok".into(),
@@ -280,11 +236,6 @@ fn builtin_presets() -> Vec<TerminalPreset> {
             kind: PresetKind::Cli,
             launch_config: None,
         },
-        // Factory Droid. Interactive `droid` has no skip-permissions
-        // flag; full autonomy is set via a runtime settings file passed
-        // with `--settings`. `agent_context::inject_agent_context`
-        // rewrites the bare `droid` command to write that file and
-        // append `--settings` at launch (see its `droid` arm).
         TerminalPreset {
             id: "builtin-droid".into(),
             name: "Droid".into(),
@@ -300,8 +251,6 @@ fn builtin_presets() -> Vec<TerminalPreset> {
             kind: PresetKind::Cli,
             launch_config: None,
         },
-        // Mastracode (Mastra). YOLO mode (auto-approve all tool calls)
-        // is on by default for the interactive TUI — no launch flag.
         TerminalPreset {
             id: "builtin-mastracode".into(),
             name: "Mastracode".into(),
@@ -353,12 +302,6 @@ fn builtin_presets() -> Vec<TerminalPreset> {
             description: Some(
                 "Launch the native agent-chat pane (Claude by default).".into(),
             ),
-            // ChatAgent presets carry no shell commands. The frontend
-            // dispatch in `materializeWithPreset` creates an
-            // `agent_chat` pane and starts a provider session; the
-            // Rust `apply_preset` short-circuits this kind with a
-            // guard to keep the terminal path from accidentally
-            // trying to spawn an empty shell.
             commands: vec![],
             working_directory: None,
             launch_mode: LaunchMode::NewTab,
@@ -373,9 +316,7 @@ fn builtin_presets() -> Vec<TerminalPreset> {
     ]
 }
 
-/// Load presets from SQLite. On first run, migrates from legacy JSON file if it exists.
 pub fn load_presets(db: &DatabaseStore) -> PresetStore {
-    // Try SQLite first
     if let Some(json) = db.get_setting(PRESET_STORE_KEY) {
         if let Ok(mut store) = serde_json::from_str::<PresetStore>(&json) {
             if sync_builtins(&mut store) {
@@ -385,34 +326,25 @@ pub fn load_presets(db: &DatabaseStore) -> PresetStore {
         }
     }
 
-    // Try migrating from legacy JSON file
     if let Some(store) = migrate_from_json_file() {
-        // Persist to SQLite
         let _ = save_presets(db, &store);
         return store;
     }
 
-    // Fresh install — use defaults
     let store = default_store();
     let _ = save_presets(db, &store);
     store
 }
 
-/// Save presets to SQLite settings table.
 pub fn save_presets(db: &DatabaseStore, store: &PresetStore) -> Result<(), String> {
     let json = serde_json::to_string(store)
         .map_err(|e| format!("Failed to serialize presets: {e}"))?;
     db.set_setting(PRESET_STORE_KEY, &json)
 }
 
-/// Sync built-in presets and run versioned migrations.
-/// Returns whether the caller needs to persist the updated store.
 fn sync_builtins(store: &mut PresetStore) -> bool {
     let mut changed = false;
 
-    // Schema v2 repairs the stale Codex command shipped by older CodeMux
-    // versions. Only replace the exact former builtin default so a user who
-    // customized the builtin keeps their command intact.
     if store.schema_version < 2 {
         if let Some(codex) = store
             .presets
@@ -433,14 +365,12 @@ fn sync_builtins(store: &mut PresetStore) -> bool {
     let builtins = builtin_presets();
     let builtin_ids: Vec<&str> = builtins.iter().map(|b| b.id.as_str()).collect();
 
-    // Remove stale builtins whose IDs no longer exist
     let previous_len = store.presets.len();
     store.presets.retain(|p| {
         !p.id.starts_with("builtin-") || builtin_ids.contains(&p.id.as_str())
     });
     changed |= store.presets.len() != previous_len;
 
-    // Add any missing builtins
     for builtin in &builtins {
         if !store.presets.iter().any(|p| p.id == builtin.id) {
             store.presets.push(builtin.clone());
@@ -451,15 +381,12 @@ fn sync_builtins(store: &mut PresetStore) -> bool {
     changed
 }
 
-/// Try to load from the legacy ~/.config/codemux/presets.json file.
-/// If successful, deletes the JSON file after loading.
 fn migrate_from_json_file() -> Option<PresetStore> {
     let path = dirs::config_dir()?.join(crate::APP_DIR_NAME).join("presets.json");
     let data = std::fs::read_to_string(&path).ok()?;
     let mut store: PresetStore = serde_json::from_str(&data).ok()?;
     sync_builtins(&mut store);
 
-    // Remove the legacy file now that data is in SQLite
     let _ = std::fs::remove_file(&path);
     eprintln!("[codemux::presets] Migrated presets from JSON to SQLite");
 
@@ -600,12 +527,10 @@ mod tests {
     #[test]
     fn sync_adds_missing_builtins() {
         let db = DatabaseStore::new_in_memory();
-        // Save a store with only 2 presets
         let mut store = default_store();
         store.presets.retain(|p| p.id == "builtin-claude" || p.id == "builtin-shell");
         save_presets(&db, &store).unwrap();
 
-        // Load should re-add missing builtins
         let loaded = load_presets(&db);
         assert_eq!(loaded.presets.len(), 14);
     }
@@ -704,7 +629,7 @@ mod tests {
         save_presets(&db, &loaded).unwrap();
 
         let reloaded = load_presets(&db);
-        assert_eq!(reloaded.presets.len(), 14); // only builtins remain
+        assert_eq!(reloaded.presets.len(), 14);
         assert!(reloaded.presets.iter().all(|p| p.is_builtin));
         for id in ["builtin-claude", "builtin-codex", "builtin-gemini"] {
             assert!(reloaded.presets.iter().any(|p| p.id == id), "{id} must survive");
@@ -718,7 +643,6 @@ mod tests {
         store.presets.push(make_custom_preset("custom-1", "Original"));
         save_presets(&db, &store).unwrap();
 
-        // Update multiple fields
         let mut loaded = load_presets(&db);
         let p = loaded.presets.iter_mut().find(|p| p.id == "custom-1").unwrap();
         p.name = "Updated".into();
@@ -728,7 +652,6 @@ mod tests {
         p.description = Some("New desc".into());
         save_presets(&db, &loaded).unwrap();
 
-        // Fresh load from DB
         let fresh = load_presets(&db);
         let p = fresh.presets.iter().find(|p| p.id == "custom-1").unwrap();
         assert_eq!(p.name, "Updated");
@@ -743,7 +666,6 @@ mod tests {
         let db = DatabaseStore::new_in_memory();
         let mut store = load_presets(&db);
 
-        // Edit the builtin claude preset
         let p = store.presets.iter_mut().find(|p| p.id == "builtin-claude").unwrap();
         p.name = "My Claude".into();
         p.description = Some("Custom desc".into());
@@ -757,7 +679,7 @@ mod tests {
         assert_eq!(p.description, Some("Custom desc".into()));
         assert_eq!(p.commands, vec!["claude --dangerously-skip-permissions --verbose"]);
         assert_eq!(p.launch_mode, LaunchMode::SplitPane);
-        assert!(p.is_builtin); // still marked as builtin
+        assert!(p.is_builtin);
     }
 
     #[test]
@@ -777,7 +699,6 @@ mod tests {
         store.presets.push(make_custom_preset("custom-1", "Test"));
         save_presets(&db, &store).unwrap();
 
-        // Toggle auto_run_on_workspace on
         let mut loaded = load_presets(&db);
         let p = loaded.presets.iter_mut().find(|p| p.id == "custom-1").unwrap();
         assert!(!p.auto_run_on_workspace);
@@ -790,7 +711,6 @@ mod tests {
         assert!(p.auto_run_on_workspace);
         assert!(!p.auto_run_on_new_tab);
 
-        // Toggle auto_run_on_new_tab on too
         let mut loaded2 = load_presets(&db);
         let p = loaded2.presets.iter_mut().find(|p| p.id == "custom-1").unwrap();
         p.auto_run_on_new_tab = true;

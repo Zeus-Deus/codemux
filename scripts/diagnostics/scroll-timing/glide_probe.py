@@ -50,8 +50,6 @@ def ready(_, value):
         event.x, event.y = point['x'], point['y']
         event.direction = Gdk.ScrollDirection.SMOOTH
         event.delta_x = 0
-        # WebKit's GTK pixel step is viewport height raised to 2/3. Preserve
-        # requested pixel distances despite the compositor's window sizing.
         event.delta_y = delta / view.get_allocated_height() ** (2/3)
         event.set_device(pointer)
         event.set_source_device(pointer)

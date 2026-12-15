@@ -1,28 +1,3 @@
-//! Queue editing, and the saved queue that survives a restart.
-//!
-//! While the app runs, each provider holds its own follow-up queue; edits
-//! and moves go to it ([`AgentProvider::edit_queued_turn`],
-//! [`AgentProvider::move_queued_turn`]) and come back as events.
-//! [`on_event`] mirrors every queue event into `agent_chat_queued_turns`
-//! (see [`crate::database::queued_turns`]) from `forward_event`, so the
-//! table always holds what is still queued.
-//!
-//! After a restart no provider holds those turns any more. Rows from an
-//! earlier run are *saved*: the pane shows them as queued, and the user can
-//! edit, move or remove them, or send one through the normal send path with
-//! any delivery ([`agent_chat_send_saved_queued_turn`]). Nothing sends a
-//! saved turn on its own; resuming a saved queue automatically is left to a
-//! caller of that command.
-//!
-//! A saved row stays put until its send is accepted, so quitting mid-send
-//! loses nothing, and a claim keeps it from being sent twice. The resend
-//! keeps the row's nonce: if it queues, the row is replaced by one for the
-//! new live turn in a single transaction; if it reached the transcript
-//! before a crash, listing the queue sees the nonce there and drops the row.
-//!
-//! Quitting the app closes sessions, and a closing session cancels its
-//! queue. [`mark_exiting`] stops those cancellations from deleting rows.
-
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -43,7 +18,6 @@ use crate::observability::ObservabilityStore;
 
 static EXITING: AtomicBool = AtomicBool::new(false);
 
-/// The app is quitting: keep the saved queue as it is.
 pub fn mark_exiting() {
     EXITING.store(true, Ordering::SeqCst);
 }
@@ -52,15 +26,11 @@ pub(crate) fn exiting() -> bool {
     EXITING.load(Ordering::SeqCst)
 }
 
-/// This app run. Rows written under another epoch are saved, not live.
 pub(crate) fn epoch() -> &'static str {
     static EPOCH: OnceLock<String> = OnceLock::new();
     EPOCH.get_or_init(|| uuid::Uuid::new_v4().to_string())
 }
 
-/// What a queued send carries besides its text, stashed by the send path
-/// until `TurnQueued` writes the row: the send command's own input, so a
-/// resend renders skills the same way.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Replay {
     pub prompt: String,
@@ -72,7 +42,6 @@ pub(crate) struct Replay {
     pub permission_mode_override: Option<String>,
 }
 
-/// What `forward_event` hands over for a `TurnQueued`.
 pub(crate) struct Queued<'a> {
     pub provenance: Option<&'a crate::agent_provider::message::MessageProvenance>,
     pub images: Vec<QueuedTurnImage>,
@@ -80,9 +49,6 @@ pub(crate) struct Queued<'a> {
     pub replay: Option<&'a Replay>,
 }
 
-/// Mirror one queue event into the saved queue. `queued` carries the
-/// stashed send for a `TurnQueued`. Best-effort: a failed write only
-/// affects what a restart can restore.
 pub(crate) fn on_event(db: &DatabaseStore, event: &ProviderRuntimeEvent, queued: Option<Queued<'_>>) {
     mirror(db, event, queued, exiting());
 }
@@ -134,8 +100,6 @@ fn mirror(db: &DatabaseStore, event: &ProviderRuntimeEvent, queued: Option<Queue
             if exiting {
                 return;
             }
-            // A live turn's images are cleaned up by `forward_event`; a saved
-            // one's only this row knows about.
             db.take_queued_turn(&thread_id.0, queued_id).map(|row| {
                 for image in row.filter(|row| row.epoch != epoch()).into_iter().flat_map(|r| r.images) {
                     let _ = std::fs::remove_file(image.path);
@@ -168,8 +132,6 @@ fn mirror(db: &DatabaseStore, event: &ProviderRuntimeEvent, queued: Option<Queue
     }
 }
 
-/// Tells a pane its thread's saved queue changed behind its back (rows
-/// rehomed by a merge), so it lists the queue again. Payload: the thread id.
 pub const QUEUED_TURNS_CHANGED_EVENT: &str = "agent-chat-queued-turns-changed";
 
 /// After duplicate sessions collapse: move rehomed rows' images, then tell
@@ -188,10 +150,6 @@ pub(crate) fn after_sessions_merged<R: Runtime>(
     }
 }
 
-/// Move images of rows that changed thread (a merged history resume) into
-/// their thread's image dir, before the merged-away dir is deleted: a resend
-/// only accepts images from its own thread. `dir_of` is the chat image dir
-/// for a thread.
 pub(crate) fn adopt_moved_images(
     db: &DatabaseStore,
     dir_of: impl Fn(&str) -> Option<std::path::PathBuf>,
@@ -229,14 +187,11 @@ pub(crate) fn adopt_moved_images(
     }
 }
 
-/// A row this run did not queue: no provider holds it.
 fn saved_row(db: &DatabaseStore, thread_id: &str, queued_id: &str) -> Option<QueuedTurnRecord> {
     db.get_queued_turn(thread_id, queued_id)
         .filter(|row| row.epoch != epoch())
 }
 
-/// Saved turns a send, edit, move or removal is working on. One claim per
-/// row at a time, so a send never reads a row another change is rewriting.
 fn sending() -> &'static Mutex<HashSet<(String, String)>> {
     static SENDING: OnceLock<Mutex<HashSet<(String, String)>>> = OnceLock::new();
     SENDING.get_or_init(Default::default)
@@ -251,8 +206,6 @@ fn is_sending(thread_id: &str, queued_id: &str) -> bool {
         .contains(&(thread_id.to_owned(), queued_id.to_owned()))
 }
 
-/// Run `op` on saved row `queued_id` while holding its claim, reading the
-/// row only once the claim is held. `Ok(None)` when it is no longer saved.
 fn under_claim<T>(
     db: &DatabaseStore,
     thread_id: &str,
@@ -268,14 +221,11 @@ fn under_claim<T>(
     }
 }
 
-/// Releases a claim however the work holding it ends.
 struct Claim((String, String));
 
 impl Claim {
     fn take(thread_id: &str, queued_id: &str) -> Option<Self> {
         let key = (thread_id.to_owned(), queued_id.to_owned());
-        // Build the claim only once it is ours: dropping a spare one would
-        // release the real claim (and relock this mutex).
         let claimed = sending().lock().unwrap().insert(key.clone());
         if claimed { Some(Self(key)) } else { None }
     }
@@ -287,8 +237,6 @@ impl Drop for Claim {
     }
 }
 
-/// The nonce a saved row's bubble and its send share. Older rows without
-/// one use the queued id, which is unique too.
 fn nonce(row: &QueuedTurnRecord) -> String {
     row.client_nonce.clone().unwrap_or_else(|| row.queued_id.clone())
 }
@@ -299,14 +247,11 @@ pub struct QueuedTurnView {
     pub provenance: crate::agent_provider::message::MessageProvenance,
     pub queued_id: String,
     pub text: String,
-    /// Queued before this app run; see the module docs.
     pub saved: bool,
     pub client_nonce: String,
     pub images: Vec<QueuedTurnImage>,
 }
 
-/// A thread's queue, in dispatch order: saved turns, and the live turns this
-/// run has queued.
 #[tauri::command]
 pub async fn agent_chat_list_queued_turns<R: Runtime>(
     app: AppHandle<R>,
@@ -317,7 +262,6 @@ pub async fn agent_chat_list_queued_turns<R: Runtime>(
     rows.retain(|row| {
         let saved = row.epoch != epoch();
         if saved && !is_sending(&row.thread_id, &row.queued_id) && db.queued_turn_was_sent(&row.thread_id, &nonce(row)) {
-            // Sent before the app stopped, but the row outlived it.
             let _ = db.delete_queued_turn(&row.thread_id, &row.queued_id);
             return false;
         }
@@ -336,7 +280,6 @@ pub async fn agent_chat_list_queued_turns<R: Runtime>(
         .collect())
 }
 
-/// Replace a queued turn's text. Returns whether it was still queued.
 #[tauri::command]
 pub async fn agent_chat_edit_queued_turn<R: Runtime>(
     app: AppHandle<R>,
@@ -379,7 +322,6 @@ pub async fn agent_chat_edit_queued_turn<R: Runtime>(
     Ok(edited.is_some())
 }
 
-/// Move `ids`' item `id` to just before `before`, or to the end.
 fn move_id(ids: &mut Vec<String>, id: &str, before: Option<&str>) {
     let Some(from) = ids.iter().position(|x| x == id) else { return };
     if before == Some(id) {
@@ -393,9 +335,6 @@ fn move_id(ids: &mut Vec<String>, id: &str, before: Option<&str>) {
     ids.insert(to, item);
 }
 
-/// Move a queued turn to just before `before`, or to the back of its queue.
-/// Saved and live turns are separate queues. Returns whether it was still
-/// queued.
 #[tauri::command]
 pub async fn agent_chat_move_queued_turn<R: Runtime>(
     app: AppHandle<R>,
@@ -435,8 +374,6 @@ pub async fn agent_chat_move_queued_turn<R: Runtime>(
     Ok(moved.is_some())
 }
 
-/// Remove a saved turn. Like a live cancel, its text returns to the
-/// composer. Returns whether it was still saved.
 #[tauri::command]
 pub async fn agent_chat_cancel_saved_queued_turn<R: Runtime>(
     app: AppHandle<R>,
@@ -457,11 +394,6 @@ pub async fn agent_chat_cancel_saved_queued_turn<R: Runtime>(
     Ok(cancelled.is_some())
 }
 
-/// Send a saved turn through the normal send path with `delivery`, as if
-/// it had just been typed: it starts a turn, steers the running one, or
-/// queues behind it. It keeps its nonce, so its bubble becomes the sent
-/// one. The row goes once the send is accepted; on failure it stays saved
-/// where it was.
 #[tauri::command]
 pub async fn agent_chat_send_saved_queued_turn<R: Runtime>(
     app: AppHandle<R>,
@@ -478,16 +410,12 @@ pub(crate) async fn send_saved_queued_turn<R: Runtime>(
     queued_id: String, delivery: MessageDelivery, release_queue: bool,
 ) -> Result<TurnStartResult, String> {
     let db: State<'_, DatabaseStore> = app.state();
-    // Claim first, then read: a send that finished meanwhile has removed
-    // or replaced the row.
     let Some(_claim) = Claim::take(&thread_id.0, &queued_id) else {
         return Err(BEING_SENT.into());
     };
     let Some(mut row) = saved_row(&db, &thread_id.0, &queued_id) else {
         return Err("This message is no longer saved.".into());
     };
-    // The saved message has waited, even if its original idle admission
-    // only used a scheduling token. Both the send and ACK settlement keep it.
     row.provenance.input_intent = crate::agent_provider::message::InputIntent::QueuedTurn;
     let input = SendTurnCommandInput {
         input_source: None,
@@ -535,8 +463,6 @@ pub(crate) async fn send_saved_queued_turn<R: Runtime>(
         db.rearm_saved_message_delivery(id,&thread_id.0,&queued_id,release_queue)?;
         context.claimed=true;
     } else {
-        // Legacy saved messages have no delivery journal row, but their old
-        // native queue admission must still retire before replay.
         db.control_record_queue_event(&ProviderRuntimeEvent::QueuedTurnCancelled {thread_id:thread_id.clone(),queued_id:queued_id.clone()})?;
     }
     context.release_queue = release_queue;
@@ -548,11 +474,6 @@ pub(crate) async fn send_saved_queued_turn<R: Runtime>(
             return Err(error);
         }
     };
-    // Accepted. A started or steered turn is already in the transcript, so
-    // the row can go. A queued one is now a live turn: save it under its new
-    // id in the same step that drops this row, before the claim is released,
-    // so it is never saved twice nor lost. Its `TurnQueued`, mirrored before
-    // or after this, finds it already saved.
     let saved = match &result.queued_id {
         None => db.delete_queued_turn(&thread_id.0, &queued_id).map(drop),
         Some(new_id) => db
@@ -654,7 +575,6 @@ mod tests {
             })).unwrap(),
         ).await.unwrap();
         assert!(provider.turn_active(&ThreadId(thread.clone())).await);
-        // An idle Hermes scheduling admission saved before exit can carry TurnStart.
         let original = QueuedTurnRecord {
             provenance: MessageProvenance {
                 message_id: Some("saved-message".into()), created_by: CreatedBy::Agent,
@@ -746,7 +666,6 @@ mod tests {
         };
         mirror(&db, &dispatched, None, false);
         let cancelled = |id: &str| ProviderRuntimeEvent::QueuedTurnCancelled { thread_id: t(), queued_id: id.into() };
-        // Quitting closes sessions; their cancellations keep the rows.
         mirror(&db, &cancelled("a"), None, true);
         assert_eq!(ids(&db), ["a", "b"]);
         mirror(&db, &cancelled("a"), None, false);
@@ -775,8 +694,6 @@ mod tests {
             };
             db.restore_queued_turn(&expected).unwrap();
             let settled = expected.clone();
-            // A sparse late provider event is authoritative about scheduling,
-            // but cannot replace the richer record already saved by the caller.
             let admission = ProviderRuntimeEvent::TurnQueued {
                 thread_id: t(), queued_id: "live".into(), client_nonce: Some("nonce-live".into()),
                 text: "Provider prompt".into(),
@@ -785,7 +702,6 @@ mod tests {
             mirror(&db, &admission, None, false);
             expected.provenance.input_intent = admitted_intent;
             assert_eq!(db.get_queued_turn("t", "live").unwrap(), expected);
-            // Event-first ordering must also survive a later stale ACK.
             assert!(!db.replace_queued_turn(Some("saved"), &settled).unwrap());
             mirror(&db, &admission, None, false);
             assert_eq!(db.get_queued_turn("t", "live").unwrap(), expected);
@@ -815,18 +731,12 @@ mod tests {
         };
         db.insert_queued_turn(&row).unwrap();
         let saved = saved_row(&db, "t", "old").unwrap();
-        // A row without a nonce shares its queued id with its bubble.
         assert_eq!(nonce(&saved), "old");
-        // One send at a time claims it.
         let claim = Claim::take("t", "old").unwrap();
         assert!(is_sending("t", "old") && Claim::take("t", "old").is_none());
-        // An edit, move or removal waits out a send in flight rather than
-        // changing a row the send has already read.
         assert_eq!(under_claim(&db, "t", "old", |_| Ok(())), Err(BEING_SENT.to_string()));
         drop(claim);
         assert!(!is_sending("t", "old"));
-        // With the claim free the change runs on the row it re-reads, and
-        // holds the claim while it does.
         let ran = under_claim(&db, "t", "old", |row| {
             assert!(is_sending("t", "old"));
             Ok(row.queued_id)

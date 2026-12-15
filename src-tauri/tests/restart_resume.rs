@@ -96,7 +96,6 @@ impl Harness {
         self.app.state()
     }
 
-    /// A chat in the harness workspace with a saved conversation to reopen.
     fn chat(&self, thread: &str) {
         let state: State<'_, AppStateStore> = self.app.state();
         let pane = state
@@ -201,14 +200,12 @@ async fn a_chat_running_at_a_normal_quit_resumes_once_at_the_next_launch() {
     assert_eq!(sent.len(), 1);
     assert!(sent[0].starts_with(RESTART_RESUME_NOTE_PREFIX));
     assert!(sent[0].contains("Codemux quit"));
-    // The provider reopened the saved conversation, and only that one.
     let starts = h.provider.start_inputs();
     assert_eq!(
         starts[0].resume_cursor,
         Some(serde_json::json!({"resume": "sdk-rr-quit", "requireOriginal": true}))
     );
 
-    // The same launch never resumes it twice.
     let again = resume_after_restart_for_test(&h.handle(), "launch-2").await;
     assert!(again.is_empty());
     assert_eq!(h.sent("rr-quit").len(), 1);
@@ -219,7 +216,6 @@ async fn a_chat_running_when_the_app_crashed_resumes_at_the_next_launch() {
     let h = harness().await;
     h.chat("rr-crash");
     h.running("rr-crash", "turn-1");
-    // No quit: the row is still unstamped at the next launch.
     assert_eq!(h.db().get_restart_turn("rr-crash").unwrap().quit_at_ms, None);
 
     let decisions = resume_after_restart_for_test(&h.handle(), "launch-2").await;
@@ -240,9 +236,6 @@ async fn a_settled_turn_leaves_nothing_to_resume() {
     assert!(h.sent("rr-settled").is_empty());
 }
 
-/// A turn's end can arrive after the next turn started: Claude clears its
-/// turn before it publishes the end, so a send can start the next one in
-/// between. The late end leaves the newer turn resumable.
 #[tokio::test]
 async fn a_late_end_of_an_older_turn_keeps_the_newer_turn_resumable() {
     let h = harness().await;
@@ -255,14 +248,11 @@ async fn a_late_end_of_an_older_turn_keeps_the_newer_turn_resumable() {
     on_exit(&h.handle());
     let decisions = resume_after_restart_for_test(&h.handle(), "launch-2").await;
     assert_eq!(decision(&decisions, "rr-late"), Some(ResumeDecision::Resume));
-    // Its own end settles it.
     h.running("rr-late", "turn-next");
     h.completed("rr-late", "turn-next", TurnStatus::Success);
     assert!(h.db().get_restart_turn("rr-late").is_none());
 }
 
-/// Providers that can't name a turn end it with an empty id: that end
-/// still settles whatever turn is recorded.
 #[tokio::test]
 async fn an_end_without_a_turn_id_still_settles() {
     let h = harness().await;
@@ -394,7 +384,6 @@ async fn turning_the_setting_off_keeps_the_manual_continue() {
         Some(ResumeDecision::Skip(SkipReason::Disabled))
     );
     assert!(h.sent("rr-off").is_empty());
-    // Consumed: turning it back on later does not revive it.
     assert!(h.db().get_restart_turn("rr-off").is_none());
 }
 
@@ -403,7 +392,6 @@ async fn resumes_in_a_row_are_capped_until_the_user_writes() {
     let h = harness().await;
     h.chat("rr-loop");
     h.running("rr-loop", "turn-1");
-    // Each launch resumes the turn, which the app then dies in again.
     for (launch, expected) in [
         ("launch-2", ResumeDecision::Resume),
         ("launch-3", ResumeDecision::Resume),
@@ -412,7 +400,6 @@ async fn resumes_in_a_row_are_capped_until_the_user_writes() {
         let decisions = resume_after_restart_for_test(&h.handle(), launch).await;
         assert_eq!(decision(&decisions, "rr-loop"), Some(expected), "{launch}");
         h.running("rr-loop", &format!("turn-{launch}"));
-        // The provider's live session went with the "crash".
         h.provider.set_turn_active("rr-loop", false);
     }
     assert_eq!(h.sent("rr-loop").len(), 2);
@@ -428,7 +415,6 @@ async fn the_saved_queue_drains_in_order_after_the_resumed_turn() {
     h.running("rr-drain", "turn-1");
     let decisions = resume_after_restart_for_test(&h.handle(), "launch-2").await;
     assert_eq!(decision(&decisions, "rr-drain"), Some(ResumeDecision::Resume));
-    // Nothing drains while the resumed turn runs.
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(h.sent("rr-drain").len(), 1);
 
@@ -438,7 +424,6 @@ async fn the_saved_queue_drains_in_order_after_the_resumed_turn() {
     assert_eq!(sent.len(), 4, "{sent:?}");
     assert!(sent[0].starts_with(RESTART_RESUME_NOTE_PREFIX));
     assert_eq!(&sent[1..], ["first saved", "second saved", "third saved"]);
-    // Each row goes once its send returns, just after the provider saw it.
     for _ in 0..200 {
         if h.db().list_queued_turns("rr-drain").is_empty() {
             break;
@@ -448,8 +433,6 @@ async fn the_saved_queue_drains_in_order_after_the_resumed_turn() {
     assert!(h.db().list_queued_turns("rr-drain").is_empty());
 }
 
-/// A late end of the turn before the resumed one neither sends the saved
-/// queue early nor disarms it: the resumed turn's own end does that.
 #[tokio::test]
 async fn a_late_end_of_an_older_turn_leaves_the_resumed_turn_its_drain() {
     let h = harness().await;
@@ -498,7 +481,6 @@ async fn an_idle_chat_keeps_its_saved_queue_manual() {
     h.saved("rr-idle", "q-1", "saved");
     let decisions = resume_after_restart_for_test(&h.handle(), "launch-2").await;
     assert_eq!(decision(&decisions, "rr-idle"), None);
-    // A later turn of its own finishing does not send the saved row.
     h.running("rr-idle", "turn-1");
     h.completed("rr-idle", "turn-1", TurnStatus::Success);
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -506,7 +488,6 @@ async fn an_idle_chat_keeps_its_saved_queue_manual() {
     assert_eq!(h.db().list_queued_turns("rr-idle").len(), 1);
 }
 
-/// The only test here that reads the Claude config dir, so it alone sets it.
 #[tokio::test]
 async fn a_claude_chat_resumes_only_while_its_conversation_file_exists() {
     let h = harness_for(ProviderKind::Claude).await;
@@ -536,8 +517,6 @@ async fn a_claude_chat_resumes_only_while_its_conversation_file_exists() {
         Some(serde_json::json!({"resume": session, "requireOriginal": true}))
     );
 
-    // A chat on another Claude account keeps its conversation in that
-    // account's home, not the default one, which lacks it here.
     let account_home = tempfile::tempdir().unwrap();
     let account_project = account_home.path().join("projects").join("-workdir");
     std::fs::create_dir_all(&account_project).unwrap();
@@ -586,7 +565,6 @@ async fn a_stop_before_drain_submission_keeps_every_unsent_message_saved() {
     h.saved("rr-drain-stop", "q-2", "second saved");
     h.running("rr-drain-stop", "turn-1");
     resume_after_restart_for_test(&h.handle(), "launch-2").await;
-    // Hold the first saved message before the mock authorizes submission.
     let (entered, release) = h.provider.hold_next_send();
     h.running("rr-drain-stop", "turn-resume");
     h.completed("rr-drain-stop", "turn-resume", TurnStatus::Success);
@@ -597,8 +575,6 @@ async fn a_stop_before_drain_submission_keeps_every_unsent_message_saved() {
         ThreadId("rr-drain-stop".into()),
         None,
     ));
-    // Wait for durable Stop fencing, rather than assuming the spawned Stop
-    // won a scheduling race. The held send has written no provider bytes.
     tokio::time::timeout(Duration::from_secs(2), async {
         while h.db().delivery_generation("rr-drain-stop").unwrap().0 == 0 {
             tokio::task::yield_now().await;
@@ -619,10 +595,6 @@ async fn a_stop_before_drain_submission_keeps_every_unsent_message_saved() {
     assert_eq!(held.state, "held");
     assert_eq!(held.hold_reason.as_deref(), Some("stop"));
     assert!(!held.attempted);
-    // Stop waits for the native send lock, but the cancelled drain can still
-    // hold the saved-row claim while it retains the delivery for retry.
-    // Wait for that claim, without hiding any other failure or resending an
-    // accepted message.
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             let result = codemux_lib::commands::queued_turns::agent_chat_send_saved_queued_turn(
@@ -646,7 +618,6 @@ async fn the_drain_skips_a_saved_turn_that_was_already_sent() {
     h.chat("rr-drain-dup");
     h.saved("rr-drain-dup", "q-1", "already sent");
     h.saved("rr-drain-dup", "q-2", "not yet");
-    // The first one reached the transcript before the crash; its row outlived it.
     h.db()
         .append_agent_chat_message(
             "rr-drain-dup",
@@ -670,8 +641,6 @@ async fn the_drain_skips_a_saved_turn_that_was_already_sent() {
 async fn a_codex_chat_interrupted_in_plan_resumes_in_plan() {
     let h = harness().await;
     h.chat("rr-plan");
-    // Codex reports the mode each accepted turn runs in; the Plan pill that
-    // chose it does not survive a restart.
     forward_event(
         &h.handle(),
         ProviderRuntimeEvent::TurnModeSelected {
@@ -684,7 +653,6 @@ async fn a_codex_chat_interrupted_in_plan_resumes_in_plan() {
 
     let decisions = resume_after_restart_for_test(&h.handle(), "launch-2").await;
     assert_eq!(decision(&decisions, "rr-plan"), Some(ResumeDecision::Resume));
-    // The reopened session gets it, for servers that do not report it.
     let starts = h.provider.start_inputs();
     assert_eq!(starts[0].extra, serde_json::json!({ "turnMode": "plan" }));
 }
@@ -697,7 +665,6 @@ async fn a_chat_the_user_takes_over_during_the_launch_pass_is_left_alone() {
     h.running("rr-take-a", "turn-a");
     std::thread::sleep(Duration::from_millis(5));
     h.running("rr-take-b", "turn-b");
-    // Chat A's session takes a while to reopen; the user writes to B meanwhile.
     let (entered, release) = h.provider.hold_next_start();
     let pass = tokio::spawn({
         let handle = h.handle();
@@ -707,7 +674,6 @@ async fn a_chat_the_user_takes_over_during_the_launch_pass_is_left_alone() {
     send_turn_with_origin(h.handle(), ProviderKind::Codex, typed("rr-take-b", "do this instead"), TurnOrigin::User)
         .await
         .unwrap();
-    // B's own turn finished before the pass reached it.
     h.provider.set_turn_active("rr-take-b", false);
     release.notify_one();
     let decisions = pass.await.unwrap();
@@ -724,7 +690,6 @@ async fn a_send_that_fails_after_running_leaves_nothing_to_resume() {
     let h = harness().await;
     h.chat("rr-ready");
     h.running("rr-ready", "turn-1");
-    // The provider reported the turn, then the send failed: only `Ready` follows.
     forward_event(
         &h.handle(),
         ProviderRuntimeEvent::SessionStateChanged {
@@ -740,7 +705,6 @@ async fn a_send_that_fails_after_running_leaves_nothing_to_resume() {
     }
     assert!(h.db().get_restart_turn("rr-ready").is_none());
 
-    // While a turn is live, `Ready` (a session finishing its setup) keeps it.
     h.chat("rr-ready-live");
     h.provider.set_turn_active("rr-ready-live", true);
     h.running("rr-ready-live", "turn-1");
@@ -768,7 +732,6 @@ async fn a_conversation_that_cannot_be_reopened_is_not_resumed() {
         decision(&decisions, "rr-lost"),
         Some(ResumeDecision::Skip(SkipReason::ConversationLost))
     );
-    // No fresh session was started in its place, and nothing was sent.
     assert_eq!(h.provider.start_inputs().len(), 1);
     assert!(h.sent("rr-lost").is_empty());
 }
@@ -793,7 +756,6 @@ async fn a_resume_that_fell_back_to_a_fresh_conversation_keeps_the_queue_manual(
     h.saved("rr-fresh", "q-1", "saved");
     h.running("rr-fresh", "turn-1");
     resume_after_restart_for_test(&h.handle(), "launch-2").await;
-    // The provider could not resume and rebuilt a fresh session.
     forward_event(
         &h.handle(),
         ProviderRuntimeEvent::ResumeCursorUpdated {
@@ -819,7 +781,6 @@ async fn a_fresh_conversation_while_reopening_sends_nothing() {
         async move { resume_after_restart_for_test(&handle, "launch-2").await }
     });
     tokio::time::timeout(Duration::from_secs(2), entered.notified()).await.unwrap();
-    // The provider gives up on the saved conversation before any turn starts.
     forward_event(
         &h.handle(),
         ProviderRuntimeEvent::ResumeCursorUpdated {
@@ -863,14 +824,12 @@ async fn a_turn_that_yields_to_its_subagents_stays_resumable() {
     h.running("rr-yield", "turn-resume");
     h.provider.set_turn_active("rr-yield", true);
     forward_event(&h.handle(), subagent("rr-yield", SubagentStatus::Running));
-    // The provider yields while its subagent works: the run goes on.
     h.provider.set_turn_active("rr-yield", false);
     h.completed("rr-yield", "turn-resume", TurnStatus::Success);
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(h.db().get_restart_turn("rr-yield").is_some(), "a quit now must still resume it");
     assert_eq!(h.sent("rr-yield").len(), 1, "the saved queue waits for the real end");
 
-    // The subagent finishes and the provider ends the turn for real.
     forward_event(&h.handle(), subagent("rr-yield", SubagentStatus::Completed));
     h.completed("rr-yield", "turn-resume", TurnStatus::Success);
     let sent = wait_for_sends(&h, "rr-yield", 2).await;
@@ -888,7 +847,6 @@ async fn a_yielded_run_whose_subagents_finish_settles() {
     forward_event(&h.handle(), subagent("rr-yield-end", SubagentStatus::Running));
     h.provider.set_turn_active("rr-yield-end", false);
     h.completed("rr-yield-end", "turn-1", TurnStatus::Success);
-    // `Ready` while the child still works: the run is not over yet.
     forward_event(
         &h.handle(),
         ProviderRuntimeEvent::SessionStateChanged {
@@ -898,7 +856,6 @@ async fn a_yielded_run_whose_subagents_finish_settles() {
     );
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(h.db().get_restart_turn("rr-yield-end").is_some());
-    // The child finishes and the parent never takes another turn.
     forward_event(&h.handle(), subagent("rr-yield-end", SubagentStatus::Completed));
     for _ in 0..100 {
         if h.db().get_restart_turn("rr-yield-end").is_none() {
@@ -926,7 +883,6 @@ async fn a_resumed_turn_that_fails_while_its_subagents_run_keeps_the_queue_manua
         "turn-resume",
         TurnStatus::Error { subtype: "error".into(), message: "boom".into() },
     );
-    // A later turn of the user's own finishes fine.
     h.running("rr-yield-fail", "turn-user");
     forward_event(&h.handle(), subagent("rr-yield-fail", SubagentStatus::Completed));
     h.completed("rr-yield-fail", "turn-user", TurnStatus::Success);
@@ -935,8 +891,6 @@ async fn a_resumed_turn_that_fails_while_its_subagents_run_keeps_the_queue_manua
     assert_eq!(h.db().list_queued_turns("rr-yield-fail").len(), 1);
 }
 
-/// A late failed end of an older turn, while the resumed turn's subagents
-/// hold the run, leaves the resumed turn its row and its drain.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_late_failed_end_while_subagents_run_leaves_the_resumed_turn_its_drain() {
     use codemux_lib::agent_provider::SubagentStatus;
@@ -973,7 +927,6 @@ async fn a_message_steered_into_a_resumed_turn_resets_the_cap() {
         h.provider.set_turn_active("rr-steer-cap", false);
     }
     assert_eq!(h.db().get_restart_turn("rr-steer-cap").unwrap().chain, 2);
-    // The user writes into the running turn; no new turn starts.
     let mut steer = typed("rr-steer-cap", "also check the docs");
     steer.delivery = MessageDelivery::Steer;
     let _ = send_turn_with_origin(h.handle(), ProviderKind::Codex, steer, TurnOrigin::User).await;
@@ -982,7 +935,6 @@ async fn a_message_steered_into_a_resumed_turn_resets_the_cap() {
     assert_eq!(decision(&decisions, "rr-steer-cap"), Some(ResumeDecision::Resume));
 }
 
-/// Yield with one child (`sub-1`) or two (`sub-1`, `sub-2`) still running.
 fn yield_to_children(h: &Harness, thread: &str, children: &[&str]) {
     use codemux_lib::agent_provider::SubagentStatus;
     h.running(thread, "turn-1");
@@ -1001,7 +953,6 @@ async fn a_run_that_picks_itself_back_up_after_its_children_stays_resumable() {
     h.chat("rr-continue");
     yield_to_children(&h, "rr-continue", &["sub-1"]);
     forward_event(&h.handle(), subagent("rr-continue", SubagentStatus::Completed));
-    // The provider continues the run without reporting a new turn.
     forward_event(
         &h.handle(),
         ProviderRuntimeEvent::ItemCompleted {
@@ -1013,7 +964,6 @@ async fn a_run_that_picks_itself_back_up_after_its_children_stays_resumable() {
     );
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(h.db().get_restart_turn("rr-continue").is_some(), "the run is still live");
-    // Its own turn end settles it.
     h.completed("rr-continue", "turn-1", TurnStatus::Success);
     assert!(h.db().get_restart_turn("rr-continue").is_none());
 }
@@ -1027,7 +977,6 @@ async fn only_the_last_child_to_finish_starts_the_settle_clock() {
     forward_event(&h.handle(), child("rr-two-children", "sub-1", SubagentStatus::Completed));
     tokio::time::sleep(Duration::from_millis(150)).await;
     forward_event(&h.handle(), child("rr-two-children", "sub-2", SubagentStatus::Completed));
-    // The first child's clock ran out at 200 ms; the second's has not.
     tokio::time::sleep(Duration::from_millis(120)).await;
     assert!(h.db().get_restart_turn("rr-two-children").is_some());
     for _ in 0..100 {

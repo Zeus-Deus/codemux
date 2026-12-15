@@ -1,6 +1,3 @@
-//! Opt-in native equivalent of `agent_control_acp_peer.py`.
-//! Runs as the transport's direct owned child, not an interpreter/wrapper.
-
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -10,8 +7,6 @@ use serde_json::{json, Value};
 
 struct Output {
     rig: PathBuf,
-    // Main input handling and the delayed config rejection share one writer.
-    // Keep each wire record + stdout line atomic, including flush.
     writer: Mutex<()>,
 }
 impl Output {
@@ -61,7 +56,6 @@ fn options() -> Value {
     ])
 }
 
-// Match Python's str(id), preserving opaque server request IDs as strings.
 fn id_text(id: &Value) -> String {
     id.as_str()
         .map(str::to_owned)
@@ -76,7 +70,6 @@ pub(super) fn run(rig: PathBuf) {
         rig,
         writer: Mutex::new(()),
     });
-    // Preserve insertion order when cancelling all outstanding permissions.
     let mut held: Vec<(String, Value)> = Vec::new();
     let mut mode = String::new();
     let stdin = std::io::stdin();

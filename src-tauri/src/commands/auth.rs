@@ -8,12 +8,6 @@ use crate::auth::{
 };
 use crate::database::DatabaseStore;
 
-/// Sync state surfaced to the frontend. Skills sync is stored
-/// server-side (no client-held key), so `sync_available` is simply
-/// "the user is signed in" — there's no password to set up and no
-/// device-local key to repair. `auth_method` is still reported so
-/// the UI can tailor copy, and the shape stays identical to the
-/// event payload the frontend already listens for.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncStatus {
@@ -28,7 +22,6 @@ pub struct SessionBootstrap {
     pub user: Option<AuthUser>,
     pub settings: crate::settings_sync::UserSettings,
     pub auth_method: Option<String>,
-    /// `local`, `pending-verification`, or `signed-out`.
     pub status: &'static str,
 }
 
@@ -39,8 +32,6 @@ pub struct SessionRefresh {
     pub user: Option<AuthUser>,
     pub settings: crate::settings_sync::UserSettings,
     pub auth_method: Option<String>,
-    /// `local`, `verified`, `offline`, `degraded`, `pending-verification`,
-    /// or `signed-out`.
     pub status: &'static str,
 }
 
@@ -85,10 +76,6 @@ async fn verify_token(token: &str) -> VerifyOutcome {
     }
 }
 
-/// A backend process must not trust account browser sessions until the account
-/// API has validated this host's exact stored token. Keep watching the file
-/// database: a CLI login can write a new record after this process starts,
-/// but its verification state belongs to the CLI's separate DatabaseStore.
 pub(crate) async fn verify_stored_account_for_remote<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
 ) {
@@ -148,7 +135,6 @@ async fn verify_stored_account_for_remote_with_poll<F, C>(
                 match outcome {
                     VerifyOutcome::Verified(user) if record.stored.user.as_ref().is_some_and(|cached| cached.id == user.id) => {
                         if db.mark_account_auth_verified_if_current(record.encrypted()) {
-                            // Renew before the database's verification lease expires.
                             retry_after = Instant::now() + renew_after;
                             retry_delay = poll;
                         } else {
@@ -193,7 +179,7 @@ async fn reject_stored_account<F, C>(
         Ok(true) => {
             on_rejected(db, generation, expected, false);
         }
-        Ok(false) => {} // Sign-out or replacement already changed this record.
+        Ok(false) => {}
         Err(error) => {
             let assigned = on_rejected(db, generation, expected, true);
             log::warn!("[auth] Could not persist account session cleanup: {error}");
@@ -211,8 +197,6 @@ async fn retry_auth_revocation(db: &DatabaseStore, expected: &[u8]) {
     let mut delay = std::time::Duration::from_secs(5);
     loop {
         tokio::time::sleep(delay).await;
-        // A new CLI or GUI sign-in owns the row now. The old rejection must
-        // never clear it, even if this process still cannot start a write.
         match db.load_raw_auth_token() {
             Ok(None) => return,
             Ok(Some(current)) if current != expected => return,
@@ -222,7 +206,6 @@ async fn retry_auth_revocation(db: &DatabaseStore, expected: &[u8]) {
             Ok(_) => return,
             Err(error) => {
                 log::warn!("[auth] Retrying account session cleanup: {error}");
-                // An in-memory fallback has no durable database to recover.
                 if db.require_persistent_auth_storage().is_err() {
                     return;
                 }
@@ -364,8 +347,6 @@ pub(crate) fn start_rejected_auth_cleanup_retry<R: tauri::Runtime>(
                 }
             }
             Ok(Some(current)) if current == expected => {
-                // The retry stopped without durable cleanup. Keep the warning
-                // until the row is actually gone.
                 if !matches!(retry_transition, Ok(Some(_))) {
                     if let Err(error) = finish_rejected_local_session(
                         &retry_app, &db, &auth_state, generation, &expected, true,
@@ -374,7 +355,7 @@ pub(crate) fn start_rejected_auth_cleanup_retry<R: tauri::Runtime>(
                     }
                 }
             }
-            Ok(Some(_)) => {} // A newer CLI sign-in owns the row.
+            Ok(Some(_)) => {}
             Err(error) => log::warn!("[auth] Could not inspect auth cleanup: {error}"),
         }
     });
@@ -391,13 +372,6 @@ fn signed_out_refresh() -> SessionRefresh {
     }
 }
 
-/// Refresh result when the verification endpoint could not be reached
-/// (timeout, 5xx, transport failure) while the local token is still valid.
-/// With a cached identity the session keeps working offline. Without one,
-/// identity is not yet established and verification is still owed, so the
-/// session stays `pending-verification` — the frontend's post-paint bounded
-/// retry keys off that status, and reporting `offline` here would cancel the
-/// retries and strand a valid token on the login frame.
 fn unreachable_verify_refresh(
     user: Option<AuthUser>,
     settings: crate::settings_sync::UserSettings,
@@ -416,7 +390,6 @@ fn unreachable_verify_refresh(
     }
 }
 
-/// Re-read the current persisted account after a stale remote operation.
 fn current_local_refresh(db: &DatabaseStore, auth_state: &AuthState) -> SessionRefresh {
     auth_state
         .session_snapshot(|| {
@@ -443,8 +416,6 @@ fn current_local_refresh(db: &DatabaseStore, auth_state: &AuthState) -> SessionR
         .1
 }
 
-/// Local-only first-stage startup. No socket, subprocess, or remote request is
-/// performed, so a valid cached session and settings can paint immediately.
 #[tauri::command]
 pub fn bootstrap_session(
     db: State<'_, DatabaseStore>,
@@ -499,8 +470,6 @@ pub fn bootstrap_session(
     }
 }
 
-/// After-paint remote verification + settings refresh. Network failures retain
-/// a non-expired local session; only expiry or a definitive 401 signs it out.
 #[tauri::command]
 pub async fn refresh_session<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -651,7 +620,6 @@ pub async fn start_oauth_flow<R: tauri::Runtime>(
         state = urlencoding::encode(&csrf_state),
     );
 
-    // Open in system browser
     tauri_plugin_opener::open_url(&url, None::<&str>)
         .map_err(|e| format!("Failed to open browser: {e}"))?;
 
@@ -691,7 +659,7 @@ pub async fn signin_email<R: tauri::Runtime>(
     // compiler refuses to let us pass the raw password past this
     // point.
     let auth_secret = derive_auth_secret(&password, &email)?;
-    drop(password); // raw password falls out of scope; only the derived secret proceeds.
+    drop(password);
 
     let api_resp = login_email_api(&email, &auth_secret).await?;
 
@@ -755,11 +723,10 @@ pub async fn signup_email(email: String, password: String, name: String) -> Resu
     // `signup_email_api` takes `&AuthSecret` — the compiler refuses
     // to let the raw password reach the network.
     let auth_secret = derive_auth_secret(&password, &email)?;
-    drop(password); // raw password falls out of scope; only the derived secret proceeds.
+    drop(password);
 
     signup_email_api(&email, &auth_secret, &name).await?;
 
-    // Don't save token — user must verify email first, then sign in
     Ok(())
 }
 
@@ -787,9 +754,6 @@ pub async fn forgot_password(email: String) -> Result<(), String> {
     Ok(())
 }
 
-/// Re-send the sign-up verification email through Better Auth's own
-/// endpoint. Without a session it answers success whether or not the address
-/// exists (or is already verified), so this never leaks account existence.
 #[tauri::command]
 pub async fn resend_verification_email(email: String) -> Result<(), String> {
     if email.is_empty() {
@@ -841,14 +805,6 @@ pub fn sign_out<R: tauri::Runtime>(
     })
 }
 
-// ────────────────────────────────────────────────────────────────
-// Sync status
-// ────────────────────────────────────────────────────────────────
-
-/// Get the current sync state. Skills sync is server-side, so this
-/// is simply "is the user signed in with a live token." The
-/// Settings → Sync section calls this on mount to decide whether to
-/// show the sync dashboard.
 #[tauri::command]
 pub fn get_sync_status(
     db: State<'_, DatabaseStore>,
@@ -865,7 +821,6 @@ pub fn get_sync_status(
         })
         .1
 }
-
 // ── Internal types for API deserialization ────────────────────────
 //
 // `refresh_session` still hand-rolls its `/desktop/verify` HTTP call
@@ -1273,7 +1228,6 @@ mod tests {
         auth_state.set_auth_method(Some("email"));
         let (old_generation, ()) = auth_state.session_snapshot(|| ());
 
-        // The verifier captured the old record before the remote 401 arrived.
         auth_state.try_replace_session(|| {
             db.clear_auth_token()?;
             auth_state.clear_local_session();
@@ -1357,11 +1311,6 @@ mod tests {
 
     #[test]
     fn unreachable_verify_without_cached_user_stays_pending() {
-        // A timed-out/5xx verify over a valid token with no cached identity
-        // must not resolve as `offline`: the frontend applies the resolved
-        // status directly, and only `pending-verification` keeps its bounded
-        // retry loop re-verifying instead of leaving the login screen painted
-        // over a valid token.
         let refresh =
             unreachable_verify_refresh(None, Default::default(), Some("github".into()));
         assert_eq!(refresh.status, "pending-verification");

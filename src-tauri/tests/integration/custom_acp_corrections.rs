@@ -642,7 +642,6 @@ async fn rereview_thread_catalog_recovers_idle_live_authority_after_definition_c
     f.revise();
     let wire_before = std::fs::read(f.dir.path().join("wire.jsonl")).unwrap();
     let binding_before = serde_json::to_value(f.app.state::<DatabaseStore>().acp_binding(&f.thread.0).unwrap()).unwrap();
-    // No lifecycle subscription/replay and no start: exactly a cold renderer read.
     let read = crate_read_catalog(&f).await;
     let legacy = acp_catalog(f.app.state(),f.app.state(),f.thread.0.clone()).await;
     let wire_after = std::fs::read(f.dir.path().join("wire.jsonl")).unwrap();

@@ -41,10 +41,7 @@ const LOST_OUTPUT_NOTE: &str = "\n\n*(Some output was lost while streaming.)*\n\
 
 #[derive(Clone)]
 enum SideBackend {
-    /// `start-side-chat` session in a dedicated Claude sidecar.
     Claude,
-    /// Forked thread id inside a dedicated `codex app-server`, plus the
-    /// main thread's model and effort, re-sent on every follow-up turn.
     Codex {
         fork_thread_id: String,
         model: Option<String>,
@@ -98,16 +95,11 @@ impl SideRuntime {
     }
 }
 
-/// One side chat id's lifecycle: claimed while its provider starts, then
-/// running. Close removes either; a starter whose claim is gone (or was
-/// re-claimed) must reap what it started instead of publishing it.
 enum Slot<T> {
     Starting(u64),
     Running(T),
 }
 
-/// Side chat slots keyed by renderer-minted id. Generic so the start/close
-/// race can be tested without spawning provider processes.
 struct SideChatSlots<T> {
     slots: HashMap<String, Slot<T>>,
     next_token: u64,
@@ -123,8 +115,6 @@ impl<T> Default for SideChatSlots<T> {
 }
 
 impl<T> SideChatSlots<T> {
-    /// Claim `id` before starting its provider. Returns the claim token the
-    /// starter hands back to [`Self::finish`] or [`Self::abandon`].
     fn begin(&mut self, id: &str) -> Result<u64, String> {
         if self.slots.contains_key(id) {
             return Err("This side chat is already running.".into());
@@ -135,8 +125,6 @@ impl<T> SideChatSlots<T> {
         Ok(token)
     }
 
-    /// Publish a started chat. If the claim was cancelled meanwhile, hands
-    /// the chat back so the caller reaps it.
     fn finish(&mut self, id: &str, token: u64, chat: T) -> Result<(), T> {
         match self.slots.get(id) {
             Some(Slot::Starting(claim)) if *claim == token => {
@@ -147,14 +135,12 @@ impl<T> SideChatSlots<T> {
         }
     }
 
-    /// Drop a claim whose start failed, unless something else owns `id` now.
     fn abandon(&mut self, id: &str, token: u64) {
         if matches!(self.slots.get(id), Some(Slot::Starting(claim)) if *claim == token) {
             self.slots.remove(id);
         }
     }
 
-    /// Close `id`: cancels a pending start, or returns the running chat.
     fn close(&mut self, id: &str) -> Option<T> {
         match self.slots.remove(id)? {
             Slot::Starting(_) => None,
@@ -169,14 +155,12 @@ impl<T> SideChatSlots<T> {
         }
     }
 
-    /// Remove `id` only if it is running and matches `is_same`.
     fn remove_running_if(&mut self, id: &str, is_same: impl FnOnce(&T) -> bool) {
         if self.running(id).is_some_and(is_same) {
             self.slots.remove(id);
         }
     }
 
-    /// Cancel every pending start and return every running chat.
     fn drain(&mut self) -> Vec<T> {
         self.slots
             .drain()
@@ -188,7 +172,6 @@ impl<T> SideChatSlots<T> {
     }
 }
 
-/// Live side chats keyed by renderer-minted id. Managed Tauri state.
 #[derive(Default)]
 pub struct SideChatStore {
     chats: Mutex<SideChatSlots<SideChat>>,
@@ -233,8 +216,6 @@ impl BufferedAnswer {
 }
 
 impl SideChatStore {
-    /// Reap every side chat (app exit). Starts still in flight are
-    /// cancelled and reap themselves when they finish.
     pub async fn shutdown_all(&self, db: &DatabaseStore) {
         let chats = self.chats.lock().await.drain();
         for chat in chats {
@@ -292,21 +273,13 @@ fn emit<R: Runtime>(app: &AppHandle<R>, side_id: &str, update: SideChatUpdate) {
     );
 }
 
-/// What the main chat is, read from its persisted row: the provider, its
-/// native session id, where it runs, and the model and reasoning effort the
-/// user picked for it (the picker persists both on every change).
 struct MainSession {
     provider: ProviderKind,
     native_id: String,
     cwd: PathBuf,
     model: Option<String>,
     effort: Option<String>,
-    /// Claude's context-window pick (`1m`), so the fork can hold the whole
-    /// transcript it reads: a 1M main chat forked onto the 200k default
-    /// would fail once the conversation outgrows it.
     context_window: Option<String>,
-    /// Points the CLI at the provider account the chat runs on, so the fork
-    /// finds its transcript and bills that account.
     env: HashMap<String, String>,
 }
 
@@ -336,17 +309,12 @@ fn main_session<R: Runtime>(app: &AppHandle<R>, thread_id: &str) -> Result<MainS
         native_id,
         cwd,
         model: non_blank(record.model.as_deref()),
-        // The managed SDK accepts a Cursor model ID but no separate effort.
         effort: non_blank(record.effort.as_deref()).filter(|_| provider != ProviderKind::Cursor),
         context_window: non_blank(record.context_window.as_deref()),
         env: crate::provider_accounts::session_env_for_thread(app, provider, thread_id),
     })
 }
 
-/// Start a side chat that forks `thread_id`'s provider session and asks
-/// `text`. Returns once the fork exists and the first turn is running, with
-/// the model and effort the fork runs on; the answer streams on
-/// [`SIDE_CHAT_EVENT`].
 #[tauri::command]
 pub async fn agent_chat_side_chat_start<R: Runtime>(
     app: AppHandle<R>,
@@ -363,8 +331,6 @@ pub async fn agent_chat_side_chat_start<R: Runtime>(
     if super::agent_chat::thread_runs_on_device_pub(&app, &thread_id.0) {
         return Err("Side chat isn't available for chats running on another device yet.".into());
     }
-    // Resolve the account and register the start as one step against
-    // account removal, which closes registered side chats.
     let account_change = crate::provider_accounts::account_change_lock().await;
     let main = main_session(&app, &thread_id.0)?;
     let registry: State<'_, ProviderRegistry> = app.state();
@@ -374,8 +340,6 @@ pub async fn agent_chat_side_chat_start<R: Runtime>(
     }
     let store: State<'_, SideChatStore> = app.state();
     let db: State<'_, DatabaseStore> = app.state();
-    // Publish the claim and persist the first question before the provider
-    // can stream an answer or a close can interrupt it.
     let token = {
         let mut chats = store.chats.lock().await;
         let token = chats.begin(&side_id)?;
@@ -436,7 +400,6 @@ pub fn agent_chat_side_chat_list(
 
 const SIDE_CHAT_CANCELLED: &str = "The side chat was closed before it started.";
 
-/// Ask a follow-up in an open side chat. It continues the same fork.
 #[tauri::command]
 pub async fn agent_chat_side_chat_send<R: Runtime>(
     app: AppHandle<R>,
@@ -468,8 +431,6 @@ pub async fn agent_chat_side_chat_send<R: Runtime>(
     Ok(())
 }
 
-/// Close a side chat and reap its process, or cancel its pending start.
-/// Idempotent.
 #[tauri::command]
 pub async fn agent_chat_side_chat_close<R: Runtime>(
     app: AppHandle<R>,
@@ -484,8 +445,6 @@ pub async fn agent_chat_side_chat_close<R: Runtime>(
     Ok(())
 }
 
-// The same isolated adapters used by managed workflows disable native
-// tools and fan-out. The only host tool can return the already-copied text.
 struct SideContext(String);
 
 #[async_trait::async_trait]
@@ -502,7 +461,6 @@ impl ManagedToolHandler for SideContext {
         Ok(json!({ "history": self.0 }))
     }
 
-    // The bridge owns process containment. This tool keeps no external state.
     fn record_runtime(&self, _: Value) -> Result<(), String> {
         Ok(())
     }
@@ -615,8 +573,6 @@ async fn pump_managed_events<R: Runtime>(
             },
             ProviderRuntimeEvent::RuntimeWarning { message, .. } => {
                 if message.starts_with(managed_bridge::LAG_WARNING_PREFIX) {
-                    // Keep going, but mark the gap so a truncated answer
-                    // never reads as complete.
                     log::warn!("Side chat {side_id}: {message}");
                     SideChatUpdate::Delta { text: LOST_OUTPUT_NOTE.into() }
                 } else {
@@ -655,16 +611,12 @@ async fn send_managed(session: &ManagedBridgeSession, text: String) -> Result<()
         .map_err(|error| error.to_string())
 }
 
-// ── Claude ──────────────────────────────────────────────────────────────
-
 async fn start_claude<R: Runtime>(
     app: &AppHandle<R>,
     side_id: &str,
     main: &MainSession,
     question: &str,
 ) -> Result<(SideChat, SideChatStarted), String> {
-    // Never touch Claude's on-disk session here: the SDK reads the main
-    // transcript to fork it and, with `persistSession: false`, writes none.
     let child = spawn_claude_sidecar(&main.cwd, main.env.clone())
         .await
         .map_err(|error| format!("Couldn't start the side chat: {error}"))?;
@@ -702,9 +654,6 @@ async fn start_claude<R: Runtime>(
     ))
 }
 
-/// A dedicated Claude sidecar in `cwd`, separate from the main session's.
-/// Also used by chat forks for their one-shot `fork-session` call. `env`
-/// points it at the chat's provider account, when it runs on one.
 pub(crate) async fn spawn_claude_sidecar(
     cwd: &std::path::Path,
     env: HashMap<String, String>,
@@ -721,8 +670,6 @@ pub(crate) async fn spawn_claude_sidecar(
     .await
     .map_err(|error| format!("Claude sidecar: {error}"))
 }
-
-// ── Codex ───────────────────────────────────────────────────────────────
 
 /// A dedicated `codex app-server` in `cwd` with user automation switched off
 /// (see [`codex_side_chat_args`]). Also used by chat forks, which only fork
@@ -763,7 +710,6 @@ pub(crate) async fn codex_initialize(child: &JsonRpcChild) -> Result<(), String>
         .map_err(|error| error.to_string())
 }
 
-/// The names of the MCP servers `child`'s Codex config would start in `cwd`.
 pub(crate) async fn codex_mcp_servers(
     child: &JsonRpcChild,
     cwd: &std::path::Path,
@@ -783,15 +729,11 @@ async fn start_codex<R: Runtime>(
     main: &MainSession,
     question: &str,
 ) -> Result<(SideChat, SideChatStarted), String> {
-    // An extra provider account runs its own CLI login, never the route.
     if crate::provider_accounts::on_chatgpt_route(
         ProviderKind::Codex,
         &main.env,
         crate::agent_provider::codex::chatgpt::owner().managed_selected_now(),
     ) {
-        // App-owned ChatGPT-plan routing needs the token-bound launch the
-        // main adapter performs; a plain app-server would bill another
-        // account or fail. Refuse honestly rather than guess.
         return Err(
             "Side chat isn't available while Codex uses your ChatGPT plan connection yet.".into(),
         );
@@ -865,10 +807,6 @@ async fn start_codex<R: Runtime>(
     ))
 }
 
-// ── Event pump ──────────────────────────────────────────────────────────
-
-/// Forward the side process's notifications to the renderer, decline every
-/// server request that would act, and report the process's exit.
 fn spawn_pump<R: Runtime>(
     app: AppHandle<R>,
     side_id: String,
@@ -911,7 +849,6 @@ fn spawn_pump<R: Runtime>(
             }
         }
         emit(&app, &side_id, SideChatUpdate::Closed);
-        // Drop the dead entry so a later send reports the ended chat.
         if let Some(store) = app.try_state::<SideChatStore>() {
             store
                 .chats

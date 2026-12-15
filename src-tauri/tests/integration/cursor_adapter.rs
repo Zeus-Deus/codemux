@@ -1,9 +1,3 @@
-//! Cursor ACP adapter integration coverage.
-//!
-//! The live smoke test is ignored in CI because it requires an installed,
-//! authenticated Cursor Agent CLI. Run it manually when changing session
-//! lifecycle or model configuration behavior.
-
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -33,9 +27,6 @@ async fn cursor_discovery_uses_existing_credentials_without_requesting_login() {
 
 #[tokio::test]
 async fn cursor_discovery_reports_signed_out_without_requesting_login() {
-    // Hard-link rather than copy: a freshly written copy can fail to exec
-    // with ETXTBSY on Linux when a sibling test forks while it is still open
-    // for writing. The fixture keys off the link's name, not its contents.
     let fixture = std::path::Path::new(env!("CARGO_BIN_EXE_fake_cursor_acp"));
     let fixture_dir =
         tempfile::tempdir_in(fixture.parent().expect("fixture directory")).expect("link directory");
@@ -80,13 +71,10 @@ fn start_input(
     }
 }
 
-/// Provider wired to the `fake_cursor_acp` fixture instead of a real CLI.
 fn fixture_provider() -> CursorAgentProvider {
     fixture_provider_with_commands().0
 }
 
-/// Same fixture provider, plus the command cache it shares with the IPC
-/// layer so a test can read what the live session published.
 fn fixture_provider_with_commands() -> (CursorAgentProvider, Arc<AcpSlashCommandCache>) {
     let commands = Arc::new(AcpSlashCommandCache::new());
     let provider = CursorAgentProvider::new_with_slash_command_cache(
@@ -137,14 +125,6 @@ fn fixture_turn(thread_id: &str, text: &str) -> SendTurnInput {
     }
 }
 
-/// Regression: `session/prompt`'s response is resolved through the
-/// transport's oneshot while the trailing `agent_message_chunk`
-/// notifications ahead of it on stdout are still queued in the session's
-/// broadcast channel. Completing the turn on the response alone dropped
-/// that tail — the assistant message the transcript persisted was short by
-/// however many chunks lost the race. The adapter now waits for its
-/// notification pipeline to drain before finishing the turn, so the
-/// completed item must carry every chunk the fixture wrote.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cursor_turn_keeps_trailing_message_chunks() {
     const CHUNKS: usize = 40;
@@ -189,9 +169,6 @@ async fn cursor_turn_keeps_trailing_message_chunks() {
         .expect("stop fixture session");
 }
 
-/// The catalogue arrives as a plain `session/update` after `session/new`,
-/// before any turn is active, and its entries carry no argument hint. The
-/// session must record it anyway, under its own provider key.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn live_session_update_populates_the_shared_command_cache() {
     let (provider, commands) = fixture_provider_with_commands();
@@ -203,8 +180,6 @@ async fn live_session_update_populates_the_shared_command_cache() {
         .await
         .expect("start fixture session");
 
-    // The catalogue is pushed independently of the `session/new` response,
-    // so it can legitimately land a moment after the session is ready.
     let published = timeout(Duration::from_secs(10), async {
         loop {
             let entries = commands.cached(AcpDialect::Cursor, &cwd).await;
@@ -231,8 +206,6 @@ async fn live_session_update_populates_the_shared_command_cache() {
         )
         .await
         .is_err());
-    // A catalogue owned by another conversation must not be returned just
-    // because it has the same cwd.
     assert!(provider
         .session_slash_commands(ThreadId("missing-conversation".into()), &cwd)
         .await
@@ -261,11 +234,6 @@ async fn live_session_update_populates_the_shared_command_cache() {
         .expect("stop fixture session");
 }
 
-/// Regression: a turn that ends with a `session/request_permission` still
-/// outstanding used to clear the pending map silently. The child never got
-/// the `cancelled` outcome ACP requires, and the UI's approval surface was
-/// never resolved — clicking Allow afterwards failed with
-/// `RequestNotPending` on a card that could no longer be dismissed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cursor_turn_cancels_an_open_permission_request() {
     let provider = fixture_provider();
@@ -308,7 +276,6 @@ async fn cursor_turn_cancels_an_open_permission_request() {
     assert_eq!(resolved_id, opened);
     assert!(matches!(decision, ApprovalDecision::Cancel));
 
-    // The approval is genuinely gone, not just visually resolved.
     let err = provider
         .respond_to_request(
             ThreadId(thread_id.into()),
@@ -327,13 +294,6 @@ async fn cursor_turn_cancels_an_open_permission_request() {
         .expect("stop fixture session");
 }
 
-/// Regression: Stop must reach the child no matter where in the turn's
-/// lifecycle it lands. The fixture holds this prompt open until it
-/// receives a `session/cancel`, so the turn can only complete if the
-/// adapter actually delivered the interrupt — and delivered it after the
-/// prompt, since the fixture had to receive the prompt to hold it. A
-/// Stop that arrives before the prompt goes out is equally honored: the
-/// worker abandons the turn instead of sending it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cursor_stop_is_never_lost_whenever_it_lands() {
     let provider = fixture_provider();
@@ -374,9 +334,6 @@ async fn cursor_stop_is_never_lost_whenever_it_lands() {
         .expect("stop fixture session");
 }
 
-/// Run manually with:
-/// `cargo test -j 2 --manifest-path src-tauri/Cargo.toml --test integration \
-///   cursor_adapter::cursor_real_session_resumes_across_fast_tier_changes -- --ignored --nocapture`
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires real cursor-agent CLI + Cursor auth; run manually"]
 async fn cursor_real_session_resumes_across_fast_tier_changes() {
@@ -448,8 +405,6 @@ async fn cursor_real_session_resumes_across_fast_tier_changes() {
         .expect("stop final Cursor session");
 }
 
-/// A local chat receives Codemux's MCP gateway as one HTTP server whose
-/// token, unique to the chat, the gateway accepts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cursor_chat_receives_the_codemux_mcp_gateway() {
     let provider = CursorAgentProvider::new(CursorProviderConfig {
@@ -515,8 +470,6 @@ async fn cursor_chat_receives_the_codemux_mcp_gateway() {
         .expect("stop fixture session");
 }
 
-/// The `mcpServers` the fake agent saw on its latest `session/new` or
-/// `session/load`, read back through a `mcp-servers` turn.
 async fn mcp_servers_seen(
     provider: &CursorAgentProvider,
     events: &mut codemux_lib::agent_provider::ProviderEventStream,
@@ -566,8 +519,6 @@ async fn listed_tool_names(servers: &serde_json::Value) -> Vec<String> {
         .collect()
 }
 
-/// A reopened chat rotates its credential and acts for its current workspace: a
-/// plugin server scoped to the old workspace disappears from its tools.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reopened_cursor_chat_takes_its_new_workspace() {
     let registry = codemux_lib::mcp::registry::McpRegistry::new();

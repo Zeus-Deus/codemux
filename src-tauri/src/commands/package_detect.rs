@@ -9,7 +9,6 @@ pub struct DetectedSetup {
     pub enabled: bool,
 }
 
-/// The JS package manager implied by the project's lockfile, if any.
 fn js_lockfile_manager(root: &Path) -> Option<&'static str> {
     if root.join("bun.lock").exists() || root.join("bun.lockb").exists() {
         Some("bun")
@@ -27,8 +26,6 @@ fn js_lockfile_manager(root: &Path) -> Option<&'static str> {
     }
 }
 
-/// Scan a project directory for package managers, environment files, and other
-/// tooling indicators. Returns suggested setup commands in priority order.
 #[tauri::command]
 pub fn detect_package_manager(project_path: String) -> Result<Vec<DetectedSetup>, String> {
     let root = Path::new(&project_path);
@@ -38,12 +35,10 @@ pub fn detect_package_manager(project_path: String) -> Result<Vec<DetectedSetup>
 
     let mut results: Vec<DetectedSetup> = Vec::new();
 
-    // ── JavaScript / Node ──
     match js_lockfile_manager(root) {
         Some(pm) => results.push(DetectedSetup {
             id: pm.into(),
             label: format!("Install dependencies ({pm})"),
-            // A committed npm lockfile gets the reproducible install.
             command: if pm == "npm" { "npm ci".into() } else { format!("{pm} install") },
             enabled: true,
         }),
@@ -56,7 +51,6 @@ pub fn detect_package_manager(project_path: String) -> Result<Vec<DetectedSetup>
         None => {}
     }
 
-    // ── Rust ──
     if root.join("Cargo.toml").exists() {
         results.push(DetectedSetup {
             id: "cargo".into(),
@@ -66,7 +60,6 @@ pub fn detect_package_manager(project_path: String) -> Result<Vec<DetectedSetup>
         });
     }
 
-    // ── Go ──
     if root.join("go.mod").exists() {
         results.push(DetectedSetup {
             id: "go".into(),
@@ -76,10 +69,8 @@ pub fn detect_package_manager(project_path: String) -> Result<Vec<DetectedSetup>
         });
     }
 
-    // ── Python ──
     let has_pyproject = root.join("pyproject.toml").exists();
     if root.join("poetry.lock").exists() || (has_pyproject && !root.join("uv.lock").exists()) {
-        // poetry.lock present, or pyproject.toml without uv.lock → poetry
         if root.join("poetry.lock").exists() {
             results.push(DetectedSetup {
                 id: "poetry".into(),
@@ -109,7 +100,6 @@ pub fn detect_package_manager(project_path: String) -> Result<Vec<DetectedSetup>
         });
     }
 
-    // ── Ruby ──
     if root.join("Gemfile").exists() {
         results.push(DetectedSetup {
             id: "ruby".into(),
@@ -119,7 +109,6 @@ pub fn detect_package_manager(project_path: String) -> Result<Vec<DetectedSetup>
         });
     }
 
-    // ── PHP ──
     if root.join("composer.json").exists() {
         results.push(DetectedSetup {
             id: "php".into(),
@@ -129,7 +118,6 @@ pub fn detect_package_manager(project_path: String) -> Result<Vec<DetectedSetup>
         });
     }
 
-    // ── Environment ──
     if root.join(".env.example").exists() {
         results.push(DetectedSetup {
             id: "env".into(),
@@ -153,7 +141,6 @@ pub fn detect_package_manager(project_path: String) -> Result<Vec<DetectedSetup>
         });
     }
 
-    // ── Git submodules ──
     if root.join(".gitmodules").exists() {
         results.push(DetectedSetup {
             id: "submodules".into(),
@@ -163,7 +150,6 @@ pub fn detect_package_manager(project_path: String) -> Result<Vec<DetectedSetup>
         });
     }
 
-    // ── Docker Compose (disabled by default) ──
     let has_compose = root.join("docker-compose.yml").exists()
         || root.join("docker-compose.yaml").exists()
         || root.join("compose.yml").exists()
@@ -180,42 +166,27 @@ pub fn detect_package_manager(project_path: String) -> Result<Vec<DetectedSetup>
     Ok(results)
 }
 
-/// A command the project probably starts its app with, offered when the user
-/// has not set a run command yet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RunCandidate {
     pub command: String,
-    /// The file the suggestion was read from, shown so the user can tell
-    /// `make dev` from `npm run dev`.
     pub source: String,
 }
 
-/// Script and target names that usually start a long-running app, best first.
 const RUN_NAMES: [&str; 5] = ["dev", "start", "serve", "run", "watch"];
 
-/// Name parts that mark a script as a one-off task even when another part is
-/// a run name, as in `test:watch`, `build:watch` or `test:run`.
 const TASK_NAMES: [&str; 9] = [
     "test", "build", "lint", "check", "typecheck", "format", "fmt", "e2e", "coverage",
 ];
 
-/// Suggest run commands for a project: package.json scripts (run with the
-/// lockfile's package manager), Makefile and justfile targets, Cargo, Go,
-/// Django and Docker Compose. Best guesses come first.
 #[tauri::command]
 pub async fn detect_run_candidates(project_path: String) -> Result<Vec<RunCandidate>, String> {
-    // File reads stay off the GTK main thread, like `commands/files.rs`.
     tokio::task::spawn_blocking(move || detect_run_candidates_blocking(Path::new(&project_path)))
         .await
         .map_err(|e| e.to_string())?
 }
 
-/// Largest manifest read when detecting run commands. Real package.json,
-/// Makefile and justfile files are far smaller.
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 
-/// Read a manifest only when it is a regular file within the size cap, so a
-/// huge file, FIFO or symlink to a device cannot stall detection.
 fn read_manifest(path: &Path) -> Option<String> {
     let meta = std::fs::metadata(path).ok()?;
     if !meta.is_file() || meta.len() > MAX_MANIFEST_BYTES {
@@ -283,8 +254,6 @@ fn detect_run_candidates_blocking(root: &Path) -> Result<Vec<RunCandidate>, Stri
     Ok(out)
 }
 
-/// package.json scripts that look like they start the app: the well-known
-/// names first, then variants such as `dev:web` or `tauri:dev`.
 fn package_json_run_scripts(root: &Path) -> Vec<String> {
     let Some(text) = read_manifest(&root.join("package.json")) else {
         return Vec::new();
@@ -323,16 +292,12 @@ fn package_json_run_scripts(root: &Path) -> Vec<String> {
     names
 }
 
-/// Makefile / justfile targets named like a run entry point, best first.
 fn run_targets(text: &str) -> Vec<&'static str> {
     let defined: Vec<&str> = text
         .lines()
         .filter(|l| !l.starts_with([' ', '\t', '#', '.']))
         .filter_map(|l| {
             let (head, rest) = l.split_once(':')?;
-            // `name := value`, `name ::= value` and `A ?= x:y` are
-            // assignments, not targets. `run::` is a double-colon rule.
-            // just recipe parameters (`dev port='3000':`) stay targets.
             if rest.trim_start_matches(':').starts_with('=') {
                 return None;
             }
@@ -344,7 +309,6 @@ fn run_targets(text: &str) -> Vec<&'static str> {
             {
                 return None;
             }
-            // just marks quiet recipes with a leading `@`.
             Some(name.trim_start_matches('@'))
         })
         .collect();
@@ -360,8 +324,6 @@ mod tests {
     use super::*;
     use std::fs;
 
-    /// Each case writes `files` into a fresh directory and checks the
-    /// detected ids (in order) and the first entry's command, if given.
     #[test]
     fn detects_package_managers_from_marker_files() {
         let cases: &[(&[&str], &[&str], Option<&str>)] = &[
@@ -509,7 +471,6 @@ mod tests {
     fn run_targets_handle_quiet_recipes_and_posix_assignments() {
         assert_eq!(run_targets("@dev:\n    cargo watch\n"), ["dev"]);
         assert!(run_targets("run ::= ./app\nstart :::= x\ndev ?= x:y\nserve += a:b\n").is_empty());
-        // just recipe parameters with defaults are still recipes.
         assert_eq!(run_targets("watch port='3000':\n    x\n"), ["watch"]);
         assert_eq!(run_targets("serve:: deps\n\t./app\n"), ["serve"]);
     }
@@ -543,7 +504,6 @@ mod tests {
         let mut big = "dev:\n\t./app\n".to_string();
         big.push_str(&"#".repeat(MAX_MANIFEST_BYTES as usize));
         fs::write(dir.path().join("Makefile"), big).unwrap();
-        // A directory named like a manifest is not read either.
         fs::create_dir(dir.path().join("justfile")).unwrap();
         assert!(run_candidates(&dir).is_empty());
     }

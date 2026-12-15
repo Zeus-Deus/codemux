@@ -48,10 +48,6 @@ fn isolate_env(tmp: &std::path::Path) {
     std::env::remove_var("WAYLAND_DISPLAY");
 }
 
-/// Two distinct loopback ports that are free now. They are picked below the
-/// kernel's ephemeral range: a port is released here before `serve` binds
-/// it, and in that gap the kernel can hand an ephemeral number to any
-/// outgoing loopback connection as its source port, so serve's bind fails.
 fn free_loopback_ports() -> (u16, u16) {
     const FIRST: u16 = 20_000;
     let ephemeral = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
@@ -72,7 +68,6 @@ fn free_loopback_ports() -> (u16, u16) {
             }
         }
     }
-    // A machine whose ephemeral range starts low leaves only ephemeral ports.
     while held.len() < 2 {
         held.push(std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port"));
     }
@@ -85,7 +80,6 @@ fn wait_healthy(base: &str) {
         .timeout(Duration::from_secs(5))
         .build()
         .expect("http client");
-    // The listener is already bound; this only waits for a loaded machine.
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     loop {
         if let Ok(resp) = client.get(format!("{base}/api/health")).send() {
@@ -108,7 +102,6 @@ fn serve_flags_override_the_persisted_config() {
     let (persisted_port, flag_port) = free_loopback_ports();
     assert_ne!(persisted_port, flag_port);
 
-    // A box configured for all-interfaces, no relay.
     {
         let db = codemux_lib::database::init_database().expect("open isolated db");
         web_remote::update_config_headless(&db, |cfg| {
@@ -124,7 +117,6 @@ fn serve_flags_override_the_persisted_config() {
     let app = codemux_lib::build_headless_app().expect("headless serve app should build");
     let handle = app.handle().clone();
 
-    // `codemux serve --scope loopback --port <flag_port> --relay`
     let result = tauri::async_runtime::block_on(serve_startup(
         &handle,
         &ServeOptions {
@@ -142,19 +134,14 @@ fn serve_flags_override_the_persisted_config() {
         "--scope wins"
     );
     assert!(result.status.relay_mode_enabled, "--relay forces relay on");
-    // `--relay` keeps serve up without its listener; a failed bind must say so
-    // here rather than as a health check that never passes.
     assert_eq!(result.status.bind_error, None, "the --port listener must bind");
     wait_healthy(&format!("http://127.0.0.1:{flag_port}"));
 
-    // The persisted port was never bound — the override replaced it rather
-    // than binding both.
     assert!(
         std::net::TcpListener::bind(("127.0.0.1", persisted_port)).is_ok(),
         "the overridden port should be free, not still bound by serve"
     );
 
-    // A deliberate override is persisted, so the next boot restores it.
     let persisted = {
         let db = codemux_lib::database::init_database().expect("reopen isolated db");
         web_remote::load_config_from_db(&db)

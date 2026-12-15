@@ -3,7 +3,6 @@ use windows_sys::Win32::Storage::FileSystem::{
     FileIdInfo, GetFileInformationByHandleEx, FILE_ID_INFO,
 };
 
-/// Return the volume serial number and full 128-bit file ID of an open handle.
 pub(crate) fn file_id(handle: &File) -> io::Result<(u64, u128)> {
     let mut info = std::mem::MaybeUninit::<FILE_ID_INFO>::uninit();
     // SAFETY: the handle stays open and the buffer has the required size and alignment.

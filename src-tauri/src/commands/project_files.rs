@@ -1,13 +1,3 @@
-//! `list_project_files` — fuzzy filename search for the chat composer's
-//! `@` mention popup and `+ → File…` picker (Step 8 Stage 1).
-//!
-//! Audit decision (Step 8 research): the project index
-//! (`crate::indexing`) is a lexical *content* index (chunks files into 40-line blocks, scored
-//! by term-count). `search_file_names` is filename-only but lacks
-//! fuzzy ranking, scoring, and caching. This command lives alongside
-//! both — purpose-built for fast filename autocomplete with fuzzy
-//! ranking + 60s in-memory cache.
-
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -21,21 +11,14 @@ use nucleo_matcher::{Config, Matcher};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-/// Step 8 Stage 2 — content tier thresholds. Mirrors the locked
-/// research decision: full inline for files ≤200KB AND ≤1500 lines;
-/// bounded first-50 preview + outline for anything larger.
 const FULL_CONTENT_BYTES_LIMIT: u64 = 200 * 1024;
 const FULL_CONTENT_LINE_LIMIT: usize = 1500;
 const TRUNCATED_PREVIEW_LINES: usize = 50;
 const BINARY_SNIFF_BYTES: usize = 8 * 1024;
-/// A workspace file can be much larger than the attachment preview. Stop
-/// scanning after this many text bytes instead of loading the whole file.
 const MAX_ATTACHMENT_TEXT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_ATTACHMENT_PREVIEW_BYTES: usize = 32 * 1024;
 const MAX_ATTACHMENT_OUTLINE_ENTRIES: usize = 200;
 
-/// Step 8 Stage 3 — folder-tree rendering caps. Walking is bounded by
-/// depth and visits; the rendered tree uses at most this many entries.
 const FOLDER_TREE_MAX_ENTRIES: usize = 100;
 const FOLDER_WALK_MAX_VISITS: usize = 10_000;
 const FOLDER_WALK_MAX_DEPTH: usize = 8;
@@ -58,25 +41,14 @@ fn to_forward_slash(p: impl AsRef<Path>) -> String {
     }
 }
 
-/// Cache TTL for the per-cwd file list. Aligns with the frontend skills
-/// store TTL (60s) so the user's mental model of "freshness" is
-/// consistent across cached lookups.
 const CACHE_TTL: Duration = Duration::from_secs(60);
 
-/// Hard upper bound on entries returned to the frontend. Even at the
-/// `+` button's submode, no UI surface usefully consumes >500 paths
-/// at once; cap below the popup virtualization threshold.
 const MAX_LIMIT: usize = 500;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct FileMatch {
-    /// Path relative to `cwd`.
     pub path: String,
-    /// Absolute, canonicalized path. Used by the frontend to attach
-    /// without re-resolving.
     pub absolute_path: String,
-    /// Fuzzy match score. Higher = better. `0` for empty-query
-    /// (alphabetical) listings.
     pub score: u32,
 }
 
@@ -92,10 +64,7 @@ impl AsRef<str> for FileCandidate<'_> {
 }
 
 struct CacheEntry {
-    /// Relative paths (UTF-8 lossy). Pre-sorted alphabetically for the
-    /// empty-query path.
     paths: Vec<String>,
-    /// Parallel array of absolute paths, same indices as `paths`.
     absolute: Vec<String>,
     scanned_at: Instant,
 }
@@ -112,8 +81,6 @@ fn cached_project(cwd: &Path) -> Arc<CacheEntry> {
 fn cached_project_with(cwd: &Path, walk: impl FnOnce(&Path) -> CacheEntry) -> Arc<CacheEntry> {
     let slot = {
         let mut cache = CACHE.lock().unwrap();
-        // An uninitialized slot already owns this folder's in-flight walk.
-        // Expired initialized slots are replaced atomically by a new generation.
         if let Some(slot) = cache
             .get(cwd)
             .filter(|slot| {
@@ -136,22 +103,9 @@ fn cached_project_with(cwd: &Path, walk: impl FnOnce(&Path) -> CacheEntry) -> Ar
         }
     };
 
-    // Only callers for this folder wait on initialization. In-flight slots
-    // survive eviction, and old snapshot readers retain their immutable entry.
     slot.get_or_init(|| Arc::new(walk(cwd))).clone()
 }
 
-/// List project files under `cwd`, fuzzy-ranked by `query` if present.
-///
-/// - Walks `cwd` respecting `.gitignore`, `.ignore`, and
-///   `.git/info/exclude` via the `ignore` crate (ripgrep's walker).
-/// - Caches the walk result per `cwd` for 60s. Re-walks on cache
-///   miss or TTL expiry.
-/// - Empty / `None` query returns the first `limit` paths alphabetical.
-/// - Non-empty query fuzzy-matches with `nucleo-matcher`.
-/// - Non-existent or non-directory `cwd` returns `Ok(vec![])`, not
-///   `Err` — the popup shouldn't error-flash when a workspace is
-///   transiently misconfigured.
 #[tauri::command]
 pub async fn list_project_files(
     cwd: String,
@@ -206,9 +160,6 @@ fn list_project_files_blocking(
         Normalization::Smart,
     );
 
-    // `match_list` returns items already sorted by score (highest
-    // first). Carry each path pair through matching to avoid rebuilding a
-    // project-sized lookup map for every keystroke.
     let candidates = paths
         .iter()
         .zip(absolute)
@@ -235,7 +186,7 @@ fn walk_project(cwd: &Path) -> CacheEntry {
     let mut absolute = Vec::new();
 
     let walker = WalkBuilder::new(cwd)
-        .hidden(false) // surface dotfiles like `.env.example` if not gitignored
+        .hidden(false)
         .git_ignore(true)
         .git_exclude(true)
         .git_global(true)
@@ -249,7 +200,6 @@ fn walk_project(cwd: &Path) -> CacheEntry {
             Ok(e) => e,
             Err(_) => continue,
         };
-        // Skip directories — only file entries are listable.
         if !entry.file_type().map(|ft| ft.is_file()).unwrap_or(false) {
             continue;
         }
@@ -267,8 +217,6 @@ fn walk_project(cwd: &Path) -> CacheEntry {
         absolute.push(abs.to_string_lossy().to_string());
     }
 
-    // Sort by relative path for the empty-query / alphabetical surface.
-    // We keep `absolute` aligned via index sort.
     let mut indices: Vec<usize> = (0..paths.len()).collect();
     indices.sort_by(|&a, &b| paths[a].cmp(&paths[b]));
     let sorted_paths: Vec<String> = indices.iter().map(|&i| paths[i].clone()).collect();
@@ -284,21 +232,12 @@ fn walk_project(cwd: &Path) -> CacheEntry {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct FolderMatch {
-    /// Directory path relative to cwd, no trailing slash.
     pub path: String,
-    /// Absolute, canonicalized path.
     pub absolute_path: String,
-    /// Fuzzy-match score; `0` for empty-query / alphabetical.
     pub score: u32,
-    /// Immediate-children count (files + dirs at depth 1).
     pub item_count: usize,
 }
 
-/// List directories under `cwd`, fuzzy-ranked by `query` if present.
-/// Reuses the file-walk cache from `list_project_files`: directory
-/// prefixes are derived from the cached relative paths, so calling
-/// this command after a recent file-list call is essentially free
-/// (no second walk).
 #[tauri::command]
 pub async fn list_project_folders(
     cwd: String,
@@ -327,23 +266,14 @@ fn list_project_folders_blocking(
         return Ok(Vec::new());
     }
 
-    // Reuse the same cache the file walker maintains. If absent, walk
-    // once now — single source of truth means folder ↔ file lists
-    // never drift.
     let entry = cached_project(&canonical_cwd);
     let paths = &entry.paths;
 
-    // Derive directory prefixes + immediate-children counts from the
-    // cached file list. Walking the path components builds every
-    // ancestor directory; counting "immediate" entries requires only
-    // counting paths whose parent equals each candidate dir.
     let mut item_counts: HashMap<String, usize> = HashMap::new();
     let mut dirs: HashSet<String> = HashSet::new();
     for rel in paths {
         let mut current = String::new();
         let segments: Vec<&str> = rel.split('/').collect();
-        // Every prefix except the last (which is the file itself) is
-        // a directory.
         for seg in &segments[..segments.len().saturating_sub(1)] {
             if !current.is_empty() {
                 current.push('/');
@@ -351,32 +281,24 @@ fn list_project_folders_blocking(
             current.push_str(seg);
             dirs.insert(current.clone());
         }
-        // Tally the file's immediate parent so we can surface
-        // item_count in the popup chip preview.
         let parent = if segments.len() <= 1 {
             ""
         } else {
-            // Reconstruct the parent by joining all but the last segment.
-            // Doing it this way avoids allocating per-segment.
             let last = segments.last().unwrap();
             &rel[..rel.len() - last.len() - if rel.contains('/') { 1 } else { 0 }]
         };
         *item_counts.entry(parent.to_string()).or_insert(0) += 1;
     }
 
-    // Fold "" (the root) into the dirs map so it can be returned too
-    // when the user wants to attach the workspace root itself.
     dirs.insert(String::new());
 
-    // Counts also need to include subdirectories as items of their parents.
-    // For each dir, count direct subdirectories whose parent equals it.
     for dir in &dirs {
         let parent = match dir.rfind('/') {
             Some(i) => &dir[..i],
             None => "",
         };
         if dir == parent {
-            continue; // skip self-reference (the root entry)
+            continue;
         }
         *item_counts.entry(parent.to_string()).or_insert(0) += 1;
     }
@@ -384,9 +306,6 @@ fn list_project_folders_blocking(
     let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
     let trimmed_query = query.as_deref().map(str::trim).unwrap_or("");
 
-    // Skip the empty-string root entry from the surfaced list — users
-    // typically don't want to "attach the project root" via a popup
-    // pick (they'd just message the agent without an attachment).
     let mut candidate_dirs: Vec<String> = dirs.into_iter().filter(|d| !d.is_empty()).collect();
     candidate_dirs.sort();
 
@@ -423,10 +342,6 @@ fn list_project_folders_blocking(
 pub struct FolderAttachmentInfo {
     pub absolute_path: String,
     pub relative_path: Option<String>,
-    /// Pre-rendered unicode tree, bounded by the caller's `max_depth` and
-    /// the hard depth cap. Truncated at FOLDER_TREE_MAX_ENTRIES with a
-    /// trailing marker. `item_count` is a lower bound when the walk stops
-    /// early or encounters an error.
     pub tree: String,
     pub item_count: usize,
     pub item_count_lower_bound: bool,
@@ -444,8 +359,6 @@ fn open_bounded_file(path: &Path, allow_symlinks: bool) -> std::io::Result<std::
     #[cfg(windows)]
     if !allow_symlinks {
         use std::os::windows::fs::OpenOptionsExt;
-        // Open the reparse point itself so a replaced symlink cannot
-        // redirect the bounded read to another file.
         const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
         options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
@@ -531,8 +444,6 @@ impl FolderWalkFilter {
         .into_iter()
         .flatten()
         {
-            // Git treats unreadable and nonregular optional config sources as
-            // unavailable. Byte budgets still reject the preview.
             let bytes = match Self::read_bounded_file(&file, rule_bytes, true) {
                 Ok(Some(bytes)) => bytes,
                 Ok(None) | Err(RuleReadError::Io(_) | RuleReadError::NonRegular(_)) => continue,
@@ -559,9 +470,6 @@ impl FolderWalkFilter {
     fn config_exclude_path(bytes: &[u8], home: Option<&Path>) -> Option<PathBuf> {
         use std::sync::OnceLock;
 
-        // Match the file picker's `ignore` parser on the bounded snapshot.
-        // Its byte matcher ignores unrelated non-UTF-8 text and falls through
-        // to lower-priority sources when the selected path cannot be decoded.
         static EXCLUDES_FILE: OnceLock<regex::bytes::Regex> = OnceLock::new();
         let matcher = EXCLUDES_FILE.get_or_init(|| {
             regex::bytes::Regex::new(r#"(?im-u)^\s*excludesfile\s*=\s*"?\s*(\S+?)\s*"?\s*$"#)
@@ -630,16 +538,12 @@ impl FolderWalkFilter {
             let exclude = self.load_rule_file(dir, &dot_git.join("info/exclude"))?;
             return Ok((true, exclude));
         }
-        // Linked worktrees store their Git directory in a `.git` file and
-        // may keep `info/exclude` outside the attached folder.
         if !dot_git_metadata.is_file() {
             return Err(format!(
                 "attachment ignore rules are not a regular file: {}",
                 dot_git.display()
             ));
         }
-        // The picker follows linked-worktree pointer symlinks. This read is
-        // still capped and validates the opened handle as a regular file.
         let bytes = Self::read_bounded_file(&dot_git, &mut self.rule_bytes, true)
             .map_err(RuleReadError::into_message)?
             .ok_or_else(|| format!("missing attachment Git directory: {}", dot_git.display()))?;
@@ -661,8 +565,6 @@ impl FolderWalkFilter {
             dir.join(git_dir)
         };
         let commondir_file = git_dir.join("commondir");
-        // Worktree metadata pointers may be symlinks; the bounded reader
-        // follows them while validating the opened handle and byte count.
         let commondir_bytes = Self::read_bounded_file(
             &commondir_file,
             &mut self.rule_bytes,
@@ -953,8 +855,6 @@ fn read_folder_for_attachment_with_limit(
     let path = canonical_path.as_path();
     let depth = max_depth.clamp(1, FOLDER_WALK_MAX_DEPTH);
 
-    // The raw walker charges every candidate before filtering it. Rules are
-    // compiled only from bounded bytes captured by the filter.
     let mut filter_state = FolderWalkFilter {
         rules: HashMap::new(),
         global_rules: None,
@@ -967,8 +867,6 @@ fn read_folder_for_attachment_with_limit(
         rule_bytes: 0,
         rule_lines: 0,
     };
-    // The canonical root is shared by the rules and the raw walk so symlinked
-    // entry paths cannot select a different set of parent rule files.
     let git_root = path
         .ancestors()
         .find(|ancestor| FolderWalkFilter::has_repository_marker(ancestor));
@@ -980,8 +878,6 @@ fn read_folder_for_attachment_with_limit(
     let filter_for_walk = Arc::clone(&filter);
     let root_for_filter = path.to_path_buf();
     let root_has_git = git_root.is_some();
-    // Keep filesystem iteration order here: sorting before the visit cap
-    // would materialize every entry in a wide directory.
     let mut raw_walker = WalkBuilder::new(path);
     raw_walker
         .hidden(false)
@@ -995,8 +891,6 @@ fn read_folder_for_attachment_with_limit(
         .filter_entry(move |entry| {
             let mut state = filter_for_walk.lock().expect("folder walk filter lock");
             if state.raw_visits >= max_visits {
-                // Yield one sentinel entry so the caller can stop the walk
-                // without scanning the rest of this directory.
                 state.exhausted = true;
                 return true;
             }
@@ -1056,8 +950,6 @@ fn read_folder_for_attachment_with_limit(
             item_count_lower_bound = true;
             continue;
         };
-        // The walker emits the root itself first — skip it; we only
-        // want descendants.
         if entry.depth() == 0 {
             continue;
         }
@@ -1067,8 +959,6 @@ fn read_folder_for_attachment_with_limit(
     }
     item_count_lower_bound |= filter.lock().expect("folder walk filter lock").had_error;
 
-    // Sort: directories first, then files; alphabetical within each
-    // group at every depth level.
     entries.sort_by(|(a, a_dir), (b, b_dir)| {
         let a_rel = a.strip_prefix(path).unwrap_or(a).to_string_lossy().to_string();
         let b_rel = b.strip_prefix(path).unwrap_or(b).to_string_lossy().to_string();
@@ -1078,9 +968,6 @@ fn read_folder_for_attachment_with_limit(
         for i in 0..n {
             let same = a_segments[i] == b_segments[i];
             if !same {
-                // At this divergence point, prefer dirs over files
-                // only if we're at the LAST segment (the diverged
-                // entries themselves). Otherwise alphabetic.
                 let a_at_end = i + 1 == a_segments.len();
                 let b_at_end = i + 1 == b_segments.len();
                 if a_at_end && b_at_end {
@@ -1123,9 +1010,6 @@ fn read_folder_for_attachment_with_limit(
     })
 }
 
-/// Render a sorted entry list as a unicode tree. Each line carries
-/// the appropriate `├──`, `└──`, or `│   ` prefix based on its
-/// relationship to siblings at the same depth.
 fn render_tree(
     root: &Path,
     display_root: &Path,
@@ -1141,11 +1025,6 @@ fn render_tree(
         };
     }
 
-    // For a tree renderer to compute the right prefix at each depth,
-    // we need to know which entries are the LAST in their parent's
-    // child group. Walk the sorted list and, for each entry, find
-    // whether the next entry shares the same parent — if not, this
-    // entry is the last sibling.
     let mut last_at_depth: Vec<bool> = Vec::with_capacity(entries.len().min(cap));
     for i in 0..entries.len().min(cap) {
         let (cur, _) = &entries[i];
@@ -1157,9 +1036,6 @@ fn render_tree(
                 is_last = false;
                 break;
             }
-            // If the next entry is deeper than current's parent, keep
-            // scanning — they're descendants of `cur`, not later
-            // siblings.
             let next_depth = next.iter().count();
             let parent_depth = cur_parent.map(|p| p.iter().count()).unwrap_or(0);
             if next_depth <= parent_depth {
@@ -1179,19 +1055,13 @@ fn render_tree(
             .unwrap_or_else(|| display_root.display().to_string()),
     );
 
-    // Track the "is this depth's lineage last?" stack so we know when
-    // to draw `│` vs space at each level above the current entry.
     let mut ancestor_is_last: Vec<bool> = Vec::new();
 
     for (idx, (entry_path, is_dir)) in visible.iter().enumerate() {
         let rel = entry_path.strip_prefix(root).unwrap_or(entry_path);
         let depth = rel.components().count();
-        // Sync the ancestor stack so its length == depth - 1.
         ancestor_is_last.truncate(depth.saturating_sub(1));
         while ancestor_is_last.len() < depth.saturating_sub(1) {
-            // Look UP for the immediate parent's last-flag. The parent
-            // is whatever entry has path == rel.parent() prefixed with
-            // root. We can get it by walking back through `visible`.
             let parent_components = rel.components().count() - 1;
             let mut parent_last = false;
             for back in (0..idx).rev() {
@@ -1250,8 +1120,6 @@ pub struct FileAttachmentInfo {
     pub absolute_path: String,
     pub relative_path: Option<String>,
     pub line_count: usize,
-    /// True when scanning stopped at the text-byte limit; `line_count`
-    /// then counts only the scanned prefix.
     pub line_count_lower_bound: bool,
     pub bytes: u64,
     pub language: Option<String>,
@@ -1261,12 +1129,6 @@ pub struct FileAttachmentInfo {
     pub outline: Option<Vec<OutlineEntry>>,
 }
 
-/// Read a file for attachment. Full content for small files
-/// (≤200KB AND ≤1500 lines); bounded preview + outline for larger files.
-/// Binary files return `is_text: false` with empty content. Errors
-/// only on actual I/O failures (missing path, permission denied) —
-/// not on "file too large" or "binary" since both are normal cases
-/// the chip needs to render.
 #[tauri::command]
 pub async fn read_file_for_attachment(
     absolute_path: String,
@@ -1331,8 +1193,6 @@ fn read_file_for_attachment_blocking(
         });
     }
 
-    // Decode lossily so byte sequences that aren't strict UTF-8 still
-    // surface useful content rather than failing the attachment.
     let content = String::from_utf8_lossy(&raw).into_owned();
     let line_count = content.lines().count();
 
@@ -1356,7 +1216,6 @@ fn read_file_for_attachment_blocking(
         });
     }
 
-    // Truncated path — preview + outline.
     let preview = bounded_preview(&content);
     let outline = extract_outline(&content, language.as_deref());
 
@@ -1380,8 +1239,6 @@ fn read_attachment_bytes(mut reader: impl Read) -> std::io::Result<(Vec<u8>, boo
         .by_ref()
         .take(BINARY_SNIFF_BYTES as u64)
         .read_to_end(&mut raw)?;
-    // Binary attachments only expose metadata. Text reads at most one byte
-    // beyond the cap so a growing file is bounded even if metadata is stale.
     if is_binary(&raw) {
         return Ok((raw, false));
     }
@@ -1424,21 +1281,10 @@ fn is_binary(bytes: &[u8]) -> bool {
     bytes[..limit].iter().any(|b| *b == 0)
 }
 
-/// Per-language outline regexes. Each `Regex::captures` pattern must
-/// produce a capture group whose name matches `name_capture` — that's
-/// the symbol the outline records. `kind_for` maps the matched
-/// declaration keyword (or a fixed string) to the outline kind label.
 struct LanguageOutline {
     re: Regex,
-    /// Index of the capture group containing the declaration keyword
-    /// ("fn", "class", "def", …). Set to `None` for languages with a
-    /// fixed kind (e.g. markdown headings).
     kind_capture: Option<usize>,
-    /// Index of the capture group containing the symbol name.
     name_capture: usize,
-    /// Override that takes precedence over the matched keyword. Used
-    /// for languages like markdown where the outline kind is
-    /// always the same.
     fixed_kind: Option<&'static str>,
 }
 
@@ -1667,8 +1513,6 @@ mod tests {
             .recv_timeout(Duration::from_secs(5))
             .unwrap();
 
-        // Another directory must remain usable while the first directory's
-        // walk is paused, including when its cache entry is created now.
         let unrelated = tempdir().unwrap();
         fs::write(unrelated.path().join("other.txt"), "other project").unwrap();
         let unrelated_cwd = unrelated.path().canonicalize().unwrap();
@@ -1684,8 +1528,6 @@ mod tests {
             .recv_timeout(Duration::from_millis(100))
             .is_ok();
 
-        // Release and join every worker before assertions so a failure never
-        // leaves a paused scanner or a cache lock behind for peer tests.
         let _ = release_tx.send(());
         let first_entry = first.join().unwrap();
         let second_entry = second.join().unwrap();
@@ -1749,7 +1591,6 @@ mod tests {
         let cwd = dir.path().to_string_lossy().to_string();
         let results = list_project_files(cwd, None, 100).await.unwrap();
         let paths: Vec<&str> = results.iter().map(|m| m.path.as_str()).collect();
-        // Alphabetical, gitignored excluded, .git excluded.
         assert!(paths.contains(&".gitignore"));
         assert!(paths.contains(&"README.md"));
         assert!(paths.contains(&"src/components/chat/AttachmentChip.tsx"));
@@ -1757,13 +1598,10 @@ mod tests {
         assert!(paths.contains(&"src/lib/utils.ts"));
         assert!(!paths.iter().any(|p| p.contains("node_modules")));
         assert!(!paths.iter().any(|p| p.starts_with(".git/")));
-        // Strict ordering check: alphabetical.
         let mut sorted = paths.clone();
         sorted.sort();
         assert_eq!(paths, sorted);
-        // Score is 0 for empty-query.
         assert!(results.iter().all(|m| m.score == 0));
-        // The limit applies to the alphabetical listing too.
         let cwd = dir.path().to_string_lossy().to_string();
         assert_eq!(list_project_files(cwd.clone(), None, 2).await.unwrap().len(), 2);
         assert!(list_project_files(cwd, None, 0).await.unwrap().is_empty());
@@ -1811,8 +1649,6 @@ mod tests {
             }
         }
 
-        // Equal-score matches keep the cache's alphabetical order, including
-        // separate files that share a basename.
         let results = list_project_files(cwd_string, Some("Composer".into()), MAX_LIMIT)
             .await
             .unwrap();
@@ -1840,8 +1676,6 @@ mod tests {
                     .into_owned()
             })
             .collect();
-        // Use distinct absolute paths to detect aliasing when relative names
-        // collide. Every cached candidate must retain its own path pair.
         let entry = CacheEntry {
             paths: vec![path.clone(); MAX_LIMIT + 1],
             absolute: absolute.clone(),
@@ -1879,8 +1713,6 @@ mod tests {
         assert!(result.is_empty());
     }
 
-    // ───── read_file_for_attachment tests (Step 8 Stage 2) ─────
-
     #[test]
     fn attachment_binary_sniff_does_not_read_the_remaining_file() {
         struct UnreadableTail;
@@ -1902,8 +1734,6 @@ mod tests {
     #[test]
     fn attachment_text_reads_beyond_the_binary_sniff_window() {
         let mut content = vec![b'x'; BINARY_SNIFF_BYTES + 100];
-        // Preserve the existing boundary: a NUL immediately after the
-        // sniff window does not classify an attachment as binary.
         content[BINARY_SNIFF_BYTES] = 0;
         let (raw, lower_bound) = read_attachment_bytes(std::io::Cursor::new(&content)).unwrap();
         assert_eq!(raw, content);
@@ -1960,13 +1790,10 @@ mod tests {
     async fn read_file_truncates_when_exceeding_line_limit() {
         let dir = tempdir().unwrap();
         let p = dir.path().join("big.rs");
-        // 1501 lines — just over the line limit, well under bytes.
         let body: String = (1..=1501)
             .map(|i| format!("// line {i}"))
             .collect::<Vec<_>>()
             .join("\n");
-        // Sprinkle a few real declarations so the outline has something
-        // to find on the truncated path.
         let with_decls = format!(
             "{body}\nfn foo_fn() {{}}\nstruct BarStruct;\nenum Baz {{}}\n"
         );
@@ -1981,7 +1808,6 @@ mod tests {
         let outline = info.outline.expect("outline populated when truncated");
         let preview_line_count = info.content.lines().count();
         assert_eq!(preview_line_count, TRUNCATED_PREVIEW_LINES);
-        // line_count reports the FULL file's lines.
         assert_eq!(info.line_count, 1504);
         assert!(
             outline.iter().any(|e| e.kind == "fn" && e.name == "foo_fn"),
@@ -2001,7 +1827,6 @@ mod tests {
     async fn read_file_truncates_when_exceeding_byte_limit() {
         let dir = tempdir().unwrap();
         let p = dir.path().join("fat.txt");
-        // Just over 200KB but well under 1500 lines (one giant line).
         let line: String = "x".repeat(210 * 1024);
         fs::write(&p, &line).unwrap();
         let info =
@@ -2097,9 +1922,6 @@ mod tests {
         assert!(err.contains("not a file"));
     }
 
-    // The outline is only attached on the truncated read path (pinned by
-    // `read_file_truncates_when_exceeding_line_limit`), so the per-language
-    // extraction is exercised on `extract_outline` directly.
     #[test]
     fn outline_extracts_declarations_per_language() {
         let cases: [(&str, &str, &[(&str, &str)]); 4] = [
@@ -2125,7 +1947,6 @@ mod tests {
                 "def foo():\n    pass\nasync def bar():\n    pass\nclass Baz:\n    pass\n",
                 &[("", "foo"), ("", "bar"), ("", "Baz")],
             ),
-            // Receiver methods: the regex skips `(r *Foo)` and captures `Method`.
             (
                 "go",
                 "func TopLevel() {}\nfunc (r *Foo) Method() {}\ntype Bar struct {}\n",
@@ -2154,15 +1975,12 @@ mod tests {
         }
         assert!(extract_outline("fn not_known() {}\n", Some("unknownext")).is_empty());
 
-        // Line numbers are 1-indexed file lines.
         let outline = extract_outline(
             "// preamble\n// padding\nexport function alpha() {}\n",
             Some("ts"),
         );
         assert_eq!(outline.iter().find(|e| e.name == "alpha").unwrap().line, 3);
     }
-
-    // ───── list_project_folders + read_folder_for_attachment (Step 8 Stage 3) ─────
 
     #[tokio::test]
     async fn list_project_folders_empty_query_returns_alphabetical_dirs() {
@@ -2171,21 +1989,16 @@ mod tests {
         let cwd = dir.path().to_string_lossy().to_string();
         let out = list_project_folders(cwd, None, 50).await.unwrap();
         let paths: Vec<&str> = out.iter().map(|m| m.path.as_str()).collect();
-        // Distinct directory prefixes derived from the file walk.
         assert!(paths.contains(&"src"));
         assert!(paths.contains(&"src/components"));
         assert!(paths.contains(&"src/components/chat"));
         assert!(paths.contains(&"src/lib"));
         // node_modules is gitignored — its dir prefix MUST NOT appear.
         assert!(!paths.iter().any(|p| p.contains("node_modules")));
-        // Sorted alphabetically.
         let mut sorted = paths.clone();
         sorted.sort();
         assert_eq!(paths, sorted);
-        // Empty-query returns score = 0.
         assert!(out.iter().all(|m| m.score == 0));
-        // The root ("") is filtered out — users don't pick the root
-        // through the popup.
         assert!(out.iter().all(|m| !m.path.is_empty()));
     }
 
@@ -2208,7 +2021,6 @@ mod tests {
             .iter()
             .find(|m| m.path == "src/components/chat")
             .expect("src/components/chat should be in results");
-        // seed_project drops Composer.tsx + AttachmentChip.tsx into chat/.
         assert_eq!(chat.item_count, 2);
     }
 
@@ -2225,9 +2037,6 @@ mod tests {
     }
 
     fn seed_folder_tree(root: &Path) {
-        // A small tree with predictable depth-1 and depth-2 entries.
-        // Walker should pick up these and render in the right order
-        // (dirs first, then files; alphabetical within group).
         fs::create_dir_all(root.join("a/b")).unwrap();
         fs::create_dir_all(root.join("c")).unwrap();
         fs::write(root.join("a/x.txt"), "x").unwrap();
@@ -2247,32 +2056,26 @@ mod tests {
         )
         .await
         .unwrap();
-        // Header is the directory name; descendants follow.
         let lines: Vec<&str> = info.tree.lines().collect();
         assert!(!lines.is_empty());
-        // Each non-header line carries one of the box-drawing prefixes.
         for line in &lines[1..] {
             assert!(
                 line.contains("├──") || line.contains("└──") || line.contains("│"),
                 "tree line missing box-drawing prefix: {line}"
             );
         }
-        // Top-level entries appear: a/, c/, z.txt.
         assert!(info.tree.contains("a/"));
         assert!(info.tree.contains("c/"));
         assert!(info.tree.contains("z.txt"));
-        // Depth-2 entries appear because max_depth=2.
         assert!(info.tree.contains("x.txt"));
         assert!(info.tree.contains("y.txt"));
         assert!(info.tree.contains("b/"));
-        // Depth-3 deep.txt should NOT appear (b/ is depth 2; deep.txt is depth 3).
         assert!(
             !info.tree.contains("deep.txt"),
             "depth-3 entry leaked into depth-2 tree"
         );
         assert!(info.item_count > 0);
 
-        // max_depth=1 keeps only a/, c/, z.txt.
         let info = read_folder_for_attachment(dir.path().to_string_lossy().to_string(), None, 1)
             .await
             .unwrap();
@@ -2302,7 +2105,6 @@ mod tests {
             "truncation marker missing: tree starts with {}",
             info.tree.lines().next().unwrap_or("")
         );
-        // The "more" line wraps the truncated count.
         assert!(info.tree.contains("50 more"));
     }
 
@@ -3394,10 +3196,6 @@ mod tests {
     #[tokio::test]
     async fn read_folder_respects_gitignore() {
         let dir = tempdir().unwrap();
-        // The `ignore` crate activates .gitignore parsing only when a
-        // .git directory exists in the tree (otherwise .gitignore is
-        // dormant). Mirroring `seed_project`, create a stub .git so
-        // the walker recognises this tempdir as a git repo.
         fs::create_dir_all(dir.path().join(".git/objects")).unwrap();
         fs::create_dir_all(dir.path().join("node_modules")).unwrap();
         fs::write(dir.path().join("node_modules/foo.js"), "x").unwrap();

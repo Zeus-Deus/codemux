@@ -1,16 +1,4 @@
 #!/usr/bin/env node
-// Headless browser driver for a live root, on top of `agent-browser`
-// (headless Chromium; no X server involved).
-//
-// Library:  import { Driver, loadEnv } from "./drive.mjs"
-// CLI:      node drive.mjs <command> [args…]   (root: $ORCH_LIVE_ROOT or newest)
-//   pair                       open a fresh pairing URL and wait for the app
-//   invoke <cmd> [json-args]   call a backend command through the remote transport
-//   eval <js>                  evaluate JS in the page, print the JSON result
-//   click <testid>             click [data-testid=<testid>]
-//   wait <js> [timeout-ms]     poll a JS expression until it is truthy
-//   shot <name>                screenshot at desktop width and 390×844
-//   close                      close the browser session
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
@@ -23,7 +11,6 @@ const run = promisify(execFile);
 export const DESKTOP = { width: 1440, height: 900 };
 export const PHONE = { width: 390, height: 844 };
 
-/** Parse `<root>/env` (KEY='value' lines written by up.sh). */
 export function loadEnv(rootArg = process.env.ORCH_LIVE_ROOT) {
   let root = rootArg;
   if (!root) {
@@ -42,8 +29,6 @@ export function loadEnv(rootArg = process.env.ORCH_LIVE_ROOT) {
   return env;
 }
 
-/** `codemux json <cmd> <args>` against the isolated instance (see lib.sh cmx).
- *  An aborted `signal` kills the call. */
 export async function codemux(env, cmd, args = {}, { signal } = {}) {
   let reply;
   try {
@@ -68,11 +53,6 @@ export async function codemux(env, cmd, args = {}, { signal } = {}) {
   return reply && "data" in reply ? reply.data : reply;
 }
 
-/** The reply a failed `codemux json` still printed: it exits 1 on an ok:false
- *  reply, and that reply's error is the message scenarios match on. Any other
- *  failure throws its own error: an aborted, killed or unstartable call or an
- *  overflowed buffer (`code` is not an exit status), and an exit whose stdout
- *  is empty or cut short mid-print (not valid JSON). */
 function printedReply(error) {
   if (typeof error.code !== "number" || !error.stdout) throw error;
   try {
@@ -88,8 +68,6 @@ export class Driver {
     this.session = env.BROWSER_SESSION;
     this.shotsDir = join(env.ROOT, "shots");
     this.viewport = null;
-    /** When set and aborted, in-flight browser calls are killed and every
-     *  wait stops (run.mjs sets one per scenario for its time budget). */
     this.signal = null;
   }
 
@@ -115,17 +93,13 @@ export class Driver {
     this.viewport = { width, height };
   }
 
-  /** Evaluate an expression (promises are awaited) and return its value. */
   async eval(js) {
     return (await this.ab(["eval", js])).result;
   }
 
-  /** Mint a fresh pairing URL (tokens are single use), open it and wait for
-   *  the paired app shell, past the sign-in screen. */
   async pair({ timeout = 60_000 } = {}) {
     const pairing = await codemux(this.env, "web_remote_pair", { name: "orch-live" });
     await this.setViewport(DESKTOP);
-    // The minted URL names the preferred endpoint; serve listens on loopback.
     await this.ab(["open", `${this.env.BASE_URL}/#pair=${pairing.token}`]);
     await this.waitFor("window.__CODEMUX_REMOTE__ === true && !!window.__TAURI_INTERNALS__", {
       timeout, label: "remote shim installed",
@@ -136,8 +110,6 @@ export class Driver {
     );
   }
 
-  /** Call a backend command through the page's remote transport — the same
-   *  path every UI action takes, including the web-remote allow-list. */
   async invoke(cmd, args = {}) {
     const reply = await this.eval(`(async () => {
       try { return { ok: true, value: await window.__TAURI_INTERNALS__.invoke(${JSON.stringify(cmd)}, ${JSON.stringify(args)}) }; }
@@ -147,19 +119,15 @@ export class Driver {
     return reply.value;
   }
 
-  /** A real click on a data-testid, so the UI path is what gets tested. */
   async click(testid) {
     await this.clickSelector(`[data-testid="${testid}"]`);
   }
 
   async clickSelector(selector) {
-    // An overflowing strip (e.g. many tabs) can hide the target; a click at
-    // its coordinates would land on whatever covers them.
     await this.ab(["scrollintoview", selector]).catch(() => {});
     await this.ab(["click", selector]);
   }
 
-  /** Poll a page expression (or an async node function) until truthy. */
   async waitFor(check, { timeout = 600_000, interval = 1_000, label } = {}) {
     const deadline = Date.now() + timeout;
     let last;
@@ -179,15 +147,11 @@ export class Driver {
     }
   }
 
-  /** Screenshot at desktop width and at 390×844; returns both paths. Below
-   *  the phone breakpoint the app swaps to the phone shell, which opens on
-   *  its workspace list: `phone(driver)` navigates to what the shot should
-   *  show before it is taken. */
   async shot(name, { phone } = {}) {
     const paths = {};
     for (const [kind, size] of [["desktop", DESKTOP], ["mobile", PHONE]]) {
       await this.setViewport(size);
-      await sleep(600, undefined, { signal: this.signal ?? undefined }); // let layout settle after the resize
+      await sleep(600, undefined, { signal: this.signal ?? undefined });
       if (kind === "mobile" && phone) {
         await phone(this);
         await sleep(600, undefined, { signal: this.signal ?? undefined });

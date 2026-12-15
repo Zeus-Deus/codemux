@@ -6,31 +6,17 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 use crate::state::NotificationTarget;
 
-/// Global event mirrored to web clients alongside the native desktop
-/// notification. Stage 3b's frontend surfaces it via the Web Notifications API
-/// (with a toast fallback); the desktop path is unchanged.
 const NOTIFICATION_EVENT: &str = "notification";
 
-/// Emitted when the user clicks a native notification, so the desktop
-/// frontend can switch to the workspace and pane the notification is about.
 const NOTIFICATION_ACTIVATE_EVENT: &str = "notification-activate";
 
-/// What an agent notification announces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentNotice {
-    /// The turn is over and the output is waiting for review.
     Finished,
-    /// The agent is blocked on an approval or a question.
     NeedsInput,
-    /// A watched pull request still needs work after the chat used every
-    /// automatic attempt, so Codemux stopped waking it.
     PrWatchStopped,
 }
 
-/// Payload for the global [`NOTIFICATION_EVENT`]. Serialized snake_case so web
-/// clients see stable field names. `title`/`body` carry exactly what the
-/// native notification shows; `workspace_id`/`pane_id` say where opening the
-/// notification should lead.
 #[derive(Debug, Clone, Serialize)]
 pub struct NotificationPayload {
     pub title: String,
@@ -40,7 +26,6 @@ pub struct NotificationPayload {
     pub pane_id: String,
 }
 
-/// Payload for [`NOTIFICATION_ACTIVATE_EVENT`].
 #[derive(Debug, Clone, Serialize)]
 struct NotificationActivatePayload {
     workspace_id: String,
@@ -52,10 +37,6 @@ const FREEDESKTOP_COMPLETE: &str = "/usr/share/sounds/freedesktop/stereo/complet
 #[cfg(target_os = "macos")]
 const MACOS_COMPLETE: &str = "/System/Library/Sounds/Glass.aiff";
 
-/// Whether to raise a notification for `target`. A muted workspace never
-/// notifies. Otherwise mirror Superset's `shouldSuppressForVisiblePane`: stay
-/// quiet only if the window is focused AND the agent's pane is in the
-/// currently-active workspace, because the user is already looking at it.
 fn should_notify(target: &NotificationTarget, window_focused: bool) -> bool {
     !target.muted && !(window_focused && target.in_active_workspace)
 }
@@ -74,9 +55,6 @@ pub(crate) fn is_test_harness<R: Runtime>(app: &AppHandle<R>) -> bool {
         && crate::app_mode(app) != crate::AppMode::ServeHeadless
 }
 
-/// Whether to raise the native popup and sound. Only the real GUI does:
-/// headless serve has no notification daemon, focusable window, or audio
-/// device, and tests must stay off the developer's desktop.
 fn native_alerts_enabled<R: Runtime>(app: &AppHandle<R>) -> bool {
     crate::app_mode(app) == crate::AppMode::Gui && !is_test_harness(app)
 }
@@ -99,18 +77,12 @@ pub fn notify_agent<R: Runtime>(
     notice: AgentNotice,
     target: &NotificationTarget,
 ) {
-    // A watch that stopped has nothing on screen saying so, so being in its
-    // workspace is no reason to stay quiet. Mute still applies.
     let looking = main_window_focused(app) && notice != AgentNotice::PrWatchStopped;
     if !should_notify(target, looking) {
         return;
     }
     let payload = agent_payload(notice, target);
 
-    // Only the real GUI raises the native popup and sound (see
-    // [`native_alerts_enabled`]); headless serve and tests skip them. The
-    // global `notification` event below still fires unconditionally — the
-    // web client consumes it.
     if native_alerts_enabled(app) {
         let prefs = crate::settings_sync::load_cache()
             .map(|settings| settings.notifications)
@@ -123,18 +95,9 @@ pub fn notify_agent<R: Runtime>(
         }
     }
 
-    // Web-remote bridge: mirror the same notification onto the global event
-    // bus so a paired browser can raise an OS notification client-side (Stage
-    // 3b). Purely additive — emitting is independent of the native path and a
-    // no-op when nobody is listening. Web-side suppression (e.g. the tab is
-    // focused) is the frontend's policy, not ours.
     let _ = app.emit(NOTIFICATION_EVENT, payload);
 }
 
-/// Build the payload for an agent notification. Split out so the
-/// title/body/serialization contract is unit-testable without firing a real
-/// desktop notification. The native popup renders exactly these strings, so
-/// the web and desktop notifications read identically.
 fn agent_payload(notice: AgentNotice, target: &NotificationTarget) -> NotificationPayload {
     let (headline, body) = match notice {
         AgentNotice::Finished => ("Agent finished", "Codemux is waiting for your review."),
@@ -186,13 +149,6 @@ fn show_desktop_notification_blocking<R: Runtime>(
                 app.config().identifier.clone(),
             ))
             .hint(notify_rust::Hint::Transient(true))
-            // Use Normal urgency, not Critical. On every common Linux
-            // notification daemon (mako, dunst, GNOME Shell, KDE Plasma,
-            // xfce4-notifyd), Critical is reserved for emergencies and
-            // is intentionally non-expiring — the popup stays on screen
-            // until the user clicks it. "Agent finished" is routine, so
-            // Normal is the correct level and lets the daemon's normal
-            // expire-timeout dismiss the popup automatically.
             .urgency(notify_rust::Urgency::Normal)
             .action("default", "Open");
     }
@@ -205,13 +161,6 @@ fn show_desktop_notification_blocking<R: Runtime>(
         }
     };
 
-    // On Linux, wait for the user to click the notification (the libnotify
-    // "default" action mako fires on left-click), then focus the app and
-    // open the agent's pane. This already runs on its own thread, so the wait
-    // does not block the caller. On other platforms `wait_for_action` is a
-    // no-op or unavailable, so the notify-rust click handler is the only path.
-    // The pane opens first so a slow compositor fallback in
-    // `focus_main_window` cannot delay it.
     #[cfg(target_os = "linux")]
     handle.wait_for_action(|action| {
         if action == "default" {
@@ -288,13 +237,10 @@ mod tests {
     #[test]
     fn finished_payload_matches_native_strings_and_serializes_snake_case() {
         let payload = agent_payload(AgentNotice::Finished, &target());
-        // Must equal the strings the native notification renders.
         assert_eq!(payload.title, "Agent finished — My Project");
         assert_eq!(payload.body, "Codemux is waiting for your review.");
         assert_eq!(payload.workspace_title, "My Project");
 
-        // The web bridge event carries snake_case keys web clients rely on,
-        // including where opening the notification should lead.
         let v = serde_json::to_value(&payload).unwrap();
         assert_eq!(v["title"], "Agent finished — My Project");
         assert_eq!(v["body"], "Codemux is waiting for your review.");
@@ -315,7 +261,6 @@ mod tests {
             ..target()
         };
         assert!(!should_notify(&visible, true));
-        // Active workspace but Codemux is behind another window.
         assert!(should_notify(&visible, false));
 
         let muted = NotificationTarget {
@@ -327,15 +272,11 @@ mod tests {
 
     #[test]
     fn test_and_headless_apps_never_raise_native_alerts() {
-        // A bare mock app manages no AppMode, so `app_mode` reads it as GUI.
-        // It must still stay off the real desktop.
         let app = tauri::test::mock_app();
         assert_eq!(crate::app_mode(app.handle()), crate::AppMode::Gui);
         assert!(is_test_harness(app.handle()));
         assert!(!native_alerts_enabled(app.handle()));
 
-        // Headless serve also runs on MockRuntime but is a real app: it is
-        // not a test harness, and it skips native alerts on its own.
         let headless = tauri::test::mock_app();
         headless.manage(crate::AppMode::ServeHeadless);
         assert!(!is_test_harness(headless.handle()));

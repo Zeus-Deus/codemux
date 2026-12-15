@@ -1,8 +1,3 @@
-//! Tauri commands for the private secret store (`crate::secrets`).
-//!
-//! A value goes in through `secrets_store` and never comes back out: every
-//! command returns `SecretMeta` (id, label, creation time) only.
-
 use crate::database::automation_triggers::SecretMeta;
 use crate::database::DatabaseStore;
 use tauri::State;

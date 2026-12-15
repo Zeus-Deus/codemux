@@ -1,4 +1,3 @@
-//! Bounded native GitHub API transport. Credentials are supplied by its owner.
 use reqwest::header::HeaderMap;
 use reqwest::{Method, Url};
 use std::time::Duration;
@@ -112,9 +111,6 @@ fn endpoint_url(host: &str, endpoint: &str) -> Result<Url, String> {
     if !valid_host(host) {
         return Err("Invalid GitHub API hostname".into());
     }
-    // Validate the raw input BEFORE URL parsing can normalize traversal,
-    // controls, backslashes or an alternate authority. Only local API shapes
-    // are supported; an absolute URL never inherits our credential.
     if endpoint.is_empty()
         || endpoint.starts_with('/')
         || endpoint.contains("://")

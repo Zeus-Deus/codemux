@@ -1,16 +1,4 @@
 #!/usr/bin/env node
-// Run live scenarios against the root up.sh brought up and write
-// <root>/report.md (+ report.json).
-//
-//   node run.mjs [scenario…]        default: every scenarios/*.mjs
-//
-// A scenario module exports `name`, `description` and `async run(ctx)`; see
-// README.md for the ctx API. Each scenario gets a 10-minute budget, or its own
-// `export const budgetMs` (ORCH_LIVE_SCENARIO_TIMEOUT_MS overrides both). When it runs out, the
-// scenario's signal aborts: in-flight browser, CLI and assert calls are killed
-// and every wait throws. A scenario that still hasn't stopped after a grace
-// period ends the whole run, so it can't keep driving the browser under the
-// next one.
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readdirSync, writeFileSync } from "node:fs";
@@ -26,14 +14,12 @@ const env = loadEnv();
 const driver = new Driver(env);
 const budgetOverride = process.env.ORCH_LIVE_SCENARIO_TIMEOUT_MS;
 const defaultBudget = 600_000;
-/** A scenario's time budget: the override, else its own `budgetMs`, else 10 min. */
 function budgetOf(scenario) {
   if (budgetOverride !== undefined) return Number(budgetOverride);
   return Number.isFinite(scenario.budgetMs) && scenario.budgetMs > 0 ? scenario.budgetMs : defaultBudget;
 }
 const abortGrace = 30_000;
 
-/** assert.sh wrappers. Each resolves to the parsed evidence or throws. */
 const assert = {
   async call(...args) {
     try {
@@ -57,16 +43,12 @@ const assert = {
 function context(result, signal) {
   const ctx = {
     env, driver, assert,
-    /** Aborts when the scenario's budget runs out; pass it to anything
-     *  long-running the scenario starts itself. */
     signal,
     codemux: (cmd, args) => codemux(env, cmd, args, { signal }),
-    /** Record a named check; a falsy `ok` fails the scenario. */
     check(label, ok, evidence) {
       result.checks.push({ label, ok: !!ok, evidence });
       if (!ok) throw new Error(`check failed: ${label}${evidence ? ` (${JSON.stringify(evidence)})` : ""}`);
     },
-    /** Record an observed id or value for the report. */
     observe(key, value) { result.observed[key] = value; },
     async shot(name, opts) {
       const paths = await driver.shot(name, opts);
@@ -75,10 +57,6 @@ function context(result, signal) {
     },
     waitFor: (check, opts) => driver.waitFor(check, opts),
 
-    /** Start a chat the way the composer's first send does: a pane bound to
-     *  a pre-minted thread, a provider session, then the first turn. Every
-     *  call goes through the paired browser's remote transport. Returns
-     *  { threadId, paneId, tabId }. */
     async startChat({ provider, model = null, effort = null, text, permissionMode = null, extra = null }) {
       const threadId = randomUUID();
       const paneId = await driver.invoke("agent_chat_create_pane", {
@@ -104,7 +82,6 @@ function context(result, signal) {
       return { threadId, paneId, tabId: await ctx.tabOf(paneId) };
     },
 
-    /** The tab holding a pane, from the backend's app state. */
     async tabOf(paneId) {
       const state = await codemux(env, "get_app_state", {}, { signal });
       const workspace = state.workspaces.find((w) => w.workspace_id === env.WORKSPACE_ID);
@@ -114,7 +91,6 @@ function context(result, signal) {
       return workspace?.tabs.find((t) => t.surface_id === surface?.surface_id)?.tab_id ?? null;
     },
 
-    /** Show a tab the way a user does: click it in the tab strip. */
     async openTab(tabId) {
       await driver.waitFor(`!!document.querySelector('[data-tab-id="${tabId}"]')`, {
         timeout: 30_000, label: `tab ${tabId} rendered`,
@@ -149,7 +125,6 @@ for (const file of files) {
     () => controller.abort(new Error(`scenario budget ${budget} ms exceeded`)), budget);
   const running = Promise.resolve().then(() => scenario.run(context(result, controller.signal)));
   const settled = running.then(() => true, () => true);
-  // Stop waiting at the abort even if the scenario never looks at its signal.
   const aborted = new Promise((_, reject) => {
     controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true });
   });
@@ -163,14 +138,12 @@ for (const file of files) {
     clearTimeout(timer);
   }
   if (!result.ok) {
-    // A scenario that ignores the abort is still holding the browser.
     controller.abort(new Error("scenario failed"));
     const stopped = await Promise.race([settled, sleep(abortGrace).then(() => false)]);
     driver.signal = null;
     if (!stopped) {
       runAborted = `${scenario.name} did not stop within ${abortGrace} ms of its abort; run aborted`;
     } else {
-      // Leave evidence of where it stopped.
       await driver.shot(`${scenario.name}-failure`).then((p) => result.shots.push(p.desktop, p.mobile)).catch(() => {});
     }
   }
@@ -214,5 +187,4 @@ for (const r of results) {
 writeFileSync(join(env.ROOT, "report.md"), lines.join("\n"));
 writeFileSync(join(env.ROOT, "report.json"), JSON.stringify({ startedAt, runAborted, results }, null, 2));
 console.log(`report: ${join(env.ROOT, "report.md")}`);
-// exit() rather than returning: a runaway scenario must not keep going.
 process.exit(!runAborted && results.every((r) => r.ok) ? 0 : 1);

@@ -1,37 +1,3 @@
-//! Relay mode must come up — and register the device — even when the LAN
-//! listener cannot bind (issue #404).
-//!
-//! The iroh relay transport needs no port on this machine, yet it used to be
-//! started only inside the LAN listener's success path. With the listener's
-//! bind failing (a taken port, a `tailscale` scope before the tailnet is up),
-//! relay mode silently never started: no identity key, no `node_id`, no
-//! `POST /api/devices`, and the hosted client showed "No devices yet" forever
-//! while every surface reported success.
-//!
-//! What this drives, through the production `codemux serve` startup path
-//! against a settings row seeded `enabled + relay on` with the port already
-//! occupied:
-//!   1. startup succeeds relay-only: the listener is down with a recorded
-//!      `bind_error`, the relay endpoint is up,
-//!   2. the device registers with the (mocked) control plane under the live
-//!      relay `node_id`,
-//!   3. pairing refuses with the bind reason instead of minting a dead link,
-//!      and re-enabling with another taken `--port` stays relay-only (the bind
-//!      failure is the status's `bind_error`, not a failed enable),
-//!   4. once the port frees up, the background retry binds the listener
-//!      without a restart and the error clears,
-//!   4b. switching only the LAN listener off stops it and leaves the relay up
-//!      (a relay-only setup), and switching it back on rebinds,
-//!   5. with relay mode OFF, the same bind failure still rolls the enable back
-//!      (nothing would be running, so the switch must not read "on").
-//!
-//! Isolation matches the other headless-serve tests: every state-dir resolver
-//! points into a tempdir before the app boots, scope is `loopback`, and
-//! `CODEMUX_API_URL` points at a local mock — never the real API.
-//!
-//! Unix-only: `tauri::test` needs WebView2Loader.dll at process startup on
-//! Windows (same gate as the other headless-serve tests).
-
 #![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
@@ -93,7 +59,6 @@ fn healthy(port: u16) -> bool {
 
 #[test]
 fn relay_registers_while_the_lan_listener_cannot_bind() {
-    // A local stand-in for the account control plane.
     let mut api = mockito::Server::new();
     let devices = api
         .mock("POST", "/api/devices")
@@ -107,7 +72,6 @@ fn relay_registers_while_the_lan_listener_cannot_bind() {
     let tmp = tempfile::tempdir().expect("tempdir");
     isolate_env(tmp.path(), &api.url());
 
-    // Occupy the port the listener is configured for.
     let blocker = std::net::TcpListener::bind("127.0.0.1:0").expect("bind blocker");
     let port = blocker.local_addr().expect("blocker addr").port();
 
@@ -135,7 +99,6 @@ fn relay_registers_while_the_lan_listener_cannot_bind() {
     let app = codemux_lib::build_headless_app().expect("headless serve app should build");
     let handle = app.handle().clone();
 
-    // ── 1. Startup survives the failed bind because relay mode is on. ──
     let result = tauri::async_runtime::block_on(serve_startup(
         &handle,
         &ServeOptions {
@@ -166,7 +129,6 @@ fn relay_registers_while_the_lan_listener_cannot_bind() {
         .clone()
         .expect("relay identity exists");
 
-    // ── 2. The device registers under the live node id. ──
     let registration = wait_for("device registration", Duration::from_secs(20), || {
         let s = web_remote::web_remote_registration_status(handle.clone());
         s.registered.then_some(s)
@@ -177,12 +139,9 @@ fn relay_registers_while_the_lan_listener_cannot_bind() {
     assert!(status.device_registered);
     assert_eq!(status.registration_error, None);
 
-    // ── 3. No dead pairing links while nothing listens. ──
     let err = web_remote::control_pair(&handle, None).expect_err("pairing must refuse");
     assert!(err.contains("isn't listening"), "names the cause: {err}");
 
-    // ── 3b. Re-enabling at another taken port stays relay-only, not an error
-    //        (`codemux serve --relay --port <taken>` / `codemux connect --port`). ──
     let blocker2 = std::net::TcpListener::bind("127.0.0.1:0").expect("bind second blocker");
     let port2 = blocker2.local_addr().expect("second blocker addr").port();
     let enabled = tauri::async_runtime::block_on(web_remote::control_enable(
@@ -202,7 +161,6 @@ fn relay_registers_while_the_lan_listener_cannot_bind() {
     drop(blocker);
     let blocker = blocker2;
 
-    // ── 4. The port frees up → the retry loop binds without a restart. ──
     drop(blocker);
     wait_for(
         "the listener retry to bind",
@@ -218,7 +176,6 @@ fn relay_registers_while_the_lan_listener_cannot_bind() {
     assert_eq!(status.bind_error, None, "the error clears once bound");
     assert!(status.relay_running, "relay was never interrupted");
 
-    // ── 4b. The LAN listener has its own switch; the relay doesn't care. ──
     let lan_setting = |on: bool| {
         tauri::async_runtime::block_on(web_remote::web_remote_set_config(
             handle.clone(),
@@ -243,7 +200,6 @@ fn relay_registers_while_the_lan_listener_cannot_bind() {
     assert!(healthy(port));
     assert!(status.relay_running);
 
-    // ── 5. Relay OFF: the same failure rolls the enable back. ──
     web_remote::control_disable(&handle).expect("disable");
     let status = web_remote::web_remote_status(handle.clone());
     assert!(!status.relay_running && !status.running && status.bind_error.is_none());

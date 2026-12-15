@@ -100,8 +100,6 @@ fn files_commands_round_trip_through_real_ipc_dispatch() {
     )
     .unwrap();
 
-    // ── write_file → read_file (camelCase-free args, but proves the
-    //    async write/read pair completes through dispatch) ──
     let note = dir.path().join("note.txt");
     let note_path = note.to_string_lossy().to_string();
     invoke(
@@ -114,7 +112,6 @@ fn files_commands_round_trip_through_real_ipc_dispatch() {
         .expect("read_file should succeed over IPC");
     assert_eq!(read_back, json!("written over IPC\n"));
 
-    // ── list_directory with the camelCase `showHidden` wire arg ──
     let listed = invoke(
         &webview,
         "list_directory",
@@ -134,7 +131,6 @@ fn files_commands_round_trip_through_real_ipc_dispatch() {
     );
     assert!(names.contains(&"sub") && names.contains(&"needle-file.txt"));
 
-    // ── search_in_files with the camelCase `maxResults` wire arg ──
     let found = invoke(
         &webview,
         "search_in_files",
@@ -149,7 +145,6 @@ fn files_commands_round_trip_through_real_ipc_dispatch() {
         .unwrap()
         .ends_with("needle-file.txt"));
 
-    // ── search_file_names ──
     let files = invoke(
         &webview,
         "search_file_names",
@@ -158,7 +153,6 @@ fn files_commands_round_trip_through_real_ipc_dispatch() {
     .expect("search_file_names should succeed over IPC");
     assert_eq!(files, json!(["needle-file.txt"]));
 
-    // ── error path still maps to the IPC error channel ──
     let err = invoke(
         &webview,
         "read_file",

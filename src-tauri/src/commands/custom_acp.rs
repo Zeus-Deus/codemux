@@ -1,4 +1,3 @@
-//! Custom ACP settings are local launch authority, not caller-supplied subprocess payloads.
 use std::{path::PathBuf, sync::Arc};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
@@ -37,7 +36,6 @@ pub fn acp_save_agent<R: Runtime>(app: AppHandle<R>, db: State<'_, DatabaseStore
 
 #[tauri::command]
 pub async fn acp_delete_agent<R: Runtime>(app: AppHandle<R>, db: State<'_, DatabaseStore>, provider: State<'_, Arc<GenericAcpProvider>>, agent_id: String) -> Result<(), String> {
-    // Delete launch authority first; racing starts fail their final binding check.
     db.delete_acp_agent(&agent_id)?;
     let result = provider.disconnect_agent(&agent_id).await.map_err(|e| e.to_string());
     let _ = app.emit("custom_acp_changed", ());
@@ -66,7 +64,6 @@ pub async fn acp_catalog(db: State<'_, DatabaseStore>, provider: State<'_, Arc<G
     Ok(acp_thread_catalog(db, provider, thread_id).await?.catalog)
 }
 
-/// Readback authority for a cold renderer; live is process-local, never durable.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct AcpThreadCatalog {
     pub catalog: AcpCatalog,
@@ -88,7 +85,6 @@ pub async fn acp_thread_catalog(db: State<'_, DatabaseStore>, provider: State<'_
 }
 
 pub(super) fn persist_catalog(db: &DatabaseStore, thread_id: &str, _catalog: &AcpCatalog) -> Result<(), String> {
-    // A caller snapshot is not durable authority; read inside the transaction.
     db.project_acp_binding(thread_id)
 }
 
@@ -96,12 +92,9 @@ pub(super) fn persist_catalog(db: &DatabaseStore, thread_id: &str, _catalog: &Ac
 pub async fn acp_set_config<R: Runtime>(app: AppHandle<R>, db: State<'_, DatabaseStore>, provider: State<'_, Arc<GenericAcpProvider>>, thread_id: String, config_id: String, value: Value) -> Result<AcpCatalog, String> {
     let thread = ThreadId(thread_id.clone());
     super::agent_chat::ensure_live_session(&app, ProviderKind::Acp, &thread).await?;
-    // Like the model setter: never hold the resume lock across the agent's
-    // acknowledgement, or gated starts and settings stall sends and Stop.
     let catalog = provider.set_config(thread, config_id, value).await.map_err(|e| e.to_string())?;
     let lock = super::agent_chat::resume_lock_for(&thread_id);
     let _guard = lock.lock().await;
-    // Accepted configuration, not an optimistic UI request, becomes restart intent.
     persist_catalog(&db, &thread_id, &catalog)?;
     let _ = app.emit("custom_acp_catalog_changed", serde_json::json!({"thread_id":thread_id,"catalog":catalog}));
     Ok(catalog)

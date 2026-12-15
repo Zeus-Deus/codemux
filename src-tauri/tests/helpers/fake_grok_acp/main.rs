@@ -133,8 +133,6 @@ fn handle_prompt(id: Value, params: &Value) {
         protocol_failure(Some(id), "promptId and requestId must match");
     }
 
-    // Grok announces prompt completion before it has durably finalized the
-    // session. The adapter must not finish here: a real content chunk follows.
     notification(
         "_x.ai/session/prompt_complete",
         json!({
@@ -158,8 +156,6 @@ fn handle_prompt(id: Value, params: &Value) {
         }),
     );
 
-    // xAI extension envelopes have shipped camelCase update kinds alongside
-    // snake_case command fields. This is a full replacement, not a delta.
     notification(
         "_x.ai/session/update",
         json!({
@@ -175,8 +171,6 @@ fn handle_prompt(id: Value, params: &Value) {
         }),
     );
 
-    // Exercise the live lifecycle spelling and make the acknowledged model
-    // externally observable on the ensuing UsageRecorded event.
     notification(
         "_x.ai/session_notification",
         json!({
@@ -212,8 +206,6 @@ fn handle_prompt(id: Value, params: &Value) {
         }),
     );
     if prompt_text(params).contains("omitted-standard") {
-        // Ordered after the terminal: lets the test interrupt during the
-        // standard-response grace, after the adapter has received evidence.
         notification(
             "_x.ai/session_notification",
             json!({
@@ -293,9 +285,6 @@ fn main() {
                 response(id.expect("authenticate request id"), json!({}));
             }
             "session/load" => {
-                // The integration test deliberately supplies both a stale
-                // cursor and `fresh_session: true`. Reaching this method means
-                // the provider violated that boundary contract.
                 protocol_failure(id, "fresh_session attempted session/load");
             }
             "session/new" => {

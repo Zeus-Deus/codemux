@@ -1,31 +1,3 @@
-//! A bare `codemux serve` must keep an explicit relay-only setup relay-only.
-//!
-//! A user who switched "On my network" off (remote access on, relay mode on,
-//! LAN listener off) has chosen that nothing listens on their network. The
-//! `codemux connect` systemd unit runs a bare `serve` on every boot, so if
-//! serve re-opened the listener, that user would be exposed on every
-//! interface again after a restart.
-//!
-//! What this drives, through the production `codemux serve` startup path with
-//! no flags against a seeded relay-only settings row:
-//!   1. startup succeeds with the listener off (`!running`, no `bind_error`)
-//!      and the relay transport up,
-//!   2. nothing is bound on the configured port,
-//!   3. `lan_enabled` is still `false` on disk,
-//!   4. pairing refuses (a pairing link would point at nothing),
-//!   4b. the same holds after remote access is switched off: relay-only with
-//!      the kill switch off is still relay-only, not a first run — a bare serve
-//!      keeps the listener off and the persisted scope (no `all` default),
-//!   5. an explicit `--port` is a request for the listener and opens it.
-//!
-//! Isolation matches the other headless-serve tests: every state-dir resolver
-//! points into a tempdir before the app boots, scope is `loopback`, and
-//! `CODEMUX_API_URL` points at a dead address — never the real API (the
-//! isolated DB is signed out, so registration never makes a request anyway).
-//!
-//! Unix-only: `tauri::test` needs WebView2Loader.dll at process startup on
-//! Windows (same gate as the other headless-serve tests).
-
 #![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
@@ -95,7 +67,6 @@ fn bare_serve_keeps_a_relay_only_setup_off_the_network() {
     let app = codemux_lib::build_headless_app().expect("headless serve app should build");
     let handle = app.handle().clone();
 
-    // ── 1. A bare serve comes up relay-only. ──
     let result = tauri::async_runtime::block_on(serve_startup(
         &handle,
         &ServeOptions {
@@ -112,22 +83,17 @@ fn bare_serve_keeps_a_relay_only_setup_off_the_network() {
     assert!(result.status.relay_mode_enabled);
     assert!(result.status.relay_running, "the relay transport is up");
 
-    // ── 2. The configured port is free. ──
     let probe = std::net::TcpListener::bind(("127.0.0.1", port))
         .expect("the relay-only serve must not hold the LAN port");
     drop(probe);
 
-    // ── 3. The switch was not flipped behind the user's back. ──
     let cfg = persisted();
     assert!(cfg.enabled && cfg.relay_mode_enabled);
     assert!(!cfg.lan_enabled, "lan_enabled is still false on disk");
 
-    // ── 4. No pairing link without a listener. ──
     let err = web_remote::control_pair(&handle, None).expect_err("pairing must refuse");
     assert!(err.contains("On my network"), "names the switch: {err}");
 
-    // ── 4b. Kill switch off (`codemux remote disable`), then a bare serve —
-    //        the `codemux connect` unit at the next boot. ──
     web_remote::control_disable(&handle).expect("disable");
     let cfg = persisted();
     assert!(!cfg.enabled && cfg.relay_mode_enabled && !cfg.lan_enabled);
@@ -155,7 +121,6 @@ fn bare_serve_keeps_a_relay_only_setup_off_the_network() {
     assert!(cfg.enabled && !cfg.lan_enabled, "lan_enabled is still false on disk");
     assert_eq!(cfg.bind_scope, web_remote::BIND_SCOPE_LOOPBACK);
 
-    // ── 5. An explicit `--port` asks for the listener. ──
     let result = tauri::async_runtime::block_on(serve_startup(
         &handle,
         &ServeOptions {
@@ -169,8 +134,6 @@ fn bare_serve_keeps_a_relay_only_setup_off_the_network() {
     assert!(result.status.relay_running, "the relay is unaffected");
     assert!(persisted().lan_enabled);
 
-    // ── 6. The socket's relay-off (live `connect off`) returns with the
-    // relay transport stopped and the switch saved off. ──
     let off = tauri::async_runtime::block_on(web_remote::control_set_relay(&handle, false))
         .expect("relay off");
     assert!(!off.relay_mode_enabled && !off.relay_running, "{off:?}");

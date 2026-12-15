@@ -1,10 +1,3 @@
-//! Typed entry points sharing the process-wide GitHub read cache.
-//!
-//! Do not cache parsed values again here. The native coordinator already
-//! coalesces and bounds responses by host, credential and repository. A
-//! second path/number-only cache outlived refreshes and served one account's
-//! or remote's data to another, while hiding the live detail polling cadence.
-
 use std::path::Path;
 
 use crate::github::{self, GitHubIssue, PullRequestInfo};

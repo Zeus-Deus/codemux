@@ -1,11 +1,3 @@
-//! Started suggested follow-up tasks (`commands::follow_ups`).
-//!
-//! One row per suggestion the user started: which `suggest_tasks` call and
-//! index it came from, the child chat and workspace it runs in, the branch
-//! and the commit it was made from, and what came of it. The parent's card
-//! reads these rows after a reload; Merge all reads the branches from here.
-//! No foreign keys, like the delegation journal: a row must outlive the
-//! child's session row and workspace.
 use super::*;
 
 pub(super) fn create_schema(conn: &Connection) -> Result<(), String> {
@@ -37,10 +29,6 @@ pub(super) fn create_schema(conn: &Connection) -> Result<(), String> {
     .map_err(|e| format!("Failed to create follow-up task table: {e}"))
 }
 
-/// A history reopen merges `merged` into `survivor`
-/// (`merge_agent_chat_session_rows`): tasks started from a merged chat's
-/// suggestions belong to the survivor, whose transcript now holds them, and
-/// a reopened task child is the survivor, so its parent's card opens it.
 pub(super) fn move_to_thread(conn: &Connection, merged: &[String], survivor: &str) -> Result<(), String> {
     let move_error = |e: rusqlite::Error| format!("Failed to keep the started follow-up tasks: {e}");
     for thread in merged {
@@ -60,8 +48,6 @@ pub(super) fn move_to_thread(conn: &Connection, merged: &[String], survivor: &st
     Ok(())
 }
 
-/// One started suggestion. `outcome` is `running`, `completed`, `failed`
-/// or `stopped`; the git stats are filled when the task finishes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FollowUpTaskRow {
     pub child_thread_id: String,
@@ -80,8 +66,6 @@ pub struct FollowUpTaskRow {
     pub additions: Option<u32>,
     pub deletions: Option<u32>,
     pub commits: Option<u32>,
-    /// Files with uncommitted changes in the child's worktree when it
-    /// finished. Such a child is not mergeable.
     pub uncommitted: Option<u32>,
     pub merged: bool,
     pub created_at_ms: i64,
@@ -116,8 +100,6 @@ fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<FollowUpTaskRow> {
 }
 
 impl DatabaseStore {
-    /// Record a started suggestion. Fails when that suggestion already has
-    /// a child, which is what keeps a double click from starting it twice.
     pub fn insert_follow_up_task(&self, task: &FollowUpTaskRow) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -148,7 +130,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Fill in the child workspace once it exists.
     pub fn set_follow_up_placement(
         &self,
         child_thread_id: &str,
@@ -207,8 +188,6 @@ impl DatabaseStore {
         .flatten()
     }
 
-    /// Every task started from `parent_thread_id`'s suggestions, by
-    /// suggestion call then index.
     pub fn list_follow_up_tasks(&self, parent_thread_id: &str) -> Vec<FollowUpTaskRow> {
         let conn = self.conn.lock().unwrap();
         let Ok(mut stmt) = conn.prepare(&format!(
@@ -256,7 +235,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Every row still marked `running`, oldest first.
     pub fn running_follow_up_tasks(&self) -> Vec<FollowUpTaskRow> {
         let conn = self.conn.lock().unwrap();
         let Ok(mut stmt) = conn.prepare(&format!(
@@ -281,8 +259,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Search the parent's persisted transcript for a finished tool call
-    /// and return its input. The latest copy wins (Codex re-emits items).
     pub fn find_tool_use_input(
         &self,
         thread_id: &str,
@@ -392,7 +368,6 @@ mod tests {
         let row = db.get_follow_up_for_suggestion("reopened", "call", 0).unwrap();
         assert_eq!(row.child_thread_id, "c1");
 
-        // The task's own chat reopened from history: the card opens it there.
         db.conn
             .lock()
             .unwrap()

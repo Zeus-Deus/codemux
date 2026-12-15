@@ -1,6 +1,3 @@
-// Smoke: one Claude chat and one Codex chat in the seeded repo workspace each
-// answer a single prompt on a cheap model; the replies are persisted and
-// rendered in the paired browser.
 export const name = "smoke";
 export const description =
   "Start a Claude chat and a Codex chat in the seeded repo workspace, send one prompt each, " +
@@ -19,8 +16,6 @@ const CHATS = [
   },
 ];
 
-/** ORCH_LIVE_SMOKE_PROVIDERS=claude,codex (default: all). Unknown names and
- *  an empty selection are errors, so a typo can't turn into a vacuous pass. */
 function selectedChats() {
   const raw = process.env.ORCH_LIVE_SMOKE_PROVIDERS;
   if (raw === undefined) return CHATS;
@@ -32,8 +27,6 @@ function selectedChats() {
   return CHATS.filter((c) => wanted.includes(c.provider));
 }
 
-/** A prompt whose expected reply never appears in the prompt itself, so
- *  finding it proves the model answered (the user message can't match). */
 function challenge() {
   const a = 11 + Math.floor(Math.random() * 40);
   const b = 11 + Math.floor(Math.random() * 40);
@@ -73,17 +66,12 @@ export async function run(ctx) {
     ctx.check(`${chat.provider}: user message persisted`, user?.n >= 1, user);
 
     await ctx.openTab(tabId);
-    // The chat's transcript host lists its thread id; it must be on screen
-    // and one of its assistant messages (not the user's prompt) must show
-    // the reply.
     const visible = `(() => { const host = document.querySelector('[data-transcript-cache-host*="${threadId}"]');
       return !!host && host.offsetParent !== null && [...host.querySelectorAll('[data-testid="assistant-message"]')]
         .some((m) => m.innerText.includes(${JSON.stringify(expected)})); })()`;
     await ctx.waitFor(visible, { timeout: 60_000, label: `${chat.provider} reply rendered` });
     ctx.check(`${chat.provider}: reply rendered in an assistant message in the paired browser`, true);
     await ctx.shot(`smoke-${chat.provider}`, {
-      // Phone shell: open the workspace from its list (once it has been
-      // entered it stays open); it shows the chat picked above.
       phone: async (driver) => {
         if (await driver.eval(visible)) return;
         await driver.clickSelector(".mobile-workspace-open");

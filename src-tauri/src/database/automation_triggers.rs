@@ -1,34 +1,16 @@
-//! Webhook triggers for automations, plus the encrypted secret store their
-//! signature checks read from.
-//!
-//! Schema changes here are additive and idempotent so they run on every
-//! startup without a `SCHEMA_VERSION` bump: each `ALTER TABLE` tolerates
-//! "duplicate column name", and every `CREATE` is `IF NOT EXISTS`.
-//!
-//! A webhook automation is device-local. The account API has no trigger
-//! field, so `automations_sync` never pushes one, and it always runs on this
-//! machine (`host_id IS NULL`), the device that receives the request.
 use super::*;
 use rand::RngCore;
 
 pub(super) fn create_schema(conn: &Connection) -> Result<(), String> {
     for stmt in [
-        // 'schedule' | 'webhook'. Fixed at creation (see `AutomationTrigger`).
         "ALTER TABLE automations ADD COLUMN trigger_type TEXT NOT NULL DEFAULT 'schedule'",
-        // Public half of the webhook URL; looked up on every request.
         "ALTER TABLE automations ADD COLUMN webhook_id TEXT",
-        // Secret half of the webhook URL. Shown to the user so they can copy
-        // the URL, so it is stored as-is; rotating it revokes the old URL.
         "ALTER TABLE automations ADD COLUMN webhook_token TEXT",
-        // JSON `WebhookSignature`; NULL means no signature check.
         "ALTER TABLE automations ADD COLUMN webhook_signature TEXT",
-        // `secrets.id` of the signing secret, set whenever a signature is.
         "ALTER TABLE automations ADD COLUMN webhook_secret_ref TEXT",
         "ALTER TABLE automation_runs ADD COLUMN trigger_type TEXT NOT NULL DEFAULT 'schedule'",
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_automations_webhook_id \
              ON automations(webhook_id) WHERE webhook_id IS NOT NULL",
-        // Values are sealed by `crate::secrets` (AES-256-GCM under a random
-        // key kept outside the database) and never returned to the UI.
         "CREATE TABLE IF NOT EXISTS secrets (
             id TEXT PRIMARY KEY,
             label TEXT NOT NULL,
@@ -46,14 +28,11 @@ pub(super) fn create_schema(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-/// What starts an automation's runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AutomationTrigger {
-    /// The recurrence in `schedule`, evaluated by `scheduler::tick`.
     #[default]
     Schedule,
-    /// An HTTP request to the automation's webhook URL.
     Webhook,
 }
 
@@ -65,7 +44,6 @@ impl AutomationTrigger {
         }
     }
 
-    /// Unknown values read back as `Schedule`, the column default.
     pub fn from_db(value: &str) -> Self {
         match value {
             "webhook" => Self::Webhook,
@@ -74,7 +52,6 @@ impl AutomationTrigger {
     }
 }
 
-/// How the signature digest is written in its header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SignatureEncoding {
@@ -87,15 +64,12 @@ pub enum SignatureEncoding {
 /// (`webhook_secret_ref`) and is never part of this value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WebhookSignature {
-    /// Lowercase request header carrying the signature.
     pub header: String,
     pub encoding: SignatureEncoding,
-    /// Text before the digest, such as `sha256=`. Empty for none.
     #[serde(default)]
     pub prefix: String,
 }
 
-/// A stored secret, without its value.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SecretMeta {
     pub id: String,
@@ -109,12 +83,10 @@ fn random_hex(bytes: usize) -> String {
     buf.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// A fresh random id for a stored secret.
 pub fn new_secret_id() -> String {
     format!("secret_{}", random_hex(16))
 }
 
-/// A fresh `(webhook_id, webhook_token)` pair for a new or rotated URL.
 pub(super) fn new_webhook_credentials() -> (String, String) {
     (uuid::Uuid::new_v4().simple().to_string(), random_hex(32))
 }
@@ -124,7 +96,6 @@ pub(super) fn signature_from_db(raw: Option<String>) -> Option<WebhookSignature>
 }
 
 impl DatabaseStore {
-    /// The live webhook automation that owns `webhook_id`, if any.
     pub fn find_webhook_automation(&self, webhook_id: &str) -> Option<AutomationRecord> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
@@ -140,8 +111,6 @@ impl DatabaseStore {
         .unwrap_or(None)
     }
 
-    /// Issue a new URL token for a webhook automation. The old URL stops
-    /// working immediately.
     pub fn rotate_automation_webhook_token(&self, id: i64) -> Result<AutomationRecord, String> {
         let (_, token) = new_webhook_credentials();
         let conn = self.conn.lock().unwrap();
@@ -164,9 +133,6 @@ impl DatabaseStore {
         .map_err(|e| format!("Failed to re-read automation: {e}"))
     }
 
-    /// Set or clear a webhook automation's signature check. A signature
-    /// always comes with the `secrets.id` of its signing secret, which must
-    /// exist.
     pub fn set_automation_webhook_signature(
         &self,
         id: i64,
@@ -212,10 +178,6 @@ impl DatabaseStore {
         .map_err(|e| format!("Failed to re-read automation: {e}"))
     }
 
-    /// Record a webhook-triggered run. The overlap check and the insert
-    /// share one lock, so two concurrent deliveries cannot both start a
-    /// run: the second is recorded `skipped_busy`. Returns `Ok(None)` when
-    /// a run already exists for `scheduled_for`.
     pub fn record_webhook_run(
         &self,
         automation_id: i64,
@@ -253,9 +215,6 @@ impl DatabaseStore {
         .map_err(|e| format!("Failed to re-read webhook run: {e}"))
     }
 
-    // ── Secrets ──
-
-    /// Store an already-encrypted secret under `id` (see `new_secret_id`).
     pub fn insert_secret(
         &self,
         id: &str,
@@ -276,7 +235,6 @@ impl DatabaseStore {
         .map_err(|e| format!("Failed to re-read secret: {e}"))
     }
 
-    /// Every stored secret, newest first, without values.
     pub fn list_secrets(&self) -> Vec<SecretMeta> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = match conn
@@ -309,8 +267,6 @@ impl DatabaseStore {
         .unwrap_or(None)
     }
 
-    /// Delete a secret. Refused while a live automation still checks
-    /// signatures with it, so a delivery never loses its secret silently.
     pub fn delete_secret(&self, id: &str) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
         let in_use: Option<String> = conn
@@ -366,8 +322,6 @@ mod tests {
                 trigger_type: None,
             })
             .unwrap();
-        // A second startup runs the same statements against the upgraded
-        // schema; every one must be a no-op.
         create_schema(&db.conn.lock().unwrap()).unwrap();
         let reread = db.get_automation(existing.id).unwrap();
         assert_eq!(reread.trigger_type, AutomationTrigger::Schedule);
@@ -400,7 +354,6 @@ mod tests {
         };
         db.set_automation_webhook_signature(a.id, Some((&signature, &secret.id)))
             .unwrap();
-        // Damage, or an encoding from a newer build this one does not know.
         db.conn
             .lock()
             .unwrap()

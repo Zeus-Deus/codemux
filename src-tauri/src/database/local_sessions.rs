@@ -1,4 +1,3 @@
-//! Transactional provenance and crash-recovery journal for local imports.
 use super::*;
 use crate::local_session_import::{ImportResponse, ImportResume, ImportedSession, ParsedSession};
 

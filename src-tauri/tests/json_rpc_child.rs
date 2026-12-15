@@ -1,12 +1,3 @@
-//! Integration tests for [`codemux_lib::json_rpc_child::JsonRpcChild`].
-//!
-//! Every test spawns the `fake_rpc_child` helper binary and exercises a
-//! specific facet of the helper: basic roundtrip, notifications both ways,
-//! server-initiated requests, timeouts, child-exit cleanup, and graceful
-//! shutdown. The helper binary lives under
-//! `tests/helpers/fake_rpc_child/main.rs` and is wired up as a `[[bin]]`
-//! target in `Cargo.toml`.
-
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -89,8 +80,8 @@ async fn transport_cancelled_shutdown_initiator_does_not_strand_cleanup() {
             let first = child.shutdown();
             tokio::pin!(first);
             assert!(futures_util::poll!(&mut first).is_pending());
-        } // Cancel the actual sole initiator while the writer is still held.
-    } // Cancel the blocked write and release its writer guard.
+        }
+    }
     let outcome = child.shutdown().await;
     let reaped = !PathBuf::from(format!("/proc/{}", peer.0)).exists();
     drop(peer);
@@ -179,7 +170,6 @@ os._exit(0)
     let child = if strict { JsonRpcChild::spawn_strict(config).await } else { JsonRpcChild::spawn(config).await }.unwrap();
     let mut notes = child.notifications();
     let mut incoming = child.incoming_requests().unwrap();
-    // The actual pending request is written before the peer forks; never answered.
     let pending = child.request("unanswered", json!({}));
     tokio::pin!(pending);
     let ready = tokio::time::timeout(Duration::from_secs(3), async {
@@ -243,7 +233,6 @@ fn config() -> SpawnConfig {
 async fn isolated_spawn_keeps_appimage_path_sanitized() {
     const PROBE: &str = "CODEMUX_RPC_APPIMAGE_PROBE";
     if std::env::var_os(PROBE).is_none() {
-        // Keep the simulated AppImage environment out of parallel tests.
         let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
             .args(["--exact", "isolated_spawn_keeps_appimage_path_sanitized", "--nocapture"])
             .env(PROBE, "1")
@@ -307,23 +296,15 @@ async fn spawn_and_request_echo() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn notification_from_us_to_child() {
-    // The helper's `notify` method emits a `tick` notification echoing
-    // params, then responds with `{"notified": true}`. We observe both
-    // sides to confirm the outgoing notification path is wired and the
-    // request still completes normally.
     let child = JsonRpcChild::spawn(config()).await.expect("spawn");
     let mut notifications = child.notifications();
 
-    // Fire first, then expect a tick notification back and a response.
     let result = child
         .request("notify", json!({"n": 42}))
         .await
         .expect("request notify");
     assert_eq!(result, json!({"notified": true}));
 
-    // The tick notification may arrive before or after the response,
-    // but our broadcast receiver queues up to 512 items so we will catch
-    // it regardless of ordering.
     let note = tokio::time::timeout(Duration::from_secs(2), notifications.recv())
         .await
         .expect("timed out waiting for tick")
@@ -338,8 +319,6 @@ async fn notification_from_us_to_child() {
 async fn notification_from_child_to_us() {
     let child = JsonRpcChild::spawn(config()).await.expect("spawn");
     let mut notifications = child.notifications();
-    // Send a notification to the child (no id) that it handles as
-    // `emit_notification`, which makes it emit a `heartbeat` notification.
     child
         .notify("emit_notification", json!({"kind": "beat"}))
         .await
@@ -358,8 +337,6 @@ async fn server_initiated_request_roundtrip() {
     let child = std::sync::Arc::new(JsonRpcChild::spawn(config()).await.expect("spawn"));
     let mut incoming = child.incoming_requests().expect("first claim");
 
-    // Kick off a `server_request` from our side. The helper will respond
-    // only after we answer its server-initiated `need_input` request.
     let outer_req = tokio::spawn({
         let c = std::sync::Arc::clone(&child);
         async move {
@@ -374,7 +351,6 @@ async fn server_initiated_request_roundtrip() {
         }
     });
 
-    // We should see an incoming request with method "need_input".
     let req = tokio::time::timeout(Duration::from_secs(2), incoming.recv())
         .await
         .expect("incoming timeout")
@@ -382,8 +358,6 @@ async fn server_initiated_request_roundtrip() {
     assert_eq!(req.method, "need_input");
     assert_eq!(req.params, json!({"ask": "permission?"}));
 
-    // Respond with a success payload. The helper then wraps that in its
-    // reply to our original `server_request` call as `{"server_reply": ...}`.
     child
         .respond(req.id, Ok(json!({"approved": true})))
         .await
@@ -413,8 +387,6 @@ async fn request_timeout() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn child_exit_fails_pending() {
     let child = std::sync::Arc::new(JsonRpcChild::spawn(config()).await.expect("spawn"));
-    // Kick off a slow request that will still be pending when the child
-    // dies.
     let slow = tokio::spawn({
         let c = std::sync::Arc::clone(&child);
         async move {
@@ -427,10 +399,8 @@ async fn child_exit_fails_pending() {
         }
     });
 
-    // Give the slow request a moment to register.
     tokio::time::sleep(Duration::from_millis(100)).await;
 
-    // Ask the helper to exit non-zero after writing stderr.
     child
         .notify(
             "exit",
@@ -448,15 +418,12 @@ async fn child_exit_fails_pending() {
         other => panic!("unexpected outcome: {other:?}"),
     }
 
-    // Subsequent requests should also fail fast.
     let after = child.request("echo", json!({"x": 1})).await;
     match after {
         Err(RpcChildError::ChildExited { code, .. }) => {
             assert_eq!(code, Some(7));
         }
-        Err(RpcChildError::AlreadyShutdown) => {
-            // Acceptable if exit-info has not propagated yet.
-        }
+        Err(RpcChildError::AlreadyShutdown) => {}
         other => panic!("expected ChildExited, got {other:?}"),
     }
     drop(child);
@@ -464,14 +431,6 @@ async fn child_exit_fails_pending() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn response_written_just_before_exit_is_routed_not_dropped() {
-    // Exit-drain guarantee: the child answers the request and exits
-    // IMMEDIATELY — the response bytes may still be sitting in the kernel
-    // pipe buffer when the watchdog's `child.wait()` returns. The watchdog
-    // must wait for the reader to drain stdout to EOF before failing
-    // pending requests, so this request resolves with the real result, not
-    // "child process exited". (Regression guard for the CI-observed race
-    // where the watchdog won and the reader later logged the orphaned
-    // response as an unknown id.)
     let child = JsonRpcChild::spawn(config()).await.expect("spawn");
     let result = child
         .request("echo_then_exit", json!({"final": true}))
@@ -479,8 +438,6 @@ async fn response_written_just_before_exit_is_routed_not_dropped() {
         .expect("response written before exit must be routed");
     assert_eq!(result, json!({"final": true}));
 
-    // The child is gone; the handle must observe the exit promptly (the
-    // drain must not hang once EOF has been reached).
     tokio::time::timeout(Duration::from_secs(3), async {
         while child.is_alive() {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -504,8 +461,6 @@ async fn shutdown_is_graceful() {
     assert!(child.is_alive());
     let result = child.request("echo", json!("ping")).await.expect("echo");
     assert_eq!(result, json!("ping"));
-    // Helper exits cleanly once stdin closes.
-    // Wait for the helper to acknowledge EOF and exit.
     tokio::time::timeout(Duration::from_secs(3), async {
         let h = JsonRpcChild::spawn(config()).await.expect("spawn");
         h.shutdown().await
@@ -514,9 +469,6 @@ async fn shutdown_is_graceful() {
     .expect("shutdown should not hang")
     .expect("shutdown ok");
 
-    // shutdown takes &self, so the original handle is still usable after
-    // the call — though further RPCs will fail with ChildExited /
-    // AlreadyShutdown. A second shutdown call must be a cheap no-op.
     let _ = child.shutdown().await;
     let second = child.shutdown().await;
     assert!(second.is_ok(), "second shutdown must be idempotent Ok");
@@ -524,16 +476,12 @@ async fn shutdown_is_graceful() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn malformed_json_protocol_error() {
-    // Helper's `malformed` method emits a bad line then a valid response.
-    // The helper must not crash and the valid response must still land.
     let child = JsonRpcChild::spawn(config()).await.expect("spawn");
     let result = child
         .request("malformed", json!({}))
         .await
         .expect("malformed roundtrip");
     assert_eq!(result, json!("after-malformed"));
-    // A second request confirms the reader task is still alive after
-    // skipping the malformed line.
     let result2 = child.request("echo", json!("still-here")).await.expect("echo");
     assert_eq!(result2, json!("still-here"));
     let _ = child.shutdown().await;
@@ -563,7 +511,6 @@ async fn concurrent_requests() {
     results.sort();
     assert_eq!(results, (0..20u64).collect::<Vec<_>>());
 
-    // Drop the Arc so we can shutdown cleanly.
     drop(child);
 }
 
@@ -620,7 +567,6 @@ async fn shutdown_waits_for_reap_even_when_stdout_closes_first() {
     }).await.expect("stdout EOF should be observed");
     child.shutdown().await.expect("shutdown");
     let reaped_before_return = !proc.exists();
-    // Keep the original failure deterministic without abandoning the owned peer.
     tokio::time::timeout(Duration::from_secs(5), async {
         while proc.exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;

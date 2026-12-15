@@ -23,10 +23,6 @@ use serde_json::{json, Value};
 use tokio::process::Command;
 use tokio::time::{sleep, Duration};
 
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
-
 struct WindowGeometry {
     x: i32,
     y: i32,
@@ -48,10 +44,6 @@ struct HyprClient {
     class: String,
 }
 
-// ---------------------------------------------------------------------------
-// ydotool availability
-// ---------------------------------------------------------------------------
-
 async fn is_ydotool_available() -> bool {
     let bin_ok = Command::new("which")
         .arg("ydotool")
@@ -62,7 +54,6 @@ async fn is_ydotool_available() -> bool {
     if !bin_ok {
         return false;
     }
-    // Check if ydotoold daemon is running (try the service first, then a probe)
     let daemon_ok = Command::new("systemctl")
         .args(["--user", "is-active", "ydotool"])
         .output()
@@ -72,7 +63,6 @@ async fn is_ydotool_available() -> bool {
     if daemon_ok {
         return true;
     }
-    // Probe: try a no-op mouse move to see if ydotool works
     Command::new("ydotool")
         .args(["mousemove", "-a", "0", "0"])
         .output()
@@ -80,10 +70,6 @@ async fn is_ydotool_available() -> bool {
         .map(|o| o.status.success())
         .unwrap_or(false)
 }
-
-// ---------------------------------------------------------------------------
-// Window geometry via hyprctl
-// ---------------------------------------------------------------------------
 
 async fn find_browser_window() -> Result<(String, WindowGeometry), String> {
     let output = Command::new("hyprctl")
@@ -120,10 +106,6 @@ async fn find_browser_window() -> Result<(String, WindowGeometry), String> {
     ))
 }
 
-// ---------------------------------------------------------------------------
-// ydotool primitives
-// ---------------------------------------------------------------------------
-
 async fn ydotool_move(x: i64, y: i64) -> Result<(), String> {
     let out = Command::new("ydotool")
         .args(["mousemove", "-a", &x.to_string(), &y.to_string()])
@@ -137,7 +119,6 @@ async fn ydotool_move(x: i64, y: i64) -> Result<(), String> {
 }
 
 async fn ydotool_click_left() -> Result<(), String> {
-    // 0xC0 = click (press+release) button 0 (left)
     let out = Command::new("ydotool")
         .args(["click", "0xC0"])
         .output()
@@ -161,12 +142,6 @@ async fn ydotool_type_text(text: &str, delay_ms: u64) -> Result<(), String> {
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// High-level OS click with Bezier movement
-// ---------------------------------------------------------------------------
-
-/// Browser chrome offset (toolbar height) for viewport → screen coordinate conversion.
-/// Headless = 0. Headed Chrome ≈ 75px. Can be refined later.
 const HEADED_CHROME_OFFSET_Y: f64 = 75.0;
 
 async fn os_click(viewport_x: f64, viewport_y: f64) -> Result<String, String> {
@@ -175,7 +150,6 @@ async fn os_click(viewport_x: f64, viewport_y: f64) -> Result<String, String> {
     let screen_x = geom.x as f64 + viewport_x;
     let screen_y = geom.y as f64 + HEADED_CHROME_OFFSET_Y + viewport_y;
 
-    // Pre-compute random values before .await (thread_rng is !Send)
     let (points, delays, pause) = {
         let rx = rand::random::<f64>();
         let ry = rand::random::<f64>();
@@ -204,7 +178,6 @@ async fn os_click(viewport_x: f64, viewport_y: f64) -> Result<String, String> {
 }
 
 async fn os_type(text: &str, x: Option<f64>, y: Option<f64>) -> Result<String, String> {
-    // Click at position first if coordinates provided
     if let (Some(vx), Some(vy)) = (x, y) {
         os_click(vx, vy).await?;
         sleep(Duration::from_millis(150)).await;
@@ -213,16 +186,11 @@ async fn os_type(text: &str, x: Option<f64>, y: Option<f64>) -> Result<String, S
     Ok(format!("OS typed {} characters", text.len()))
 }
 
-// ---------------------------------------------------------------------------
-// Unified dispatcher
-// ---------------------------------------------------------------------------
-
 fn make_request_id() -> String {
     format!("req-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis())
 }
 
 pub async fn handle_os_action(action: &str, params: Value, browser_id: &str) -> Result<BrowserAutomationResult, String> {
-    // Check ydotool availability
     if !is_ydotool_available().await {
         return Err(
             "OS-level input not available. Install ydotool with your system package manager \
@@ -255,7 +223,7 @@ pub async fn handle_os_action(action: &str, params: Value, browser_id: &str) -> 
     })
 }
 
-} // mod linux_impl
+}
 
 #[cfg(target_os = "windows")]
 mod windows_impl {
@@ -299,15 +267,11 @@ mod windows_impl {
     /// Matches the Linux file's tunable; refine later if needed.
     const HEADED_CHROME_OFFSET_Y: f64 = 88.0;
 
-    /// Window we found via EnumWindows.
     struct WindowGeometry {
         x: i32,
         y: i32,
     }
 
-    /// Process names that count as a Chromium-based browser. Lowercase
-    /// for case-insensitive matching against the basename of the process
-    /// image path returned by `QueryFullProcessImageNameW`.
     const BROWSER_EXE_NAMES: &[&str] = &[
         "chrome.exe",
         "msedge.exe",
@@ -356,9 +320,6 @@ mod windows_impl {
         path.rsplit('\\').next().map(|s| s.to_lowercase())
     }
 
-    /// Find a visible top-level window whose owning process is one of
-    /// our known Chromium-based browsers. Equivalent to the Linux side's
-    /// `find_browser_window` via `hyprctl clients -j`.
     fn find_browser_window() -> Result<(HWND, WindowGeometry), String> {
         let mut ctx = EnumCtx { hwnds: Vec::new() };
         let ok = unsafe {
@@ -391,7 +352,6 @@ mod windows_impl {
             if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
                 continue;
             }
-            // Skip zero-size windows (some hidden / system).
             if rect.right - rect.left <= 1 || rect.bottom - rect.top <= 1 {
                 continue;
             }
@@ -462,14 +422,9 @@ mod windows_impl {
         Ok(())
     }
 
-    /// Type a string via SendInput with KEYEVENTF_UNICODE so we don't have
-    /// to map code points to virtual-key codes ourselves. Each char is a
-    /// single 16-bit code unit (codepoints above the BMP are emitted as a
-    /// surrogate pair, which Windows handles natively for KEYEVENTF_UNICODE).
     async fn type_text(text: &str, key_delay_ms: u64) -> Result<(), String> {
         for ch in text.encode_utf16() {
             let mut inputs: [INPUT; 2] = unsafe { std::mem::zeroed() };
-            // KEYDOWN (Unicode)
             inputs[0].r#type = INPUT_KEYBOARD;
             inputs[0].Anonymous = INPUT_0 {
                 ki: KEYBDINPUT {
@@ -480,7 +435,6 @@ mod windows_impl {
                     dwExtraInfo: 0,
                 },
             };
-            // KEYUP (Unicode)
             inputs[1].r#type = INPUT_KEYBOARD;
             inputs[1].Anonymous = INPUT_0 {
                 ki: KEYBDINPUT {
@@ -510,15 +464,12 @@ mod windows_impl {
         Ok(())
     }
 
-    /// Higher-level click: viewport→screen coord conversion + Bezier mouse
-    /// path with randomized delays. Mirrors `linux_impl::os_click`.
     async fn os_click(viewport_x: f64, viewport_y: f64) -> Result<String, String> {
         let (_hwnd, geom) = find_browser_window()?;
 
         let screen_x = geom.x as f64 + viewport_x;
         let screen_y = geom.y as f64 + HEADED_CHROME_OFFSET_Y + viewport_y;
 
-        // Pre-compute random values before .await (thread_rng is !Send).
         let (points, delays, pause) = {
             let rx = rand::random::<f64>();
             let ry = rand::random::<f64>();
@@ -598,4 +549,4 @@ mod windows_impl {
             message: Some(text),
         })
     }
-} // mod windows_impl
+}

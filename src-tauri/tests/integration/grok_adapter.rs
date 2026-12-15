@@ -1,5 +1,3 @@
-//! Grok ACP adapter integration coverage at the real child-process boundary.
-
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -32,8 +30,6 @@ fn fresh_start_input(thread_id: &str) -> StartSessionInput {
         thread_id: ThreadId(thread_id.into()),
         cwd: std::env::current_dir().expect("test cwd"),
         model: Some("grok-4.6".into()),
-        // Deliberately contradictory: fresh_session is authoritative and the
-        // stale native id must never cross the provider boundary as a load.
         resume_cursor: Some(json!({
             "schemaVersion": 1,
             "sessionId": "persisted-session-that-must-not-load"
@@ -77,10 +73,6 @@ struct ObservedTurn {
     turn_usage: Option<codemux_lib::agent_provider::TurnUsage>,
 }
 
-/// One test intentionally covers the complete boundary so every assertion is
-/// made against one child lifecycle: exact CLI args, initialize/auth/new,
-/// fresh-session behavior, structured model errors, xAI lifecycle ordering,
-/// model acknowledgement, and one authoritative usage emission.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn grok_process_boundary_preserves_lifecycle_and_usage_contracts() {
     let (provider, command_cache) = fixture_provider();
@@ -138,11 +130,7 @@ async fn grok_process_boundary_preserves_lifecycle_and_usage_contracts() {
     .await
     .expect("Grok fixture turn timed out");
 
-    // The chunk is intentionally emitted after prompt_complete. Keeping it
-    // proves that the early announcement did not settle the turn.
     assert_eq!(observed.assistant_text.as_deref(), Some("after-early"));
-    // Durable completion advertises an error, while the standard response
-    // shortly after it succeeds. Standard ACP owns the result during grace.
     assert!(matches!(observed.status, TurnStatus::Success));
 
     assert_eq!(
@@ -164,8 +152,6 @@ async fn grok_process_boundary_preserves_lifecycle_and_usage_contracts() {
             ..
         } => {
             assert_eq!(*provider, ProviderKind::Grok);
-            // Comes from the live model_changed lifecycle notification, not
-            // the model requested when the process was created.
             assert_eq!(model.as_deref(), Some("grok-provider-effective"));
             assert_eq!(*input_tokens, 75);
             assert_eq!(*output_tokens, 10);

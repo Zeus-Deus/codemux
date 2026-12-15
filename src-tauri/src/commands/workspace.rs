@@ -28,11 +28,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{Manager, State};
 
-/// Snapshot of the git fields written to a workspace by `populate_git_info`.
-/// Carrying these out of the I/O step as a value lets async callers gather
-/// them via `spawn_blocking` and then apply the result synchronously to
-/// state — `AppStateStore` references can't cross the `spawn_blocking`
-/// boundary.
 #[derive(Clone)]
 pub(crate) struct WorkspaceGitInfo {
     pub is_git: bool,
@@ -44,19 +39,10 @@ pub(crate) struct WorkspaceGitInfo {
     pub changed_files: u32,
 }
 
-/// Run the git subprocesses that produce a workspace's branch / ahead-behind
-/// / diff-stat / changed-file counts. Crash-proof: `git_branch_info` and
-/// friends return defaults for non-git directories, detached HEAD, and
-/// corrupted `.git` directories. Pure I/O — touches no shared state, so it
-/// is safe to call from `spawn_blocking`.
 pub(crate) fn gather_workspace_git_info(repo_path: &Path) -> WorkspaceGitInfo {
-    // Same predicate worktree creation uses (`find_git_root`), so "is this
-    // a git workspace" and "can this project have worktrees" never disagree.
     let is_git = crate::config::workspace_config::find_git_root(repo_path).is_some();
     let branch_info = crate::git::git_branch_info(repo_path).ok();
     let diff_stat = crate::git::git_diff_stat(repo_path).ok();
-    // Only the count: `git_status` would run the diffs above a second time
-    // for per-file line counts the sidebar never shows.
     let changed_files = crate::git::git_changed_file_count(repo_path).map(|n| n as u32).unwrap_or(0);
 
     let branch = branch_info.as_ref().and_then(|i| i.branch.clone());
@@ -75,10 +61,6 @@ pub(crate) fn gather_workspace_git_info(repo_path: &Path) -> WorkspaceGitInfo {
 }
 
 impl Default for WorkspaceGitInfo {
-    /// The error-path fallback (e.g. a panicked `spawn_blocking` gather).
-    /// `is_git: true` keeps a transient failure from flashing the
-    /// "Initialize Git" affordance on a real repo — optimistic, matching
-    /// the serde default on the snapshot field.
     fn default() -> Self {
         Self {
             is_git: true,
@@ -92,10 +74,6 @@ impl Default for WorkspaceGitInfo {
     }
 }
 
-/// Write a gathered git snapshot into state. Returns true when a field
-/// actually moved, so the periodic sweep can emit only on real change.
-/// `pub(crate)` because the sweep in `lib.rs` gathers once per checkout and
-/// applies that one result to every workspace sharing it.
 pub(crate) fn apply_workspace_git_info(
     state: &AppStateStore,
     workspace_id: &str,
@@ -113,9 +91,6 @@ pub(crate) fn apply_workspace_git_info(
     )
 }
 
-/// Reshape a gather result into the wire subset the `WorkspaceGit` delta
-/// domain carries. Same fields, different owner: `WorkspaceGitInfo` is the
-/// gather's output, `WorkspaceGitDelta` is what the renderer applies.
 pub(crate) fn git_delta_of(info: WorkspaceGitInfo) -> crate::state::WorkspaceGitDelta {
     crate::state::WorkspaceGitDelta {
         is_git: info.is_git,
@@ -155,9 +130,6 @@ pub(crate) async fn populate_git_info_async(
     apply_workspace_git_info(state, workspace_id, info)
 }
 
-/// Always creates a new workspace at `cwd` (the desktop's `create_workspace`
-/// command). `state` and `db` are the app's own;
-/// [`open_workspace_impl`] reads them from `app`.
 pub(crate) async fn create_workspace_impl_with_selection<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     _state: &AppStateStore,
@@ -174,10 +146,6 @@ pub(crate) async fn create_workspace_impl_with_selection<R: tauri::Runtime>(
     .map(|opened| opened.workspace_id)
 }
 
-/// Open a folder as a workspace: return the live one already there when
-/// `reuse_open` asks for it, else create one (under `reserved_id` when
-/// given) with one terminal and its setup scripts. `checkpoint` is asked
-/// again after each wait.
 pub(crate) async fn open_workspace_impl<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     request: OpenWorkspace,
@@ -185,13 +153,8 @@ pub(crate) async fn open_workspace_impl<R: tauri::Runtime>(
 ) -> Result<OpenedWorkspace, String> {
     let state = app.state::<AppStateStore>();
     let db = app.state::<crate::database::DatabaseStore>();
-    // Cleanup must not delete a checkout while it is being opened.
     let _opening = crate::worktree_cleanup::opening_guard().await;
-    // The lock may have waited out a checkout removal: a requester whose
-    // authority was withdrawn meanwhile opens and focuses nothing.
     checkpoint.check()?;
-    // A workspace cwd must be absolute so its terminals can `chdir` into it;
-    // a hand-typed `~` path would otherwise be stored verbatim.
     let repo_path = request
         .path
         .as_deref()
@@ -201,8 +164,6 @@ pub(crate) async fn open_workspace_impl<R: tauri::Runtime>(
     if let Some(opened) = reopen_workspace(&app, &state, &request, &repo_path)? {
         return Ok(opened);
     }
-    // Read before the workspace exists, so a requester whose authority was
-    // withdrawn during the read leaves nothing behind to undo.
     let git_info = {
         let path = repo_path.clone();
         tokio::task::spawn_blocking(move || gather_workspace_git_info(&path))
@@ -212,10 +173,6 @@ pub(crate) async fn open_workspace_impl<R: tauri::Runtime>(
     checkpoint.check()?;
     #[cfg(test)]
     open_pause::reached(&repo_path).await;
-    // Another open of this folder may have made it during the read, or be
-    // making it now: the last look and the insert are one step under the
-    // state lock, so one open creates the workspace (and alone runs its
-    // terminal and setup below) and the others get it back.
     let claim = state.open_or_create_workspace(
         repo_path.clone(),
         WorkspacePresetLayout::Single,
@@ -229,7 +186,6 @@ pub(crate) async fn open_workspace_impl<R: tauri::Runtime>(
     };
     let lifecycle = bind_workspace_lifecycle(&db, &workspace_id.0, LifecyclePaths::resolve(&repo_path));
 
-    // Set project root (resolve through git root for worktree grouping)
     let project_root = crate::config::workspace_config::find_git_root(&repo_path)
         .unwrap_or_else(|| repo_path.clone());
     state.set_workspace_project_root(&workspace_id.0, project_root.display().to_string());
@@ -237,7 +193,6 @@ pub(crate) async fn open_workspace_impl<R: tauri::Runtime>(
 
     terminal::spawn_missing_ptys_for_workspace(app.clone(), &workspace_id.0);
 
-    // Run setup scripts in background thread
     spawn_setup_scripts(&app, &state, &db, &workspace_id.0, lifecycle, checkpoint);
 
     crate::state::emit_app_state(&app);
@@ -248,9 +203,6 @@ pub(crate) async fn open_workspace_impl<R: tauri::Runtime>(
     })
 }
 
-/// Lines concurrent opens of one folder up just before the step that makes
-/// the workspace, so a test can run them through it together, or holds one
-/// open there, its git read done, until the test releases it.
 #[cfg(test)]
 pub(crate) mod open_pause {
     use std::path::{Path, PathBuf};
@@ -261,13 +213,10 @@ pub(crate) mod open_pause {
     static LINE_UP: Mutex<Option<(PathBuf, Arc<Barrier>)>> = Mutex::new(None);
     static HOLD: Mutex<Option<(PathBuf, Arc<Notify>, Arc<Notify>)>> = Mutex::new(None);
 
-    /// The next `parties` opens of `path` wait there for each other.
     pub(crate) fn line_up(path: &Path, parties: usize) {
         *LINE_UP.lock().unwrap() = Some((path.to_path_buf(), Arc::new(Barrier::new(parties))));
     }
 
-    /// The next open of `path` waits there for the returned release; the
-    /// first notify fires once it arrived.
     pub(crate) fn hold(path: &Path) -> (Arc<Notify>, Arc<Notify>) {
         let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
         *HOLD.lock().unwrap() = Some((path.to_path_buf(), entered.clone(), release.clone()));
@@ -277,7 +226,6 @@ pub(crate) mod open_pause {
     pub(crate) async fn reached(path: &Path) {
         let barrier = LINE_UP.lock().unwrap().as_ref().filter(|(at, _)| at == path).map(|(_, barrier)| barrier.clone());
         if let Some(barrier) = barrier {
-            // Bounded, so a broken test fails on its assertions, not a hang.
             let _ = tokio::time::timeout(Duration::from_secs(10), barrier.wait()).await;
         }
         let held = {
@@ -291,9 +239,6 @@ pub(crate) mod open_pause {
     }
 }
 
-/// A retry under the same reservation, or a folder that is already open, gets
-/// that workspace back (focused when asked) and runs none of the create-side
-/// effects again.
 fn reopen_workspace<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppStateStore,
@@ -312,7 +257,6 @@ fn reopen_workspace<R: tauri::Runtime>(
     existing.map(|workspace_id| reopened(app, state, request, workspace_id)).transpose()
 }
 
-/// The live workspace an open that reuses one gets back for `path`.
 fn open_at(snapshot: &AppStateSnapshot, request: &OpenWorkspace, path: &Path) -> Option<String> {
     request
         .reuse_open
@@ -321,7 +265,6 @@ fn open_at(snapshot: &AppStateSnapshot, request: &OpenWorkspace, path: &Path) ->
         .map(|w| w.workspace_id.0.clone())
 }
 
-/// An existing workspace returned for an open, focused when asked.
 fn reopened<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppStateStore,
@@ -335,9 +278,6 @@ fn reopened<R: tauri::Runtime>(
     Ok(OpenedWorkspace { workspace_id, cwd, created: false })
 }
 
-/// The live top-level local workspace opened directly at `path`, if any.
-/// Remote and attach-only workspaces name another machine's folders, chat
-/// children only borrow their parent's, and imported snapshots are not live.
 fn find_open_workspace_at_path<'a>(
     snapshot: &'a AppStateSnapshot,
     path: &Path,
@@ -392,9 +332,6 @@ pub fn get_omarchy_theme() -> Option<crate::config::omarchy::OmarchyTheme> {
 
 #[tauri::command]
 pub fn get_app_state(state: State<'_, AppStateStore>) -> Result<AppStateSnapshot, String> {
-    // Labelled with the revision it already reflects rather than a fresh one:
-    // this is the renderer's boot and gap-recovery baseline, and consuming a
-    // revision for a read would break the contiguity of the delta stream.
     Ok(state.snapshot_at_current_revision())
 }
 
@@ -413,28 +350,6 @@ pub async fn create_workspace<R: tauri::Runtime>(
     create_workspace_impl_with_selection(app, &state, &db, cwd, select.unwrap_or(true)).await
 }
 
-/// Additive return payload for the workspace-creation commands
-/// (`create_empty_workspace`, `create_worktree_workspace`).
-///
-/// Carries the resolved workspace id AND its absolute cwd so the frontend
-/// learns the cwd immediately, instead of polling `get_app_state` for the
-/// async `app-state-changed` event to land the new workspace before it can
-/// read the cwd. `workspace_id` is the exact value these commands returned
-/// as a bare string before this struct existed, so callers only need to
-/// unwrap one field to preserve the old behavior.
-///
-/// `adopted` is true when no workspace was created because a live one
-/// already claimed the target worktree path and was focused instead (see
-/// the adopt-existing guard in `create_worktree_from_request`). On that
-/// path any `initial_prompt`/`agent_preset_id` were dropped, so the
-/// frontend uses the flag to tell the user their prompt wasn't sent.
-/// Always false for `create_empty_workspace`.
-///
-/// `base_branch` is what a freshly created worktree branch forked from, as
-/// recorded on the workspace; absent when nothing was recorded (adopted or
-/// reused checkouts, plain folders), so older readers see the old shape.
-/// `initial_tab_id` is captured before creation emits state, so a later tab
-/// reorder cannot redirect a preset intended for the first terminal.
 #[derive(Debug, Clone, Serialize)]
 pub struct WorkspaceCreated {
     pub workspace_id: String,
@@ -505,11 +420,7 @@ async fn create_empty_workspace_impl<R: tauri::Runtime>(
     select: bool,
     initial_chat: Option<crate::state::InitialChatPane>,
 ) -> Result<WorkspaceCreated, String> {
-    // Cleanup must not delete a checkout while it is being opened.
     let _opening = crate::worktree_cleanup::opening_guard().await;
-    // Defense-in-depth: a workspace cwd must always be an absolute path so
-    // every terminal it spawns can `chdir` into it. A literal `~` here would
-    // be stored verbatim and leave terminals stranded in `$HOME`.
     let cwd = crate::project::expand_tilde(&cwd);
     let repo_path = PathBuf::from(&cwd);
     let workspace_id = match initial_chat {
@@ -534,8 +445,6 @@ async fn create_empty_workspace_impl<R: tauri::Runtime>(
     crate::state::emit_app_state(&app);
     Ok(WorkspaceCreated {
         workspace_id: workspace_id.0,
-        // `cwd` is the tilde-expanded absolute path resolved above, i.e. the
-        // exact directory the workspace was anchored at.
         cwd,
         adopted: false,
         base_branch: None,
@@ -589,8 +498,6 @@ pub async fn get_or_create_home_workspace<R: tauri::Runtime>(
 #[tauri::command]
 pub async fn create_worktree_workspace<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
-    // The app's own stores, which `create_worktree_from_request` reads from
-    // `app`; kept so the command's injected arguments stay as they were.
     _state: State<'_, AppStateStore>,
     _db: State<'_, crate::database::DatabaseStore>,
     _pty_state: State<'_, crate::terminal::PtyState>,
@@ -613,7 +520,6 @@ pub async fn create_worktree_workspace<R: tauri::Runtime>(
             repo_path,
             branch,
             new_branch,
-            // The desktop's "no base selected" forks the checkout's HEAD.
             base: base.map(WorktreeBase::Ref).unwrap_or(WorktreeBase::RepoHead),
             layout: crate::workspace_service::parse_layout(&layout)?,
             preset: agent_preset_id.map(|preset_id| PresetLaunch {
@@ -630,34 +536,6 @@ pub async fn create_worktree_workspace<R: tauri::Runtime>(
     .await
 }
 
-/// Find a live workspace that is already checked out at `worktree_path`
-/// for `branch`, returning its id.
-///
-/// A workspace claims a checkout via `worktree_path` (set by
-/// `set_workspace_worktree` for every worktree-backed workspace); for
-/// such a claim, path identity is the whole test — the claim was made
-/// expressly for this checkout. A plain workspace opened directly at
-/// that directory carries no `worktree_path` but the same `cwd`, and it
-/// collides just as badly, so `cwd` is the fallback probe — but a bare
-/// path match there would adopt the workspace regardless of what it has
-/// checked out (`git_create_worktree` only reuses a path when git maps
-/// it to the SAME branch; this guard must be no wider). So the fallback
-/// additionally requires the workspace's known `git_branch` to equal the
-/// requested `branch`; an unknown branch (`None`, git info not yet
-/// populated) is not adoptable because the match can't be verified.
-///
-/// Archived workspaces are deliberately NOT considered: archived entries
-/// live in the separate `AppStateSnapshot::archived_workspaces` vec (they
-/// are removed from `workspaces` on archive — see
-/// `ArchivedWorkspaceSnapshot` in `state/state_impl.rs`), so they are
-/// invisible here by construction. That is the behavior we want: an
-/// archived workspace has no live panes, PTYs, or agent sessions to
-/// collide with, so re-creating a workspace over the same on-disk
-/// worktree is safe and matches how unarchive/restore already treats
-/// those directories (it adopts them explicitly via
-/// `import_worktree_workspace_impl`). Silently un-archiving someone's
-/// archived workspace as a side effect of "create a worktree" would be a
-/// surprising, hard-to-undo mutation, so we don't.
 pub(crate) fn find_live_workspace_for_worktree_path(
     snapshot: &AppStateSnapshot,
     worktree_path: &Path,
@@ -679,8 +557,6 @@ pub(crate) fn find_live_workspace_for_worktree_path(
                     !claimed.is_empty()
                         && paths_equal(Path::new(claimed), worktree_path)
                 }
-                // A chat child workspace only borrows its parent's folder;
-                // it never stands for the worktree.
                 None => {
                     w.parent_workspace_id.is_none()
                         && !w.cwd.is_empty()
@@ -692,15 +568,6 @@ pub(crate) fn find_live_workspace_for_worktree_path(
         .map(|w| w.workspace_id.0.clone())
 }
 
-/// Create a git worktree and its workspace, or adopt the live workspace that
-/// already holds that checkout. Shared by the desktop's "+ New worktree" and
-/// branch-picker "Fork" flows, the control socket, agent launches, follow-up
-/// tasks, plugins and unarchive.
-///
-/// One atomic operation: git worktree creation, workspace and layout
-/// hydration, PTY spawn, setup scripts, and the
-/// preset launch with an optional prompt for manual entry. A new workspace takes
-/// `request.reserved_id` when given.
 pub(crate) async fn create_worktree_from_request<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     request: WorktreeRequest,
@@ -708,8 +575,6 @@ pub(crate) async fn create_worktree_from_request<R: tauri::Runtime>(
     create_worktree_checked(app, request, &Checkpoint::default()).await
 }
 
-/// [`create_worktree_from_request`], asking `checkpoint` again once the
-/// lifecycle lock is held and once the checkout exists.
 pub(crate) async fn create_worktree_checked<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     request: WorktreeRequest,
@@ -755,32 +620,18 @@ async fn create_worktree<R: tauri::Runtime>(
     let state = app.state::<AppStateStore>();
     let db = app.state::<crate::database::DatabaseStore>();
 
-    // Cleanup must not delete a checkout while it is being opened.
     let _opening = crate::worktree_cleanup::opening_guard().await;
-    // The lock may have waited out a checkout removal: a requester whose
-    // authority was withdrawn meanwhile checks nothing out.
     checkpoint.check()?;
 
-    // Validate repo_path is a git repository before creating anything
     if crate::config::workspace_config::find_git_root(Path::new(&repo_path)).is_none() {
         return Err(format!("Not a git repository: {repo_path}"));
     }
 
-    // The slow git op (recursive checkout, may fetch). Off-load to the
-    // blocking pool so it doesn't stall a Tokio worker.
-    //
-    // Also resolves the branch the new worktree forks from, for display.
-    // Only a freshly created branch has one: without a base,
-    // `git worktree add -b` forks the repo's checked-out branch, so that is
-    // read BEFORE the add. A reused on-disk worktree keeps whatever it was
-    // forked from originally, which we can't know, so it records nothing.
     let (worktree_path, base_branch, made_here, lifecycle) = {
         let repo_path = repo_path.clone();
         let branch = branch.clone();
         tokio::task::spawn_blocking(move || {
             let repo = Path::new(&repo_path);
-            // What `git worktree add` starts from, and what the workspace
-            // records as its base (a commit records its label, else itself).
             let (start, label) = match base {
                 WorktreeBase::RepoHead => (None, None),
                 WorktreeBase::DefaultBranch => {
@@ -793,7 +644,6 @@ async fn create_worktree<R: tauri::Runtime>(
                     (Some(sha), Some(label))
                 }
             };
-            // Nothing at the path yet: the checkout below is this call's own.
             let made_here = !crate::git::conventional_worktree_path(repo, &branch)
                 .is_some_and(|p| p.exists());
             let base_branch = if new_branch && made_here {
@@ -811,21 +661,12 @@ async fn create_worktree<R: tauri::Runtime>(
         .map_err(|e| format!("git_create_worktree task join failed: {e}"))??
     };
     let wt_path_buf = PathBuf::from(&worktree_path);
-    // Read before the claim, so that no wait comes between the check below
-    // and what starts in the workspace.
     let git_info = {
         let path = wt_path_buf.clone();
         tokio::task::spawn_blocking(move || gather_workspace_git_info(&path))
             .await
             .unwrap_or_default()
     };
-    // The checkout can take long (a fetch, a large tree). A requester whose
-    // authority was withdrawn meanwhile gets no workspace, terminals, setup
-    // scripts or preset. The checkout stays, since removing it here could
-    // race a concurrent create that adopts it. Nothing ran in it: a later
-    // worktree create of the branch takes it over, while a new-branch launch
-    // refuses the branch as taken. One this call made is remembered as a
-    // closed workspace's, so cleanup offers it once stale.
     if let Err(error) = checkpoint.check() {
         if made_here {
             crate::worktree_cleanup::remember_unclaimed_checkout(&db, &worktree_path, &branch);
@@ -875,8 +716,6 @@ async fn create_worktree<R: tauri::Runtime>(
         wt_path_buf.clone(),
         layout,
         worktree_path.clone(),
-        // The worktree claim titles the workspace after its branch, exactly
-        // as the previous separate `set_workspace_worktree` call did.
         branch.clone(),
         |snapshot| find_live_workspace_for_worktree_path(snapshot, &wt_path_buf, &branch),
         select,
@@ -885,12 +724,6 @@ async fn create_worktree<R: tauri::Runtime>(
     );
     let workspace_id = match claim {
         WorktreeWorkspaceClaim::Adopted(existing_id) => {
-            // Focus the adopted workspace so the frontend flips to it exactly
-            // as it would for a freshly-created one (the create path sets
-            // `active_workspace_id` itself). `activate_workspace_impl` is
-            // the same call the unarchive flow uses for an already-open
-            // workspace, and it emits app state itself — no second emit
-            // needed. The adopted workspace's `cwd` is the checkout it holds.
             if select {
                 activate_workspace_impl(app.clone(), &state, existing_id.clone())?;
             } else {
@@ -914,11 +747,6 @@ async fn create_worktree<R: tauri::Runtime>(
     apply_workspace_git_info(&state, &workspace_id.0, git_info);
 
     if let Some(pr_num) = pr_number {
-        // Seed values only — the pollers replace all four the moment they
-        // reach this workspace. The head branch is the branch we just
-        // checked out for the PR, so the association starts out as a
-        // current-branch one (settlement-eligible) rather than looking like
-        // the side-branch fallback's weaker badge.
         state.update_workspace_pr_info(
             &workspace_id.0,
             Some(pr_num),
@@ -940,13 +768,10 @@ async fn create_worktree<R: tauri::Runtime>(
         terminal::spawn_pty_for_session(app.clone(), session_id);
     }
 
-    // Delegated checkouts start with committed files only. Setup can copy
-    // local files or run commands outside the child provider's permissions.
     if run_setup {
         spawn_setup_scripts(&app, &state, &db, &workspace_id.0, lifecycle, checkpoint);
     }
 
-    // Auto-launch agent preset if requested
     if let Some(PresetLaunch {
         preset_id,
         initial_prompt,
@@ -979,8 +804,6 @@ async fn create_worktree<R: tauri::Runtime>(
 
             let sessions_arc = app.state::<crate::terminal::PtyState>().sessions.clone();
 
-            // Grab the default tab's ID and session so the first preset command
-            // reuses it instead of creating a duplicate tab.
             let default_tab: Option<(String, String)> = {
                 let snap = state.snapshot();
                 snap.workspaces
@@ -996,8 +819,6 @@ async fn create_worktree<R: tauri::Runtime>(
             };
 
             for (i, command) in commands.iter().enumerate() {
-                // Reuse the default terminal tab for the first preset command;
-                // create new tabs only for additional commands.
                 let (tab_id, session_id) = if i == 0 && default_tab.is_some() {
                     let (tid, sid) = default_tab.as_ref().unwrap();
                     (tid.clone(), sid.clone())
@@ -1054,9 +875,6 @@ async fn create_worktree<R: tauri::Runtime>(
     })
 }
 
-// `async fn` so the git-info gather's 5-8 git subprocesses run on the
-// blocking pool. The function itself adopts an already-on-disk worktree
-// (state ops are cheap), so the git-info gather is the only slow step.
 #[tauri::command]
 pub async fn import_worktree_workspace<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -1092,9 +910,6 @@ pub(crate) async fn import_worktree_workspace_impl<R: tauri::Runtime>(
     import_worktree_workspace_checked(app, state, db, worktree_path, branch, layout, select, &Checkpoint::default()).await
 }
 
-/// [`import_worktree_workspace_impl`], asking `checkpoint` again once the
-/// lifecycle lock is held and after the git read, before the workspace is
-/// created; its setup asks the background checkpoint.
 #[allow(clippy::too_many_arguments)]
 async fn import_worktree_workspace_checked<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -1106,7 +921,6 @@ async fn import_worktree_workspace_checked<R: tauri::Runtime>(
     select: bool,
     checkpoint: &Checkpoint,
 ) -> Result<String, String> {
-    // Cleanup must not delete a checkout while it is being opened.
     let _opening = crate::worktree_cleanup::opening_guard().await;
     checkpoint.check()?;
     let layout = match layout.as_str() {
@@ -1121,9 +935,6 @@ async fn import_worktree_workspace_checked<R: tauri::Runtime>(
     };
 
     let wt_path_buf = PathBuf::from(&worktree_path);
-    // Read before the workspace exists, so a requester whose authority was
-    // withdrawn during the read leaves nothing behind: no workspace, no
-    // terminal, no setup.
     let (git_info, lifecycle) = {
         let path = wt_path_buf.clone();
         tokio::task::spawn_blocking(move || {
@@ -1141,7 +952,6 @@ async fn import_worktree_workspace_checked<R: tauri::Runtime>(
 
     state.set_workspace_worktree(&workspace_id.0, worktree_path.clone(), branch);
 
-    // Resolve the main repo root from the worktree for project grouping
     if let Some(root) = crate::config::workspace_config::find_git_root(&wt_path_buf) {
         state.set_workspace_project_root(&workspace_id.0, root.display().to_string());
     }
@@ -1193,29 +1003,6 @@ pub async fn close_workspace_with_worktree<R: tauri::Runtime>(
     .await
 }
 
-/// Fire-and-forget teardown of the agent-browser CLI session(s) that
-/// belonged to a just-closed workspace (issue #126: agent-browser daemons
-/// used to accumulate for the app's whole lifetime because nothing ever
-/// reaped them on workspace close — only an app restart's blanket cleanup
-/// caught them).
-///
-/// Shared-cwd safety: two workspaces opened at the same cwd get separate
-/// `AgentBrowserSession` records but the SAME `cli_session_name` (it is a
-/// pure hash of the cwd via `stable_browser_session_name`), so they share
-/// one daemon in the manager map. Closing workspace A must therefore NOT
-/// kill the daemon workspace B's live pane still uses. Before closing
-/// each name, the spawned task re-checks
-/// `live_agent_browser_session_names()` — computed AFTER the close's
-/// state mutation completed, so it is the post-close live set — and skips
-/// any name still referenced. This gives refcount-like semantics for
-/// free: the daemon dies only when the LAST workspace sharing the name
-/// closes, because that later close's reap finds the name no longer live.
-///
-/// Spawns a single background task per call rather than blocking the
-/// close command on daemon teardown: `manager.close()` is already
-/// timeout-bounded internally (see the module doc in `agent_browser.rs`),
-/// so there's no correctness reason to await it here, only a latency one.
-/// The workspaces-sync adoption rollback also uses this for empty shells.
 pub(crate) fn reap_agent_browser_sessions<R: tauri::Runtime>(app: &tauri::AppHandle<R>, names: Vec<String>) {
     if names.is_empty() {
         return;
@@ -1224,8 +1011,6 @@ pub(crate) fn reap_agent_browser_sessions<R: tauri::Runtime>(app: &tauri::AppHan
     tauri::async_runtime::spawn(async move {
         let manager: State<'_, AgentBrowserManager> = app_handle.state();
         let state: State<'_, AppStateStore> = app_handle.state();
-        // Post-close live set — see the shared-cwd rationale in the doc
-        // comment. Anything still in here belongs to a surviving workspace.
         let live = state.live_agent_browser_session_names();
         for name in names {
             if live.contains(&name) {
@@ -1243,17 +1028,6 @@ pub(crate) fn reap_agent_browser_sessions<R: tauri::Runtime>(app: &tauri::AppHan
     });
 }
 
-/// Shared close-workspace implementation backing both the Tauri command
-/// (in-app sidebar / branch picker close affordances) and the
-/// `close_workspace` control-socket command exposed via the Phase 1.6
-/// `workspace_close` MCP tool.
-///
-/// Defers to `close_workspace_with_worktree` semantics regardless of
-/// whether the workspace actually is a worktree: when `worktree_path`
-/// is `None` (a plain workspace), the `remove_worktree` branch is a
-/// no-op and the function reduces to the same operation as
-/// `close_workspace`. Keeping a single impl avoids the brain needing
-/// two MCP tools for "close" depending on workspace type.
 pub(crate) async fn close_workspace_with_worktree_impl<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: &AppStateStore,
@@ -1282,10 +1056,6 @@ pub(crate) async fn close_workspace_with_worktree_impl<R: tauri::Runtime>(
     .map(drop)
 }
 
-/// [`close_workspace_with_worktree_impl`], asking `checkpoint` again before
-/// it stops Hermes chats, before each teardown command, before the workspace
-/// leaves, and before any file is deleted. Returns what it kept of what it
-/// was asked to delete.
 pub(crate) async fn close_workspace_checked<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     request: CloseWorkspace,
@@ -1309,26 +1079,16 @@ pub(crate) async fn close_workspace_checked<R: tauri::Runtime>(
     .map(|closed| closed.kept)
 }
 
-/// A workspace close's teardown policy and durable layout operation.
 #[derive(Clone, Copy)]
 enum CloseRoute<'a> {
-    /// The sidebar's plain close.
     Plain,
-    /// The close dialog and the MCP / control-socket close.
     Tracked,
-    /// Archive entry recorded with layout removal. Skipping teardown is a
-    /// separate desktop action that keeps the worktree and branch.
     Archive {
         entry: &'a crate::state::ArchivedWorkspaceSnapshot,
         skip_teardown: bool,
     },
 }
 
-/// The folder a closing workspace's teardown scripts run in. A plain close
-/// runs them in the workspace's folder; every other route only in a
-/// worktree the workspace owns, so archiving a root checkout never runs its
-/// teardown. A chat child borrows its parent's folder, and an attached
-/// remote workspace names a folder on another host.
 fn teardown_folder(ws: &crate::state::WorkspaceSnapshot, route: CloseRoute<'_>) -> Option<String> {
     if ws.is_chat_child() || ws.is_remote_only() {
         return None;
@@ -1340,9 +1100,6 @@ fn teardown_folder(ws: &crate::state::WorkspaceSnapshot, route: CloseRoute<'_>) 
     }
 }
 
-/// The chat child workspaces the chats of `threads` delegated tasks to.
-/// They close when the chat that delegated them closes (see
-/// `delegation::close_tasks`), as their tabs used to.
 pub(crate) fn delegated_child_workspaces(
     snapshot: &crate::state::AppStateSnapshot,
     db: &crate::database::DatabaseStore,
@@ -1368,8 +1125,6 @@ pub(crate) fn delegated_child_workspaces(
     children
 }
 
-/// `workspace_id` and every workspace that closes with it: its delegated
-/// chat children, theirs, and so on.
 fn workspace_with_delegated_children(
     snapshot: &crate::state::AppStateSnapshot,
     db: &crate::database::DatabaseStore,
@@ -1397,10 +1152,6 @@ fn workspace_with_delegated_children(
     closing
 }
 
-/// Refuse to delete the files at `root` while a live workspace other than
-/// `closing` still works inside them. The one guard for every file
-/// deletion, live or archived. A remote-only workspace works on its host's
-/// files, whatever its paths look like.
 fn refuse_checkout_in_use(
     snapshot: &crate::state::AppStateSnapshot,
     root: &Path,
@@ -1431,21 +1182,15 @@ fn refuse_checkout_in_use(
     }
 }
 
-/// A workspace taken out of state by [`detach_workspace`], with its chats
-/// not yet told to stop.
 struct Detached {
     closing: Option<crate::state::WorkspaceSnapshot>,
-    /// Keeps its folders claimed until its chats stopped.
     claim: Option<crate::checkout_claims::CloseClaim>,
     fallback: String,
-    /// Stops of chats closed before the workspace.
     earlier: crate::checkout_claims::Stops,
     threads: Vec<(crate::agent_provider::ProviderKind, String)>,
 }
 
 impl Detached {
-    /// Stop its chats, keeping its files. Cleanup may offer the checkout
-    /// once every stop is acknowledged.
     fn retire<R: tauri::Runtime>(
         self,
         app: &tauri::AppHandle<R>,
@@ -1461,10 +1206,6 @@ impl Detached {
     }
 }
 
-/// The synchronous core of every workspace close: take it out of state and
-/// release what it held, so the sidebar row disappears at once. Its chats
-/// are left to the caller. Synchronous so a chat's close can close the
-/// workspaces of the tasks it delegated in the same step.
 fn detach_workspace<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppStateStore,
@@ -1474,8 +1215,6 @@ fn detach_workspace<R: tauri::Runtime>(
     checkpoint: &Checkpoint,
 ) -> Result<Detached, String> {
     let closing = state.find_workspace(workspace_id);
-    // Before the workspace leaves state, so no deletion or cleanup sees its
-    // folders unclaimed while its chats may still run in them.
     let claim = closing.as_ref().map(crate::checkout_claims::claim_checkout);
     let closed = crate::state::with_terminal_close_layout_lock(|| {
         let intent = match route {
@@ -1503,26 +1242,10 @@ fn detach_workspace<R: tauri::Runtime>(
             });
         }
     };
-    // Before any await: a chat closed just before this may still be
-    // stopping, and its result must not be lost if it finishes meanwhile.
     let earlier = crate::checkout_claims::stops_of_workspace(workspace_id);
 
-    // Reap the agent-browser CLI session(s) that belonged to this
-    // workspace (issue #126). See `reap_agent_browser_sessions` for the
-    // fire-and-forget rationale.
     reap_agent_browser_sessions(app, result.removed_agent_browser_sessions);
 
-    // Reconcile the sync mirror BEFORE the optimistic emit so the
-    // workspaces overview sees the soft-delete in the same tick that
-    // app_state loses the workspace. Without this, the orphan
-    // `workspaces_sync` row (whose `workspace_id` no longer maps to a
-    // live snapshot) is classified as a sibling-device workspace by
-    // `useOverviewItems` and renders with the "other device" badge for
-    // up to ~30 s, until the background reconcile loop catches up.
-    // Errors here are non-fatal: the close itself already succeeded,
-    // and the background tick will retry the reconcile + push.
-    // The close is recorded explicitly first, by id: while a layout
-    // recovery is pending, reconcile infers no closes at all.
     if let Err(error) = crate::workspaces_sync::record_closed(db, workspace_id) {
         eprintln!("[workspaces-sync] recording the close failed (reconcile will retry): {error}");
     }
@@ -1533,10 +1256,6 @@ fn detach_workspace<R: tauri::Runtime>(
         );
     }
 
-    // Optimistic emit: the workspace is gone from in-memory state. Push the
-    // update to the frontend NOW so the sidebar row disappears immediately,
-    // even when the filesystem cleanup after it takes seconds (large
-    // worktrees, slow disk). The caller emits again once done.
     crate::state::emit_app_state(app);
 
     terminal_close.finish(app);
@@ -1566,9 +1285,6 @@ fn commit_closed_terminals<'a, R: tauri::Runtime>(
     )
 }
 
-/// Test-only pause in a close, after the workspace left app state and
-/// before its chats are told to stop, where a real close awaits SSH
-/// teardown and account sync.
 #[cfg(test)]
 pub(crate) mod close_pause {
     use std::sync::{Arc, Mutex};
@@ -1577,7 +1293,6 @@ pub(crate) mod close_pause {
     type Pause = (String, Arc<Notify>, Arc<Notify>);
     static PAUSE: Mutex<Option<Pause>> = Mutex::new(None);
 
-    /// Pause the next close of `workspace_id`. Returns (reached, release).
     pub(crate) fn pause(workspace_id: &str) -> (Arc<Notify>, Arc<Notify>) {
         let (reached, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
         *PAUSE.lock().unwrap() = Some((workspace_id.into(), reached.clone(), release.clone()));
@@ -1593,17 +1308,7 @@ pub(crate) mod close_pause {
     }
 }
 
-/// The slow tail of a close, after [`detach_workspace`].
 async fn finish_detach<R: tauri::Runtime>(app: &tauri::AppHandle<R>, workspace_id: &str, host_id: Option<i64>) {
-    // Tear down the SSH tunnel + cached remote client for a workspace
-    // that was pushed to a host. Without this, closing a remote
-    // workspace leaks the `TunnelSupervisor` task, the bound local
-    // socket, and the remote `codemux-remote pty-daemon` for the rest
-    // of the app's lifetime — the only other teardown site is
-    // pull-back (commands/hosts.rs). Order matches pull-back: forget the
-    // cached client (it holds the socket) BEFORE shutting down the
-    // supervisor that unbinds it. No-op for local workspaces and
-    // idempotent when no supervisor was ever registered.
     #[cfg(unix)]
     if host_id.is_some() {
         crate::ssh::forget_workspace_client(workspace_id).await;
@@ -1612,9 +1317,6 @@ async fn finish_detach<R: tauri::Runtime>(app: &tauri::AppHandle<R>, workspace_i
     #[cfg(not(unix))]
     let _ = (workspace_id, host_id);
 
-    // Best-effort push of the soft-delete to the server so sibling
-    // devices learn the workspace is gone immediately instead of
-    // waiting for the 30 s background tick. Non-fatal on failure.
     if let Err(error) = crate::workspaces_sync::try_sync_with_app(app).await {
         eprintln!(
             "[workspaces-sync] sync after close failed (will retry on \
@@ -1623,8 +1325,6 @@ async fn finish_detach<R: tauri::Runtime>(app: &tauri::AppHandle<R>, workspace_i
     }
 }
 
-/// Detach a reconciled standalone copy without running checkout scripts or
-/// registering its directory for worktree cleanup. Runs on a blocking worker.
 pub(crate) fn detach_reconciled_copy<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     workspace_id: &str,
@@ -1646,10 +1346,6 @@ pub(crate) fn detach_reconciled_copy<R: tauri::Runtime>(
     Ok(())
 }
 
-/// Close the chat child workspace `workspace_id` because the chat that
-/// delegated its task closed. Synchronous, so its own delegated children
-/// close in the same step. Returns the stops it started, including theirs.
-/// A workspace that is already gone, or is not a chat child, is left alone.
 pub(crate) fn close_delegated_child_workspace<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     workspace_id: &str,
@@ -1680,12 +1376,8 @@ pub(crate) fn close_delegated_child_workspace<R: tauri::Runtime>(
     stops
 }
 
-/// What a close did.
 struct Closed {
-    /// The workspace the UI should show next.
     fallback: String,
-    /// What it kept of what it was asked to delete, with
-    /// [`CommitLoss::Refuse`] only.
     kept: Option<Kept>,
 }
 
@@ -1704,9 +1396,6 @@ struct WorkspaceCloseProgress {
 #[derive(Clone, Default)]
 struct WorkspaceCloseAttempts(Arc<Mutex<HashMap<String, WorkspaceCloseProgress>>>);
 
-/// Serialize attempts for this workspace without holding a lock while a
-/// configured script runs. A failed detach leaves its teardown receipt for
-/// the next close in this process.
 struct WorkspaceCloseAttempt {
     attempts: WorkspaceCloseAttempts,
     workspace_id: String,
@@ -1759,7 +1448,6 @@ impl Drop for WorkspaceCloseAttempt {
     }
 }
 
-/// The close itself, behind every close route.
 async fn close_workspace_tracked<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: &AppStateStore,
@@ -1773,9 +1461,6 @@ async fn close_workspace_tracked<R: tauri::Runtime>(
     checkpoint: &Checkpoint,
 ) -> Result<Closed, String> {
     let attempt = Arc::new(WorkspaceCloseAttempt::begin(&app, &workspace_id)?);
-    // Fast refusal while the workspace is still intact. Not under the
-    // Hermes lifecycle lock: teardown must not serialize every close, so
-    // the hold is re-checked under the lock right before the delete.
     if remove_worktree && db.hermes_cleanup_pending(&workspace_id)? {
         return Err("Hermes worktree cleanup pending: the official runtime has no background-drain acknowledgment. Close or archive without deleting files.".into());
     }
@@ -1873,8 +1558,6 @@ async fn close_workspace_tracked<R: tauri::Runtime>(
             }
         }
     }
-    // Hermes owns background work with no drain acknowledgment. Await foreground
-    // cancellation, retain files and defer teardown scripts while cleanup is pending.
     let hermes_pending = db.hermes_cleanup_pending(&workspace_id)? || {
         let snapshot = state.snapshot();
         match snapshot.workspaces.iter().find(|w| w.workspace_id.0 == workspace_id) {
@@ -1900,8 +1583,6 @@ async fn close_workspace_tracked<R: tauri::Runtime>(
         }),
         _ => Ok(None),
     };
-    // Git preflight and teardown verification can take time. Check authority
-    // again before stopping Hermes chats or acting on the teardown result.
     checkpoint.check()?;
     let teardown = prepared_teardown?;
     if let Some(registry) = app.try_state::<crate::commands::agent_chat::ProviderRegistry>() {
@@ -1911,14 +1592,7 @@ async fn close_workspace_tracked<R: tauri::Runtime>(
             }
         }
     }
-    // So may stopping Hermes: a requester whose authority was withdrawn
-    // meanwhile runs no teardown script and closes nothing.
     checkpoint.check()?;
-    // Run teardown scripts before closing. Never for a chat child
-    // workspace: its folder is its parent's, still in use. The scripts
-    // block until they finish, and one may call `codemux` back, so they run
-    // on the blocking pool: a blocked async worker can leave nobody polling
-    // the control socket to answer it. Each asks the checkpoint first.
     let mut torn_down = Ok(());
     if let Some((paths, commands)) = teardown {
         let teardown = CompletedTeardown {
@@ -1939,10 +1613,6 @@ async fn close_workspace_tracked<R: tauri::Runtime>(
             .unwrap_or_else(|error| Err(format!("teardown task failed: {error}")));
         }
     }
-    // So may teardown: a requester whose authority was withdrawn meanwhile
-    // closes nothing, so the workspace stays open and its chats keep
-    // running. Asked before the teardown's own result, so a teardown it
-    // stopped fails with the refusal's code.
     checkpoint.check().map_err(|error| attempt.close_error(state, error))?;
     torn_down.map_err(|e| format!("Teardown failed: {e}\nUse force delete to skip teardown."))?;
 
@@ -1981,11 +1651,6 @@ async fn close_workspace_tracked<R: tauri::Runtime>(
         return Ok(Closed { fallback, kept: None });
     };
 
-    // Agents run inside the worktree; deleting it while one is still
-    // stopping would pull files out from under a live process. Closing
-    // its chats closes the workspaces of the tasks they delegated (see
-    // `delegation::close_tasks`), and their stops are awaited too. A stop
-    // that was not acknowledged keeps the files.
     let Detached { closing, claim, earlier, threads, .. } = detached;
     if let Err(error) = crate::commands::agent_chat::shutdown_agent_chat_threads_and_wait(
         &app,
@@ -2000,10 +1665,6 @@ async fn close_workspace_tracked<R: tauri::Runtime>(
         }
         return Err(format!("Agent session did not stop ({error}); worktree files retained."));
     }
-    // Its own chats stopped, so another deletion waiting on this one can go
-    // on. Then wait for everything else that worked in the checkout and
-    // left app state before or meanwhile: a chat workspace closed before
-    // this one, or still closing.
     if let Some(claim) = &claim {
         claim.stopped();
     }
@@ -2016,17 +1677,8 @@ async fn close_workspace_tracked<R: tauri::Runtime>(
     } else {
         None
     };
-    // No workspace opens from the final check through the delete, as for
-    // background cleanup; the fence below covers chat workspaces, which
-    // open without waiting. Taken before the Hermes lock, in cleanup's order.
     let _opening = crate::worktree_cleanup::removal_guard().await;
-    // Hermes startup commits its cleanup hold under the same lock, so
-    // either the hold is visible here or the start finds the
-    // directory gone. Held only for this check and the delete.
     let _hermes_lifecycle = crate::agent_provider::hermes::WORKTREE_LIFECYCLE.lock().await;
-    // Stopping the agents and taking the lock can take long. A requester
-    // whose authority was withdrawn meanwhile deletes nothing: the close
-    // stands, and cleanup treats the checkout as after a close that kept it.
     if let Err(error) = checkpoint.check() {
         if let (Some(ws), Some(claim)) = (closing.as_ref(), claim) {
             crate::worktree_cleanup::retire_workspace(&app, claim, ws, Default::default(), Default::default(), true);
@@ -2036,9 +1688,6 @@ async fn close_workspace_tracked<R: tauri::Runtime>(
     if db.hermes_cleanup_pending(&workspace_id)? || db.hermes_cleanup_pending_path(&wt_path)? {
         return Err("Hermes worktree cleanup pending: files retained until background completion can be verified.".into());
     }
-    // Checked again now this workspace and its delegated chats are gone:
-    // a workspace opened in the checkout meanwhile, or an agent that
-    // worked there and is still stopping, keeps the files.
     let _fence = state.fence_checkout_removal(Path::new(&wt_path), |snapshot| {
         refuse_checkout_in_use(snapshot, Path::new(&wt_path), &[])?;
         crate::checkout_claims::refuse_in(Path::new(&wt_path), claim.as_ref())
@@ -2071,8 +1720,6 @@ async fn close_workspace_tracked<R: tauri::Runtime>(
     })
     .await
     .map_err(|e| format!("git_remove_worktree task join failed: {e}"))??;
-    // A checkout kept for its HEAD's commits: cleanup treats it as after a
-    // close that kept it, and keeps it while its HEAD is detached.
     if matches!(kept, Some(Kept::Checkout(_))) {
         if let (Some(ws), Some(claim)) = (closing.as_ref(), claim) {
             crate::worktree_cleanup::retire_workspace(&app, claim, ws, Default::default(), Default::default(), true);
@@ -2083,14 +1730,6 @@ async fn close_workspace_tracked<R: tauri::Runtime>(
     Ok(Closed { fallback, kept })
 }
 
-/// The ONE root-protection predicate shared by every file-deletion
-/// guard (live-workspace close and archived-entry delete). A workspace
-/// / entry is an undeletable root when it is explicitly protected, its
-/// recorded kind is "main" (the primary checkout), or it has no
-/// worktree of its own (plain folder / repo root) — in all three cases
-/// "delete the files" would be meaningless or point at the user's
-/// primary checkout. Pure so it's unit-testable without an `AppHandle`,
-/// and single so the live and archived guards can never drift apart.
 fn is_undeletable_root(
     protected: bool,
     workspace_kind: Option<&str>,
@@ -2099,10 +1738,6 @@ fn is_undeletable_root(
     protected || workspace_kind == Some("main") || worktree_path.is_none()
 }
 
-/// Decide whether a live workspace may have its files removed through
-/// the close path (`remove_worktree=true`). Returns `Some(reason)` when
-/// removal must be refused — see [`is_undeletable_root`] for the shared
-/// predicate; this wrapper only supplies the close-path wording.
 pub(crate) fn refuse_worktree_removal(
     ws: &crate::state::WorkspaceSnapshot,
 ) -> Option<String> {
@@ -2113,7 +1748,6 @@ pub(crate) fn refuse_worktree_removal(
     ) {
         return None;
     }
-    // A chat child workspace shares its parent's folder; it owns no files.
     if ws.is_chat_child() && !ws.protected {
         return Some(
             "This workspace shares its folder with the workspace it was started from and \
@@ -2128,12 +1762,6 @@ pub(crate) fn refuse_worktree_removal(
     )
 }
 
-/// Same decision for an ARCHIVED entry: `Some(reason)` when the entry's
-/// files must not be deleted from the archive UI — same
-/// [`is_undeletable_root`] predicate, archive-UI wording. Only
-/// disposable per-branch worktrees may be deleted from the archive;
-/// root checkouts can only have their archive ENTRY removed, never
-/// their files.
 pub(crate) fn refuse_archived_file_delete(
     entry: &crate::state::ArchivedWorkspaceSnapshot,
 ) -> Option<String> {
@@ -2151,20 +1779,8 @@ pub(crate) fn refuse_archived_file_delete(
     }
 }
 
-/// Overall budget for one `workspaces_worktree_sizes` call. The sweep
-/// dialog would rather show "size unknown" for a monster `node_modules`
-/// than wait on it; ids not sized in time come back `None`.
 const WORKTREE_SIZE_BUDGET: Duration = Duration::from_secs(5);
 
-/// The workspaces among `ids` the sweep may offer to delete, paired with
-/// the directory to size. Single authority: exactly the guards the
-/// close-with-worktree and archive paths enforce —
-/// [`refuse_worktree_removal`] (not protected, not the main checkout,
-/// has a worktree) and [`archive_refusal_reason`] (not attach-only, not
-/// remote) — plus "the worktree still exists on disk". Ids that don't
-/// qualify or don't resolve are simply absent. Pure apart from the
-/// `is_dir` stat, so the command can compute it from a snapshot and walk
-/// on the blocking pool afterwards.
 fn disposable_worktree_targets(
     snapshot: &AppStateSnapshot,
     ids: &[String],
@@ -2184,10 +1800,6 @@ fn disposable_worktree_targets(
         .collect()
 }
 
-/// Size each target independently against one shared deadline. Every
-/// target keeps its key; a walk cut off by the deadline (or any later
-/// target, which never starts) yields `None` so the caller can say
-/// "qualifies, size unknown" rather than dropping the row.
 fn size_worktree_targets(
     targets: Vec<(String, PathBuf)>,
     deadline: Instant,
@@ -2198,12 +1810,6 @@ fn size_worktree_targets(
         .collect()
 }
 
-/// On-disk size of each sweepable worktree in `workspace_ids`, keyed by
-/// workspace id. A key is present iff the workspace qualifies for the
-/// sweep (see [`disposable_worktree_targets`]); its value is `None` when
-/// the size walk ran out of budget. The walk runs on the blocking pool
-/// with no lock held: a large `node_modules` must not stall state access
-/// or the UI thread.
 #[tauri::command]
 pub async fn workspaces_worktree_sizes(
     state: State<'_, AppStateStore>,
@@ -2249,16 +1855,6 @@ pub(crate) fn archive_refusal_reason(
     None
 }
 
-/// Shared archive implementation behind the Tauri command and the
-/// `archive_workspace` control-socket command (exposed via the MCP
-/// `workspace_archive` tool).
-///
-/// Archiving = the exact existing close path (teardown scripts, PTY
-/// termination, sync reconcile — with `remove_worktree=false`, so the
-/// files, worktree, and branch stay untouched) plus an
-/// `ArchivedWorkspaceSnapshot` remembering how to restore it. The entry
-/// is built before teardown and journaled with the removal once teardown
-/// succeeds. It is exposed in the archive list after the close finishes.
 pub(crate) async fn archive_workspace_impl<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: &AppStateStore,
@@ -2268,8 +1864,6 @@ pub(crate) async fn archive_workspace_impl<R: tauri::Runtime>(
     archive_workspace_checked(app, state, db, workspace_id, &Checkpoint::default()).await
 }
 
-/// [`archive_workspace_impl`], asking `checkpoint` again at the close's
-/// points of no return, as [`close_workspace_checked`] does.
 pub(crate) async fn archive_workspace_checked<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: &AppStateStore,
@@ -2302,8 +1896,6 @@ async fn archive_workspace_with_teardown_choice<R: tauri::Runtime>(
     let entry = crate::state::build_archive_entry(&ws);
     let archive_id = entry.archive_id.clone();
 
-    // Archiving always retains the worktree and branch. The standard route
-    // runs verified teardown first and aborts the archive on failure.
     close_workspace_tracked(
         app.clone(),
         state,
@@ -2330,17 +1922,10 @@ async fn archive_workspace_with_teardown_choice<R: tauri::Runtime>(
     Ok(archive_id)
 }
 
-/// Shared restore implementation behind the Tauri command and the
-/// `unarchive_workspace` control-socket command (MCP
-/// `workspace_unarchive`). Returns the restored workspace's id.
-///
-/// The archive entry is only removed after the restore succeeded — any
-/// error path keeps it so the user can retry (or delete it explicitly).
 pub(crate) async fn unarchive_workspace_impl<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: &AppStateStore,
     db: &crate::database::DatabaseStore,
-    // Read from `app` by the worktree restore; kept for the callers' shape.
     _pty_state: &crate::terminal::PtyState,
     _presets: &crate::presets::PresetStoreState,
     archive_id: String,
@@ -2358,15 +1943,12 @@ pub(crate) async fn unarchive_workspace_impl_with_selection<R: tauri::Runtime>(
     unarchive_workspace_checked(app, state, db, archive_id, select, &Checkpoint::default()).await
 }
 
-/// Save an unfinished archive before a later command can consume its entry.
 fn settle_pending_archive(
     state: &AppStateStore,
     db: &crate::database::DatabaseStore,
     entry: &crate::state::ArchivedWorkspaceSnapshot,
 ) -> Result<Option<String>, String> {
     let Some(pending) = db.pending_archive(entry)? else { return Ok(None) };
-    // A previous attempt journaled its replacement but failed to flush.
-    // Reuse its exact workspace even for chat siblings sharing a folder.
     if let Some(id) = &pending.restored_workspace_id {
         if state.find_workspace(id).is_some() {
             return Ok(Some(id.clone()));
@@ -2376,15 +1958,6 @@ fn settle_pending_archive(
     Ok(None)
 }
 
-/// [`unarchive_workspace_impl_with_selection`], asking `checkpoint` again
-/// once no other restore runs and wherever the restore's create or adopt
-/// path asks it, its background setup included.
-///
-/// Restores run one at a time: each looks for a live workspace in its
-/// entry's folder and then creates one, and two restores of one entry (or of
-/// two entries for one folder) between those steps would both create one and
-/// run its setup twice. The later restore finds the entry retired, or the
-/// earlier one's workspace in the folder.
 pub(crate) async fn unarchive_workspace_checked<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: &AppStateStore,
@@ -2401,16 +1974,6 @@ pub(crate) async fn unarchive_workspace_checked<R: tauri::Runtime>(
         .ok_or_else(|| format!("No archived workspace found for {archive_id}"))?;
     let pending_replacement = settle_pending_archive(state, db, &entry)?;
 
-    // A live workspace already at this location (the user re-opened it
-    // by hand, or another device restored it) — don't create a
-    // duplicate, just switch to it and retire the entry. A worktree
-    // entry matches ONLY on worktree_path; a root entry (no worktree)
-    // matches only a live workspace that ALSO has no worktree at the
-    // same cwd. A bare cwd match must not count for worktree entries:
-    // a live worktree workspace can share the root's cwd, and matching
-    // it would silently "restore" the wrong workspace.
-    // Chat child workspaces share a folder with their parent and siblings,
-    // so the folder never identifies one: only its own id does.
     let chat_child = crate::state::is_chat_child_entry(&entry);
     let existing = pending_replacement.or_else(|| {
         let snapshot = state.snapshot();
@@ -2431,10 +1994,6 @@ pub(crate) async fn unarchive_workspace_checked<R: tauri::Runtime>(
             .map(|w| w.workspace_id.0.clone())
     });
     if let Some(existing_id) = existing {
-        // Carry the ORIGINAL pin timestamp across, not a fresh one: the
-        // archived entry records when the user actually pinned. Only ever
-        // re-applies a pin — an unpinned archive entry must not silently
-        // unpin the live workspace it matched.
         if entry.pinned_at.is_some() {
             state.restore_workspace_pinned_at(&existing_id, entry.pinned_at)?;
         }
@@ -2447,13 +2006,6 @@ pub(crate) async fn unarchive_workspace_checked<R: tauri::Runtime>(
     let restored_id = if chat_child {
         state.restore_chat_child_workspace(&entry, select)?.0
     } else if let Some(ref wt_path) = entry.worktree_path {
-        // Per-branch worktree entry: restore through the SAME creation
-        // path the branch-picker fork flow uses.
-        // `git_create_worktree`'s reuse-on-disk behavior hands back the
-        // existing directory when it's still registered for this
-        // branch; when the directory is gone but the branch survives,
-        // it checks the branch out into a fresh worktree at the
-        // conventional path.
         let repo_path = entry
             .project_root
             .clone()
@@ -2543,15 +2095,9 @@ pub(crate) async fn unarchive_workspace_checked<R: tauri::Runtime>(
             .await?
             .workspace_id
         };
-        // The creation/adoption path titles the workspace after its
-        // branch; restore whatever the user had (possibly a rename).
         state.rename_workspace(&id, entry.title.clone());
         id
     } else {
-        // Repo-root / plain-folder entry: restore through the same path
-        // the "Add repository" flow uses (`create_workspace` with an
-        // explicit cwd), which re-stamps project_root / project_uid /
-        // `protected` via the normal create pipeline.
         if !Path::new(&entry.cwd).exists() {
             return Err(format!(
                 "Nothing left to restore: {} no longer exists on disk.",
@@ -2569,12 +2115,9 @@ pub(crate) async fn unarchive_workspace_checked<R: tauri::Runtime>(
         id
     };
 
-    // Same as the reuse branch above: restore the archived timestamp verbatim
-    // rather than stamping the moment of the unarchive.
     if entry.pinned_at.is_some() {
         state.restore_workspace_pinned_at(&restored_id, entry.pinned_at)?;
     }
-    // A started suggested task keeps its link to the workspace it came from.
     if entry.parent_workspace_id.is_some() {
         state.set_workspace_parent(&restored_id, entry.parent_workspace_id.clone());
     }
@@ -2585,8 +2128,6 @@ pub(crate) async fn unarchive_workspace_checked<R: tauri::Runtime>(
     Ok(restored_id)
 }
 
-/// Keep enough in the journal to recover either side of the unarchive, then
-/// flush the replacement before removing the in-memory entry.
 fn retire_restored_archive(
     state: &AppStateStore,
     db: &crate::database::DatabaseStore,
@@ -2609,17 +2150,10 @@ fn retire_restored_archive(
     }
     db.restore_hermes_chat_history(&entry.workspace_id, restored_workspace_id,
         entry.worktree_path.as_deref().unwrap_or(&entry.cwd))?;
-    // A concurrent delete may already have retired this exact entry.
     let _ = state.remove_archived_workspace(&entry.archive_id);
     Ok(())
 }
 
-/// Shared delete implementation behind the Tauri command. Removes the
-/// archive entry; for disposable worktree entries it can also remove
-/// the worktree directory (and optionally its branch) with an honest
-/// force flag — force_delete=false keeps `git_remove_worktree`'s
-/// dirty/unpushed guard live, and its error keeps the entry so nothing
-/// is lost silently.
 pub(crate) async fn delete_archived_workspace_impl<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: &AppStateStore,
@@ -2629,10 +2163,6 @@ pub(crate) async fn delete_archived_workspace_impl<R: tauri::Runtime>(
     force_delete: bool,
 ) -> Result<(), String> {
     if delete_worktree {
-        // The archived workspace's chats were told to stop when it closed,
-        // and a workspace that worked in the same checkout may still be
-        // closing or stopping its chats. Its files stay until they have;
-        // waited before any lock.
         if let Some(path) = state.find_archived_workspace(&archive_id).and_then(|e| e.worktree_path) {
             let stopping = crate::checkout_claims::claims_in(Path::new(&path), None);
             crate::checkout_claims::wait_for(stopping)
@@ -2640,7 +2170,6 @@ pub(crate) async fn delete_archived_workspace_impl<R: tauri::Runtime>(
                 .map_err(|error| format!("Agent session did not stop ({error}); worktree files retained."))?;
         }
     }
-    // In cleanup's order: no workspace opens from here through the delete.
     let _opening = if delete_worktree {
         Some(crate::worktree_cleanup::removal_guard().await)
     } else { None };
@@ -2666,31 +2195,19 @@ pub(crate) async fn delete_archived_workspace_impl<R: tauri::Runtime>(
     }
 
     if delete_worktree {
-        // Root checkouts and entries without a worktree must never have
-        // files deleted from here — an explicit delete_worktree=true
-        // for such an entry is refused loudly (entry kept) instead of
-        // being silently downgraded, so the caller learns the rule.
         if let Some(reason) = refuse_archived_file_delete(&entry) {
             return Err(reason);
         }
-        // Guarded by the refusal above: worktree_path is Some here.
         let wt_path = entry.worktree_path.clone().unwrap_or_default();
         let branch_to_delete = if delete_branch {
             entry.git_branch.clone()
         } else {
             None
         };
-        // A live workspace can still work in an archived checkout (a chat
-        // the archived one launched, or the checkout reopened), or an agent
-        // that worked there may not have stopped. Its files stay, and the
-        // fence keeps new chat workspaces out while they go.
         let _fence = state.fence_checkout_removal(Path::new(&wt_path), |snapshot| {
             refuse_checkout_in_use(snapshot, Path::new(&wt_path), &[])?;
             crate::checkout_claims::refuse_in(Path::new(&wt_path), None)
         })?;
-        // Recursive directory delete — blocking pool, same rationale as
-        // the close path. Errors (including the dirty/unpushed guard
-        // when force_delete=false) propagate and keep the entry.
         tokio::task::spawn_blocking(move || {
             crate::git::git_remove_worktree(
                 Path::new(&wt_path),
@@ -2710,8 +2227,6 @@ pub(crate) async fn delete_archived_workspace_impl<R: tauri::Runtime>(
     Ok(())
 }
 
-// `async fn` so the close path's teardown scripts and git subprocesses
-// run off the GTK main thread — same rationale as `close_workspace`.
 #[tauri::command]
 pub async fn archive_workspace<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -2722,8 +2237,6 @@ pub async fn archive_workspace<R: tauri::Runtime>(
     archive_workspace_impl(app, &state, &db, workspace_id).await
 }
 
-/// Explicit desktop recovery when teardown cannot be verified. This command
-/// is deliberately absent from the paired browser and agent command lists.
 #[tauri::command]
 pub async fn archive_workspace_without_teardown<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -2735,8 +2248,6 @@ pub async fn archive_workspace_without_teardown<R: tauri::Runtime>(
         .await
 }
 
-// `async fn` for the same reason as `create_worktree_workspace`: the
-// restore path can run `git worktree add` + the git-info gather.
 #[tauri::command]
 pub async fn unarchive_workspace<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -2748,8 +2259,6 @@ pub async fn unarchive_workspace<R: tauri::Runtime>(
     unarchive_workspace_impl_with_selection(app, &state, &db, archive_id, select.unwrap_or(true)).await
 }
 
-// `async fn` because deleting a worktree is a recursive filesystem
-// delete — same rationale as `close_workspace_with_worktree`.
 #[tauri::command]
 pub async fn delete_archived_workspace<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -2779,7 +2288,6 @@ pub fn activate_workspace<R: tauri::Runtime>(
     activate_workspace_impl(app, &state, workspace_id)
 }
 
-/// Hydrate a client's view without changing the desktop/MCP selection.
 #[tauri::command]
 pub fn touch_workspace<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -2833,22 +2341,6 @@ pub(crate) fn activate_workspace_impl<R: tauri::Runtime>(
     }
 }
 
-/// Everything that must happen after the active id flips, for every surface
-/// that flips it (sidebar click, command palette, control socket, Ctrl+Tab
-/// cycle). Kept in one function because the cycle path used to diverge —
-/// spawning PTYs synchronously on the IPC thread, skipping the git refresh
-/// and never persisting the active workspace, so a cycled-to workspace was
-/// forgotten at restart.
-///
-/// `delta` is the revision-stamped switch produced by
-/// [`AppStateStore::activate_workspace_delta`]; it is emitted here instead of
-/// a full snapshot. With 274 workspaces the snapshot was 581KB of JSON that
-/// crossed the IPC bridge and was parsed on the renderer main thread on every
-/// click, and the transcript-hydrate IPCs queued behind it — the delta is a
-/// few hundred bytes for the same rendered result.
-///
-/// Returns the synchronous emit duration for the activation attribution
-/// harness. Selection persistence is deliberately not part of this duration.
 fn run_activation_side_effects<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppStateStore,
@@ -2881,38 +2373,13 @@ fn hydrate_workspace<R: tauri::Runtime>(
         let refresh_ws = workspace_id.to_string();
         std::thread::spawn(move || {
             let state: tauri::State<'_, AppStateStore> = refresh_app.state();
-            // Re-activating a workspace whose branch counters haven't moved is
-            // the common case, and it has nothing to tell the renderer.
             if !populate_git_info(&state, &refresh_ws, Path::new(&cwd)) {
                 return;
             }
-            // Coalesced: this background refresh fires after the
-            // synchronous activate emit. Without coalescing the user
-            // sees two back-to-back snapshot serialise + IPC + render
-            // passes for what should be one logical change
-            // ("workspace activated").
             crate::state::schedule_emit_app_state(&refresh_app);
         });
     }
 
-    // Lazy PTY hydration: `spawn_missing_ptys` at startup only resumed
-    // sessions for the workspace that was active at last close. Sessions
-    // for any other workspace stay on disk-only until the user activates
-    // them — at which point we spawn whatever PTYs aren't already
-    // running. Idempotent thanks to `try_reserve_session_spawn`, so
-    // re-activating the already-active workspace is a no-op.
-    //
-    // Fire-and-forget on a background thread instead of running on the
-    // IPC thread. `spawn_missing_ptys_for_workspace` issues
-    // synchronous `pty_system.openpty()` + `spawn_command()` calls per
-    // missing session; on Linux those are fast (single-digit ms each)
-    // but a workspace with 3-4 cold terminals + a slow shell rc file
-    // can still tip the IPC thread into a perceptible blocking window
-    // on the click. Spawning gives the UI back the IPC thread
-    // immediately; each terminal's status overlay (`emit_terminal_status`
-    // inside `spawn_pty_for_session`) shows "Starting shell..." until
-    // its child is ready, so the user sees the right state without
-    // the activate click feeling stuck.
     let spawn_app = app.clone();
     let spawn_ws = workspace_id.to_string();
     std::thread::spawn(move || {
@@ -2935,9 +2402,6 @@ pub fn rename_workspace<R: tauri::Runtime>(
     }
 }
 
-/// Mute or unmute agent-completion desktop notifications for a workspace.
-/// Suppresses only the OS popup — status pills (working spinner, review and
-/// permission dots) keep updating regardless.
 #[tauri::command]
 pub fn set_workspace_muted<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -2953,7 +2417,6 @@ pub fn set_workspace_muted<R: tauri::Runtime>(
     }
 }
 
-/// Pin or unpin a workspace at the top of the workspace inbox.
 #[tauri::command]
 pub fn set_workspace_pinned<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -3041,17 +2504,6 @@ pub async fn close_pane<R: tauri::Runtime>(
     }).await.map_err(|error| error.to_string())?
 }
 
-/// Shared close-pane implementation backing both the Tauri command
-/// (pane "x" affordances in the in-app split header) and the
-/// `close_pane` control-socket command exposed via the Phase 1.6
-/// `pane_close` MCP tool.
-///
-/// Last-pane behavior matches the in-app path: `state.close_pane` removes
-/// the surface + tab when the closed pane was the last leaf, the
-/// workspace stays in state with `active_tab_id`/`active_surface_id`
-/// cleared (or moved to the first remaining tab). No "auto-close the
-/// workspace when the last pane is gone" rule — the workspace persists
-/// empty until the brain (or user) explicitly closes it.
 pub(crate) fn close_pane_impl<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: &AppStateStore,
@@ -3073,16 +2525,11 @@ pub(crate) fn close_pane_impl_with_selection<R: tauri::Runtime>(
         let removed = state.close_pane_with_selection(&pane_id, select).unwrap_or(None);
         Ok::<_, String>((removed, terminal_close))
     })?;
-    // A `codemux monitor start` flag belongs to the process that was running
-    // in this pane. The pane is gone, so the claim is too — and a flag with no
-    // pane behind it has no UI left that could ever turn it off.
     state.clear_manual_monitors_for_panes(&[pane_id.clone()]);
 
     terminal_close.finish(&app);
 
     if let Some(browser_id) = removed_browser_id {
-        // User explicitly closed this browser pane — mark dismissed so the agent
-        // won't immediately reopen it on the next browser_navigate call.
         state.detach_agent_browser_from_pane(&browser_id, true);
     }
 
@@ -3204,8 +2651,6 @@ mod create_tab_selection_tests {
         let background_surface = background_before.active_surface_id.clone();
         let desktop_tab = desktop_before.active_tab_id.clone();
 
-        // A browser tab avoids spawning a real PTY while exercising the
-        // command's select argument and the same atomic state mutation.
         let tab_id = create_tab(
             app.handle().clone(),
             state,
@@ -3262,8 +2707,6 @@ fn close_tab_sync<R: tauri::Runtime>(
         Ok::<_, String>((result, terminal_close))
     })?;
 
-    // Straight after the removal: a worktree deletion that no longer sees
-    // these chats in the workspace finds their stops in flight instead.
     crate::commands::agent_chat::shutdown_agent_chat_threads(
         &app,
         result.removed_agent_chat_threads,
@@ -3272,7 +2715,6 @@ fn close_tab_sync<R: tauri::Runtime>(
     terminal_close.finish(&app);
 
     for browser_id in &result.removed_browser_ids {
-        // Tab close is cleanup, not explicit dismissal — agent can reopen the pane.
         state.detach_agent_browser_from_pane(&browser_id.0, false);
     }
 
@@ -3363,9 +2805,6 @@ pub async fn checkout_default_branch_in_workspace<R: tauri::Runtime>(
 
     match checkout_result {
         Ok(Some(branch)) => {
-            // Eager refresh: closes the 0–5s sidebar-label lag from the
-            // background polling loop by writing fresh branch info before
-            // we emit.
             populate_git_info_async(&state, &workspace_id, repo_path).await;
             crate::state::emit_app_state(&app);
             Ok(branch)
@@ -3374,8 +2813,6 @@ pub async fn checkout_default_branch_in_workspace<R: tauri::Runtime>(
         Err(stderr) => Err(stderr),
     }
 }
-
-// ---- Editor integration ----
 
 #[derive(Debug, Clone, Serialize)]
 pub struct EditorInfo {
@@ -3391,17 +2828,14 @@ static DETECTED_EDITORS: OnceLock<Vec<EditorInfo>> = OnceLock::new();
 // auto-picked default on first run. Roughly: VS Code family → AI-first
 // editors → other modern GUI editors → JetBrains family → other GUI.
 const EDITOR_CANDIDATES: &[(&str, &str)] = &[
-    // VS Code family
     ("code", "VS Code"),
     ("cursor", "Cursor"),
     ("windsurf", "Windsurf"),
     ("trae", "Trae"),
     ("codium", "VSCodium"),
-    // Modern GUI editors
     ("zed", "Zed"),
     ("fleet", "Fleet"),
     ("lapce", "Lapce"),
-    // JetBrains family (shims installed by JetBrains Toolbox land on PATH)
     ("idea", "IntelliJ IDEA"),
     ("pycharm", "PyCharm"),
     ("phpstorm", "PhpStorm"),
@@ -3412,7 +2846,6 @@ const EDITOR_CANDIDATES: &[(&str, &str)] = &[
     ("rider", "Rider"),
     ("datagrip", "DataGrip"),
     ("studio", "Android Studio"),
-    // Other
     ("sublime_text", "Sublime Text"),
 ];
 
@@ -3528,8 +2961,6 @@ pub fn open_in_editor(editor_id: String, path: String) -> Result<(), String> {
     Ok(())
 }
 
-// ---- Setup/teardown scripts ----
-
 fn bind_workspace_lifecycle(
     db: &crate::database::DatabaseStore,
     workspace_id: &str,
@@ -3540,10 +2971,6 @@ fn bind_workspace_lifecycle(
     Ok(paths)
 }
 
-/// Spawn setup scripts in a background thread so workspace creation isn't blocked.
-/// Runs the full pipeline: .codemuxinclude file copy + setup commands. The
-/// create has returned by then, so it asks `checkpoint`'s
-/// [`Checkpoint::background`] before the copy and before each command.
 fn spawn_setup_scripts<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppStateStore,
@@ -3578,7 +3005,6 @@ fn spawn_setup_scripts<R: tauri::Runtime>(
     let checkpoint = checkpoint.background();
 
     std::thread::spawn(move || {
-        // Wait for frontend to mount the overlay and register event listeners.
         std::thread::sleep(std::time::Duration::from_millis(500));
         if let Err(error) = crate::scripts::run_setup_pipeline(
             crate::scripts::ScriptLocation::Checked(&paths), &ws_title, &ws_id, &app2, Some(&config),
@@ -3643,7 +3069,6 @@ pub fn run_project_dev_command<R: tauri::Runtime>(
         (ws.cwd.clone(), ws.project_root.clone())
     };
 
-    // Resolve the run command from effective config
     let config_path = project_root
         .as_ref()
         .map(|p| PathBuf::from(p))
@@ -3655,7 +3080,6 @@ pub fn run_project_dev_command<R: tauri::Runtime>(
             "No run command configured. Set one in Settings → Workspaces → Projects.".to_string()
         })?;
 
-    // Check if a "Workspace Run" tab already exists for this workspace
     let existing_run_tab = if force_new {
         None
     } else {
@@ -3673,10 +3097,8 @@ pub fn run_project_dev_command<R: tauri::Runtime>(
     };
 
     if let Some((tab_id, surface_id)) = existing_run_tab {
-        // Reuse existing tab: activate it and restart the command
         state.activate_tab(&workspace_id, &tab_id).ok();
 
-        // Get the session ID for this tab's surface
         if let Some(surface_id) = surface_id {
             let session_id = {
                 let snapshot = state.snapshot();
@@ -3695,7 +3117,6 @@ pub fn run_project_dev_command<R: tauri::Runtime>(
             };
 
             if let Some(session_id) = session_id {
-                // Send Ctrl+C, wait briefly, then send the command
                 let data = format!("\x03\n{}\n", run_cmd);
                 crate::terminal::write_to_pty_by_session(
                     &pty_state,
@@ -3705,19 +3126,16 @@ pub fn run_project_dev_command<R: tauri::Runtime>(
             }
         }
     } else {
-        // Create a new terminal tab
         let (tab_id, session_id) = state.create_tab(&workspace_id, TabKind::Terminal)?;
 
         if let Some(session_id) = &session_id {
             terminal::spawn_pty_for_session(app.clone(), session_id.0.clone());
         }
 
-        // Rename the tab to "Workspace Run"
         state
             .rename_tab(&workspace_id, &tab_id, "Workspace Run".to_string())
             .ok();
 
-        // Write the run command after a brief delay for the PTY to initialize
         if let Some(session_id) = session_id {
             let cmd = run_cmd.clone();
             let sessions = pty_state.sessions.clone();
@@ -3754,26 +3172,12 @@ pub fn reorder_tabs<R: tauri::Runtime>(
 
 #[cfg(test)]
 mod phase_1_5_workspace_create_path_tests {
-    //! Phase 1.5 regression coverage for the `workspace_create` MCP tool's
-    //! `path` argument. The bug pre-fix was at `control.rs:573`: the
-    //! socket arm hardcoded `None` as the path it passed to the workspace
-    //! create helper, dropping the path the brain asked for.
-    //! These tests pin the state-layer contract the fix relies on —
-    //! `create_workspace_at_path(path)` must produce a workspace whose
-    //! `cwd` matches the path the caller supplied. If the underlying
-    //! state method ever stops honoring the path, the regression test
-    //! at this layer fails immediately and the fix at the socket arm
-    //! becomes meaningless. End-to-end socket-arm coverage requires an
-    //! `AppHandle` (deferred — see Phase 1 notes on dispatch tests).
     use super::*;
     use crate::state::AppStateStore;
 
     #[test]
     fn create_workspace_at_path_uses_supplied_cwd() {
         let store = AppStateStore::default();
-        // Use a path that's unambiguously not the test process's CWD so
-        // a regression that silently substitutes `current_project_root()`
-        // (the pre-fix behavior) fails this assertion cleanly.
         let target = PathBuf::from("/tmp/codemux-phase-1-5-cwd-test");
         let ws_id = store.create_workspace_at_path(target.clone());
 
@@ -3795,33 +3199,11 @@ mod phase_1_5_workspace_create_path_tests {
 
 #[cfg(test)]
 mod phase_1_6_close_tests {
-    //! Phase 1.6 regression coverage for the close-workspace and
-    //! close-pane state-layer contracts the new MCP tools rely on.
-    //!
-    //! The MCP tools wrap `close_workspace_with_worktree_impl` and
-    //! `close_pane_impl`, which both take a `tauri::AppHandle` — out of
-    //! reach for a pure unit test (same constraint Phase 1 documented
-    //! for dispatch tests). What we CAN test directly is the state
-    //! layer those impls delegate to:
-    //!
-    //! - `AppStateStore::close_workspace` — the mutation that makes
-    //!   the workspace disappear from snapshot.
-    //! - `AppStateStore::close_pane` — the mutation that makes a pane
-    //!   disappear, with the last-pane-in-surface side effects (surface
-    //!   + tab removal).
-    //!
-    //! End-to-end coverage (worktree removal on disk, PTY teardown,
-    //! agent-chat shutdown) requires the live Tauri runtime and is
-    //! exercised via the manual stdio smoke pattern from earlier
-    //! phases.
     use super::*;
     use crate::state::{AppStateStore, SplitDirection, WorkspacePresetLayout};
 
     #[test]
     fn close_workspace_removes_it_and_rejects_unknown_ids() {
-        // workspace_close MCP tool regression: closing a workspace must
-        // make it disappear from the snapshot the brain reads via
-        // `workspace_list` / `app_status`.
         let store = AppStateStore::default();
         let ws_id = store.create_workspace_with_layout(
             PathBuf::from("/tmp/phase-1-6-close-ws"),
@@ -3834,8 +3216,6 @@ mod phase_1_6_close_tests {
             "closed workspace must NOT appear in snapshot post-close"
         );
 
-        // A stale id from a cached `workspace_list` returns a clean Err the
-        // MCP layer can surface, not a panic.
         let err = match store.close_workspace("workspace-does-not-exist") {
             Ok(_) => panic!("closing unknown id must error, got Ok"),
             Err(e) => e,
@@ -3849,10 +3229,6 @@ mod phase_1_6_close_tests {
 
     #[test]
     fn close_pane_removes_a_split_pane_then_the_last_leaves_workspace_empty() {
-        // pane_close MCP tool regression: splitting a workspace then
-        // closing the new pane must leave exactly one pane behind. The
-        // surface stays (it still has the original pane), and the
-        // workspace stays open.
         let store = AppStateStore::default();
         let ws_id = store.create_workspace_with_layout(
             PathBuf::from("/tmp/phase-1-6-close-pane"),
@@ -3875,7 +3251,6 @@ mod phase_1_6_close_tests {
         let panes = crate::state::collect_terminal_sessions(&ws_after_split.surfaces);
         assert_eq!(panes.len(), 2, "expected 2 panes after split, got {panes:?}");
 
-        // The freshly-split sibling is the pane that is NOT the original.
         let target_pane_id = pick_non_active_pane(&ws_after_split.surfaces[0].root, &active_pane)
             .expect("split should have produced a second pane");
         let removed = store.close_pane(&target_pane_id).expect("close_pane must succeed");
@@ -3883,21 +3258,12 @@ mod phase_1_6_close_tests {
         let panes = crate::state::collect_terminal_sessions(&workspace().surfaces);
         assert_eq!(panes.len(), 1, "exactly one pane must remain; got {panes:?}");
 
-        // In-app last-pane semantics: closing the very last pane removes the
-        // surface + tab, but the workspace stays in state with empty
-        // tabs/surfaces. The brain must then explicitly call
-        // `workspace_close` to finalize; a refactor must not silently start
-        // auto-closing workspaces on last-pane removal.
         store.close_pane(&active_pane).expect("close_pane succeeds");
         let ws_after = workspace();
         assert!(ws_after.surfaces.is_empty(), "surfaces must be cleared");
         assert!(ws_after.tabs.is_empty(), "tabs must be cleared");
     }
 
-    /// Walk a pane tree and return the pane_id of any terminal pane
-    /// whose id is NOT `exclude`. Helper for `close_pane_removes_a_split_pane…`
-    /// where the split has produced two terminal panes and we need
-    /// the one that isn't the original active pane.
     fn pick_non_active_pane(
         node: &crate::state::PaneNodeSnapshot,
         exclude: &str,
@@ -3927,9 +3293,6 @@ mod phase_1_6_close_tests {
 mod editor_detection_tests {
     use super::*;
 
-    /// `resolve_editor_command` resolves a binary on `PATH` (git is on every
-    /// dev/CI machine) to an existing absolute path, and returns `None`
-    /// rather than `Some("")`/`Some(cmd)` on a miss or an empty name.
     #[test]
     fn resolve_editor_command_resolves_path_binaries_and_misses_cleanly() {
         let path = resolve_editor_command("git")
@@ -3960,8 +3323,6 @@ mod editor_detection_tests {
             ("ProgramFiles(x86)", std::env::var("ProgramFiles(x86)").ok()),
         ];
 
-        // Strip all three and confirm the helper returns an empty vec
-        // without panicking.
         for (key, _) in &snapshot {
             std::env::remove_var(key);
         }
@@ -3971,7 +3332,6 @@ mod editor_detection_tests {
             "expected empty roots when all env vars are unset, got: {roots:?}"
         );
 
-        // Restore so the rest of the test run sees the real environment.
         for (key, value) in &snapshot {
             if let Some(v) = value {
                 std::env::set_var(key, v);
@@ -3988,7 +3348,6 @@ mod editor_detection_tests {
         let saved = std::env::var("LOCALAPPDATA").ok();
         std::env::set_var("LOCALAPPDATA", r"C:\Users\test\AppData\Local");
         let roots = windows_install_roots();
-        // Restore before any assertion can fail, to be polite to other tests.
         match saved {
             Some(v) => std::env::set_var("LOCALAPPDATA", v),
             None => std::env::remove_var("LOCALAPPDATA"),
@@ -4004,10 +3363,6 @@ mod editor_detection_tests {
 
 #[cfg(test)]
 mod git_info_tests {
-    //! Lock in the behavior of `gather_workspace_git_info` after the
-    //! gather/apply refactor. The synchronous `populate_git_info` still
-    //! calls the same gather logic, so these tests also cover its data
-    //! shape implicitly.
 
     use super::*;
     use std::process::Command;
@@ -4028,8 +3383,6 @@ mod git_info_tests {
 
     #[test]
     fn gather_workspace_git_info_returns_defaults_for_non_git_paths() {
-        // Crash-proof guarantee from the doc-comment: a directory with no
-        // `.git/` (or no directory at all) yields default values, not a panic.
         let tmp = TempDir::new().expect("tempdir");
         let missing = std::path::Path::new("/nonexistent/codemux/test/path/xyz");
         for path in [tmp.path(), missing] {
@@ -4046,35 +3399,22 @@ mod git_info_tests {
 
     #[test]
     fn gather_workspace_git_info_flips_is_git_after_git_init() {
-        // The exact flow the "Initialize Git" affordance runs, exercised
-        // through the REAL function the button calls
-        // (`crate::git::git_init_no_commit`) rather than a raw `git init`
-        // shell-out — so this test would fail if that function ever
-        // regressed back into staging/committing the user's files.
         let tmp = TempDir::new().expect("tempdir");
 
-        // A plain folder holding a would-be secret. If init ever staged
-        // or committed, this is exactly the kind of file that must NOT
-        // end up in the tree.
         std::fs::write(tmp.path().join(".env"), "SECRET=x").expect("write .env");
 
-        // Pre-init: not a repo.
         assert!(
             !gather_workspace_git_info(tmp.path()).is_git,
             "a plain folder must report is_git=false before init"
         );
 
-        // Run the actual affordance path: bare init, no commit.
         crate::git::git_init_no_commit(tmp.path()).expect("git_init_no_commit");
 
-        // Post-init: now a repo.
         assert!(
             gather_workspace_git_info(tmp.path()).is_git,
             "freshly-initialized repo must report is_git=true"
         );
 
-        // No commit was created — HEAD is unborn, so `rev-parse --verify
-        // HEAD` must fail. (A commit-ful init would resolve here.)
         let head = std::process::Command::new("git")
             .args(["rev-parse", "--verify", "HEAD"])
             .current_dir(tmp.path())
@@ -4085,8 +3425,6 @@ mod git_info_tests {
             "HEAD must be unborn after a bare init (no commit), got: {head:?}"
         );
 
-        // Nothing was staged: the .env must show as untracked (`?? .env`),
-        // NOT added (`A  .env`). Bare init needs no user.name/email config.
         let status = std::process::Command::new("git")
             .args(["status", "--porcelain"])
             .current_dir(tmp.path())
@@ -4123,9 +3461,6 @@ mod git_info_tests {
         );
     }
 
-    // Verifies the new async path: `populate_git_info_async` must write the
-    // same shape of data into the workspace snapshot that the sync path
-    // would. Guards against the refactor accidentally dropping a field.
     #[tokio::test]
     async fn populate_git_info_async_writes_branch_into_state() {
         let tmp = TempDir::new().expect("tempdir");
@@ -4150,20 +3485,10 @@ mod git_info_tests {
 
 #[cfg(test)]
 mod archive_guard_tests {
-    //! Coverage for the pure file-deletion guards behind the archive
-    //! feature. `close_workspace_with_worktree_impl` and
-    //! `delete_archived_workspace_impl` both take an `AppHandle` (out of
-    //! reach for unit tests — same constraint as the Phase 1.6 close
-    //! tests above), so the refusal decisions are factored into pure
-    //! functions and pinned here. The impls call these verbatim, so a
-    //! regression in either function fails these tests immediately.
 
     use super::*;
     use crate::state::{build_archive_entry, AppStateStore};
 
-    /// A realistic `WorkspaceSnapshot` to mutate per case: built through
-    /// the real store constructor so every non-guard field carries the
-    /// shape production code produces.
     fn sample_workspace() -> crate::state::WorkspaceSnapshot {
         let store = AppStateStore::default();
         let ws_id = store.create_workspace_at_path(PathBuf::from("/tmp/archive-guard"));
@@ -4176,10 +3501,6 @@ mod archive_guard_tests {
             .expect("workspace exists")
     }
 
-    /// The shared predicate both refusal wrappers delegate to: any of
-    /// protected / kind "main" / missing worktree_path marks an
-    /// undeletable root, and only the unprotected-worktree combination
-    /// is deletable.
     #[test]
     fn is_undeletable_root_truth_table() {
         assert!(is_undeletable_root(true, Some("worktree"), Some("/tmp/wt")));
@@ -4193,8 +3514,6 @@ mod archive_guard_tests {
         assert!(!is_undeletable_root(false, None, Some("/tmp/wt")));
     }
 
-    /// The live-workspace guard shares the predicate, so kind "main"
-    /// refuses on the close path too (it used to be archive-only).
     #[test]
     fn worktree_removal_guard_allows_only_disposable_worktrees() {
         let wt = Some("/tmp/archive-guard-wt");
@@ -4224,9 +3543,7 @@ mod archive_guard_tests {
         let wt = Some("/tmp/archive-guard-wt");
         for (protected, kind, worktree, refusal) in [
             (true, Some("worktree"), wt, Some("project root checkout")),
-            // kind "main" refuses even if a worktree_path somehow exists…
             (false, Some("main"), wt, Some("")),
-            // …and a missing worktree_path refuses even with kind None.
             (false, None, None, Some("")),
             (false, Some("worktree"), wt, None),
         ] {
@@ -4278,9 +3595,6 @@ mod archive_guard_tests {
         assert!(reason.contains("Archive or close it instead"), "{reason}");
     }
 
-    /// Archive entries normally dedupe by folder, and restore reuses a live
-    /// workspace at the same folder. Chat child workspaces share their
-    /// parent's folder, so each must archive and restore as itself.
     #[tokio::test]
     async fn chat_children_sharing_a_folder_archive_and_restore_independently() {
         if crate::state::run_with_isolated_layout(
@@ -4310,14 +3624,11 @@ mod archive_guard_tests {
         for child in &children {
             archives.push(archive_workspace_impl(app.handle().clone(), &state, &db, child.clone()).await.unwrap());
         }
-        // A folder entry for the same path does not evict them either.
         let mut folder = build_archive_entry(&state.find_workspace(&parent).unwrap());
         folder.workspace_id = "workspace-gone".into();
         state.add_archived_workspace(folder);
         assert_eq!(state.archived_workspaces_list().len(), 3);
 
-        // The parent is live at the same folder; neither restore reuses it
-        // or each other.
         let mut restored = vec![];
         for (archive, title) in archives.into_iter().zip(["Child A", "Child B"]) {
             let id = unarchive_workspace_impl_with_selection(
@@ -4372,8 +3683,8 @@ mod archive_guard_tests {
         assert!(delete(true).await.is_err(), "a root checkout cannot be deleted as a worktree");
         assert!(db.pending_archive(&entry).unwrap().is_some());
         delete(false).await.unwrap();
-        db.consume_recovery_archive(&entry, None).unwrap(); // retry after losing the reply
-        db.consume_recovery_archive(&entry, Some("late-replacement")).unwrap(); // a late restore cannot undo deletion
+        db.consume_recovery_archive(&entry, None).unwrap();
+        db.consume_recovery_archive(&entry, Some("late-replacement")).unwrap();
         let reopened = crate::database::DatabaseStore::test_file(&root.join("closes.sqlite"));
         let remaining = reopened.pending_layout_closes().unwrap();
         assert_eq!(remaining.len(), 2);
@@ -4444,8 +3755,6 @@ mod archive_guard_tests {
         entry.parent_workspace_id = Some(parent);
         state.add_archived_workspace(entry.clone());
         archived_chat_fixture(&db, &entry);
-        // Fail the session write after the journal commits. A boot from a
-        // snapshot predating both objects can still recover the archive.
         let session = root.join("layout.json.recovery-session");
         std::fs::create_dir(&session).unwrap();
         let restore = || unarchive_workspace_impl_with_selection(
@@ -4475,7 +3784,6 @@ mod archive_guard_tests {
         assert!(reboot.find_workspace(&entry.workspace_id).is_none());
         assert!(reboot.find_archived_workspace(&entry.archive_id).is_none());
 
-        // An explicit later close supersedes the conditional unarchive.
         let close = LayoutCloseIntent::Workspace(restored.clone());
         reopened.record_recovery_layout_close(&close).unwrap();
         let closes = reopened.pending_layout_closes().unwrap();
@@ -4658,8 +3966,6 @@ mod archive_guard_tests {
         app
     }
 
-    /// An archived workspace's chat launches stay open, in its checkout.
-    /// Deleting the archived files refuses until they are closed.
     #[tokio::test]
     async fn archived_checkout_delete_refuses_while_a_launched_chat_uses_it() {
         if crate::state::run_with_isolated_layout(
@@ -4706,10 +4012,6 @@ mod archive_guard_tests {
         assert!(state.find_archived_workspace(&archive).is_none());
     }
 
-    /// A workspace attached in place on a remote host names the host's
-    /// folders: it neither blocks deleting a local checkout spelled the same
-    /// nor claims that checkout while it closes. A local import shell is
-    /// attach-only too, but its folder is here, so it still counts.
     #[test]
     fn remote_only_workspaces_never_hold_a_local_checkout() {
         let checkout = tempfile::tempdir().unwrap();
@@ -4773,8 +4075,6 @@ mod archive_guard_tests {
         (restored, id, root, worktree)
     }
 
-    /// A chat child workspace borrows its parent's folder: closing it, by
-    /// any route, never runs the folder's teardown scripts.
     #[tokio::test]
     async fn closing_a_chat_child_workspace_runs_no_teardown() {
         if crate::state::run_with_isolated_layout(
@@ -4809,7 +4109,6 @@ mod archive_guard_tests {
         archive_workspace_impl(app.handle().clone(), &state, &db, children[2].clone()).await.unwrap();
         assert!(!marker.exists(), "{:?}", std::fs::read_to_string(&marker));
 
-        // The plain close of the folder's own workspace does run them.
         close_workspace(app.handle().clone(), app.state(), app.state(), parent, None).await.unwrap();
         assert_eq!(std::fs::read_to_string(&marker).unwrap(), "Parent\n");
     }
@@ -4864,11 +4163,6 @@ mod archive_guard_tests {
         assert_eq!(std::fs::read_to_string(&marker).unwrap(), "teardown\n");
     }
 
-    /// Where each close route runs teardown scripts. The sidebar's plain
-    /// close runs them in the workspace's folder; archive and the tracked
-    /// close (close dialog, MCP, control socket) only in a worktree the
-    /// workspace owns, so archiving a protected root checkout never runs
-    /// its teardown.
     #[tokio::test]
     async fn teardown_runs_only_where_each_close_route_runs_it() {
         if crate::state::run_with_isolated_layout(
@@ -5009,9 +4303,6 @@ mod archive_guard_tests {
         assert!(branch_ref.status.success(), "{branch_ref:?}");
     }
 
-    /// From a deletion's final check through the delete, nothing opens in
-    /// the checkout: restoring an archived chat child workspace is refused,
-    /// and every other opening waits for the delete to finish.
     #[tokio::test]
     async fn nothing_opens_in_a_checkout_after_its_deletions_final_check() {
         if crate::state::run_with_isolated_layout(
@@ -5037,7 +4328,6 @@ mod archive_guard_tests {
             )
         };
 
-        // What a deletion holds once its final check passed.
         let removal = crate::worktree_cleanup::removal_guard().await;
         let fence = state.fence_checkout_removal(dir.path(), |_| Ok(())).unwrap();
         let error = restore().await.unwrap_err();
@@ -5079,7 +4369,6 @@ mod archive_guard_tests {
         store
             .create_chat_child_workspace(&id, &parent, &inside.display().to_string(), "After")
             .unwrap();
-        // A refused check fences nothing.
         let refused = store.fence_checkout_removal(checkout.path(), |_| Err("in use".into()));
         assert_eq!(refused.err().as_deref(), Some("in use"));
         let id = AppStateStore::reserve_workspace_id();
@@ -5091,32 +4380,11 @@ mod archive_guard_tests {
 
 #[cfg(test)]
 mod worktree_adopt_tests {
-    //! Coverage for the adopt-existing guard in
-    //! [`create_worktree_from_request`].
-    //!
-    //! `git_create_worktree` short-circuits and returns an ALREADY-EXISTING
-    //! checkout when the conventional path is on disk and registered to the
-    //! same branch. Before the guard, the impl still called
-    //! `create_workspace_with_layout` unconditionally, producing two
-    //! workspaces over one worktree directory (two agents, one checkout).
-    //!
-    //! The impl itself takes an `AppHandle` (out of reach for a unit test —
-    //! same constraint the Phase 1.6 close tests and archive guards
-    //! document), so the decision is factored into the pure
-    //! [`find_live_workspace_for_worktree_path`] lookup and pinned here. The
-    //! impl passes it verbatim as the probe of
-    //! `AppStateStore::adopt_or_create_worktree_workspace` (one atomic
-    //! check+insert under the state lock — covered by the concurrent test
-    //! below) and returns early on `Adopted`, so a regression in the lookup
-    //! fails these tests immediately.
 
     use super::*;
     use crate::state::{build_archive_entry, AppStateStore, WorkspacePresetLayout};
     use tempfile::TempDir;
 
-    /// Build a worktree-backed workspace the way
-    /// `create_worktree_from_request` does: create at the worktree path,
-    /// then stamp `worktree_path` via `set_workspace_worktree`.
     fn worktree_workspace(store: &AppStateStore, path: &Path, branch: &str) -> String {
         let id = store.create_workspace_with_layout(path.to_path_buf(), WorkspacePresetLayout::Single);
         store.set_workspace_worktree(&id.0, path.display().to_string(), branch.to_string());
@@ -5133,10 +4401,6 @@ mod worktree_adopt_tests {
         let first_id = worktree_workspace(&store, &wt, "feature");
         let count_after_first = store.snapshot().workspaces.len();
 
-        // This is the exact probe the impl runs right after
-        // `git_create_worktree` hands back the reused path. An explicit
-        // `worktree_path` claim adopts on path identity alone: `git_branch`
-        // may lag (populate_git_info is async) and must not defeat it.
         let adopted = find_live_workspace_for_worktree_path(&store.snapshot(), &wt, "feature")
             .expect("a live workspace already claims this worktree path");
 
@@ -5180,8 +4444,6 @@ mod worktree_adopt_tests {
         let store = AppStateStore::default();
         let id = worktree_workspace(&store, &wt, "feature");
 
-        // Same directory, different spelling. String equality would miss it
-        // and duplicate the workspace; canonicalized comparison must not.
         let round_trip = wt.join("..").join("repo-feature");
 
         assert_eq!(
@@ -5199,11 +4461,6 @@ mod worktree_adopt_tests {
         std::fs::create_dir_all(&dir).expect("mkdir");
 
         let store = AppStateStore::default();
-        // No `set_workspace_worktree` — this is a plain workspace the user
-        // opened directly at the directory. It has no `worktree_path`, but it
-        // collides with a new worktree workspace just as badly. Its git info
-        // reports the requested branch (populated the way
-        // `populate_git_info` does after every create).
         let id = store.create_workspace_at_path(dir.clone());
         store.update_workspace_git_info(&id.0, true, Some("feature".into()), 0, 0, 0, 0, 0);
 
@@ -5224,19 +4481,12 @@ mod worktree_adopt_tests {
         let store = AppStateStore::default();
         let id = store.create_workspace_at_path(dir.clone());
 
-        // The workspace sits on the directory but has ANOTHER branch checked
-        // out. `git_create_worktree` only reuses a path that git maps to the
-        // requested branch, so adopting here would silently hand the caller
-        // a workspace on the wrong branch — the guard must stay no wider
-        // than the reuse it protects against.
         store.update_workspace_git_info(&id.0, true, Some("other".into()), 0, 0, 0, 0, 0);
         assert!(
             find_live_workspace_for_worktree_path(&store.snapshot(), &dir, "feature").is_none(),
             "a cwd-matched workspace on a different branch must not be adopted"
         );
 
-        // Unknown branch (git info not yet populated): the match can't be
-        // verified, so the fallback must decline rather than guess.
         store.update_workspace_git_info(&id.0, true, None, 0, 0, 0, 0, 0);
         assert!(
             find_live_workspace_for_worktree_path(&store.snapshot(), &dir, "feature").is_none(),
@@ -5256,7 +4506,6 @@ mod worktree_adopt_tests {
         store
             .create_chat_child_workspace(&child, &parent, &wt.display().to_string(), "Review")
             .unwrap();
-        // With the parent gone, its folder must not resolve to the child.
         store.close_workspace(&parent).unwrap();
         assert_eq!(
             store.find_workspace(&child.0).unwrap().git_branch.as_deref(),
@@ -5272,9 +4521,6 @@ mod worktree_adopt_tests {
         std::fs::create_dir_all(&wt).expect("mkdir worktree");
 
         let store = AppStateStore::default();
-        // An attach-only workspace whose `cwd` is a path on ANOTHER machine
-        // that happens to spell the same as ours. Adopting it would hand the
-        // caller a workspace that can't run anything locally.
         store.create_remote_attach_workspace(
             "remote".into(),
             7,
@@ -5302,11 +4548,6 @@ mod worktree_adopt_tests {
         let id = worktree_workspace(&store, &wt, "feature");
         let ws = store.find_workspace(&id).expect("workspace exists");
 
-        // Archiving removes the workspace from `workspaces` and parks a copy
-        // in `archived_workspaces`, so the lookup can't see it. That is the
-        // intended policy: an archived workspace has no live panes or PTYs to
-        // collide with, so creation must proceed rather than adopt (or
-        // silently un-archive) it.
         store.add_archived_workspace(build_archive_entry(&ws));
         store.close_workspace(&id).expect("close the now-archived workspace");
 
@@ -5323,14 +4564,6 @@ mod worktree_adopt_tests {
         );
     }
 
-    /// The adopt guard's probe and insert must be one atomic operation.
-    /// Two concurrent `create_worktree_workspace` calls for the same
-    /// worktree path race between "no workspace claims this path yet" and
-    /// "insert mine"; with separate lock acquisitions both could probe
-    /// empty and both insert. `adopt_or_create_worktree_workspace` holds
-    /// the state lock across probe+insert (and stamps the `worktree_path`
-    /// claim before releasing), so exactly one create wins and the loser
-    /// adopts the winner's workspace.
     #[test]
     fn concurrent_creates_for_same_worktree_yield_one_workspace() {
         use crate::state::WorktreeWorkspaceClaim;
@@ -5408,17 +4641,10 @@ mod worktree_adopt_tests {
 
 #[cfg(test)]
 mod worktree_size_tests {
-    //! `workspaces_worktree_sizes` must only ever size a worktree the
-    //! sweep could delete — the same set the close-with-worktree and
-    //! archive guards allow. Sizing a protected root would invite a
-    //! "free up 2 GB" affordance on the user's primary checkout.
 
     use super::*;
     use crate::state::AppStateStore;
 
-    /// A snapshot with one disposable worktree workspace per id, each
-    /// pointing at a real temp directory, that the individual tests then
-    /// mutate into the refused shapes.
     fn snapshot_with(ids: &[&str], dir: &Path) -> (AppStateSnapshot, Vec<String>) {
         let store = AppStateStore::default();
         let mut created = Vec::new();
@@ -5477,8 +4703,6 @@ mod worktree_size_tests {
         assert_eq!(titles, vec!["ok"], "only the plain unprotected worktree qualifies");
         assert_eq!(targets[0].1, dir.path().join("ok"));
 
-        // The predicate is exactly the guards the delete paths use, so
-        // every qualifying target passes both.
         for (id, _) in &targets {
             let ws = snapshot.workspaces.iter().find(|w| &w.workspace_id.0 == id).unwrap();
             assert!(refuse_worktree_removal(ws).is_none());
@@ -5501,12 +4725,8 @@ mod worktree_size_tests {
 
     #[test]
     fn expired_budget_keeps_keys_with_unknown_size() {
-        // The contract: key present = qualifies; null = size unknown.
-        // A deadline hit must not make a qualifying worktree vanish
-        // from the sweep list.
         let dir = tempfile::tempdir().unwrap();
         let (snapshot, ids) = snapshot_with(&["a", "b"], dir.path());
-        // Enough entries that the walk's periodic clock check fires.
         for i in 0..700 {
             std::fs::write(dir.path().join("a").join(format!("f{i}")), b"x").unwrap();
         }
@@ -5514,8 +4734,6 @@ mod worktree_size_tests {
         let sizes = size_worktree_targets(targets, Instant::now() - Duration::from_secs(1));
         assert_eq!(sizes.len(), 2, "both qualifying ids keep their key");
         assert_eq!(sizes[&ids[0]], None, "the big one ran out of budget");
-        // The small one has too few entries to reach a clock check, so
-        // it still sizes; what matters is that no key disappeared.
         assert!(sizes.contains_key(&ids[1]));
     }
 }

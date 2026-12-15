@@ -63,8 +63,6 @@ with tempfile.TemporaryDirectory(prefix='codemux-native-glide-') as temporary:
         result['time_basis'] = 'milliseconds relative to first scheduled native input; wall/monotonic clocks paired at capture'
         assert result['prevented'] == 0
         assert all(e['trusted'] and e['cancelable'] for e in result['events'])
-        # 1 isolated +6 slow +4 forward -2 reverse +64 fast =73 partial notches.
-        # The intervening +120/-120 pair has zero net distance.
         expected = 73 * 15.5
         assert abs(result['total'] - expected) < 0.01, (mode, result['total'], expected)
         assert abs(result['offset'] - expected) <= 1, (mode, result['offset'], expected)

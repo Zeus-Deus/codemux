@@ -1,10 +1,3 @@
-//! Opening, creating and closing workspaces and worktrees for every caller:
-//! the desktop, the control socket and outside tools.
-//!
-//! The requests are typed and the service never sees a caller. Desktop
-//! commands pass every choice explicitly; callers that act for an agent
-//! decide authorization themselves and only then come here, with a
-//! [`Checkpoint`] the service asks again wherever it waited.
 use crate::commands::workspace::WorkspaceCreated;
 pub(crate) use crate::git::CommitLoss;
 use crate::git::Kept;
@@ -17,15 +10,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::{AppHandle, Manager, Runtime};
 
-/// Asks again whether whoever requested a lifecycle operation still may, at
-/// the points it cannot take back after a wait: once the shared lifecycle
-/// lock is held (a checkout removal holds it for as long as its delete
-/// takes), before the checkout is made, and before a workspace is created,
-/// terminals or each teardown command start, a closing workspace leaves or
-/// its chats stop, or files are deleted. A new workspace's setup outlives the
-/// call and asks [`Self::background`] instead. Outside callers and plugins
-/// pass their grant check. The desktop and the control socket act for the
-/// person at this computer and pass the default, which always passes.
 #[derive(Clone, Default)]
 pub(crate) struct Checkpoint {
     check: Option<Check>,
@@ -41,13 +25,6 @@ impl Checkpoint {
         Self { check: Some(Arc::new(check)), ..Self::default() }
     }
 
-    /// Adds the check for work the operation leaves running once it
-    /// returned: a new workspace's setup copies its worktree includes and
-    /// runs its setup commands in the background. The call has ended by then,
-    /// and so has authority scoped to it (an agent's turn, a plugin
-    /// invocation, a launch receipt), so this asks only what a person
-    /// withdraws, such as a connector grant or a plugin's grant. Without it,
-    /// that work is not asked again.
     pub(crate) fn with_background(
         self,
         check: impl Fn() -> Result<(), String> + Send + Sync + 'static,
@@ -55,7 +32,6 @@ impl Checkpoint {
         Self { background: Some(Arc::new(check)), ..self }
     }
 
-    /// The refusal reads `code: message`, as the caller's own check words it.
     pub(crate) fn check(&self) -> Result<(), String> {
         self.check.as_ref().map_or(Ok(()), |check| check())
     }
@@ -76,32 +52,19 @@ impl Checkpoint {
         self.connector_grant_id.as_deref()
     }
 
-    /// The checkpoint work left running asks (see [`Self::with_background`]).
     pub(crate) fn background(&self) -> Checkpoint {
         Checkpoint { check: self.background.clone(), ..Self::default() }
     }
 }
 
-/// Where a new branch forks from.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum WorktreeBase {
-    /// The repository checkout's HEAD (`git worktree add -b` with no base).
-    /// The desktop's "no base selected".
     RepoHead,
-    /// The repository's default branch (origin/HEAD, then main/master, then
-    /// the checked-out branch), freshened from origin like `Ref`; `RepoHead`
-    /// when none resolves. What agent-facing callers get by default.
     DefaultBranch,
-    /// A caller-named ref: best-effort `origin/<ref>` fetch and preference,
-    /// exactly as `git::git_create_worktree` does.
     Ref(String),
-    /// An exact commit, fetched by id only when the repository lacks it.
-    /// `label` is recorded as the base branch; without one the commit itself
-    /// is.
     Commit { sha: String, label: Option<String> },
 }
 
-/// A terminal CLI preset launched in the new workspace's first terminal.
 #[derive(Debug, Clone)]
 pub(crate) struct PresetLaunch {
     pub preset_id: String,
@@ -120,42 +83,28 @@ pub(crate) struct WorktreeRequest {
     pub pr_number: Option<u32>,
     pub select: bool,
     pub initial_chat: Option<InitialChatPane>,
-    /// Inserted under this id when it is created (never when adopted).
     pub reserved_id: Option<WorkspaceId>,
 }
 
-/// Arguments of agent-facing worktree creation, which own its defaults: a
-/// new branch from the repository's default branch, one terminal, and no
-/// focus change unless `select` asks for it.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WorktreeArgs {
     pub repo_path: String,
     pub branch: String,
-    /// Default true.
     pub new_branch: Option<bool>,
-    /// Default: the repository's default branch.
     pub base: Option<String>,
-    /// For a new branch, `true` requires a freshly fetched origin base and
-    /// `false` uses the local ref exactly. Omitted: best-effort freshening.
     pub start_from_origin: Option<bool>,
-    /// Default "single".
     pub layout: Option<String>,
     pub agent_preset_id: Option<String>,
     pub initial_prompt: Option<String>,
     pub pr_number: Option<u32>,
     #[serde(default)]
     pub select: bool,
-    /// Accepted so strict parsing admits it; the receipt layer reads the
-    /// raw arguments, so nothing here does.
     #[allow(dead_code)]
     pub client_request_id: Option<String>,
 }
 
 impl WorktreeArgs {
-    /// Resolves the defaults. With `start_from_origin` set, a new branch's
-    /// base is resolved to an exact commit first, so worktree creation's own
-    /// best-effort fetch can never apply a different origin policy.
     pub(crate) async fn into_request(
         self,
         model_selection: Option<crate::agent_capability::ModelSelection>,
@@ -178,7 +127,6 @@ impl WorktreeArgs {
                 let origin = if from_origin { OriginPolicy::Required } else { OriginPolicy::Local };
                 let resolved = resolve_base(&repo, &name, origin).await?;
                 WorktreeBase::Commit {
-                    // A detached default records the commit, not "HEAD".
                     label: (resolved.label != "HEAD").then_some(resolved.label),
                     sha: resolved.commit,
                 }
@@ -206,10 +154,8 @@ impl WorktreeArgs {
 
 #[derive(Debug, Clone)]
 pub(crate) struct OpenWorkspace {
-    /// `None` = `project::current_project_root()` (local legacy callers only).
     pub path: Option<String>,
     pub select: bool,
-    /// Return a live top-level local workspace already at this folder.
     pub reuse_open: bool,
     pub reserved_id: Option<WorkspaceId>,
 }
@@ -227,7 +173,6 @@ pub(crate) struct CloseWorkspace {
     pub remove_worktree: bool,
     pub delete_branch: bool,
     pub force: bool,
-    /// Whether removing the worktree may lose commits nothing else keeps.
     pub commits: CommitLoss,
 }
 
@@ -236,14 +181,10 @@ pub(crate) struct ClosedWorkspace {
     pub workspace_id: String,
     pub closed: bool,
     pub worktree_removed: bool,
-    /// Why a close that may not lose commits kept the worktree or branch it
-    /// was asked to delete: something committed in it while it closed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kept_because: Option<String>,
 }
 
-/// The slim row outside catalogs list: the connector's existing
-/// `workspace_list` row plus the worktree and parent links.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct WorkspaceSummary {
     pub workspace_id: String,
@@ -271,18 +212,12 @@ impl WorkspaceSummary {
     }
 }
 
-/// Why outside thread tools cannot act in a workspace.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum NotControllable {
-    /// An imported, read-only snapshot.
     ImportedSnapshot,
-    /// On an SSH device or in a remote folder.
     Remote,
 }
 
-/// Whether outside thread tools may act in `workspace`: only a live local one.
-/// The one rule behind both `native_control_available` and the thread tools'
-/// refusal, so a listing never offers a target the tools then refuse.
 pub(crate) fn native_control(workspace: &WorkspaceSnapshot) -> Result<(), NotControllable> {
     if workspace.is_local_import_snapshot_only() {
         Err(NotControllable::ImportedSnapshot)
@@ -296,7 +231,6 @@ pub(crate) fn native_control(workspace: &WorkspaceSnapshot) -> Result<(), NotCon
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum WorkspaceTarget<'a> {
     Id(&'a str),
-    /// The workspace focused in Codemux.
     Active,
 }
 
@@ -306,22 +240,16 @@ pub(crate) enum InfoError {
     NoActive,
 }
 
-/// How a named base relates to `origin`, for callers that resolve a commit
-/// up front instead of letting worktree creation fetch on its own.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum OriginPolicy {
-    /// The local ref exactly; nothing is fetched.
     Local,
-    /// Best-effort fetch of `origin/<base>`, preferred when it exists.
     PreferFresh,
-    /// Fetch `origin/<base>`; fail rather than fall back to a stale or local ref.
     Required,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ResolvedBase {
     pub commit: String,
-    /// The branch or ref the commit was read from, for display.
     pub label: String,
 }
 
@@ -335,14 +263,10 @@ impl<R: Runtime> WorkspaceService<R> {
         Self { app: app.clone(), checkpoint: Checkpoint::default() }
     }
 
-    /// Open, create and close ask `checkpoint` again at their points of no
-    /// return.
     pub(crate) fn checked(self, checkpoint: Checkpoint) -> Self {
         Self { checkpoint, ..self }
     }
 
-    /// Create or open a workspace at a folder. Runs setup scripts only when
-    /// it creates one.
     pub(crate) async fn open(&self, request: OpenWorkspace) -> Result<OpenedWorkspace, String> {
         crate::commands::workspace::open_workspace_impl(self.app.clone(), request, &self.checkpoint)
             .await
@@ -360,8 +284,6 @@ impl<R: Runtime> WorkspaceService<R> {
         .await
     }
 
-    /// Close a workspace through the same teardown and deletion guards as the
-    /// desktop's close dialog. Error text passes through verbatim.
     pub(crate) async fn close(&self, request: CloseWorkspace) -> Result<ClosedWorkspace, String> {
         let kept = crate::commands::workspace::close_workspace_checked(
             self.app.clone(),
@@ -369,9 +291,6 @@ impl<R: Runtime> WorkspaceService<R> {
             &self.checkpoint,
         )
         .await?;
-        // A close that was asked to remove the worktree and succeeded did (a
-        // workspace without one is refused before any teardown), unless its
-        // HEAD gained a commit nothing else keeps while it closed.
         Ok(ClosedWorkspace {
             workspace_id: request.workspace_id,
             closed: true,
@@ -380,8 +299,6 @@ impl<R: Runtime> WorkspaceService<R> {
         })
     }
 
-    /// Archive a workspace: the close path without deleting anything, plus a
-    /// restorable entry. Returns its archive id.
     pub(crate) async fn archive(&self, workspace_id: String) -> Result<String, String> {
         let state = self.app.state::<AppStateStore>();
         let db = self.app.state::<crate::database::DatabaseStore>();
@@ -389,7 +306,6 @@ impl<R: Runtime> WorkspaceService<R> {
             .await
     }
 
-    /// Restore an archive entry. Returns the restored workspace's id.
     pub(crate) async fn unarchive(&self, archive_id: String, select: bool) -> Result<String, String> {
         let state = self.app.state::<AppStateStore>();
         let db = self.app.state::<crate::database::DatabaseStore>();
@@ -406,8 +322,6 @@ impl<R: Runtime> WorkspaceService<R> {
         self.app.state::<AppStateStore>().snapshot().workspaces
     }
 
-    /// One workspace's full snapshot. Callers choose the wording and shape of
-    /// the two failures.
     pub(crate) fn info(&self, target: WorkspaceTarget<'_>) -> Result<WorkspaceSnapshot, InfoError> {
         let snapshot = self.app.state::<AppStateStore>().snapshot();
         let (id, missing) = match target {
@@ -423,7 +337,6 @@ impl<R: Runtime> WorkspaceService<R> {
     }
 }
 
-/// The layouts a new workspace can start with.
 pub(crate) fn parse_layout(layout: &str) -> Result<WorkspacePresetLayout, String> {
     Ok(match layout {
         "single" => WorkspacePresetLayout::Single,
@@ -432,35 +345,21 @@ pub(crate) fn parse_layout(layout: &str) -> Result<WorkspacePresetLayout, String
         "six" => WorkspacePresetLayout::Six,
         "eight" => WorkspacePresetLayout::Eight,
         "shell_browser" => WorkspacePresetLayout::ShellBrowser,
-        // No terminal, tab or surface: the caller attaches its own pane (the
-        // inline "+ New worktree" chat flow, agent launches).
         "empty" => WorkspacePresetLayout::Empty,
         _ => return Err(format!("Unsupported layout: {layout}")),
     })
 }
 
-/// The base agent-facing callers fork from when they name none: the
-/// repository's default branch, else `HEAD`. Runs git synchronously.
 pub(crate) fn default_base_name(repo: &Path) -> String {
     crate::git::resolve_default_branch(repo).unwrap_or_else(|| "HEAD".into())
 }
 
-/// How many of the most recent Recent projects count as known.
 pub(crate) const RECENT_PROJECT_LIMIT: u32 = 200;
 
-/// Project roots this computer already works in: live and archived local
-/// workspaces' project roots and folders, plus Recent projects. Canonical and
-/// git-rooted. Home workspaces, `$HOME` and every folder that contains it are
-/// never known, so a dotfiles repository at `$HOME` (or a checkout at `/`)
-/// cannot make every folder known. Reads the filesystem; call it off the
-/// async runtime.
 pub(crate) fn known_project_roots<R: Runtime>(app: &AppHandle<R>) -> Vec<PathBuf> {
     known_roots(known_folders(app), dirs::home_dir().as_deref())
 }
 
-/// The folders behind [`known_project_roots`], before git-rooting. A
-/// workspace contributes its folder as well as its project root: under a
-/// dotfiles `$HOME` the project root is `$HOME`, which is never known.
 fn known_folders<R: Runtime>(app: &AppHandle<R>) -> Vec<PathBuf> {
     let snapshot = app.state::<AppStateStore>().snapshot();
     let live = snapshot
@@ -473,7 +372,6 @@ fn known_folders<R: Runtime>(app: &AppHandle<R>) -> Vec<PathBuf> {
                 && w.workspace_type != WorkspaceType::Home
         })
         .flat_map(|w| w.project_root.iter().chain([&w.cwd]));
-    // Remote workspaces cannot be archived, so every entry is a local path.
     let archived = snapshot
         .archived_workspaces
         .iter()
@@ -487,9 +385,6 @@ fn known_folders<R: Runtime>(app: &AppHandle<R>) -> Vec<PathBuf> {
     live.chain(archived).map(PathBuf::from).chain(recent).collect()
 }
 
-/// The pure part of [`known_project_roots`]: canonical git roots of the
-/// folders that exist, deduplicated, leaving out `home` and every folder that
-/// contains it. A folder whose git root contains `home` stands for itself.
 fn known_roots(folders: impl IntoIterator<Item = PathBuf>, home: Option<&Path>) -> Vec<PathBuf> {
     let home = home.and_then(|home| home.canonicalize().ok());
     let holds_home = |root: &PathBuf| home.as_ref().is_some_and(|home| home.starts_with(root));
@@ -506,13 +401,6 @@ fn known_roots(folders: impl IntoIterator<Item = PathBuf>, home: Option<&Path>) 
     roots
 }
 
-/// The main checkout the canonical `folder` belongs to: the repository root
-/// for a folder in a repository, the main checkout for a linked worktree and
-/// the superproject for a submodule. `None` outside git.
-///
-/// This reads `.git` files itself: `find_git_root` takes a `gitdir:` as
-/// written, so a relative one (submodules, worktrees added with
-/// `--relative-paths`) would resolve against the app's own working folder.
 fn git_root(folder: &Path) -> Option<PathBuf> {
     let checkout = folder.ancestors().find(|dir| dir.join(".git").exists())?;
     let dot_git = checkout.join(".git");
@@ -522,11 +410,6 @@ fn git_root(folder: &Path) -> Option<PathBuf> {
     Some(repository_of_git_file(checkout, &dot_git).unwrap_or_else(|| checkout.to_path_buf()))
 }
 
-/// For a checkout whose `.git` is a file, the repository that holds its git
-/// dir, canonical: linked worktrees and submodules keep theirs inside the
-/// main checkout's `.git` folder (`worktrees/<name>`, `modules/<name>`), and
-/// a bare repository's worktree names the repository as its `commondir`.
-/// `None` for a repository whose git dir lives elsewhere on its own.
 fn repository_of_git_file(checkout: &Path, dot_git: &Path) -> Option<PathBuf> {
     let text = std::fs::read_to_string(dot_git).ok()?;
     let gitdir = checkout.join(text.strip_prefix("gitdir:")?.trim()).canonicalize().ok()?;
@@ -541,12 +424,6 @@ fn repository_of_git_file(checkout: &Path, dot_git: &Path) -> Option<PathBuf> {
     gitdir.join(common.trim()).canonicalize().ok()
 }
 
-/// Checks that `path` is an existing folder whose git root (or, outside git,
-/// the folder itself) is one of `known`. A subfolder of a known repository
-/// and that repository's linked worktrees and submodules pass; a symlink is
-/// judged by where it points. `~` is the user's home, as in the legacy open;
-/// any other relative path is refused, since it would resolve against the
-/// app's own working folder. Returns the canonical folder.
 pub(crate) fn resolve_under_known_root(known: &[PathBuf], path: &Path) -> Result<PathBuf, String> {
     let path = match path.to_str() {
         Some(text) => PathBuf::from(crate::project::expand_tilde(text)),
@@ -572,9 +449,6 @@ pub(crate) fn resolve_under_known_root(known: &[PathBuf], path: &Path) -> Result
     }
 }
 
-/// The plain-text rules a branch or base name must pass before git sees it:
-/// non-empty, at most 256 bytes, no leading `-` (never an option) and no
-/// control characters.
 pub(crate) fn check_ref_text(field: &str, value: &str) -> Result<(), String> {
     if value.is_empty()
         || value.len() > 256
@@ -586,10 +460,6 @@ pub(crate) fn check_ref_text(field: &str, value: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Checks that `branch` can become a new worktree branch: a literal branch
-/// name (`check-ref-format --branch` returns it unchanged, so no `@{-1}`
-/// shorthand), not an existing `refs/heads/<branch>`, and no checkout at its
-/// conventional worktree path. Local git only; nothing is fetched.
 pub(crate) async fn check_new_worktree(repo: &Path, branch: &str) -> Result<(), String> {
     check_ref_text("branch", branch)?;
     if !is_literal_branch(repo, branch).await {
@@ -615,10 +485,6 @@ pub(crate) async fn check_new_worktree(repo: &Path, branch: &str) -> Result<(), 
     Ok(())
 }
 
-/// Resolves `base` to the commit a new worktree branch starts from, under
-/// one origin policy. `origin/<b>` and `<b>` name the same origin branch for
-/// the two fetching policies. Errors keep the `invalid_input:` and
-/// `operation_failed:` prefixes callers map to codes.
 pub(crate) async fn resolve_base(
     repo: &Path,
     base: &str,
@@ -639,14 +505,10 @@ pub(crate) async fn resolve_base(
         }
         OriginPolicy::PreferFresh => {
             let remote = format!("refs/remotes/origin/{branch}");
-            // Only a literal branch has an origin counterpart; HEAD, commits
-            // and full refs resolve locally.
             let fetchable = branch != "HEAD"
                 && !crate::git::is_object_id(branch)
                 && is_literal_branch(repo, branch).await;
             if fetchable {
-                // Best effort: a failed fetch still leaves the last fetched
-                // origin ref, which is preferred over the local branch.
                 let _ = fetch_origin(repo, branch).await;
             }
             if fetchable
@@ -672,8 +534,6 @@ async fn is_literal_branch(repo: &Path, name: &str) -> bool {
         .is_ok_and(|literal| literal == name)
 }
 
-/// `git fetch origin <branch>` on the blocking pool; `Ok(false)` when there
-/// is no origin or the fetch failed.
 async fn fetch_origin(repo: &Path, branch: &str) -> Result<bool, String> {
     let (repo, branch) = (repo.to_path_buf(), branch.to_string());
     tokio::task::spawn_blocking(move || crate::git::fetch_origin_branch(&repo, &branch))
@@ -681,7 +541,6 @@ async fn fetch_origin(repo: &Path, branch: &str) -> Result<bool, String> {
         .map_err(|_| "operation_failed: Origin fetch worker failed".to_string())
 }
 
-/// Bounded, hook-free local git with trimmed stdout.
 async fn git_text(repo: &Path, args: &[&str]) -> Result<String, String> {
     crate::plugins::platform_package::git_run_bounded(repo, args, 4096, false)
         .await
@@ -718,7 +577,6 @@ mod tests {
         String::from_utf8(output.stdout).unwrap().trim().to_string()
     }
 
-    /// A repository with one commit on `branch`.
     fn repo(parent: &Path, name: &str, branch: &str) -> PathBuf {
         let repo = parent.join(name);
         std::fs::create_dir_all(&repo).unwrap();
@@ -783,7 +641,6 @@ mod tests {
         .await
         .unwrap();
         assert!(!request.new_branch);
-        // An existing branch has no base to resolve, so origin policy is moot.
         assert_eq!(request.base, WorktreeBase::Ref("release".into()));
         assert!(matches!(request.layout, WorkspacePresetLayout::Empty));
         let preset = request.preset.unwrap();
@@ -806,7 +663,6 @@ mod tests {
             .unwrap_err();
         assert_eq!(error, "Unsupported layout: grid");
 
-        // start_from_origin pins a new branch's base to an exact commit.
         let dir = tempfile::tempdir().unwrap();
         let trunk = repo(dir.path(), "project", "trunk");
         let tip = git(&trunk, &["rev-parse", "HEAD"]);
@@ -848,8 +704,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let project = repo(dir.path(), "project", "main");
         let main = git(&project, &["rev-parse", "HEAD"]);
-        // The root checkout sits on another branch with its own commit, so
-        // forking HEAD instead of the default branch would show.
         git(&project, &["checkout", "-b", "side"]);
         git(&project, &["commit", "--allow-empty", "-m", "side only"]);
         let state = AppStateStore::default();
@@ -892,7 +746,6 @@ mod tests {
         assert_eq!(state.snapshot().active_workspace_id, focused);
     }
 
-    /// Passes `passes` times, then refuses as a revoked grant does.
     fn refuses_after(passes: usize) -> impl Fn() -> Result<(), String> + Send + Sync + 'static {
         let calls = std::sync::atomic::AtomicUsize::new(0);
         move || {
@@ -936,7 +789,6 @@ mod tests {
         let db = app.state::<crate::database::DatabaseStore>();
         let closed = || crate::worktree_cleanup::closed_paths(&db);
 
-        // Withdrawn while it waited for the lifecycle lock: no checkout.
         let reserved = AppStateStore::reserve_workspace_id();
         let error = checked(withdrawn_after(0)).create_worktree(request("early", &reserved)).await.unwrap_err();
         assert_eq!(error, "grant_revoked: withdrawn");
@@ -944,9 +796,6 @@ mod tests {
         assert_eq!(git(&project, &["branch", "--list", "early"]), "");
         assert!(closed().is_empty());
 
-        // Withdrawn while git checked out: the checkout stays, and no
-        // workspace claims it or starts anything in it. Cleanup remembers it
-        // as a closed workspace's checkout, so it is offered once stale.
         let error = checked(withdrawn_after(1)).create_worktree(request("late", &reserved)).await.unwrap_err();
         let path = crate::git::conventional_worktree_path(&project, "late").unwrap();
         assert_eq!(
@@ -958,13 +807,10 @@ mod tests {
         assert_eq!(state.snapshot().workspaces.len(), count);
         assert_eq!(closed(), [path.display().to_string()]);
 
-        // A later worktree create of that branch takes the kept checkout.
         let created = WorkspaceService::new(app.handle()).create_worktree(request("late", &reserved)).await.unwrap();
         assert_eq!((created.workspace_id.as_str(), created.cwd.as_str()), (reserved.0.as_str(), path.to_str().unwrap()));
         assert!(!created.adopted);
 
-        // A checkout that was already there before the call is not its to
-        // hand to cleanup.
         let holder = AppStateStore::reserve_workspace_id();
         WorkspaceService::new(app.handle()).create_worktree(request("held", &holder)).await.unwrap();
         let refused = AppStateStore::reserve_workspace_id();
@@ -975,9 +821,6 @@ mod tests {
         assert_eq!(closed(), [path.display().to_string()]);
     }
 
-    // Creation through `open` starts a terminal; a checkpoint withdrawn
-    // after the git reads stops it before the workspace exists, so this test
-    // starts none.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn open_stops_where_its_checkpoint_is_withdrawn() {
         if isolated("workspace_service::tests::open_stops_where_its_checkpoint_is_withdrawn") {
@@ -1001,14 +844,10 @@ mod tests {
         };
         let checked = |checkpoint| WorkspaceService::new(app.handle()).checked(checkpoint);
 
-        // Withdrawn while it waited for the lifecycle lock: an open folder
-        // is not even focused.
         let error = checked(withdrawn_after(0)).open(open(dir.path(), true)).await.unwrap_err();
         assert_eq!(error, "grant_revoked: withdrawn");
         assert_eq!(state.snapshot().active_workspace_id, other);
 
-        // Withdrawn while it read git: no workspace was made, so focus stays
-        // where it was.
         let error = checked(withdrawn_after(1)).open(open(&fresh, true)).await.unwrap_err();
         assert_eq!(error, "grant_revoked: withdrawn");
         let snapshot = state.snapshot();
@@ -1043,16 +882,12 @@ mod tests {
         };
         let checked = |checkpoint| WorkspaceService::new(app.handle()).checked(checkpoint);
 
-        // Withdrawal during preflight, chat shutdown, teardown, or the wait
-        // for the detach worker leaves the workspace open.
         for passes in [0, 1, 2, 3] {
             let error = checked(withdrawn_after(passes)).close(close()).await.unwrap_err();
             assert_eq!(error, "grant_revoked: withdrawn");
             assert!(state.find_workspace(&closing).is_some());
         }
 
-        // Withdrawn while its agents stopped and the lifecycle lock was taken:
-        // the close stands, and the files and the branch stay.
         let error = checked(withdrawn_after(4)).close(close()).await.unwrap_err();
         assert_eq!(error, "grant_revoked: withdrawn; the workspace was closed and its files were kept");
         assert!(state.find_workspace(&closing).is_none());
@@ -1199,9 +1034,6 @@ mod tests {
                 blocker.commit().unwrap();
             }
             GrantDuringJournalContention::Expired => {
-                // Freeze the writer retry after its real connector check
-                // succeeds, then let time invalidate that answer. No
-                // database write should hint that a recheck is needed.
                 let (authorized, checked) = tokio::sync::oneshot::channel();
                 let (resume, resume_checkpoint) = std::sync::mpsc::channel();
                 *pause.lock().unwrap() = Some((authorized, resume_checkpoint));
@@ -1235,11 +1067,6 @@ mod tests {
         assert!(db.pending_daemon_closes().unwrap().is_empty());
     }
 
-    /// A new worktree's setup runs once the create returned, so it asks the
-    /// background check, never the call's own: that one ends with the call
-    /// (an agent's turn, a plugin invocation). Each case is (checkpoint, files
-    /// in the checkout afterwards, how setup ended, the command it stopped
-    /// before).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn worktree_setup_asks_only_its_background_checkpoint() {
         if isolated("workspace_service::tests::worktree_setup_asks_only_its_background_checkpoint") {
@@ -1269,13 +1096,9 @@ mod tests {
 
         type Case = (Checkpoint, &'static [&'static str], &'static str, Option<&'static str>);
         let cases: [(&str, Case); 4] = [
-            // The call's check would refuse now; setup does not ask it.
             ("ended-call", (withdrawn_after(2), &[".env", "first", "second"], "workspace-setup-complete", None)),
-            // Withdrawn before setup began: nothing copied, nothing run.
             ("before-copy", (Checkpoint::default().with_background(refuses_after(0)), &[], "workspace-setup-failed", Some("touch first"))),
-            // Withdrawn while the includes were copied.
             ("after-copy", (Checkpoint::default().with_background(refuses_after(1)), &[".env"], "workspace-setup-failed", Some("touch first"))),
-            // Withdrawn while a command ran.
             ("mid-setup", (Checkpoint::default().with_background(refuses_after(2)), &[".env", "first"], "workspace-setup-failed", Some("touch second"))),
         ];
         for (branch, (checkpoint, made, event, stopped_before)) in cases {
@@ -1349,7 +1172,6 @@ mod tests {
         let file = resolve_under_known_root(&known, &repo.join("file.txt")).unwrap_err();
         assert!(file.starts_with("invalid_arguments: "), "{file}");
 
-        // A relative path would resolve against the app's own folder.
         for relative in [".", "project", "../outside"] {
             let error = resolve_under_known_root(&known, Path::new(relative)).unwrap_err();
             assert!(
@@ -1357,7 +1179,6 @@ mod tests {
                 "{relative}: {error}"
             );
         }
-        // `~` is the user's home, as in the legacy open.
         if let Some(home) = std::env::var_os("HOME").and_then(|home| PathBuf::from(home).canonicalize().ok()) {
             for tilde in ["~", "~/."] {
                 assert_eq!(resolve_under_known_root(&[home.clone()], Path::new(tilde)).unwrap(), home);
@@ -1405,7 +1226,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
         std::fs::create_dir(&home).unwrap();
-        // A dotfiles repository at $HOME.
         git(&home, &["init", "-b", "main"]);
         let project = home.join("project");
         std::fs::create_dir(&project).unwrap();
@@ -1425,8 +1245,6 @@ mod tests {
             .starts_with("unknown_project_root: "));
         assert!(resolve_under_known_root(&known, &project).is_ok());
 
-        // A checkout above $HOME (say at `/`) is excluded like $HOME itself,
-        // so it makes nothing below it known.
         let top = dir.path().join("top");
         let users = top.join("users");
         let below_home = users.join("me");
@@ -1457,8 +1275,6 @@ mod tests {
         state.set_workspace_project_root(&open.0, project.display().to_string());
         let home_like = state.create_workspace_at_path(other.clone());
         state.set_workspace_type(&home_like.0, WorkspaceType::Home);
-        // Under a dotfiles $HOME, opening a folder records $HOME as its
-        // project root; the folder itself must still count.
         let home = dir.path().join("home");
         let under_home = home.join("project");
         std::fs::create_dir_all(&under_home).unwrap();
@@ -1514,7 +1330,6 @@ mod tests {
         let local = dir.path().join("local");
         git(dir.path(), &["clone", origin.to_str().unwrap(), local.to_str().unwrap()]);
         let local_tip = git(&local, &["rev-parse", "HEAD"]);
-        // Origin moves on without the local clone fetching.
         git(&seed, &["remote", "add", "origin", origin.to_str().unwrap()]);
         git(&seed, &["commit", "--allow-empty", "-m", "origin only"]);
         git(&seed, &["push", "origin", "main"]);
@@ -1529,8 +1344,6 @@ mod tests {
             "a local base never fetches"
         );
 
-        // Each fetching policy starts from the stale origin ref, so reaching
-        // the origin tip proves that it fetched.
         let make_stale = || git(&local, &["update-ref", "refs/remotes/origin/main", &local_tip]);
         let origin_base = ResolvedBase { commit: origin_tip.clone(), label: "main".into() };
         for base in ["main", "origin/main"] {
@@ -1543,7 +1356,6 @@ mod tests {
         git(&local, &["remote", "set-url", "origin", dir.path().join("gone.git").to_str().unwrap()]);
         let error = resolve_base(&local, "main", OriginPolicy::Required).await.unwrap_err();
         assert!(error.starts_with("operation_failed: "), "{error}");
-        // A failed best-effort fetch keeps the last fetched origin ref.
         assert_eq!(resolve_base(&local, "main", OriginPolicy::PreferFresh).await.unwrap(), origin_base);
         let error = resolve_base(&local, "@{-1}", OriginPolicy::Required).await.unwrap_err();
         assert!(error.starts_with("invalid_input: "), "{error}");
@@ -1630,10 +1442,6 @@ mod tests {
         );
     }
 
-    // Only the paths that create nothing. A created workspace starts a
-    // terminal (`open` always uses the single layout), which would spawn a
-    // shell or the terminal daemon from the test binary, so creation through
-    // `open` is not exercised here.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn open_reuses_an_open_folder_or_reservation_without_taking_focus() {
         if isolated(
@@ -1673,8 +1481,6 @@ mod tests {
         assert_eq!((selected.workspace_id.as_str(), selected.created), (root.0.as_str(), false));
         assert_eq!(state.snapshot().active_workspace_id, root, "select focuses it");
 
-        // An open folder is reused only on request, and a reserved id that
-        // already names a workspace is returned rather than recreated.
         let reserved = OpenWorkspace {
             path: Some(dir.path().display().to_string()),
             select: false,

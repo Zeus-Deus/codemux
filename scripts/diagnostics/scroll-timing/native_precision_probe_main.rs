@@ -1,5 +1,3 @@
-// Diagnostic main appended to the CURRENT production module by native_precision_probe.py.
-// Exercises its private native frame path without requesting physical input.
 fn main() {
     use javascriptcore::ValueExt;
     use std::cell::Cell;
@@ -48,7 +46,6 @@ fn main() {
                     (*seat_ptr).x=100.0;(*seat_ptr).y=100.0;
                     (*seat_ptr).frame=Frame{source:Some(0),time:Some((glib::ffi::g_get_monotonic_time()/1000) as u32),y120:15,seen120:true,legacy_axis:i%8==7,..Frame::default()};
                     let event_time=(*seat_ptr).frame.time.unwrap();frame(seat_ptr.cast(),ptr::null_mut());
-                    // Reproduce GTK3's coarse duplicate every eighth movement.
                     if i%8==7 {
                         let mut legacy:gdk::Event=from_glib_full(gdk::ffi::gdk_event_new(gdk::ffi::GDK_SCROLL));
                         let device=view.display().default_seat().unwrap().pointer().unwrap();

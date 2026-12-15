@@ -110,20 +110,6 @@ fn merge_agent_chat_session_rows(
     cleanup.thread_ids.sort();
     cleanup.repo_paths.sort();
     cleanup.checkpoint_refs.sort();
-    // Merge identity + config fields onto the survivor: keep the
-    // earliest created_at, and carry forward any non-null title /
-    // per-thread config (model / effort / context_window /
-    // permission_mode / fast_mode) across the whole set. For a resume the
-    // survivor is the freshly minted thread whose config columns are still
-    // NULL — so
-    // without this backfill the user's persisted per-thread model /
-    // effort / context / permission-mode / speed selection would be lost
-    // when the original row is DELETEd below. Each config column
-    // prefers the survivor's own non-null value, then the
-    // most-recently-active non-null value across the group.
-    // `sdk_session_id` is backfilled the same way: a reopened Claude chat
-    // learns its own only on its first turn, and history lists only rows
-    // that have one.
     tx.execute(
         &format!("UPDATE agent_chat_sessions
              SET created_at = COALESCE(
@@ -193,10 +179,6 @@ fn merge_agent_chat_session_rows(
         params![key, survivor],
     )
     .map_err(|e| format!("Failed to merge duplicate sessions: {e}"))?;
-    // Move persisted messages from the non-survivors onto the
-    // survivor BEFORE the DELETE — otherwise ON DELETE CASCADE
-    // wipes the transcript history of the prior thread_ids whose
-    // messages we want to keep visible after resume.
     tx.execute(
         &format!("UPDATE agent_chat_messages
          SET thread_id = ?2
@@ -223,10 +205,6 @@ fn merge_agent_chat_session_rows(
          )"),
         params![key, survivor],
     )?;
-    // Per-chat feature state with no transcript of its own: a pending
-    // provider-switch handoff, a pull-request watch, fork lineage, and
-    // the follow-up tasks a chat started. Rows keyed to a merged-away
-    // thread would cascade away or be swept as orphans.
     let merged = &cleanup.thread_ids;
     provider_switch::move_to_thread(tx, merged, survivor)?;
     pr_watch::move_to_thread(tx, merged, survivor)?;
@@ -234,7 +212,6 @@ fn merge_agent_chat_session_rows(
     side_chat::move_to_thread(tx, merged, survivor)?;
     follow_ups::move_to_thread(tx, merged, survivor)?;
     message_delivery::move_to_thread(tx, merged, survivor)?;
-    // Delete the non-survivors.
     tx.execute(
         &format!("DELETE FROM agent_chat_sessions
          WHERE {group} AND thread_id != ?2"),
@@ -318,8 +295,6 @@ impl ReviewedProjectRoot {
             FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
         };
 
-        // Settings keeps this identity available while open. A replaceable
-        // handle lets the user move the directory without inheriting consent.
         let directory = std::fs::OpenOptions::new()
             .access_mode(FILE_READ_ATTRIBUTES)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
@@ -410,19 +385,12 @@ pub struct RecentProject {
     pub last_opened_at: String,
 }
 
-/// Persisted record for an agent-chat session so the history dropdown
-/// can reopen prior chats after the app restarts. One row per pane's
-/// lifetime thread_id; `sdk_session_id` carries the provider-native id used
-/// for resume. Codex also stores the catalog binding that must accompany it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentChatSessionRecord {
     pub thread_id: String,
     pub sdk_session_id: Option<String>,
-    /// Catalog bound to a Codex thread's persisted dynamic tools and checkout.
-    /// Older rows have no key and must start a fresh native thread.
     #[serde(default)]
     pub codex_tool_catalog_key: Option<String>,
-    /// Original provider for a locally imported conversation.
     #[serde(default)]
     pub imported_from: Option<String>,
     pub workspace_id: String,
@@ -431,25 +399,14 @@ pub struct AgentChatSessionRecord {
     pub title: Option<String>,
     pub created_at: String,
     pub last_active_at: String,
-    /// Per-thread model id the pane was last configured with. Persisted
-    /// so a pane reopened after an app restart re-seeds the user's chosen
-    /// model instead of falling back to the provider default, and so the
-    /// backend auto-resume path (`ensure_live_session`) restarts the SDK
-    /// session with the same model. `None` for legacy rows created before
-    /// this column existed.
     #[serde(default)]
     pub model: Option<String>,
-    /// Per-thread reasoning / effort level (Claude: session-scoped).
     #[serde(default)]
     pub effort: Option<String>,
-    /// Per-thread context-window selection (Claude `"1m"` etc.).
     #[serde(default)]
     pub context_window: Option<String>,
-    /// Per-thread permission mode (`default` / `acceptEdits` / …).
     #[serde(default)]
     pub permission_mode: Option<String>,
-    /// Per-thread premium speed-tier choice. A missing database value maps to
-    /// `false` for rows created before this column existed.
     #[serde(default)]
     pub fast_mode: bool,
     #[serde(default = "standard_service_tier")]
@@ -460,11 +417,6 @@ fn standard_service_tier() -> String {
     "default".into()
 }
 
-/// Lightweight provider-neutral conversation row used by the composer's
-/// `@session:` picker. Unlike the history dropdown this is not a resume
-/// surface: sessions only need human-visible transcript prose, not a live
-/// provider cursor. That lets completed conversations remain attachable even
-/// if their provider-side resume record has disappeared.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AgentChatSessionMention {
     pub thread_id: String,
@@ -477,20 +429,12 @@ pub struct AgentChatSessionMention {
     pub message_count: u32,
 }
 
-/// One safe transcript entry for a session handoff. The backing FTS table
-/// deliberately contains only user messages and top-level assistant prose;
-/// tool output, hidden reasoning, requests, and subagent internals never enter
-/// this shape.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AgentChatVisibleMessage {
     pub role: String,
     pub content: String,
 }
 
-/// One cursor-addressable safe conversation message returned by the Codemux
-/// history tools. This is deliberately sourced from `agent_chat_search`, so
-/// hidden reasoning, tool payloads, requests, and subagent internals cannot
-/// leak through the on-demand handoff path either.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AgentChatHistoryMessage {
     pub message_id: i64,
@@ -517,20 +461,13 @@ pub struct AgentChatHistorySearchHit {
     pub created_at: String,
 }
 
-/// Result of [`DatabaseStore::list_agent_chat_messages_tail`]: the newest
-/// whole turns of a thread as `(id, payload, created_at_ms)` triples
-/// (ascending), plus what the caller needs to decide whether to backfill.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AgentChatTail {
     pub rows: Vec<(i64, String, i64)>,
-    /// Rows the thread holds in total, so the caller can size its backfill.
     pub total_rows: i64,
-    /// `rows` is the entire thread; nothing older exists.
     pub complete: bool,
 }
 
-/// `SELECT` every row of `thread_id` with `id > after_id`, ascending. Served
-/// entirely by `idx_agent_chat_messages_thread(thread_id, id)`.
 fn query_agent_chat_rows(
     conn: &Connection,
     thread_id: &str,
@@ -553,8 +490,6 @@ fn query_agent_chat_rows(
     rows.collect()
 }
 
-/// Versioned cache for the expensive model-written portion of a conversation
-/// handoff. Direct transcript fallback is deterministic and is never cached.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AgentChatHandoffSummaryCache {
     pub revision_message_id: i64,
@@ -566,9 +501,6 @@ pub struct AgentChatHandoffSummaryCache {
     pub generated_at: String,
 }
 
-/// One hit in the durable conversation index. `message_id` points back to
-/// the persisted event so the frontend can reopen the thread and jump to the
-/// matching turn; title-only hits intentionally leave it empty.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AgentChatSearchResult {
     pub message_id: Option<i64>,
@@ -577,39 +509,16 @@ pub struct AgentChatSearchResult {
     pub cwd: Option<String>,
     pub provider: String,
     pub session_title: Option<String>,
-    /// `user`, `assistant`, or `title`.
     pub role: String,
     pub turn_id: Option<String>,
     pub snippet: String,
     pub created_at: String,
 }
 
-/// The legacy `fast_mode` flag a native service tier maps to. Premium tiers
-/// read as Fast; other tiers (for example Flex) must not look like premium
-/// Fast to a legacy client that cannot represent them. Persistence and
-/// session start share this so a guarded launch compares like with like.
 pub(crate) fn legacy_fast_mode(tier: &str) -> bool {
     matches!(tier, "fast" | "priority" | "ultrafast")
 }
 
-/// Per-thread chat configuration written alongside an
-/// `agent_chat_sessions` row. Every field is a tri-state so callers
-/// (session start, the picker-driven update command, auto-resume) can
-/// express three distinct intents per column:
-///
-/// - `None` (outer) — field absent: leave the stored value untouched.
-/// - `Some(None)` — explicit clear: set the column to `NULL`.
-/// - `Some(Some(v))` — set the column to `v`.
-///
-/// The tri-state matters for the model-change compat reset: switching
-/// to a model that has no effort levels / no 1m context must be able to
-/// CLEAR `effort` / `context_window` back to `NULL`, otherwise the stale
-/// value is resurrected on the next restart (it would be paired with a
-/// model that doesn't support it). A plain `Option<String>` can't
-/// express "clear" — a JSON `null` and an absent field both deserialize
-/// to `None` — so the fields are `Option<Option<String>>` with a
-/// custom deserializer that maps an explicit `null` to `Some(None)`.
-/// See [`DatabaseStore::update_agent_chat_session_config`].
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AgentChatSessionConfig {
     #[serde(default, deserialize_with = "deserialize_tristate")]
@@ -620,19 +529,12 @@ pub struct AgentChatSessionConfig {
     pub context_window: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_tristate")]
     pub permission_mode: Option<Option<String>>,
-    /// Unlike the nullable string fields, fast mode has a concrete standard
-    /// state, so a plain optional boolean can express leave/set-false/set-true.
     #[serde(default)]
     pub fast_mode: Option<bool>,
     #[serde(default)]
     pub service_tier: Option<String>,
 }
 
-/// Deserialize a present field (whether `null` or a value) into the
-/// inner `Some(..)` of an [`AgentChatSessionConfig`] tri-state, so an
-/// explicit JSON `null` becomes `Some(None)` (clear) rather than being
-/// indistinguishable from an absent field. Absent fields fall through
-/// to `#[serde(default)]` = `None` (leave untouched).
 fn deserialize_tristate<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -641,19 +543,12 @@ where
 }
 
 impl AgentChatSessionConfig {
-    /// Build a config that overwrites a column with a concrete value.
-    /// Convenience for callers that always set (never clear) a field.
     pub fn set(value: impl Into<String>) -> Option<Option<String>> {
         Some(Some(value.into()))
     }
 
 }
 
-/// Persisted bookkeeping for the run-start rollback checkpoint
-/// (issue #80): the background working-tree snapshot taken when an
-/// agent-chat session starts. The snapshot itself lives in the repo's
-/// object database, anchored on `ref_name`; this row records where it
-/// is and what state to restore (`head_commit` / `branch`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentChatCheckpointRecord {
     pub thread_id: String,
@@ -666,8 +561,6 @@ pub struct AgentChatCheckpointRecord {
     pub created_at: String,
 }
 
-/// One exact pre-dispatch workspace snapshot in a thread's contiguous
-/// provider conversation timeline.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentChatTurnCheckpointRecord {
     pub thread_id: String,
@@ -683,23 +576,13 @@ pub struct AgentChatTurnCheckpointRecord {
     pub created_at: String,
 }
 
-/// Filesystem state a committed true revert left behind. Git refs and chat
-/// image files live outside SQLite, so the command layer reclaims them after
-/// the revert transaction commits.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AgentChatTurnRevertOutcome {
-    /// `(repo_path, ref_name)` checkpoint refs the revert made obsolete.
     pub removed_refs: Vec<(String, String)>,
-    /// Payloads of the trimmed transcript rows that carried attachments.
     pub removed_image_payloads: Vec<String>,
-    /// Payloads of the RETAINED rows that carried attachments — a file a
-    /// surviving turn still references must not be deleted (a re-sent
-    /// attachment can appear on both sides of the cutoff).
     pub retained_image_payloads: Vec<String>,
 }
 
-/// Staged Claude history. The old cursor remains usable until the SQLite cut
-/// and the replacement cursor commit together.
 pub(crate) struct ClaudeTurnRevert<'a> {
     pub original_session_id: &'a str,
     pub session_id: Option<uuid::Uuid>,
@@ -712,13 +595,9 @@ pub(crate) struct ClaudeTurnRevert<'a> {
 /// refs that SQLite cannot cascade-delete itself.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AgentChatSessionCleanup {
-    /// The row the others were merged into.
     pub survivor: String,
-    /// The merged-away rows, now deleted.
     pub thread_ids: Vec<String>,
-    /// `(thread_id, repo_path)` pairs that may own a pre-restore safety ref.
     pub repo_paths: Vec<(String, String)>,
-    /// Exact `(repo_path, ref_name)` checkpoint refs to delete.
     pub checkpoint_refs: Vec<(String, String)>,
 }
 
@@ -748,14 +627,7 @@ pub struct WebRemoteSessionRecord {
     pub last_seen_at: Option<String>,
     pub approved: bool,
     pub revoked: bool,
-    /// How this session was admitted: `"pair"` (pairing-token QR/link) or
-    /// `"account"` (proved ownership of the desktop's signed-in Codemux
-    /// account via `POST /api/pair-account`). Legacy rows written before this
-    /// column existed default to `"pair"`.
     pub source: String,
-    /// For `source = "account"` sessions, the Codemux account `user.id` that
-    /// was verified to equal the desktop's own signed-in user at admission
-    /// time. `None` for pairing-token sessions.
     pub account_user_id: Option<String>,
 }
 
@@ -775,10 +647,6 @@ pub(crate) fn database_dir() -> Option<PathBuf> {
     database_path()?.parent().map(Path::to_path_buf)
 }
 
-/// Keep the persisted conversations, auth token and other account data out of
-/// reach of other local users. SQLite creates the database and its WAL files
-/// with the process umask, which is commonly 022. Tighten the directory first
-/// so newly created files are private even before their own modes are fixed.
 fn ensure_private_database_storage(db_path: &std::path::Path) -> Result<(), String> {
     let parent = db_path
         .parent()
@@ -1443,54 +1311,19 @@ fn create_schema(conn: &Connection) -> Result<(), String> {
     // idempotent: on a fresh database the column is already present and
     // SQLite returns a "duplicate column name" error, which we swallow.
     for stmt in [
-        // The retired orchestration feature owned this table. Removing it here
-        // reclaims existing installs' stale run history; fresh databases never
-        // create it.
         "DROP TABLE IF EXISTS openflow_history",
         "ALTER TABLE automations ADD COLUMN project_remote TEXT",
-        // Devices page: local-only host observations (see the `hosts`
-        // CREATE above for why a server pull must never touch these).
         "ALTER TABLE hosts ADD COLUMN last_seen_at TEXT",
         "ALTER TABLE hosts ADD COLUMN disk_bytes INTEGER",
         "ALTER TABLE hosts ADD COLUMN disk_measured_at TEXT",
         "ALTER TABLE automation_runs ADD COLUMN branch TEXT",
         "ALTER TABLE automation_runs ADD COLUMN pr_url TEXT",
-        // Phase-4 divergence detection: workspace git HEAD sha so
-        // the overview can flag when the same project+branch
-        // exists on multiple devices with different HEADs.
         "ALTER TABLE workspaces_sync ADD COLUMN git_head_sha TEXT",
-        // Auto-publish: stable UUID assigned by the remote daemon
-        // (`remote::workspace::Workspace.id`) when the desktop
-        // discovers a workspace by polling a host. Lets the
-        // host-inventory reconcile pass dedupe across repeated polls
-        // — i.e. "did I already insert a sync row for this host's
-        // workspace UUID?" Always null for rows that originated on
-        // this device or arrived purely via cloud pull.
         "ALTER TABLE workspaces_sync ADD COLUMN origin_uid TEXT",
-        // First-class project identity (see `project_identity.rs`).
-        // Deterministic `UUIDv5(canonical remote ?? project_root)` so a
-        // project's main checkout + worktrees group together and the
-        // same repo converges across hosts/devices. `workspace_kind` is
-        // 'main' | 'worktree'. Set locally by the host-inventory poller
-        // and `set_workspace_project_root`, and — unlike `origin_uid` —
-        // server-authoritative on pull: the cloud `codemux_workspaces`
-        // schema now carries both, so `upsert_workspace_sync_from_server`
-        // persists them from the server row.
         "ALTER TABLE workspaces_sync ADD COLUMN project_uid TEXT",
         "ALTER TABLE workspaces_sync ADD COLUMN workspace_kind TEXT",
         "ALTER TABLE workspaces_sync ADD COLUMN origin_path TEXT",
-        // The repo's default branch as reported by the daemon poller
-        // (`origin/HEAD` → main/master → current). Local-only column: it is
-        // NOT sent to the cloud API (`ServerWorkspace`/`WorkspaceUpsertBody`
-        // omit it), so it survives cloud pulls untouched and needs no
-        // server-schema change. Lets a pull land a repo ROOT on the right
-        // branch and protect it even when `git_branch` is null.
         "ALTER TABLE workspaces_sync ADD COLUMN default_branch TEXT",
-        // Per-thread chat configuration (restart-resume follow-up).
-        // Existing databases predate these columns; add them so a pane
-        // reopened after a restart re-seeds the user's model / effort /
-        // context-window / permission-mode and the auto-resume path can
-        // rebuild the SDK session with the same settings.
         "ALTER TABLE agent_chat_sessions ADD COLUMN model TEXT",
         "ALTER TABLE agent_chat_sessions ADD COLUMN effort TEXT",
         "ALTER TABLE agent_chat_sessions ADD COLUMN context_window TEXT",
@@ -1499,29 +1332,11 @@ fn create_schema(conn: &Connection) -> Result<(), String> {
         "ALTER TABLE agent_chat_sessions ADD COLUMN service_tier TEXT",
         "ALTER TABLE agent_chat_sessions ADD COLUMN codex_tool_catalog_key TEXT",
         "ALTER TABLE agent_chat_local_imports ADD COLUMN native_id TEXT",
-        // Web-remote account mode (Stage A): how a session was admitted and,
-        // for account-minted sessions, the verified Codemux account user id.
-        // `source` defaults to 'pair' so every pre-existing (pairing-token) row
-        // reads back as a paired device; account sessions set it to 'account'.
         "ALTER TABLE web_remote_sessions ADD COLUMN source TEXT NOT NULL DEFAULT 'pair'",
         "ALTER TABLE web_remote_sessions ADD COLUMN account_user_id TEXT",
         "ALTER TABLE web_remote_sessions ADD COLUMN relay_browser_hash TEXT",
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_web_remote_relay_browser \
              ON web_remote_sessions(account_user_id, relay_browser_hash)",
-        // Backfill permission_mode for rows created before the column above
-        // existed. Those rows read back NULL, which makes backend
-        // auto-resume rebuild the live session with no permissionMode (SDK
-        // `default` mode → an approval prompt for every tool) even though
-        // the frontend has always displayed the provider default ("Full
-        // access") for them. Heal them to that same displayed default so the
-        // UI and the rebuilt session agree. `provider` is stored lowercase
-        // (see `upsert_agent_chat_session`); these strings mirror the
-        // per-provider fallback in `commands::agent_chat::fallback_permission_mode`
-        // and each provider's `default_permission_mode` in
-        // `agent_provider/*/capabilities.rs`. OpenCode has no permission
-        // modes, so its rows stay NULL. Ordered after the ALTER above so the
-        // column exists; idempotent because after the first run no NULL rows
-        // remain to update.
         "UPDATE agent_chat_sessions SET permission_mode = 'bypassPermissions' \
              WHERE permission_mode IS NULL AND provider = 'claude'",
         "UPDATE agent_chat_sessions SET permission_mode = 'danger-full-access' \
@@ -1536,26 +1351,12 @@ fn create_schema(conn: &Connection) -> Result<(), String> {
              WHERE permission_mode = 'bypassPermissions' AND provider = 'codex'",
         "UPDATE agent_chat_sessions SET permission_mode = 'bypassPermissions' \
              WHERE permission_mode = 'danger-full-access' AND provider = 'claude'",
-        // Usage-ledger v12: reasoning split + cost provenance.
         "ALTER TABLE agent_usage_ledger ADD COLUMN reasoning_tokens INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE agent_usage_ledger ADD COLUMN cost_source TEXT",
-        // Backfill provenance for rows written before the column existed.
-        // Conservatively labels everything 'table' — including OpenCode
-        // rows that were actually catalogue-priced, which cannot be
-        // distinguished after the fact. It slightly understates the
-        // "provider reported" share for pre-upgrade history and corrects
-        // itself as new rows land.
         "UPDATE agent_usage_ledger SET cost_source = 'table' \
              WHERE cost_usd IS NOT NULL AND cost_source IS NULL",
-        // Usage-ledger v13: CLI-log import provenance.
         "ALTER TABLE agent_usage_ledger ADD COLUMN source TEXT NOT NULL DEFAULT 'provider_history'",
         "ALTER TABLE agent_usage_ledger ADD COLUMN import_key TEXT",
-        // Created HERE rather than in the CREATE batch above: on an
-        // upgraded database `import_key` does not exist until the ALTER
-        // immediately above runs, and a failed statement inside
-        // `execute_batch` would abort every remaining CREATE with it.
-        // Partial so the many live rows (import_key NULL) are not forced
-        // to be distinct from one another.
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_usage_ledger_import_key \
              ON agent_usage_ledger(import_key) WHERE import_key IS NOT NULL",
     ] {
@@ -1574,9 +1375,6 @@ fn create_schema(conn: &Connection) -> Result<(), String> {
         .map_err(|e| format!("Failed to read installed schema version: {e}"))?
         .unwrap_or(0);
 
-    // Upgrading users already have transcript rows when the v14 table first
-    // appears. Backfill once during that migration; triggers maintain every
-    // later insert/update/delete without a full transcript scan at startup.
     if installed_schema_version < 14 {
         conn.execute(
             "INSERT INTO agent_chat_search(rowid, content, thread_id, role, turn_id)
@@ -1642,9 +1440,6 @@ fn create_schema(conn: &Connection) -> Result<(), String> {
     #[cfg(windows)]
     layout_closes::create_schema(conn).map_err(|e| e.to_string())?;
 
-    // Set (or advance) schema version. `IF NOT EXISTS` on every CREATE
-    // above means re-running this on a v1 DB silently adds the new
-    // table/indexes, so we just need to bump the stored version.
     let count: i32 = conn
         .query_row("SELECT COUNT(*) FROM schema_version", [], |row| row.get(0))
         .map_err(|e| format!("Failed to check schema version: {e}"))?;
@@ -1669,11 +1464,6 @@ fn create_schema(conn: &Connection) -> Result<(), String> {
 fn open_connection(path: &std::path::Path) -> Result<Connection, String> {
     let conn = Connection::open(path)
         .map_err(|e| format!("Failed to open database at {}: {e}", path.display()))?;
-    // FULL syncs the WAL at each commit so acknowledged transcript and
-    // selection writes remain durable across power loss, not just app crashes.
-    // `busy_timeout` makes a second writer (the persistence worker racing an
-    // IPC command, or a checkpoint) wait instead of failing with
-    // SQLITE_BUSY immediately.
     conn.execute_batch(
         "PRAGMA journal_mode=WAL; \
          PRAGMA synchronous=FULL; \
@@ -1690,7 +1480,6 @@ pub fn init_database() -> Result<DatabaseStore, String> {
     ensure_private_database_storage(&db_path)?;
     let conn = open_connection(&db_path)?;
     create_schema(&conn)?;
-    // WAL and shared-memory files may have been created by the connection.
     ensure_private_database_storage(&db_path)?;
 
     eprintln!(
@@ -1701,9 +1490,6 @@ pub fn init_database() -> Result<DatabaseStore, String> {
     Ok(DatabaseStore::from_connection(conn))
 }
 
-/// Convert arbitrary palette input into a safe FTS5 prefix query. Punctuation
-/// becomes a separator and repeated terms are removed, so quotes/operators in
-/// user input can never change the MATCH expression's grammar.
 fn conversation_fts_query(query: &str) -> Option<String> {
     let mut terms = Vec::new();
     let mut current = String::new();
@@ -1767,7 +1553,6 @@ impl DatabaseStore {
         self.conn.lock().unwrap().execute_batch(statement).unwrap();
     }
 
-    /// Create an in-memory database (fallback if file DB fails, and for tests).
     pub fn new_in_memory() -> Self {
         let conn = Connection::open_in_memory().expect("Failed to open in-memory database");
         conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
@@ -1776,11 +1561,8 @@ impl DatabaseStore {
     }
 }
 
-/// What a change that must survive a restart says when the backend runs on
-/// the startup in-memory fallback.
 pub(crate) const NOT_DURABLE: &str = "Codemux is running without its database (it fell back to memory when it started), so this change could not be saved. Restart Codemux and try again.";
 
-/// A test database in a file, for code that refuses the in-memory fallback.
 #[cfg(test)]
 pub fn init_test_file_database(path: &std::path::Path) -> DatabaseStore {
     let conn = Connection::open(path).expect("Failed to open the test database file");
@@ -1796,8 +1578,6 @@ pub fn init_test_database() -> DatabaseStore {
     create_schema(&conn).unwrap();
     DatabaseStore::from_connection(conn)
 }
-
-// ── Settings ──
 
 impl DatabaseStore {
     pub fn get_setting(&self, key: &str) -> Option<String> {
@@ -1847,8 +1627,6 @@ impl DatabaseStore {
         rows.filter_map(|r| r.ok()).collect()
     }
 
-    // ── UI State ──
-
     pub fn get_ui_state(&self, key: &str) -> Option<String> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
@@ -1870,8 +1648,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Every `ui_state` key that starts with `prefix`. Unlike
-    /// [`Self::get_ui_state`], a failed read is an error, not "none".
     pub fn ui_state_keys_with_prefix(&self, prefix: &str) -> Result<Vec<String>, String> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn
@@ -1888,7 +1664,6 @@ impl DatabaseStore {
         keys
     }
 
-    /// Delete every `ui_state` key that starts with `prefix`.
     pub fn delete_ui_state_with_prefix(&self, prefix: &str) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -1909,13 +1684,10 @@ impl DatabaseStore {
         Ok(())
     }
 
-    // ── Project Scripts ──
-
     pub fn get_project_scripts(&self, project_root: &str) -> Option<ProjectScripts> {
         self.get_project_scripts_at(&dunce::canonicalize(project_root).ok()?, None)
     }
 
-    /// Load consent only for the directory to which Settings bound it.
     pub(crate) fn get_project_scripts_at(
         &self,
         project_root: &Path,
@@ -1931,8 +1703,6 @@ impl DatabaseStore {
         (expected == actual).then_some(saved.scripts)
     }
 
-    /// Settings holds the selected directory even when this is the first
-    /// save. Unbound or replaced entries can be displayed for local review.
     pub(crate) fn project_scripts_for_settings(
         &self,
         project_root: &str,
@@ -1957,8 +1727,6 @@ impl DatabaseStore {
         Ok((draft.unwrap_or_default(), root, needs_review))
     }
 
-    /// Find older Unix settings for review. Resolving a former alias can
-    /// surface its contents, but it cannot grant automatic execution.
     #[cfg(unix)]
     fn legacy_project_scripts_for_review(
         &self,
@@ -2031,8 +1799,6 @@ impl DatabaseStore {
         })
     }
 
-    /// Merge edits from one Settings editor into the current commands. An
-    /// explicit approval writes the reviewed configuration as a whole.
     pub(crate) fn save_reviewed_project_scripts(
         &self,
         root: &ReviewedProjectRoot,
@@ -2060,8 +1826,6 @@ impl DatabaseStore {
         })
     }
 
-    /// Read and update the project's commands in one transaction, using the
-    /// held directory to enforce the same local consent checks for each writer.
     fn update_bound_project_scripts(
         &self,
         root: &ReviewedProjectRoot,
@@ -2092,8 +1856,6 @@ impl DatabaseStore {
         let already_bound = previous
             .as_ref()
             .is_some_and(|saved| saved.reviewed_directory == Some(identity));
-        // A review that was needed at load time becomes stale when another
-        // editor approves the same directory. Ordinary edits require consent.
         if (reviewed && already_bound) || (!reviewed && previous.is_some() && !already_bound) {
             return Err(REVIEWED_PROJECT_CHANGED.into());
         }
@@ -2106,8 +1868,6 @@ impl DatabaseStore {
         Self::write_setting(&transaction, &key, &value)?;
         transaction.commit().map_err(|error| error.to_string())
     }
-
-    // ── Recent Projects ──
 
     pub fn add_recent_project(&self, path: &str, name: &str) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
@@ -2141,17 +1901,6 @@ impl DatabaseStore {
     }
 }
 
-// ── Hosts (Step 2 of cloud push) ──
-//
-// CRUD over the `hosts` table. Soft-delete semantics: `delete_host`
-// stamps `deleted_at` rather than removing the row, so the sync layer
-// has a tombstone to push. `purge_synced_deletes` is called by the
-// sync layer after a successful round-trip to physically remove
-// already-acknowledged tombstones.
-//
-// SSH credentials live in `~/.ssh/`, never here. This table holds
-// identity only.
-
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct HostRecord {
     pub id: i64,
@@ -2165,18 +1914,14 @@ pub struct HostRecord {
     /// Local-only: RFC 3339 of the last tick on which this install
     /// reached the host over SSH. Never synced.
     pub last_seen_at: Option<String>,
-    /// Local-only: last workspace-disk measurement the host reported,
-    /// and when. Never synced.
     pub disk_bytes: Option<u64>,
     pub disk_measured_at: Option<String>,
 }
 
-/// Column list every `HostRecord` SELECT must use, in `row_to_host` order.
 const HOST_COLUMNS: &str = "id, server_id, name, ssh_target, created_at, updated_at, deleted_at, dirty, \
      last_seen_at, disk_bytes, disk_measured_at";
 
 impl DatabaseStore {
-    /// Insert a new host. Marked dirty so the next sync round-trip pushes it.
     pub fn insert_host(&self, name: &str, ssh_target: &str) -> Result<HostRecord, String> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -2195,7 +1940,6 @@ impl DatabaseStore {
         .map_err(|e| format!("Failed to re-read inserted host: {e}"))
     }
 
-    /// Return all non-deleted hosts for the local user.
     pub fn list_hosts(&self) -> Vec<HostRecord> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = match conn.prepare(
@@ -2220,8 +1964,6 @@ impl DatabaseStore {
         rows.filter_map(|r| r.ok()).collect()
     }
 
-    /// Return every host row including soft-deleted tombstones — used
-    /// by the sync layer to push pending deletions to the server.
     pub fn list_hosts_for_sync(&self) -> Vec<HostRecord> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = match conn.prepare(
@@ -2244,9 +1986,6 @@ impl DatabaseStore {
         rows.filter_map(|r| r.ok()).collect()
     }
 
-    /// Return only rows with unpushed changes (dirty=1). Used by the
-    /// sync layer's "push my deltas" step so we don't re-upload rows
-    /// that already match the server.
     pub fn list_dirty_hosts(&self) -> Vec<HostRecord> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = match conn.prepare(
@@ -2291,9 +2030,6 @@ impl DatabaseStore {
         .map_err(|e| format!("Failed to re-read updated host: {e}"))
     }
 
-    /// Soft-delete: stamp `deleted_at` and mark dirty so the next sync
-    /// pushes the tombstone. The row stays in the DB until
-    /// `purge_synced_deletes` runs.
     pub fn delete_host(&self, id: i64) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
         let affected = conn
@@ -2310,12 +2046,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Stamp the local-only observation columns after a tick on which
-    /// the host answered. `disk_bytes` is `Some` only when the host
-    /// reported a fresh measurement; `None` leaves the previous figure
-    /// and its timestamp alone. Deliberately touches neither `dirty` nor
-    /// `updated_at`: these columns are this install's private view and
-    /// must not trigger a sync push.
     pub fn record_host_seen(
         &self,
         id: i64,
@@ -2335,11 +2065,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Record a successful push of `pushed`, stamping `server_id` if this
-    /// was the first upload. The dirty flag clears only while the row
-    /// still holds what was sent: an edit or delete made while the
-    /// request was in flight stays dirty for the next push, instead of
-    /// being reverted by the next pull.
     pub fn mark_host_synced(&self, pushed: &HostRecord, server_id: Option<&str>) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -2362,9 +2087,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Hard-delete tombstones the server has confirmed it removed. Safe
-    /// to call after a successful sync round-trip; no-op when nothing
-    /// matches.
     pub fn purge_acknowledged_deletes(&self) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -2375,17 +2097,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Upsert a row received from the server. If a local row already
-    /// exists with the same `server_id`, update in place; otherwise
-    /// insert. Always marked `dirty = 0` because this row came from the
-    /// server. The UPDATE names its columns so the local-only
-    /// observation columns (`last_seen_at`, `disk_bytes`,
-    /// `disk_measured_at`) survive every pull.
-    ///
-    /// A local row with unpushed changes (`dirty = 1`) is left alone:
-    /// the server copy predates the user's edit or delete, and the next
-    /// push sends it. Checked here, under the connection lock, so an
-    /// edit that lands mid-pull is covered too.
     pub fn upsert_host_from_server(
         &self,
         server_id: &str,
@@ -2396,7 +2107,6 @@ impl DatabaseStore {
         deleted_at: Option<&str>,
     ) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
-        // Try to update an existing row first.
         let updated = conn
             .execute(
                 "UPDATE hosts
@@ -2409,8 +2119,6 @@ impl DatabaseStore {
         if updated > 0 {
             return Ok(());
         }
-        // Nothing updated: either the row is new to this install, or it
-        // exists with local changes pending. Only the former is inserted.
         let exists: bool = conn
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM hosts WHERE user_id = 'local' AND server_id = ?1)",
@@ -2449,68 +2157,19 @@ fn row_to_host(row: &rusqlite::Row<'_>) -> rusqlite::Result<HostRecord> {
     })
 }
 
-// ─── Workspaces sync mirror (cross-device workspace registry) ────
-//
-// This is the local-side mirror of the server-side `codemux_workspaces`
-// table. It is *separate* from `workspace_state` because the two
-// concerns are different: `workspace_state` holds per-device runtime
-// UI state (tab order, collapse, last_active_at); `workspaces_sync`
-// holds the synced identity (title, host, project, branch) that
-// crosses the account-wide network boundary.
-//
-// `workspace_id` is the local id from `next_id` when this row was
-// either created locally OR adopted from a sync-pulled row. NULL
-// means the row was pulled but not yet adopted (the user hasn't
-// clicked "Pull to this device" on it).
-//
-// Lookup paths the sync layer + the UI need:
-// - by local workspace_id (after a local mutation, find the synced row to mark dirty)
-// - by server_id (after a sync pull, upsert the matching local row)
-// - dirty list (push only rows that changed since last sync)
-// - all-non-deleted (overview UI render)
-//
-// The shape mirrors `hosts` 1:1 so the sync client can mostly copy
-// the existing pattern.
-
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct WorkspaceSyncRecord {
     pub id: i64,
     pub server_id: Option<String>,
-    /// Local workspace_id (the `WorkspaceSnapshot.workspace_id` value).
-    /// None when the row was pulled from a sibling device and we have
-    /// not adopted it locally yet.
     pub workspace_id: Option<String>,
     pub title: String,
-    /// Server-side host id (matches `hosts.server_id`). None = local
-    /// to the device that authored the row.
     pub host_server_id: Option<String>,
     pub project_path: Option<String>,
     pub project_remote: Option<String>,
     pub git_branch: Option<String>,
-    /// Workspace git HEAD sha at the last reconcile. Phase-4
-    /// divergence detection compares this across devices: when the
-    /// same (project_remote, git_branch) pair has different head
-    /// shas on multiple devices, the overview surfaces a warning
-    /// chip. None for new rows that haven't been reconciled yet,
-    /// or for rows whose worktree had no commits.
     pub git_head_sha: Option<String>,
-    /// Stable UUID assigned by the remote daemon
-    /// (`remote::workspace::Workspace.id`) when the desktop's
-    /// host-inventory poller discovered this row. Lets the poller's
-    /// reconcile step recognise the same remote workspace across
-    /// repeated polls — without it, every poll would create a fresh
-    /// sync row. Always `None` on rows that originated on this device
-    /// or arrived purely via cloud pull (the cloud schema does not
-    /// carry `origin_uid` today).
     pub origin_uid: Option<String>,
-    /// Deterministic project identity (`UUIDv5`), see
-    /// `crate::project_identity`. Local-only column today: set by the
-    /// host-inventory poller from the daemon registry; null for rows
-    /// that arrived purely via cloud pull or originated locally before
-    /// Phase 2 stamps `WorkspaceSnapshot`.
     pub project_uid: Option<String>,
-    /// `"main"` | `"worktree"`. Local-only column, same lifecycle as
-    /// `project_uid`.
     pub workspace_kind: Option<String>,
     /// The workspace's ACTUAL absolute path on the originating host, as
     /// reported by the remote daemon (`remote::workspace::Workspace.path`).
@@ -2523,11 +2182,6 @@ pub struct WorkspaceSyncRecord {
     /// at an arbitrary path on the host). Local-only column, same
     /// lifecycle as `origin_uid`; survives cloud pulls untouched.
     pub origin_path: Option<String>,
-    /// The repo's default branch from the daemon poller (`origin/HEAD` →
-    /// main/master → current). Local-only column, same lifecycle as
-    /// `origin_path` — set by the host-inventory poller, NOT sent to the
-    /// cloud, survives cloud pulls untouched. Lets a pull land a repo ROOT
-    /// on the right branch and protect it even when `git_branch` is null.
     pub default_branch: Option<String>,
     pub created_at: String,
     pub updated_at: String,
@@ -2536,9 +2190,6 @@ pub struct WorkspaceSyncRecord {
 }
 
 impl DatabaseStore {
-    /// Insert a freshly-created local workspace into the sync mirror.
-    /// Marked dirty so the next push uploads it. Returns the row so
-    /// callers can stash the assigned local sync `id` if useful.
     pub fn insert_workspace_sync(
         &self,
         workspace_id: &str,
@@ -2583,9 +2234,6 @@ impl DatabaseStore {
         .map_err(|e| format!("Failed to re-read inserted workspace sync row: {e}"))
     }
 
-    /// Update a workspace sync row keyed by the local `workspace_id`.
-    /// Bumps `updated_at` and sets `dirty = 1`. No-op if the row is
-    /// already soft-deleted (matching the hosts/automations pattern).
     pub fn update_workspace_sync_by_workspace_id(
         &self,
         workspace_id: &str,
@@ -2623,10 +2271,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Soft-delete a workspace sync row by local workspace_id. Sets
-    /// `deleted_at = now`, `updated_at = now`, `dirty = 1`. The next
-    /// push DELETEs the server row; `purge_acknowledged_workspace_sync_deletes`
-    /// then hard-deletes the local tombstone.
     pub fn soft_delete_workspace_sync_by_workspace_id(
         &self,
         workspace_id: &str,
@@ -2644,9 +2288,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// List every non-deleted workspace sync row (live + pulled-but-
-    /// unadopted). UI uses this to render the overview, including
-    /// workspaces that only exist on other devices.
     pub fn list_workspaces_sync(&self) -> Vec<WorkspaceSyncRecord> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = match conn.prepare(
@@ -2665,8 +2306,6 @@ impl DatabaseStore {
             .unwrap_or_default()
     }
 
-    /// List EVERY row including tombstones — used by the pull sweep
-    /// to detect rows whose server_id is no longer in the API response.
     pub fn list_workspaces_sync_for_sync(&self) -> Vec<WorkspaceSyncRecord> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = match conn.prepare(
@@ -2684,7 +2323,6 @@ impl DatabaseStore {
             .unwrap_or_default()
     }
 
-    /// List only `dirty = 1` rows — the push loop walks this.
     pub fn list_dirty_workspaces_sync(&self) -> Vec<WorkspaceSyncRecord> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = match conn.prepare(
@@ -2702,7 +2340,6 @@ impl DatabaseStore {
             .unwrap_or_default()
     }
 
-    /// Clear dirty only if the linked row still matches the acknowledged write.
     pub(crate) fn mark_workspace_sync_pushed(
         &self,
         pushed: &WorkspaceSyncRecord,
@@ -2710,7 +2347,6 @@ impl DatabaseStore {
         self.finish_workspace_sync_push(pushed, false)
     }
 
-    /// Accept a confirmed server deletion if the PATCH snapshot still matches.
     pub(crate) fn mark_workspace_sync_missing(
         &self,
         pushed: &WorkspaceSyncRecord,
@@ -2751,7 +2387,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Clear dirty and optionally stamp the server ID.
     pub fn mark_workspace_sync_synced(
         &self,
         id: i64,
@@ -2773,8 +2408,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Hard-delete tombstones the server has acknowledged. Called at
-    /// the end of every push pass.
     pub fn purge_acknowledged_workspace_sync_deletes(&self) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -2786,14 +2419,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Idempotent upsert from a server pull. Writes clean rows.
-    /// Does NOT clobber the local `workspace_id` if one is already
-    /// stamped — adoption is sticky.
-    ///
-    /// A local row with unpushed changes (`dirty = 1`) is left alone:
-    /// the server copy predates the local edit or delete, and the next
-    /// push sends it. Checked here, under the connection lock, so an
-    /// edit that lands mid-pull is covered too.
     pub fn upsert_workspace_sync_from_server(
         &self,
         server_id: &str,
@@ -2812,12 +2437,6 @@ impl DatabaseStore {
         let conn = self.conn.lock().unwrap();
         let updated = conn
             .execute(
-                // `project_uid`/`workspace_kind` are server-authoritative
-                // ONLY when the server actually has a value. A null from
-                // the cloud must never clobber a known-good local identity
-                // that the host-inventory poller derived (the cloud schema
-                // may carry null for older rows). COALESCE(server, local)
-                // keeps the local value when the server's is null.
                 "UPDATE workspaces_sync
                  SET title = ?1, host_server_id = ?2, project_path = ?3,
                      project_remote = ?4, git_branch = ?5, git_head_sha = ?6,
@@ -2844,7 +2463,6 @@ impl DatabaseStore {
             )
             .map_err(|e| format!("Failed to update workspace sync from server: {e}"))?;
         if updated == 0 {
-            // A dirty match was intentionally left alone.
             let exists: bool = conn
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM workspaces_sync WHERE user_id = 'local' AND server_id = ?1)",
@@ -2884,8 +2502,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Stamp a local workspace_id onto a previously-pulled row (used
-    /// when adopting a synced workspace into this device's app_state).
     pub fn link_workspace_sync_to_local(
         &self,
         server_id: &str,
@@ -2902,17 +2518,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Revert a sync row back to a sibling/remote-only row by clearing
-    /// its local `workspace_id` link (set NULL). Used to ROLL BACK an
-    /// optimistic adoption whose pull failed: the row must become a
-    /// re-pullable sibling again rather than stay linked to a shell
-    /// that was torn down — otherwise `reconcile_from_snapshot` would
-    /// see a linked row with no live workspace and soft-delete
-    /// (tombstone) it, making the workspace vanish from the overview
-    /// instead of staying available to retry. We deliberately do NOT
-    /// mark the row dirty: clearing a local-only link is not a change
-    /// the cloud needs to hear about (the row's server_id/identity is
-    /// unchanged), and the next inventory poll keeps it fresh.
     pub fn unlink_workspace_sync_from_local(&self, server_id: &str) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -2925,43 +2530,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    // ── Host-inventory auto-publish helpers ─────────────────────────
-    //
-    // The desktop's host-inventory poller (see `hosts_inventory.rs`)
-    // periodically SSHes every configured host, fetches the remote
-    // daemon's workspace list, and reconciles it into the local
-    // `workspaces_sync` table as sibling-only rows (no local
-    // `workspace_id`, dirty=1) so the next `push()` tick uploads them
-    // to the cloud and other devices see them in the overview.
-    //
-    // Identity contract for these rows:
-    //
-    // - `host_server_id` = the configured host's `server_id` (the
-    //   stable cross-device host identity). Required.
-    // - `origin_uid`     = `remote::workspace::Workspace.id` (a UUID
-    //   assigned by the host's daemon at workspace-create time).
-    //   Required. Lets repeated polls update-in-place instead of
-    //   creating duplicate rows.
-    // - `workspace_id`   = NULL until the user adopts the row via
-    //   "Pull to this device".
-    //
-    // The cloud schema does not carry `origin_uid` today; it stays
-    // local-only. Cross-device dedupe (two laptops both polling the
-    // same host) is best-effort by `find_remote_discovered_by_origin`
-    // alone — if Device B has not yet pulled the row Device A
-    // published, B may briefly create a parallel row that converges
-    // on the next pull cycle. Acceptable for v1; tracked in the docs.
-
-    /// Find a remote-discovered sync row by `(host_server_id,
-    /// origin_uid)`. Used by the inventory reconcile to decide
-    /// insert-vs-update-in-place per poll tick.
-    ///
-    /// Returns `None` if no row with that pair exists, including the
-    /// case where a row exists with the same `origin_uid` but a
-    /// different `host_server_id` (the same UUID on two different
-    /// hosts must be treated as two distinct workspaces — UUIDs are
-    /// only unique within one host's registry, never assumed unique
-    /// across hosts).
     pub fn find_workspace_sync_by_host_and_origin_uid(
         &self,
         host_server_id: &str,
@@ -2986,14 +2554,6 @@ impl DatabaseStore {
             .ok()
     }
 
-    /// Insert a sibling-only sync row discovered by polling a host's
-    /// inventory. `workspace_id` is intentionally NULL — the row is
-    /// only adopted as a local workspace when the user clicks "Pull
-    /// to this device". `dirty=1` so the next `push()` tick uploads
-    /// it to the cloud and other devices of the same account see it.
-    ///
-    /// `host_server_id` and `origin_uid` together identify the row
-    /// uniquely on this device (see `find_workspace_sync_by_host_and_origin_uid`).
     pub fn insert_remote_discovered_workspace_sync(
         &self,
         host_server_id: &str,
@@ -3040,14 +2600,6 @@ impl DatabaseStore {
         .map_err(|e| format!("Failed to re-read inserted remote-discovered row: {e}"))
     }
 
-    /// Update mutable fields of a remote-discovered row (matched by
-    /// the row's primary `id`). Bumps `updated_at` and marks
-    /// `dirty=1` so the next push propagates the change. No-op on
-    /// soft-deleted rows, matching `update_workspace_sync_by_workspace_id`.
-    ///
-    /// Note we deliberately do NOT touch `host_server_id` or
-    /// `origin_uid` — those define the row's identity and must be
-    /// stable across reconciles.
     pub fn update_remote_discovered_workspace_sync(
         &self,
         id: i64,
@@ -3085,16 +2637,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Find a remote-discovered row for `(host_server_id, origin_uid)`
-    /// that is SOFT-DELETED (a tombstone). Used only by the inventory
-    /// reconcile's undelete-on-reappear path: when a host workspace that
-    /// was previously adopted-then-closed (its row tombstoned by the
-    /// close-path reconcile) shows up again in a fresh poll, we resurrect
-    /// the SAME row instead of inserting a duplicate — so the cloud
-    /// `server_id` (cross-device identity) survives the close/reopen
-    /// round-trip and other devices don't see the workspace vanish then
-    /// reappear as a brand-new row. If multiple tombstones exist, the
-    /// most recent by id wins.
     pub fn find_remote_discovered_tombstone(
         &self,
         host_server_id: &str,
@@ -3120,20 +2662,6 @@ impl DatabaseStore {
             .ok()
     }
 
-    /// Resurrect a soft-deleted remote-discovered row (matched by primary
-    /// `id`): clear `deleted_at`, ALSO clear any stale `workspace_id`
-    /// link, refresh the mutable fields from the latest inventory, and
-    /// mark `dirty=1`.
-    ///
-    /// Clearing `workspace_id` is essential: the tombstone may have been
-    /// created by closing an *adopted* workspace, so it still points at a
-    /// local id that no longer exists. Reviving that link would recreate
-    /// the exact "linked row with no live workspace" orphan that produces
-    /// the phantom "you already have this branch open" pull-conflict. A
-    /// resurrected row must be a clean, re-pullable sibling
-    /// (`workspace_id IS NULL`). Marking dirty makes the next push re-assert
-    /// the row to the cloud as a PATCH on the surviving `server_id` rather
-    /// than a churny DELETE-then-POST.
     pub fn undelete_remote_discovered_workspace_sync(
         &self,
         id: i64,
@@ -3171,11 +2699,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// List every non-deleted remote-discovered row for a host. Used
-    /// by the inventory reconcile pass to compute the
-    /// "disappeared from the host" set: any row in this list whose
-    /// `origin_uid` is no longer in the host's current inventory must
-    /// be soft-deleted so the cloud row goes away on the next push.
     pub fn list_remote_discovered_for_host(
         &self,
         host_server_id: &str,
@@ -3199,11 +2722,6 @@ impl DatabaseStore {
             .unwrap_or_default()
     }
 
-    /// Soft-delete a remote-discovered row by primary `id`. Sets
-    /// `deleted_at` + `dirty=1` so the next push DELETEs the cloud
-    /// row. Unlike `soft_delete_workspace_sync_by_workspace_id`,
-    /// this targets the row's primary key directly because
-    /// remote-discovered rows have `workspace_id IS NULL`.
     pub fn soft_delete_remote_discovered_workspace_sync_by_id(
         &self,
         id: i64,
@@ -3246,16 +2764,6 @@ fn row_to_workspace_sync(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkspaceS
     })
 }
 
-// ── Automations ──
-//
-// CRUD over the `automations` and `automation_runs` tables. Automations
-// reuse the soft-delete + `dirty` flag convention from `hosts` so the
-// account-sync layer can be bolted on later without a migration. Run
-// rows are append-only history and are never pruned here — only the
-// agent worktrees on the host are reclaimed, by the host scheduler.
-
-/// One scheduled automation: a named prompt + agent + recurrence that
-/// fires on a chosen host.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct AutomationRecord {
     pub id: i64,
@@ -3265,18 +2773,13 @@ pub struct AutomationRecord {
     pub agent: String,
     /// Complete iCalendar recurrence block (DTSTART + RRULE, RFC 5545).
     pub schedule: String,
-    /// IANA timezone name, for display.
     pub timezone: String,
-    /// Target host row id, or `None` when not yet assigned.
     pub host_id: Option<i64>,
-    /// Local path of the project repository (valid on the machine that
-    /// created the automation).
     pub project_path: Option<String>,
     /// The project's git remote URL — how a host that lacks
     /// `project_path` obtains the repo (it clones this).
     pub project_remote: Option<String>,
     pub enabled: bool,
-    /// How many completed run worktrees the host keeps before pruning.
     pub retention_limit: i64,
     pub last_run_at: Option<String>,
     pub next_run_at: Option<String>,
@@ -3285,42 +2788,31 @@ pub struct AutomationRecord {
     pub deleted_at: Option<String>,
     pub dirty: bool,
     pub trigger_type: automation_triggers::AutomationTrigger,
-    /// Public id in a webhook automation's URL. `None` for scheduled ones.
     pub webhook_id: Option<String>,
-    /// Secret token in a webhook automation's URL. Never serialized, so a
-    /// record that reaches a log or the wire cannot leak it.
     #[serde(skip_serializing, default)]
     pub webhook_token: Option<String>,
     /// Optional HMAC check on incoming requests.
     pub webhook_signature: Option<automation_triggers::WebhookSignature>,
-    /// `secrets.id` of the signing secret, set whenever a signature is.
     pub webhook_secret_ref: Option<String>,
 }
 
-/// One fire of an automation (or a skipped fire).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct AutomationRunRecord {
     pub id: i64,
     pub automation_id: i64,
-    /// `scheduled` | `running` | `succeeded` | `failed`
-    /// | `skipped_offline` | `skipped_busy`.
     pub status: String,
     pub scheduled_for: String,
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
     pub host_id: Option<i64>,
     pub workspace_id: Option<String>,
-    /// The branch the run's worktree was created on.
     pub branch: Option<String>,
-    /// URL of the pull request the run opened, if any.
     pub pr_url: Option<String>,
     pub error: Option<String>,
     pub created_at: String,
-    /// What started the run: `schedule` or `webhook`.
     pub trigger_type: automation_triggers::AutomationTrigger,
 }
 
-/// Editable fields of an automation, shared by create and update.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct AutomationInput {
     pub name: String,
@@ -3330,13 +2822,9 @@ pub struct AutomationInput {
     pub timezone: String,
     pub host_id: Option<i64>,
     pub project_path: Option<String>,
-    /// The project's git remote URL. The command layer resolves it from
-    /// the chosen project; callers may leave it `None`.
     #[serde(default)]
     pub project_remote: Option<String>,
     pub retention_limit: i64,
-    /// Fixed at creation. `None` on create means a scheduled automation;
-    /// on update it keeps the existing trigger.
     #[serde(default)]
     pub trigger_type: Option<automation_triggers::AutomationTrigger>,
 }
@@ -3351,7 +2839,6 @@ const AUTOMATION_RUN_COLUMNS: &str = "id, automation_id, status, scheduled_for, 
      created_at, trigger_type";
 
 impl DatabaseStore {
-    /// Insert a new automation. Marked `dirty` so a future sync pushes it.
     pub fn insert_automation(&self, input: &AutomationInput) -> Result<AutomationRecord, String> {
         let trigger = input.trigger_type.unwrap_or_default();
         let (webhook_id, webhook_token) = match trigger {
@@ -3393,7 +2880,6 @@ impl DatabaseStore {
         .map_err(|e| format!("Failed to re-read inserted automation: {e}"))
     }
 
-    /// All non-deleted automations for the local user, name-sorted.
     pub fn list_automations(&self) -> Vec<AutomationRecord> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = match conn.prepare(&format!(
@@ -3417,8 +2903,6 @@ impl DatabaseStore {
         rows.filter_map(|r| r.ok()).collect()
     }
 
-    /// Fetch one automation by id. `None` if it does not exist or is
-    /// soft-deleted.
     pub fn get_automation(&self, id: i64) -> Option<AutomationRecord> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
@@ -3433,7 +2917,6 @@ impl DatabaseStore {
         .unwrap_or(None)
     }
 
-    /// Update the editable fields of an automation. Marks it `dirty`.
     pub fn update_automation(
         &self,
         id: i64,
@@ -3473,7 +2956,6 @@ impl DatabaseStore {
         .map_err(|e| format!("Failed to re-read updated automation: {e}"))
     }
 
-    /// Pause or resume an automation.
     pub fn set_automation_enabled(
         &self,
         id: i64,
@@ -3499,9 +2981,6 @@ impl DatabaseStore {
         .map_err(|e| format!("Failed to re-read automation: {e}"))
     }
 
-    /// Record the computed next fire time. Scheduler bookkeeping — does
-    /// not mark the row `dirty` or bump `updated_at`, since it is
-    /// derived state, not a user edit.
     pub fn set_automation_next_run(
         &self,
         id: i64,
@@ -3516,8 +2995,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Soft-delete an automation: stamp `deleted_at` and mark `dirty` so
-    /// the tombstone syncs. Run-history rows are left intact.
     pub fn delete_automation(&self, id: i64) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
         let affected = conn
@@ -3535,10 +3012,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Insert a run row. `scheduled_for` must already be floored to the
-    /// minute by the caller; the `UNIQUE(automation_id, scheduled_for)`
-    /// constraint makes a re-delivered fire idempotent — returns
-    /// `Ok(None)` when a row for that minute already exists.
     pub fn record_automation_run(
         &self,
         automation_id: i64,
@@ -3570,7 +3043,6 @@ impl DatabaseStore {
         .map_err(|e| format!("Failed to re-read automation run: {e}"))
     }
 
-    /// Mark a run as started (the agent session is now live).
     pub fn mark_automation_run_started(&self, run_id: i64) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -3583,9 +3055,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Move a run to a terminal state. `workspace_id` is written only
-    /// when `Some`, so a late workspace id does not clobber an earlier
-    /// one.
     pub fn finish_automation_run(
         &self,
         run_id: i64,
@@ -3596,8 +3065,6 @@ impl DatabaseStore {
         error: Option<&str>,
     ) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
-        // `COALESCE` on workspace_id / branch / pr_url means a `None`
-        // never clobbers a value an earlier write already set.
         conn.execute(
             "UPDATE automation_runs
              SET status = ?1,
@@ -3613,7 +3080,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Recent runs for an automation, newest fire first.
     pub fn list_automation_runs(&self, automation_id: i64, limit: u32) -> Vec<AutomationRunRecord> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = match conn.prepare(&format!(
@@ -3662,14 +3128,6 @@ impl DatabaseStore {
         .unwrap_or(0)
     }
 
-    // ── Automation account-sync helpers ──
-    //
-    // These mirror the `hosts` sync surface so `automations_sync` can
-    // be a near-copy of `hosts_sync`. Only the `automations` registry
-    // syncs; `automation_runs` are per-device history.
-
-    /// Every automation row for the local user, including soft-deleted
-    /// tombstones — the sync layer needs the tombstones to push.
     pub fn list_automations_for_sync(&self) -> Vec<AutomationRecord> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = match conn.prepare(&format!(
@@ -3691,7 +3149,6 @@ impl DatabaseStore {
         rows.filter_map(|r| r.ok()).collect()
     }
 
-    /// Automation rows with unpushed changes (`dirty = 1`).
     pub fn list_dirty_automations(&self) -> Vec<AutomationRecord> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = match conn.prepare(&format!(
@@ -3714,12 +3171,10 @@ impl DatabaseStore {
         rows.filter_map(|r| r.ok()).collect()
     }
 
-    /// Clear dirty only if the linked row still matches the acknowledged write.
     pub(crate) fn mark_automation_pushed(&self, pushed: &AutomationRecord) -> Result<(), String> {
         self.finish_automation_push(pushed, false)
     }
 
-    /// Accept a confirmed server deletion if the PATCH snapshot still matches.
     pub(crate) fn mark_automation_missing(&self, pushed: &AutomationRecord) -> Result<(), String> {
         self.finish_automation_push(pushed, true)
     }
@@ -3760,7 +3215,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Clear dirty and optionally stamp the server ID.
     pub fn mark_automation_synced(&self, id: i64, server_id: Option<&str>) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
         if let Some(sid) = server_id {
@@ -3778,14 +3232,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Upsert a row received from the server, matched by `server_id`.
-    /// Writes clean rows.
-    /// `next_run_at` / `last_run_at` are derived per-device and are not
-    /// carried over the wire, so a server upsert leaves them untouched.
-    ///
-    /// A local row with unpushed changes (`dirty = 1`) is left alone:
-    /// the server copy predates the user's edit, pause or delete, and
-    /// the next push sends it.
     #[allow(clippy::too_many_arguments)]
     pub fn upsert_automation_from_server(
         &self,
@@ -3833,7 +3279,6 @@ impl DatabaseStore {
             )
             .map_err(|e| format!("Failed to update automation from server: {e}"))?;
         if updated == 0 {
-            // A dirty match was intentionally left alone.
             let exists: bool = conn
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM automations WHERE user_id = 'local' AND server_id = ?1)",
@@ -3875,8 +3320,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Hard-delete tombstones the server has confirmed removed. The
-    /// `automation_runs` FK cascade clears their history rows too.
     pub fn purge_acknowledged_automation_deletes(&self) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -3936,16 +3379,8 @@ fn row_to_automation_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<Automation
     })
 }
 
-// ── Agent Usage Ledger ──
-//
-// Append-only accounting behind Settings → Usage. See the
-// `agent_usage_ledger` DDL in `create_schema` for why it has no foreign
-// key to `agent_chat_sessions`.
-
-/// One row of the usage ledger, as read back for aggregation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UsageLedgerRow {
-    /// Unix milliseconds.
     pub created_at: i64,
     pub thread_id: String,
     pub workspace_id: Option<String>,
@@ -3956,25 +3391,17 @@ pub struct UsageLedgerRow {
     pub output_tokens: i64,
     pub cache_read_tokens: i64,
     pub cache_write_tokens: i64,
-    /// Informational subset of `output_tokens` — excluded from
-    /// [`total_tokens`](Self::total_tokens) by design.
     #[serde(default)]
     pub reasoning_tokens: i64,
     pub cost_usd: Option<f64>,
-    /// `"provider"` | `"table"` | `None`.
     #[serde(default)]
     pub cost_source: Option<String>,
-    /// `"provider_history"` for rebuildable imported rows, or `"live"` for
-    /// exact provider bills that have no separate local-history importer.
     #[serde(default)]
     pub source: String,
-    /// The extra provider account that produced the row; `None` is the
-    /// CLI's own sign-in (see `crate::provider_accounts`).
     #[serde(default)]
     pub account_id: Option<String>,
 }
 
-/// One normalized provider-history record ready for the materialized cache.
 #[derive(Debug, Clone)]
 pub struct ProviderUsageCacheRow {
     pub import_key: String,
@@ -3990,9 +3417,6 @@ pub struct ProviderUsageCacheRow {
     pub reasoning_tokens: i64,
     pub cost_usd: Option<f64>,
     pub cost_source: Option<String>,
-    /// The provider account whose history produced the row (`None` for the
-    /// CLI's own sign-in). Set on insert only, so the first history to
-    /// produce a row keeps it.
     pub account_id: Option<String>,
 }
 
@@ -4041,28 +3465,16 @@ const UPSERT_PROVIDER_USAGE_SQL: &str =
         OR agent_usage_ledger.source IS NOT excluded.source";
 
 impl UsageLedgerRow {
-    /// All four token buckets summed. Sound because the buckets are
-    /// non-overlapping by construction in the provider-history importers.
-    ///
-    /// `reasoning_tokens` is deliberately NOT added: it is a subset of
-    /// `output_tokens` and counting it would double-bill.
     pub fn total_tokens(&self) -> i64 {
         self.input_tokens + self.output_tokens + self.cache_read_tokens + self.cache_write_tokens
     }
 
-    /// Observed input — every token that entered the prompt, cached or
-    /// not. The denominator for "cached input is N% of input".
     pub fn observed_input(&self) -> i64 {
         self.input_tokens + self.cache_read_tokens + self.cache_write_tokens
     }
 }
 
 impl DatabaseStore {
-    /// Insert a synthetic usage row for aggregation tests.
-    ///
-    /// `created_at` is supplied by the caller rather than defaulted in
-    /// SQL so tests can write rows at chosen timestamps and exercise the
-    /// bucketing without waiting for wall-clock time to pass.
     #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn insert_usage_row(
@@ -4108,11 +3520,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Token totals for a synthetic test thread + provider.
-    ///
-    /// Retained only to verify that reasoning remains a subset of output and
-    /// never enters the four-way total. Returns
-    /// `(input, output, cache_read, cache_write, reasoning)`.
     #[cfg(test)]
     pub fn recorded_usage_totals(
         &self,
@@ -4230,14 +3637,6 @@ impl DatabaseStore {
         Ok(changed > 0)
     }
 
-    /// Persist one exact Grok ACP turn bill.
-    ///
-    /// Grok does not expose a separate local history source for the usage
-    /// importer, so its authoritative `PromptResponse._meta.usage` must enter
-    /// the ledger at runtime. `import_key` is derived from the durable Codemux
-    /// thread id plus its unique turn id; replaying the same terminal event is
-    /// therefore an upsert, never a second charge. No table-price fallback is
-    /// performed here: an absent provider cost remains unknown.
     #[allow(clippy::too_many_arguments)]
     pub fn upsert_grok_live_usage_row(
         &self,
@@ -4254,8 +3653,6 @@ impl DatabaseStore {
         cost_usd: Option<f64>,
         cost_source: Option<&str>,
     ) -> Result<bool, String> {
-        // A cost label without a cost would claim precision the provider did
-        // not supply. Keep the two nullable fields coupled at the sink too.
         let cost_source = cost_usd.and(cost_source);
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let changed = conn
@@ -4309,9 +3706,6 @@ impl DatabaseStore {
         Ok(changed > 0)
     }
 
-    /// Materialize many provider records in one transaction. The first scan
-    /// can contain tens of thousands of OpenCode messages, so one fsync per
-    /// row would make an otherwise read-only history scan unreasonably slow.
     pub fn upsert_provider_usage_rows(
         &self,
         rows: &[ProviderUsageCacheRow],
@@ -4351,8 +3745,6 @@ impl DatabaseStore {
         Ok(changed)
     }
 
-    /// How much of `path` a previous scan already consumed, if any.
-    /// Returns `(mtime_ms, size_bytes, consumed_bytes)`.
     pub fn usage_import_state(&self, path: &str) -> Result<Option<(i64, i64, i64)>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.query_row(
@@ -4364,7 +3756,6 @@ impl DatabaseStore {
         .map_err(|e| format!("Failed to read import state: {e}"))
     }
 
-    /// Record how far `path` has now been consumed.
     pub fn set_usage_import_state(
         &self,
         path: &str,
@@ -4385,7 +3776,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Record signatures for a completed provider-history batch.
     pub fn set_usage_import_states(
         &self,
         states: &[(String, i64, i64)],
@@ -4416,21 +3806,11 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Drop the rebuildable usage cache and its source signatures.
-    /// Provider history remains authoritative, so the next scan can rebuild
-    /// every imported row after a parser or pricing change. Exact Grok live
-    /// rows have no second history source and must survive that rebuild. Other
-    /// legacy live rows are removed because their providers *do* have history
-    /// importers and retaining them would double-count Codemux-launched work.
-    /// Rows of a removed provider account survive for the same reason as
-    /// Grok's: their history was deleted with the account.
     pub fn reset_usage_history(&self) -> Result<usize, String> {
         let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         let removed = tx
             .execute(
-                // A removed provider account's history is gone with its
-                // folder, so its rows cannot be rebuilt and are kept.
                 "DELETE FROM agent_usage_ledger
                  WHERE (provider != 'grok' OR source != 'live')
                    AND (account_id IS NULL
@@ -4444,15 +3824,6 @@ impl DatabaseStore {
         Ok(removed)
     }
 
-    /// Every ledger row at or after `since_ms`, oldest first.
-    ///
-    /// The range filter and ordering are pushed into SQL (that is what
-    /// `idx_agent_usage_ledger_created` exists for); the grouping into
-    /// buckets / providers / models is done in Rust. Splitting it that
-    /// way keeps the aggregation a pure function over a `Vec` — the
-    /// dashboard needs the same rows sliced three different ways, and
-    /// three GROUP BY round-trips would have to agree with each other by
-    /// hand.
     pub fn usage_rows_since(&self, since_ms: i64) -> Result<Vec<UsageLedgerRow>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn
@@ -4492,21 +3863,7 @@ impl DatabaseStore {
     }
 }
 
-// ── Agent Chat Sessions ──
-//
-// Persistence for the chat-history dropdown. One row per thread the
-// user has ever opened in a given workspace/cwd. Rows are cheap
-// (text-only, ~200 bytes each) so we never prune automatically — the
-// user deletes explicitly from the dropdown.
-
 impl DatabaseStore {
-    /// Insert or refresh a session row. Called from
-    /// `agent_chat_start_session`: on a brand-new chat we INSERT, on a
-    /// silent restart (same thread_id after migrate) the ON CONFLICT
-    /// bumps `last_active_at` and preserves `sdk_session_id`/`title`.
-    /// A provider handoff keeps the human-facing title but atomically
-    /// clears `sdk_session_id`: provider-native resume cursors cannot be
-    /// passed between adapters.
     pub fn upsert_agent_chat_session(
         &self,
         thread_id: &str,
@@ -4515,8 +3872,6 @@ impl DatabaseStore {
         provider: &str,
     ) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
-        // A turn mode belongs to the provider that ran the turn; another one
-        // starting on this thread must not replay it.
         conn.execute(
             "DELETE FROM agent_chat_turn_modes
              WHERE thread_id = ?1 AND EXISTS (
@@ -4548,11 +3903,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Copy metadata (title, sdk_session_id, created_at) from an old
-    /// thread id to a new one. Used on silent restart so the session
-    /// keeps its history-dropdown identity after
-    /// `migrateThreadId`. The caller is expected to `upsert` the new
-    /// row first; this just carries forward the human-facing fields.
     pub fn migrate_agent_chat_session(
         &self,
         old_thread_id: &str,
@@ -4611,9 +3961,6 @@ impl DatabaseStore {
             params![old_thread_id, new_thread_id],
         )
         .map_err(|e| format!("Failed to migrate agent_chat_session: {e}"))?;
-        // Move persisted messages over BEFORE dropping the source row,
-        // otherwise ON DELETE CASCADE would wipe the transcript history
-        // we just promised to carry forward.
         conn.execute(
             "UPDATE agent_chat_messages SET thread_id = ?2 WHERE thread_id = ?1",
             params![old_thread_id, new_thread_id],
@@ -4629,8 +3976,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Record a provider-native session id without a Codex catalog binding.
-    /// Legacy Codex ids saved through this path safely start a fresh thread.
     pub fn set_agent_chat_sdk_session_id(
         &self,
         thread_id: &str,
@@ -4639,8 +3984,6 @@ impl DatabaseStore {
         self.set_agent_chat_native_cursor(thread_id, sdk_session_id, None)
     }
 
-    /// Persist the native id and its Codex tool-catalog binding together.
-    /// A provider change or a new id without a binding clears the old key.
     pub fn set_agent_chat_native_cursor(
         &self,
         thread_id: &str,
@@ -4660,13 +4003,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Clear the persisted SDK session UUID for a thread. Called when the
-    /// sidecar reports it could not resume the stored session (its on-disk
-    /// conversation JSONL was gone) and rebuilt a fresh query — the dead
-    /// id must never be handed back as a `resume` cursor again. The row
-    /// itself survives (the visible transcript still hydrates from it); it
-    /// just drops out of the history dropdown until a new `sdk-session-id`
-    /// repopulates the column.
     pub fn clear_agent_chat_sdk_session_id(&self, thread_id: &str) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -4679,35 +4015,12 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Overwrite the per-thread chat configuration, honouring the
-    /// tri-state of each [`AgentChatSessionConfig`] field:
-    ///
-    /// - `None` (outer) — the column is omitted from the UPDATE (left
-    ///   untouched).
-    /// - `Some(None)` — the column is set to `NULL` (explicit clear).
-    /// - `Some(Some(v))` — the column is set to `v`.
-    ///
-    /// The SET clause is built dynamically so an explicit clear can
-    /// actually write `NULL`; a static `COALESCE(?, col)` could only
-    /// ever leave-or-set and would silently drop a clear (that bug let a
-    /// model-incompatible effort/context survive a restart). Called at
-    /// session start with the `StartSessionInput` selection and again
-    /// from the `agent_chat_update_session_config` command every time
-    /// the user changes a picker — DB-only, no live-session requirement,
-    /// so the value survives a restart even if it was never applied to a
-    /// live SDK session.
-    ///
-    /// A no-op when no field is supplied, and when no row exists for
-    /// `thread_id` (the UPDATE matches zero rows); callers persist the
-    /// session row first.
     pub fn update_agent_chat_session_config(
         &self,
         thread_id: &str,
         config: &AgentChatSessionConfig,
     ) -> Result<(), String> {
         use rusqlite::types::Value;
-        // Turn a tri-state field into a NULL-able bind value, or `None`
-        // when the caller left the field absent (so it's skipped).
         fn bind(field: &Option<Option<String>>) -> Option<Value> {
             field.as_ref().map(|inner| match inner {
                 Some(s) => Value::Text(s.clone()),
@@ -4717,8 +4030,6 @@ impl DatabaseStore {
         fn bind_bool(field: Option<bool>) -> Option<Value> {
             field.map(|value| Value::Integer(i64::from(value)))
         }
-        // Legacy clients still write the boolean. Convert it unless a native
-        // tier was supplied, and keep the old column coherent for those clients.
         let tier = config.service_tier.clone().or_else(|| {
             config
                 .fast_mode
@@ -4744,7 +4055,6 @@ impl DatabaseStore {
             }
         }
         if set_clauses.is_empty() {
-            // Nothing to write — every field was left untouched.
             return Ok(());
         }
         binds.push(Value::Text(thread_id.to_string()));
@@ -4759,9 +4069,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Set (or replace) the dropdown title for a session. Called
-    /// once from the first-turn auto-title path and again any time
-    /// the user renames the session from the dropdown.
     pub fn set_agent_chat_title(&self, thread_id: &str, title: &str) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -4774,9 +4081,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Returns the current title for a session, or None if the
-    /// session is absent / has no title yet. Used by the auto-title
-    /// path to check "should I generate a title from this turn".
     pub fn get_agent_chat_title(&self, thread_id: &str) -> Option<String> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
@@ -4788,8 +4092,6 @@ impl DatabaseStore {
         .flatten()
     }
 
-    /// Bump `last_active_at` so an active session floats to the top
-    /// of the dropdown. Called on every user turn.
     pub fn touch_agent_chat_session(&self, thread_id: &str) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -4802,10 +4104,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// List sessions for the dropdown, ordered by recency. Scoped to
-    /// a single workspace. When `cwd` is Some the list is further
-    /// filtered to sessions opened from that exact directory so the
-    /// dropdown matches the pane the user is looking at.
     pub fn list_agent_chat_sessions(
         &self,
         workspace_id: &str,
@@ -4869,13 +4167,6 @@ impl DatabaseStore {
         }
     }
 
-    /// List conversations that can be attached through `@session:`.
-    ///
-    /// The workspace boundary is enforced in SQL, the current thread is
-    /// omitted to prevent self-referential prompts, and conversations in the
-    /// current checkout sort ahead of other worktrees in the same workspace.
-    /// A correlated lookup supplies the latest visible user/assistant prose as
-    /// a compact picker preview without hydrating full event transcripts.
     pub fn list_agent_chat_session_mentions(
         &self,
         workspace_id: &str,
@@ -4940,9 +4231,6 @@ impl DatabaseStore {
             .map_err(|e| format!("Failed to read session mention: {e}"))
     }
 
-    /// Return the human-visible conversation stream for one thread. Callers
-    /// must independently validate the session's workspace before using this
-    /// method; the command surface does that before materialising a handoff.
     pub fn list_agent_chat_visible_messages(
         &self,
         thread_id: &str,
@@ -4977,9 +4265,6 @@ impl DatabaseStore {
             .map_err(|e| format!("Failed to read visible session message: {e}"))
     }
 
-    /// Durable revision for the safe-visible transcript. The FTS row id is
-    /// the backing `agent_chat_messages.id`, so it advances exactly when the
-    /// summary input advances and is stable across app restarts.
     pub fn agent_chat_visible_revision(&self, thread_id: &str) -> Result<i64, String> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
@@ -5055,8 +4340,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Read the complete safe-visible conversation in bounded pages. Cursor
-    /// is the last message id already seen; `None` starts at the beginning.
     pub fn read_agent_chat_history_page(
         &self,
         workspace_id: &str,
@@ -5165,9 +4448,6 @@ impl DatabaseStore {
             .map_err(|e| format!("Failed to decode conversation search: {e}"))
     }
 
-    /// Search persisted conversation titles and human-visible transcript
-    /// prose inside the supplied workspace scope. FTS prefix matching keeps
-    /// partial words useful while the command palette is still being typed.
     pub fn search_agent_chat(
         &self,
         query: &str,
@@ -5187,8 +4467,6 @@ impl DatabaseStore {
         let conn = self.conn.lock().unwrap();
         let mut results = Vec::new();
 
-        // Titles are few and short, so a case-insensitive substring scan is
-        // more natural than token-prefix FTS and gives one row per session.
         let title_sql = format!(
             "SELECT thread_id, workspace_id, cwd, provider, title, last_active_at
              FROM agent_chat_sessions
@@ -5279,8 +4557,6 @@ impl DatabaseStore {
             .map_err(|e| format!("Failed to search agent chat content: {e}"))?;
         for row in content_rows {
             let row = row.map_err(|e| format!("Failed to read agent chat content hit: {e}"))?;
-            // A title match is already a better representation of the same
-            // thread, so do not spend a result slot repeating it.
             if title_threads.contains(&row.thread_id) {
                 continue;
             }
@@ -5293,14 +4569,6 @@ impl DatabaseStore {
         Ok(results)
     }
 
-    /// De-duplicate sessions that share an `sdk_session_id`. When the
-    /// user resumes a past chat we start a NEW provider session with
-    /// a new `thread_id`, but its SDK session id matches an existing
-    /// row's. Without cleanup the dropdown would eventually show
-    /// duplicate entries for the same logical conversation. This
-    /// collapses all rows sharing an `sdk_session_id` into the most
-    /// recent one, carrying forward the best title / earliest
-    /// created_at.
     pub fn collapse_duplicate_agent_chat_sessions(
         &self,
         sdk_session_id: &str,
@@ -5308,7 +4576,6 @@ impl DatabaseStore {
         self.collapse_agent_chat_sessions(sdk_session_id, None)
     }
 
-    /// `(thread_id, provider)` of every chat on native session `sdk_session_id`.
     pub fn agent_chat_threads_for_sdk_session(&self, sdk_session_id: &str) -> Vec<(String, String)> {
         let conn = self.conn.lock().unwrap();
         let Ok(mut statement) = conn.prepare(
@@ -5322,10 +4589,6 @@ impl DatabaseStore {
             .unwrap_or_default()
     }
 
-    /// [`Self::collapse_duplicate_agent_chat_sessions`], only if every row
-    /// it would merge away is in `cleared` (checked idle by the caller);
-    /// otherwise nothing changes. A row that joined the group since the
-    /// caller looked is never in it.
     pub fn collapse_duplicate_agent_chat_sessions_if_cleared(
         &self,
         sdk_session_id: &str,
@@ -5343,7 +4606,6 @@ impl DatabaseStore {
         let transaction = conn
             .transaction()
             .map_err(|e| format!("Failed to start duplicate-session merge: {e}"))?;
-        // Pick the most-recently-active row as the survivor.
         let survivor: Option<String> = transaction
             .query_row(
                 "SELECT thread_id FROM agent_chat_sessions
@@ -5384,12 +4646,6 @@ impl DatabaseStore {
         Ok(cleanup)
     }
 
-    /// Merge `from` into `into`: a chat reopened from history runs under a
-    /// fresh thread id, and the provider can't always tell the two apart by
-    /// session id (Codex reports its id only at start, and one that never
-    /// finished a turn resumes under a new id). Same merge as
-    /// [`Self::collapse_duplicate_agent_chat_sessions`], with `into` as the
-    /// survivor. A no-op unless both rows exist and run the same provider.
     pub fn merge_reopened_agent_chat_session(
         &self,
         from: &str,
@@ -5425,7 +4681,6 @@ impl DatabaseStore {
         Ok(cleanup)
     }
 
-    /// Delete a session row. Idempotent.
     pub fn delete_agent_chat_session(&self, thread_id: &str) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -5436,13 +4691,10 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Fetch a single session record by thread_id.
     pub fn get_agent_chat_session(&self, thread_id: &str) -> Option<AgentChatSessionRecord> {
         agent_chat_session(&self.conn.lock().unwrap(), thread_id)
     }
 
-    /// Whether a session row exists. Unlike `get_agent_chat_session`, a
-    /// query failure is an error rather than an absent row.
     pub fn has_agent_chat_session(&self, thread_id: &str) -> Result<bool, String> {
         self.conn
             .lock()
@@ -5458,37 +4710,7 @@ impl DatabaseStore {
     }
 }
 
-// ── Agent Chat Messages ──
-//
-// Per-message persistence so the SessionSelector "Resume" path can
-// rehydrate the visible transcript, not just the SDK's server-side
-// context. Rows are JSON-serialized envelopes — either a canonical
-// `ProviderRuntimeEvent` or a synthetic `{type: "user_message", ...}`
-// record (since user messages live only on the client side and never
-// pass through the provider stream). Frontend hydration replays each
-// payload through the same reducer that handles live events, so the
-// rebuilt transcript is byte-identical to the original render.
-//
-// FK to agent_chat_sessions(thread_id) ON DELETE CASCADE means an
-// explicit `delete_agent_chat_session` cleanly drops history. The two
-// silent-restart / collapse paths above explicitly MOVE messages onto
-// the survivor row before the delete, so logical-conversation merges
-// never lose history.
-
 impl DatabaseStore {
-    /// Append a single message envelope. `payload_json` must be a
-    /// fully-serialized JSON string — typically the result of
-    /// `serde_json::to_string(&ProviderRuntimeEvent::…)` or a synthetic
-    /// `{"type":"user_message","text":"…"}` record. Best-effort: rows
-    /// for an unknown thread_id (FK violation) are silently dropped
-    /// rather than crashing the event-bridge loop.
-    ///
-    /// Returns the inserted rowid — the durable, table-wide monotonic
-    /// cursor position the frontend tracks as `lastPersistedEventId` so
-    /// a remount can resume with `list_agent_chat_messages_after`
-    /// instead of replaying from row zero. `Ok(None)` is the swallowed
-    /// FK-violation case: nothing was written, so there is no position
-    /// to advance to.
     pub fn append_agent_chat_message(
         &self,
         thread_id: &str,
@@ -5504,19 +4726,12 @@ impl DatabaseStore {
             Err(rusqlite::Error::SqliteFailure(err, _))
                 if err.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY =>
             {
-                // Parent session row was already deleted (rare race
-                // between forward_event and delete_agent_chat_session).
-                // Drop the message silently — it is exactly the
-                // history the user just asked us to forget.
                 Ok(None)
             }
             Err(e) => Err(format!("Failed to append agent_chat_message: {e}")),
         }
     }
 
-    /// [`Self::append_agent_chat_message`] for an assistant reply whose
-    /// linked images still need copying: the row and its copy job commit
-    /// together, so no reply can name copies nothing will make.
     pub fn append_agent_chat_reply_with_image_job(
         &self,
         thread_id: &str,
@@ -5533,7 +4748,6 @@ impl DatabaseStore {
             Err(rusqlite::Error::SqliteFailure(err, _))
                 if err.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY =>
             {
-                // The session was deleted; see `append_agent_chat_message`.
                 return Ok(None);
             }
             Err(e) => return Err(format!("Failed to append agent_chat_message: {e}")),
@@ -5548,8 +4762,6 @@ impl DatabaseStore {
         Ok(Some(row_id))
     }
 
-    /// Rows whose reply image copies have not been recorded yet, in one
-    /// thread or in all of them.
     pub fn list_reply_image_jobs(&self, thread_id: Option<&str>) -> Vec<i64> {
         let conn = self.conn.lock().unwrap();
         let Ok(mut stmt) = conn.prepare(
@@ -5565,7 +4777,6 @@ impl DatabaseStore {
             .unwrap_or_default()
     }
 
-    /// Whether row `id` still waits for its reply image copies.
     pub fn has_reply_image_job(&self, id: i64) -> bool {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
@@ -5576,7 +4787,6 @@ impl DatabaseStore {
         .is_ok()
     }
 
-    /// Drop `thread_id`'s pending reply image jobs, returning their rows.
     pub fn take_reply_image_jobs(&self, thread_id: &str) -> Vec<i64> {
         let rows = self.list_reply_image_jobs(Some(thread_id));
         let conn = self.conn.lock().unwrap();
@@ -5589,7 +4799,6 @@ impl DatabaseStore {
         rows
     }
 
-    /// The stored payload of one message row, if it still exists.
     pub fn get_agent_chat_message_payload(&self, id: i64) -> Option<String> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
@@ -5600,10 +4809,6 @@ impl DatabaseStore {
         .ok()
     }
 
-    /// Record the image copies that landed for the reply in row `id` (see
-    /// `commands::reply_images`), dropping the entry when none did, and
-    /// retire its copy job. `Ok(false)` means the row no longer exists, so
-    /// the copies are unowned.
     pub fn finish_reply_image_job<T: serde::Serialize>(
         &self,
         id: i64,
@@ -5631,9 +4836,6 @@ impl DatabaseStore {
         Ok(changed > 0)
     }
 
-    /// Return every persisted message for a thread, ordered by
-    /// insertion time (the autoincrement `id`). Each element is the
-    /// raw JSON payload — the frontend parses and dispatches it.
     pub fn list_agent_chat_messages(&self, thread_id: &str) -> Vec<String> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = match conn.prepare(
@@ -5649,17 +4851,6 @@ impl DatabaseStore {
             .unwrap_or_default()
     }
 
-    /// Cursor read: every message for `thread_id` with `id > after_id`,
-    /// ordered ascending, as `(id, payload, created_at_ms)` triples. `None` means "from
-    /// the beginning" (ids start at 1, so the query uses 0).
-    ///
-    /// Served entirely by `idx_agent_chat_messages_thread(thread_id, id
-    /// ASC)` — a warm revisit with nothing new touches only the index
-    /// tail, which is the whole point of the cursor.
-    ///
-    /// Errors propagate rather than collapsing to an empty list: an empty
-    /// read is what a warm revisit with nothing new looks like, so
-    /// swallowing a failure here would leave the pane silently stale.
     pub fn list_agent_chat_messages_after(
         &self,
         thread_id: &str,
@@ -5669,26 +4860,6 @@ impl DatabaseStore {
         query_agent_chat_rows(&conn, thread_id, after_id.unwrap_or(0))
     }
 
-    /// Tail read for a cold open: the newest rows of a thread, cut at a
-    /// user-turn boundary so the reducer never sees a turn's second half
-    /// without its first.
-    ///
-    /// `limit` is the MINIMUM number of rows wanted. The cut is the latest
-    /// `user_message` row at or below the oldest of the last `limit` rows,
-    /// and everything from that row up is returned ascending — a whole
-    /// number of turns, always ending at the head. A thread with at most
-    /// `limit` rows, or one with no `user_message` at or below the cut
-    /// (nothing to align to), returns every row.
-    ///
-    /// Why a turn boundary and not a plain row count: the transcript
-    /// reducer correlates rows across a turn — a `tool_result` looks up
-    /// its `tool_use`, a `subagent_updated` its card — and an orphaned
-    /// second half renders as `(pending)` placeholders and duplicate
-    /// cards. `user_message` rows persist at dispatch time and never
-    /// occur mid-turn, so they are the one safe seam.
-    ///
-    /// `complete` reports whether `rows` is the whole thread, so the
-    /// caller knows whether older rows still have to be backfilled.
     pub fn list_agent_chat_messages_tail(
         &self,
         thread_id: &str,
@@ -5712,7 +4883,6 @@ impl DatabaseStore {
         if total <= limit {
             return all_rows(&conn);
         }
-        // The oldest id among the newest `limit` rows.
         let cut: Option<i64> = conn
             .query_row(
                 "SELECT id FROM agent_chat_messages
@@ -5725,8 +4895,6 @@ impl DatabaseStore {
         let Some(cut) = cut else {
             return all_rows(&conn);
         };
-        // Latest user turn at or below the cut. The `instr` prefilter keeps
-        // the JSON parse off the thousands of tool rows the walk skips.
         let boundary: Option<i64> = conn
             .query_row(
                 "SELECT id FROM agent_chat_messages
@@ -5751,11 +4919,6 @@ impl DatabaseStore {
         })
     }
 
-    /// Backfill page: the newest `limit` rows STRICTLY OLDER than
-    /// `before_id`, ascending. Paired with [`Self::list_agent_chat_messages_tail`]:
-    /// the frontend walks `before_id` down from the tail's first row until
-    /// a page comes back short. Served by the same `(thread_id, id)` index
-    /// as the cursor read, walked backwards.
     pub fn list_agent_chat_messages_before(
         &self,
         thread_id: &str,
@@ -5783,13 +4946,6 @@ impl DatabaseStore {
         Ok(rows)
     }
 
-    /// Highest row id currently stored for a thread, or `None` when the
-    /// thread has no messages. The frontend compares this against its
-    /// warm cursor: a cursor ABOVE the head means the cursor came from a
-    /// different id space (a merged / deleted thread whose rows were
-    /// re-homed by `collapse_duplicate_agent_chat_sessions`), so the
-    /// tail read would silently return nothing forever. That case falls
-    /// back to a cold hydrate.
     pub fn max_agent_chat_message_id(&self, thread_id: &str) -> Option<i64> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
@@ -5801,10 +4957,6 @@ impl DatabaseStore {
         .flatten()
     }
 
-    /// Fetch one message payload by rowid, verbatim. Backs the lazy
-    /// tool-result fetch: the list read may hand the frontend a stub in
-    /// place of a multi-megabyte `content`, and this is how the full
-    /// body is retrieved on expand.
     pub fn get_agent_chat_message(&self, row_id: i64) -> Option<String> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
@@ -5815,8 +4967,6 @@ impl DatabaseStore {
         .ok()
     }
 
-    /// The owning session comes from SQLite, not the provider envelope (forks
-    /// and merges may copy that envelope verbatim).
     pub fn get_agent_chat_message_with_thread(&self, row_id: i64) -> Option<(String, String)> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
@@ -5827,10 +4977,6 @@ impl DatabaseStore {
         .ok()
     }
 
-    /// Rare cache cleanup must preserve durable image references even when
-    /// their original session has already merged away. Keep large tool rows
-    /// out of Rust unless they carry an ownership field. The text gate avoids
-    /// parsing ordinary base64 tool rows; escaped keys still take the JSON path.
     pub(crate) fn list_agent_chat_image_payloads(&self) -> Result<Vec<String>, String> {
         let conn = self.conn.lock().unwrap();
         let mut statement = conn.prepare(
@@ -5850,11 +4996,6 @@ impl DatabaseStore {
             .map_err(|error| format!("Failed to read image reference: {error}"))
     }
 
-    /// Drop every persisted message for a thread without touching the
-    /// session row. Used when the user picks "New Chat" against an
-    /// existing thread (we'd rather not pollute history with the
-    /// prior conversation's messages once they've been explicitly
-    /// abandoned). Idempotent.
     #[cfg(test)]
     pub fn delete_agent_chat_messages_for_thread(&self, thread_id: &str) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
@@ -5867,27 +5008,15 @@ impl DatabaseStore {
     }
 }
 
-// ── Agent Chat Usage-Limit Resumes ──
-//
-// Backing store for the usage-limit auto-resume scheduler in
-// `commands::agent_chat`. The command layer owns every policy decision
-// (when to arm, attempt caps); these methods are plain row operations.
-
-/// One thread's pending (or remembered) automatic resume.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentChatUsageResume {
     pub thread_id: String,
-    /// Lowercase provider id (`"claude"`, `"codex"`, ...).
     pub provider: String,
-    /// When the scheduler fires, unix ms. `None` = not currently armed.
     pub resume_at_ms: Option<i64>,
-    /// Automatic resumes already fired since the user's last own message.
     pub attempts: i64,
 }
 
 impl DatabaseStore {
-    /// Arm (or re-arm / disarm with `None`) a thread's resume, keeping its
-    /// attempt count. Creates the row with `attempts = 0` when absent.
     pub fn upsert_agent_chat_usage_resume(
         &self,
         thread_id: &str,
@@ -5919,8 +5048,6 @@ impl DatabaseStore {
         .flatten()
     }
 
-    /// Every armed row whose resume time is at or before `now_ms`, oldest
-    /// first.
     pub fn list_due_agent_chat_usage_resumes(&self, now_ms: i64) -> Vec<AgentChatUsageResume> {
         let conn = self.conn.lock().unwrap();
         let Ok(mut stmt) = conn.prepare(
@@ -5936,10 +5063,6 @@ impl DatabaseStore {
             .unwrap_or_default()
     }
 
-    /// Record that an automatic resume is being dispatched: disarm and bump
-    /// the attempt count in one statement. Returns `false` when the
-    /// observed schedule changed (including a later reset), so the caller
-    /// must not dispatch a stale snapshot.
     pub fn mark_agent_chat_usage_resume_fired(
         &self,
         expected: &AgentChatUsageResume,
@@ -5961,8 +5084,6 @@ impl DatabaseStore {
         Ok(changed > 0)
     }
 
-    /// Disarm only the schedule observed by a scheduler pass. A newer
-    /// provider reset must not be cancelled by an older busy-thread check.
     pub fn disarm_agent_chat_usage_resume(
         &self,
         expected: &AgentChatUsageResume,
@@ -5976,8 +5097,6 @@ impl DatabaseStore {
         Ok(changed > 0)
     }
 
-    /// Forget a thread's resume entirely (attempts reset). Returns whether a
-    /// row existed.
     pub fn delete_agent_chat_usage_resume(&self, thread_id: &str) -> Result<bool, String> {
         let conn = self.conn.lock().unwrap();
         let changed = conn
@@ -5989,8 +5108,6 @@ impl DatabaseStore {
         Ok(changed > 0)
     }
 
-    /// The latest user prompt and whether it ran in Ask. Resume notes are
-    /// excluded so repeated retries keep the original turn's tool policy.
     pub fn latest_agent_chat_user_prompt(
         &self,
         thread_id: &str,
@@ -6025,16 +5142,7 @@ fn usage_resume_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentChatU
     })
 }
 
-// ── Agent Chat Checkpoints (issue #80) ──
-//
-// One row per thread: the background run-start snapshot. Writes come
-// from the checkpoint background task; reads from the pane header's
-// restore affordance. Rows die with the session (FK CASCADE) or when
-// the shadow ref is pruned (`delete_agent_chat_checkpoints_by_refs`).
-
 impl DatabaseStore {
-    /// Insert or replace the checkpoint row for a thread. A thread has
-    /// at most one run-start checkpoint, so conflict = full replace.
     pub fn upsert_agent_chat_checkpoint(
         &self,
         record: &AgentChatCheckpointRecord,
@@ -6067,7 +5175,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Fetch the checkpoint recorded for a thread, if any.
     pub fn get_agent_chat_checkpoint(&self, thread_id: &str) -> Option<AgentChatCheckpointRecord> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
@@ -6093,10 +5200,6 @@ impl DatabaseStore {
         .flatten()
     }
 
-    /// Drop the bookkeeping rows whose shadow refs were just pruned
-    /// from a repo. `ref_name` alone is ambiguous across repos (two
-    /// repos can both have `refs/codemux/checkpoints/x`), so the
-    /// delete is scoped to the repo path.
     pub fn delete_agent_chat_checkpoints_by_refs(
         &self,
         repo_path: &str,
@@ -6117,8 +5220,6 @@ impl DatabaseStore {
         Ok(())
     }
 }
-
-// ── Agent Chat Turn Checkpoints ──
 
 fn row_to_agent_chat_turn_checkpoint(
     row: &rusqlite::Row<'_>,
@@ -6207,11 +5308,6 @@ impl DatabaseStore {
         .map_err(|error| format!("Failed to re-read turn checkpoint: {error}"))
     }
 
-    /// Bind a committed checkpoint to the durable user-message row that
-    /// materialized its accepted turn. The row immediately before that user
-    /// message is the exact transcript boundary retained by revert. Claude
-    /// can stream under the host's turn ID before the user row is written, so
-    /// the first such event may delimit the turn instead.
     pub fn bind_agent_chat_turn_checkpoint_transcript(
         &self,
         thread_id: &str,
@@ -6275,9 +5371,6 @@ impl DatabaseStore {
             .unwrap_or_default()
     }
 
-    /// Cheap hot-path probe used when a turn is dispatched without checkpoint
-    /// support. Avoid materializing as many as 500 timeline rows merely to
-    /// decide whether stale refs need invalidating.
     pub fn has_agent_chat_turn_checkpoints(&self, thread_id: &str) -> bool {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
@@ -6291,7 +5384,6 @@ impl DatabaseStore {
         .unwrap_or(false)
     }
 
-    /// Invalidate the entire contiguous timeline, returning refs for cleanup.
     pub fn clear_agent_chat_turn_checkpoints(
         &self,
         thread_id: &str,
@@ -6326,8 +5418,6 @@ impl DatabaseStore {
         Ok(refs)
     }
 
-    /// Keep only the newest `keep` checkpoints for a thread, returning the
-    /// shadow refs belonging to rows removed from the oldest edge.
     pub fn prune_agent_chat_turn_checkpoints(
         &self,
         thread_id: &str,
@@ -6404,11 +5494,6 @@ impl DatabaseStore {
                 .collect::<Vec<_>>();
             refs
         };
-        // Image payloads on both sides of the cutoff: attachments, and the
-        // copies kept for a reply's linked images. Restricted to rows that
-        // actually carry such an array so a long transcript is never
-        // materialized; the caller diffs them to find files nothing
-        // references any more.
         let image_payloads = |cutoff_clause: &str| -> Result<Vec<String>, String> {
             let mut statement = transaction
                 .prepare(&format!(
@@ -6443,8 +5528,6 @@ impl DatabaseStore {
                 return Err("The Claude session changed while it was being rewound.".into());
             }
 
-            // The SDK fork assigns fresh UUIDs. Keep app turn IDs stable and
-            // update only the private journal's checkpoint correspondence.
             let prompt_ids =
                 serde_json::to_string(&revert.prompt_ids).map_err(|error| error.to_string())?;
             transaction
@@ -6484,8 +5567,6 @@ impl DatabaseStore {
         })
     }
 
-    /// Resolve a checkpoint's bound user row to the UUID its prompt has in
-    /// the current Claude transcript, accounting for an earlier rewind.
     pub(crate) fn claude_checkpoint_prompt_id(
         &self,
         checkpoint: &AgentChatTurnCheckpointRecord,
@@ -6519,8 +5600,6 @@ impl DatabaseStore {
     }
 
 }
-
-// ── Auth Tokens ──
 
 const MARK_LEGACY_AUTH_TOKEN_HANDLED: &str =
     "INSERT OR IGNORE INTO legacy_auth_token_import (id) VALUES (1)";
@@ -6558,17 +5637,11 @@ fn ensure_private_legacy_auth_token_file(path: &std::path::Path) -> Result<bool,
 }
 
 impl DatabaseStore {
-    /// Auth migration and sign-out must never acknowledge writes to the
-    /// startup in-memory fallback while a previous file database survives.
     pub(crate) fn require_persistent_auth_storage(&self) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
         Self::require_persistent_auth_connection(&conn)
     }
 
-    /// Refuse to acknowledge a change as saved while the backend runs on the
-    /// startup in-memory fallback: it would not survive a restart. The same
-    /// check as [`Self::require_persistent_auth_storage`], with a message for
-    /// the person.
     pub(crate) fn require_persistent_storage(&self) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
         Self::require_persistent_storage_connection(&conn)
@@ -6593,10 +5666,6 @@ impl DatabaseStore {
             .map(|_| ())
     }
 
-    /// A new sign-in revokes prior account browsers, including browsers of the
-    /// same account. A previous process may have rejected the old host token
-    /// while SQLite was unwritable, so preserving those rows could revive
-    /// them after this new token is verified. Pairing-code sessions remain.
     pub(crate) fn save_auth_token_for_account(
         &self,
         encrypted_data: &[u8],
@@ -6606,8 +5675,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// A successful authoritative account check may activate only the exact
-    /// record it checked. A concurrent sign-out or sign-in changes that blob.
     pub(crate) fn mark_account_auth_verified_if_current(&self, expected: &[u8]) -> bool {
         let conn = self.conn.lock().unwrap();
         let current: bool = conn
@@ -6621,8 +5688,6 @@ impl DatabaseStore {
             return false;
         }
         let mut verified = self.verified_account_auth_records.lock().unwrap();
-        // There is only one current auth row. A successful refresh may
-        // re-encrypt it to new bytes, so do not retain old ciphertexts.
         verified.clear();
         verified.insert(expected.to_vec(), Instant::now() + ACCOUNT_AUTH_VERIFICATION_TTL);
         true
@@ -6647,7 +5712,6 @@ impl DatabaseStore {
             .map_err(|error| format!("Failed to load auth session revision: {error}"))
     }
 
-    /// Install a sign-in result only if its launch revision is still current.
     pub(crate) fn save_auth_token_if_revision(
         &self,
         encrypted_data: &[u8],
@@ -6692,7 +5756,6 @@ impl DatabaseStore {
         Ok(true)
     }
 
-    /// Run SQL directly, for tests that need to inject a failure.
     #[cfg(test)]
     pub(crate) fn execute_batch_for_test(&self, sql: &str) {
         self.conn.lock().unwrap().execute_batch(sql).unwrap();
@@ -6714,9 +5777,6 @@ impl DatabaseStore {
         Ok(true)
     }
 
-    // The single row survives sign-out, including a sign-out performed while
-    // there is no token to delete. The first write obtains SQLite's writer
-    // lock before comparing the revision against a pending sign-in attempt.
     fn advance_auth_revision(
         conn: &Connection,
         expected_revision: Option<i64>,
@@ -6779,8 +5839,6 @@ impl DatabaseStore {
         }
     }
 
-    /// Persist a verification or metadata update only for the auth record
-    /// observed before the operation started.
     pub(crate) fn save_auth_token_if_current(
         &self,
         expected: &[u8],
@@ -6818,8 +5876,6 @@ impl DatabaseStore {
         operation: impl FnOnce(&Connection) -> Result<T, String>,
     ) -> Result<Option<T>, String> {
         let mut conn = self.conn.lock().unwrap();
-        // Reserve the write transaction before reading, even against other
-        // SQLite connections in the CLI or desktop process.
         let transaction = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|error| format!("Failed to begin auth transaction: {error}"))?;
@@ -6861,8 +5917,6 @@ impl DatabaseStore {
         (!self.rejected_auth_records.lock().unwrap().contains(&record)).then_some(record)
     }
 
-    /// Inspect the persisted row even when this process has rejected it in
-    /// memory. A failed 401 cleanup must not sign out a newer CLI account.
     pub(crate) fn load_raw_auth_token(&self) -> Result<Option<Vec<u8>>, String> {
         self.conn
             .lock()
@@ -6876,9 +5930,6 @@ impl DatabaseStore {
             .map_err(|error| format!("Failed to inspect current auth record: {error}"))
     }
 
-    /// Settle a locally suspended row before launching another sign-in.
-    /// Automatic cleanup of an expired or rejected credential does not
-    /// invalidate a fresh sign-in already started in another process.
     pub(crate) fn settle_rejected_auth_before_sign_in(&self) -> Result<bool, String> {
         let current = self.load_raw_auth_token().map_err(|error| {
             format!("Cannot start sign-in while auth storage cannot be inspected: {error}")
@@ -6899,8 +5950,6 @@ impl DatabaseStore {
         let transaction = conn
             .transaction()
             .map_err(|error| format!("Failed to clear auth token: {error}"))?;
-        // An explicit sign-out must invalidate sign-ins already in flight,
-        // even when no auth row remains after a rejected-session cleanup.
         Self::advance_auth_revision(&transaction, None)?;
         Self::erase_auth_record(&transaction)?;
         transaction
@@ -6977,12 +6026,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Insert a session admitted through account mode (`POST /api/pair-account`).
-    /// Identical to [`web_remote_insert_session`] but tags the row
-    /// `source = 'account'` and records the verified Codemux `account_user_id`
-    /// (already checked to equal the desktop's own signed-in user), so the
-    /// device list can distinguish account-minted from pairing-minted devices
-    /// and the row carries an audit trail of which account admitted it.
     #[cfg(test)]
     pub fn web_remote_insert_account_session(
         &self,
@@ -6999,7 +6042,6 @@ impl DatabaseStore {
         )
     }
 
-    /// Admit only against the active sign-in that predates verification.
     pub(crate) fn web_remote_insert_account_session_if_unchanged(
         &self,
         id: &str,
@@ -7018,11 +6060,6 @@ impl DatabaseStore {
         .map(|inserted| inserted.is_some())
     }
 
-    /// Resolve or create the account session for a relay browser's credential,
-    /// against the active sign-in that predates verification. The auth record
-    /// comparison, lookup and insert share one transaction. Revoked rows retain
-    /// their browser binding so reconnecting cannot re-enroll the same browser.
-    /// Concurrent dials resolve to the same row.
     pub(crate) fn web_remote_relay_session_if_unchanged(
         &self,
         account_user_id: &str,
@@ -7047,8 +6084,6 @@ impl DatabaseStore {
             }
 
             let id = uuid::Uuid::new_v4().to_string();
-            // The relay browser has a separate credential and never receives
-            // this HTTP bearer.
             let token_hash =
                 crate::web_remote::auth::sha256_hex(&crate::web_remote::auth::random_token());
             conn.execute(
@@ -7082,7 +6117,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Fetch a single session by id, regardless of revoked/approved state.
     pub fn web_remote_get_session(&self, id: &str) -> Option<WebRemoteSessionRecord> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
@@ -7094,7 +6128,6 @@ impl DatabaseStore {
         .ok()
     }
 
-    /// Read the session and its host auth record from the same SQLite snapshot.
     pub(crate) fn try_web_remote_session_with_auth(
         &self,
         id: &str,
@@ -7123,9 +6156,6 @@ impl DatabaseStore {
         }))
     }
 
-    /// All non-revoked sessions, newest first. This is what the desktop
-    /// device-management UI lists (pending devices included — the UI keys
-    /// off `approved`).
     pub fn web_remote_list_sessions(&self) -> Vec<WebRemoteSessionRecord> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = match conn.prepare(
@@ -7167,8 +6197,6 @@ impl DatabaseStore {
         rows.filter_map(|r| r.ok()).collect()
     }
 
-    /// Bump `last_seen_at` to now. Best-effort; a failed touch is not fatal
-    /// to a live connection.
     pub fn web_remote_touch_session(&self, id: &str) {
         let conn = self.conn.lock().unwrap();
         let _ = conn.execute(
@@ -7177,7 +6205,6 @@ impl DatabaseStore {
         );
     }
 
-    /// Flip a pending session to approved (approval-mode flow).
     pub fn web_remote_set_session_approved(&self, id: &str, approved: bool) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -7188,8 +6215,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Revoke a session. The row is kept (revoked = 1) for UI history; the
-    /// auth layer treats it as dead from this point on.
     pub fn web_remote_revoke_session(&self, id: &str) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -7200,9 +6225,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Hard-delete a session row only while it is still pending approval.
-    /// Returns whether a row was removed, so a browser withdrawing its own
-    /// request can tell "withdrawn" from "approved in the meantime".
     pub fn web_remote_delete_pending_session(&self, id: &str) -> Result<bool, String> {
         let conn = self.conn.lock().unwrap();
         let removed = conn
@@ -7234,10 +6256,6 @@ impl DatabaseStore {
             .map_err(|error| format!("Failed to list blocked relay browsers: {error}"))
     }
 
-    /// Restore this exact browser's request. A second, explicit approval is
-    /// still required, even when the host usually trusts new account browsers.
-    /// The row keeps its browser binding but gets a new session id, so work
-    /// authorized under the revoked id stays revoked after reapproval.
     pub(crate) fn web_remote_restore_relay_browser(
         &self,
         id: &str,
@@ -7257,8 +6275,6 @@ impl DatabaseStore {
         .map_err(|error| format!("Failed to restore blocked relay browser: {error}"))
     }
 
-    /// Reject a pending device. Keep a revoked row for relay browsers so
-    /// automatic reconnect does not immediately recreate their request.
     pub fn web_remote_reject_session(&self, id: &str) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
         let updated = conn
@@ -7392,7 +6408,6 @@ mod tests {
         assert_eq!(db.load_auth_token().as_deref(), Some(&b"new-session"[..]));
         assert_eq!(db.get_setting("web_remote.config").as_deref(), Some("after"));
         assert_eq!(db.auth_session_revision().unwrap(), revision + 1);
-        // A stale revision writes nothing, the setting included.
         assert!(!db.save_auth_token_and_setting_if_revision(b"stale", None, revision, ("web_remote.config", "stale")).unwrap());
         assert_eq!(db.get_setting("web_remote.config").as_deref(), Some("after"));
     }
@@ -7462,9 +6477,6 @@ mod tests {
         ).unwrap();
         let rejected = host.load_raw_auth_token().unwrap().unwrap();
 
-        // The serving process rejects the old token while the database is
-        // unwritable. The CLI cannot see its in-memory rejection and starts a
-        // fresh sign-in before the serving process can finish cleanup.
         host.test_set_query_only(true);
         assert!(host.clear_auth_token_if_current(&rejected).is_err());
         let launch_revision = cli.auth_session_revision().unwrap();
@@ -7477,8 +6489,6 @@ mod tests {
         assert!(cli.save_auth_token_if_revision(b"fresh-token", None, launch_revision).unwrap());
         assert_eq!(host.load_raw_auth_token().unwrap().as_deref(), Some(b"fresh-token".as_slice()));
 
-        // Real sign-out and replacement still invalidate a sign-in launched
-        // against the previous revision, including after rejected cleanup.
         let before_sign_out = cli.auth_session_revision().unwrap();
         host.clear_auth_token().unwrap();
         assert!(!cli.save_auth_token_if_revision(b"stale-after-sign-out", None, before_sign_out).unwrap());
@@ -7597,7 +6607,6 @@ mod tests {
         assert_eq!(due.len(), 1);
         assert_eq!(due[0].attempts, 0);
 
-        // Firing disarms and counts; a second fire of the same row is refused.
         assert!(db.mark_agent_chat_usage_resume_fired(&due[0]).unwrap());
         assert!(!db.mark_agent_chat_usage_resume_fired(&due[0]).unwrap());
         let row = db.get_agent_chat_usage_resume(thread_id).unwrap();
@@ -7605,7 +6614,6 @@ mod tests {
         assert_eq!(row.attempts, 1);
         assert!(db.list_due_agent_chat_usage_resumes(i64::MAX).is_empty());
 
-        // Re-arming keeps the attempt count.
         db.upsert_agent_chat_usage_resume(thread_id, "claude", Some(2_000))
             .unwrap();
         assert_eq!(db.get_agent_chat_usage_resume(thread_id).unwrap().attempts, 1);
@@ -7901,9 +6909,6 @@ mod tests {
                 (third.repo_path, third.ref_name),
             ]
         );
-        // Attachment payloads are partitioned across the cutoff so the
-        // command layer can unlink only the files nothing references now.
-        // A reverted reply's kept image copies are among them.
         assert_eq!(removed.removed_image_payloads.len(), 2);
         assert!(removed.removed_image_payloads[0].contains("/tmp/two.png"));
         assert!(removed.removed_image_payloads[1].contains("/tmp/kept-a.png"));
@@ -7958,7 +6963,6 @@ mod tests {
             Some("table"),
         )
         .unwrap();
-        // A subagent row on the same thread.
         db.insert_usage_row(
             now,
             "t1",
@@ -7975,7 +6979,6 @@ mod tests {
             Some("table"),
         )
         .unwrap();
-        // A metered row in another workspace.
         db.insert_usage_row(
             now,
             "t2",
@@ -7992,7 +6995,6 @@ mod tests {
             None,
         )
         .unwrap();
-        // Well outside any window the dashboard asks for.
         db.insert_usage_row(
             now - 90 * day,
             "t9",
@@ -8022,26 +7024,19 @@ mod tests {
         assert_eq!(first.input_tokens, 100);
         assert_eq!(first.cache_read_tokens, 3_000);
         assert_eq!(first.cost_usd, Some(1.25));
-        // The four buckets are disjoint, so the total is their sum.
         assert_eq!(first.total_tokens(), 3_620);
 
-        // The subagent flag and a NULL model/cost both survive the trip.
         assert!(rows[1].subagent);
         assert!(rows[2].model.is_some());
         assert_eq!(rows[2].cost_usd, None);
     }
 
-    /// v12 backfill: rows written before `cost_source` existed get
-    /// labeled 'table'. Conservative by construction — an OpenCode row
-    /// that was actually catalogue-priced is indistinguishable after the
-    /// fact, so it is labeled 'table' too.
     #[test]
     fn migration_backfills_cost_source_for_priced_rows_only() {
         let db = init_test_database();
         let now = 1_800_000_000_000i64;
         {
             let conn = db.conn.lock().unwrap();
-            // Simulate pre-v12 rows: written with a NULL cost_source.
             conn.execute(
                 "INSERT INTO agent_usage_ledger
                    (created_at, thread_id, provider, model, subagent,
@@ -8060,7 +7055,6 @@ mod tests {
                 params![now],
             )
             .unwrap();
-            // Re-run the migrations (idempotent) to fire the backfill.
             create_schema(&conn).unwrap();
         }
 
@@ -8074,15 +7068,10 @@ mod tests {
             .find(|r| r.thread_id == "legacy-unpriced")
             .unwrap();
         assert_eq!(priced.cost_source.as_deref(), Some("table"));
-        // A row with no cost must stay unlabeled — labeling it would
-        // claim a price that was never computed.
         assert!(unpriced.cost_source.is_none());
-        // The new column defaults to 0 for pre-existing rows.
         assert_eq!(priced.reasoning_tokens, 0);
     }
 
-    /// `reasoning_tokens` is a subset of output and must never inflate a
-    /// total or the resume baseline's four billable terms.
     #[test]
     fn reasoning_round_trips_without_entering_the_total() {
         let db = init_test_database();
@@ -8111,15 +7100,11 @@ mod tests {
         );
         assert_eq!(rows[0].observed_input(), 10);
 
-        // …but the baseline DOES carry it, so a resumed Codex thread
-        // does not re-record its reasoning history.
         let (i, o, cr, cw, reasoning) = db.recorded_usage_totals("t1", "codex").unwrap();
         assert_eq!((i, o, cr, cw), (10, 40, 0, 0));
         assert_eq!(reasoning, 25);
     }
 
-    /// Re-scanning provider history is a no-op, while a growing response
-    /// updates the same natural record instead of freezing a partial row.
     #[test]
     fn provider_rows_are_idempotent_and_growing_rows_update() {
         let db = init_test_database();
@@ -8166,7 +7151,6 @@ mod tests {
         assert_eq!(grown[0].output_tokens, 80);
         assert_eq!(grown[0].cost_usd, Some(2.0));
 
-        // A different key is a different row.
         db.upsert_provider_usage_row(
             "claude:sess-1:msg_B",
             1_800_000_000_000,
@@ -8208,8 +7192,6 @@ mod tests {
                 Some("provider"),
             )
             .unwrap());
-        // A replay of the same terminal turn upserts its stable key rather
-        // than creating a second charge.
         db.upsert_grok_live_usage_row(
             "grok:grok-thread:turn-1",
             1_800_000_000_000,
@@ -8225,7 +7207,6 @@ mod tests {
             Some("provider"),
         )
         .unwrap();
-        // Missing cost is authoritative too: do not invent a table estimate.
         db.upsert_grok_live_usage_row(
             "grok:grok-thread:turn-2",
             1_800_000_000_001,
@@ -8255,8 +7236,6 @@ mod tests {
         assert_eq!(rows[1].cost_source, None);
     }
 
-    /// A corrected importer rebuilds only its derived cache. Exact Grok live
-    /// rows have no provider-history replacement and must survive.
     #[test]
     fn resetting_usage_history_preserves_exact_grok_live_rows() {
         let db = init_test_database();
@@ -8305,11 +7284,8 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].provider, "grok");
         assert_eq!(rows[0].source, "live");
-        // The per-file state must go with it, or the rebuild scan would
-        // skip every unchanged file and import nothing.
         assert!(db.usage_import_state("/logs/a.jsonl").unwrap().is_none());
 
-        // And the same key can be re-imported afterwards.
         assert!(db
             .upsert_provider_usage_row(
                 "claude:msg_A:req_1",
@@ -8390,7 +7366,6 @@ mod tests {
             db.usage_import_state("/tmp/a.jsonl").unwrap(),
             Some((111, 500, 500))
         );
-        // Upsert, not a second row.
         db.set_usage_import_state("/tmp/a.jsonl", 222, 900, 900, 1000)
             .unwrap();
         assert_eq!(
@@ -8399,9 +7374,6 @@ mod tests {
         );
     }
 
-    /// The ledger must OUTLIVE the chat it came from. `agent_chat_messages`
-    /// cascades on session delete; deleting a chat from the history
-    /// dropdown must not rewrite last month's spend.
     #[test]
     fn usage_rows_survive_deleting_their_chat_session() {
         let db = init_test_database();
@@ -8434,8 +7406,6 @@ mod tests {
         assert_eq!(rows[0].cost_usd, Some(0.5));
     }
 
-    /// A row for a thread that never had a session row is still valid —
-    /// `workspace_id` is nullable and there is no foreign key.
     #[test]
     fn usage_row_accepts_a_null_workspace() {
         let db = init_test_database();
@@ -8464,18 +7434,14 @@ mod tests {
     fn settings_crud() {
         let db = init_test_database();
 
-        // Get non-existent setting
         assert_eq!(db.get_setting("theme"), None);
 
-        // Set and get
         db.set_setting("theme", "dark").unwrap();
         assert_eq!(db.get_setting("theme"), Some("dark".into()));
 
-        // Update
         db.set_setting("theme", "light").unwrap();
         assert_eq!(db.get_setting("theme"), Some("light".into()));
 
-        // Keys are independent, and deleting one leaves the rest.
         db.set_setting("font_size", "14").unwrap();
         db.set_setting("empty", "").unwrap();
         db.set_setting("special", "hello \"world\" 'test' \n\t").unwrap();
@@ -8493,17 +7459,12 @@ mod tests {
     fn backfill_null_permission_mode_migration() {
         let db = init_test_database();
 
-        // Legacy rows: `upsert_agent_chat_session` never writes
-        // permission_mode, so the column reads back NULL — exactly the
-        // pre-column shape the migration backfills.
         db.upsert_agent_chat_session("t-claude", "ws", Some("/tmp"), "claude")
             .unwrap();
         db.upsert_agent_chat_session("t-codex", "ws", Some("/tmp"), "codex")
             .unwrap();
         db.upsert_agent_chat_session("t-opencode", "ws", Some("/tmp"), "opencode")
             .unwrap();
-        // A claude row that already carries an explicit non-default mode
-        // must survive the backfill untouched.
         db.upsert_agent_chat_session("t-claude-set", "ws", Some("/tmp"), "claude")
             .unwrap();
         db.update_agent_chat_session_config(
@@ -8514,9 +7475,6 @@ mod tests {
             },
         )
         .unwrap();
-        // v0.14.2 could also persist the other provider's Full-access
-        // protocol value after a provider switch. These rows must be
-        // canonicalized without touching unrelated explicit modes.
         db.upsert_agent_chat_session("t-codex-cross", "ws", Some("/tmp"), "codex")
             .unwrap();
         db.update_agent_chat_session_config(
@@ -8538,7 +7496,6 @@ mod tests {
         )
         .unwrap();
 
-        // Re-run the schema migrations (idempotent) to fire the backfill.
         {
             let conn = db.conn.lock().unwrap();
             create_schema(&conn).unwrap();
@@ -8566,7 +7523,6 @@ mod tests {
         db.set_ui_state("sidebar_width", "300").unwrap();
         assert_eq!(db.get_ui_state("sidebar_width"), Some("300".into()));
 
-        // Upsert
         db.set_ui_state("sidebar_width", "250").unwrap();
         assert_eq!(db.get_ui_state("sidebar_width"), Some("250".into()));
     }
@@ -8575,10 +7531,8 @@ mod tests {
     fn recent_projects_crud() {
         let db = init_test_database();
 
-        // Empty list
         assert_eq!(db.get_recent_projects(10).len(), 0);
 
-        // Add projects
         db.add_recent_project("/home/user/project-a", "project-a")
             .unwrap();
         db.add_recent_project("/home/user/project-b", "project-b")
@@ -8587,20 +7541,16 @@ mod tests {
         let projects = db.get_recent_projects(10);
         assert_eq!(projects.len(), 2);
 
-        // Both projects present
         let names: Vec<&str> = projects.iter().map(|p| p.name.as_str()).collect();
         assert!(names.contains(&"project-a"));
         assert!(names.contains(&"project-b"));
 
-        // Upsert doesn't duplicate
         db.add_recent_project("/home/user/project-a", "project-a-renamed")
             .unwrap();
         let projects = db.get_recent_projects(10);
         assert_eq!(projects.len(), 2);
-        // Name was updated
         assert!(projects.iter().any(|p| p.name == "project-a-renamed"));
 
-        // Limit
         let projects = db.get_recent_projects(1);
         assert_eq!(projects.len(), 1);
     }
@@ -8697,7 +7647,6 @@ mod tests {
             .unwrap(),
             serde_json::to_value(&known).unwrap()
         );
-        // Never select one of two historical receipts with the same stable key.
         let stable = admit("mcp-client:legacy-client", "colliding-key");
         let collision = admit("mcp:replacement", "colliding-key");
         create_schema(&db.conn.lock().unwrap()).unwrap();
@@ -8809,8 +7758,6 @@ mod tests {
             .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
-        // v15 added turn checkpoints, v16 the handoff summary cache; both are
-        // plain `CREATE ... IF NOT EXISTS`, so one upgrade pass restores both.
         for table in ["agent_chat_turn_checkpoints", "agent_chat_handoff_summaries"] {
             let table_count: i64 = conn
                 .query_row(
@@ -8824,13 +7771,10 @@ mod tests {
         }
     }
 
-    // ── Recent Projects ──
-
     #[test]
     fn recent_projects_ordering() {
         let db = init_test_database();
 
-        // Add 5 projects with explicit timestamps via raw SQL to control ordering
         {
             let conn = db.conn.lock().unwrap();
             conn.execute(
@@ -8849,13 +7793,10 @@ mod tests {
 
         let projects = db.get_recent_projects(10);
         assert_eq!(projects.len(), 3);
-        // Most recent first
-        assert_eq!(projects[0].name, "p2"); // 2025-01-03
-        assert_eq!(projects[1].name, "p3"); // 2025-01-02
-        assert_eq!(projects[2].name, "p1"); // 2025-01-01
+        assert_eq!(projects[0].name, "p2");
+        assert_eq!(projects[1].name, "p3");
+        assert_eq!(projects[2].name, "p1");
     }
-
-    // ── Integration / Lifecycle ──
 
     #[cfg(unix)]
     #[test]
@@ -8965,7 +7906,6 @@ mod tests {
             assert!(db.load_auth_token().is_none());
         }
 
-        // Simulate a leftover or recreated legacy file on the next startup.
         std::fs::write(&old_path, b"legacy session").unwrap();
         let conn = open_connection(&db_path).unwrap();
         create_schema(&conn).unwrap();
@@ -9011,11 +7951,9 @@ mod tests {
 
     #[test]
     fn lifecycle_file_persistence() {
-        // Test that data survives closing and reopening the database
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("test.db");
 
-        // Phase 1: Create DB and write data
         {
             let conn = open_connection(&db_path).unwrap();
             create_schema(&conn).unwrap();
@@ -9025,12 +7963,10 @@ mod tests {
             db.set_ui_state("window_width", "1920").unwrap();
             db.add_recent_project("/home/user/myapp", "myapp").unwrap();
         }
-        // Connection dropped here
 
-        // Phase 2: Reopen DB and verify data survived
         {
             let conn = open_connection(&db_path).unwrap();
-            create_schema(&conn).unwrap(); // Should be idempotent
+            create_schema(&conn).unwrap();
             let db = DatabaseStore::from_connection(conn);
 
             assert_eq!(db.get_setting("theme"), Some("dark".into()));
@@ -9051,7 +7987,6 @@ mod tests {
             .query_row("PRAGMA journal_mode", [], |row| row.get(0))
             .unwrap();
         assert_eq!(journal, "wal");
-        // FULL keeps committed transcript and selection writes durable.
         let synchronous: i64 = conn
             .query_row("PRAGMA synchronous", [], |row| row.get(0))
             .unwrap();
@@ -9068,23 +8003,19 @@ mod tests {
 
     #[test]
     fn schema_creation_is_idempotent() {
-        // Running create_schema multiple times should not error or lose data
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
 
         create_schema(&conn).unwrap();
 
-        // Insert data
         conn.execute(
             "INSERT INTO settings (user_id, key, value) VALUES ('local', 'test', 'hello')",
             [],
         )
         .unwrap();
 
-        // Run schema creation again
         create_schema(&conn).unwrap();
 
-        // Data preserved
         let val: String = conn
             .query_row("SELECT value FROM settings WHERE key = 'test'", [], |row| {
                 row.get(0)
@@ -9101,7 +8032,6 @@ mod tests {
         let db = Arc::new(init_test_database());
         let mut handles = vec![];
 
-        // Spawn 10 threads that each write and read settings
         for i in 0..10 {
             let db = Arc::clone(&db);
             handles.push(thread::spawn(move || {
@@ -9117,7 +8047,6 @@ mod tests {
             handle.join().unwrap();
         }
 
-        // All 10 settings should exist
         let all = db.get_all_settings();
         assert_eq!(all.len(), 10);
         for i in 0..10 {
@@ -9153,8 +8082,6 @@ mod tests {
         assert_eq!(loaded.run, Some("yarn dev".into()));
     }
 
-    // ── Agent Chat Sessions ──
-
     #[test]
     fn agent_chat_sessions_upsert_and_fetch() {
         let db = init_test_database();
@@ -9170,15 +8097,12 @@ mod tests {
         assert_eq!(rec.provider, "claude");
         assert_eq!(rec.title, None);
         assert_eq!(rec.sdk_session_id, None);
-        // A brand-new row has no nullable config yet and uses Standard speed.
         assert_eq!(rec.model, None);
         assert_eq!(rec.effort, None);
         assert_eq!(rec.context_window, None);
         assert_eq!(rec.permission_mode, None);
         assert!(!rec.fast_mode);
     }
-
-    // ── agent_chat_checkpoints (issue #80) ──
 
     fn sample_checkpoint(thread_id: &str) -> AgentChatCheckpointRecord {
         AgentChatCheckpointRecord {
@@ -9189,7 +8113,7 @@ mod tests {
             snapshot_commit: "a".repeat(40),
             head_commit: "b".repeat(40),
             branch: Some("main".to_string()),
-            created_at: String::new(), // assigned by SQLite on insert
+            created_at: String::new(),
         }
     }
 
@@ -9211,8 +8135,6 @@ mod tests {
         assert_eq!(rec.branch.as_deref(), Some("main"));
         assert!(!rec.created_at.is_empty(), "created_at assigned by SQLite");
 
-        // Replace-on-conflict: a fresh checkpoint for the same thread
-        // overwrites the previous one wholesale.
         let mut updated = sample_checkpoint("t1");
         updated.snapshot_commit = "c".repeat(40);
         updated.branch = None;
@@ -9248,8 +8170,6 @@ mod tests {
                 .unwrap();
             let mut cp = sample_checkpoint(thread);
             cp.repo_path = repo.to_string();
-            // Same ref name in both repos — the prune delete must only
-            // hit the matching repo's row.
             cp.ref_name = "refs/codemux/checkpoints/shared".to_string();
             db.upsert_agent_chat_checkpoint(&cp).unwrap();
         }
@@ -9268,7 +8188,6 @@ mod tests {
             "other repo's row untouched"
         );
 
-        // Empty list is a no-op.
         db.delete_agent_chat_checkpoints_by_refs("/repo/b", &[])
             .unwrap();
         assert!(db.get_agent_chat_checkpoint("t2").is_some());
@@ -9283,7 +8202,6 @@ mod tests {
         db.set_agent_chat_sdk_session_id("t", "sdk-uuid-xyz")
             .unwrap();
 
-        // A same-provider restart keeps the provider-native cursor.
         db.upsert_agent_chat_session("t", "ws-1", Some("/a"), "claude")
             .unwrap();
         assert_eq!(
@@ -9294,9 +8212,6 @@ mod tests {
             Some("sdk-uuid-xyz")
         );
 
-        // Re-upsert with a different provider — the row and its
-        // human-facing identity survive, but the Claude-native resume
-        // cursor must not be handed to Codex.
         db.upsert_agent_chat_session("t", "ws-1", Some("/a"), "codex")
             .unwrap();
 
@@ -9370,12 +8285,10 @@ mod tests {
             Some("sdk-uuid-abc")
         );
 
-        // Stale-session recovery drops the dead id; the row survives.
         db.clear_agent_chat_sdk_session_id("t").unwrap();
         let rec = db.get_agent_chat_session("t").unwrap();
         assert_eq!(rec.sdk_session_id, None);
 
-        // Idempotent — clearing an already-null / unknown row is a no-op.
         db.clear_agent_chat_sdk_session_id("t").unwrap();
         db.clear_agent_chat_sdk_session_id("no-such-thread")
             .unwrap();
@@ -9393,7 +8306,6 @@ mod tests {
             db.get_agent_chat_title("t").as_deref(),
             Some("Refactor the auth layer")
         );
-        // Updating overwrites.
         db.set_agent_chat_title("t", "Rename").unwrap();
         assert_eq!(db.get_agent_chat_title("t").as_deref(), Some("Rename"));
     }
@@ -9411,16 +8323,13 @@ mod tests {
             .unwrap();
         db.set_agent_chat_sdk_session_id("t3", "sdk-t3").unwrap();
 
-        // Workspace-only scope returns every row in that workspace.
         let all_in_a = db.list_agent_chat_sessions("ws-a", None, 100);
         assert_eq!(all_in_a.len(), 2);
 
-        // Workspace + cwd scope narrows further.
         let p1_in_a = db.list_agent_chat_sessions("ws-a", Some("/p1"), 100);
         assert_eq!(p1_in_a.len(), 1);
         assert_eq!(p1_in_a[0].thread_id, "t1");
 
-        // Different workspace returns no crossover.
         let p1_in_b = db.list_agent_chat_sessions("ws-b", Some("/p1"), 100);
         assert_eq!(p1_in_b.len(), 1);
         assert_eq!(p1_in_b[0].thread_id, "t3");
@@ -9428,12 +8337,6 @@ mod tests {
 
     #[test]
     fn agent_chat_sessions_list_hides_rows_without_sdk_session_id() {
-        // Rows created by every start_session() but never graduated
-        // to "have an SDK session id" are useless for resume — they
-        // shouldn't appear in the dropdown. This is the main
-        // practical cause of dropdown clutter: every silent restart
-        // creates a fresh row and most never receive a
-        // ResumeCursorUpdated event.
         let db = init_test_database();
         db.upsert_agent_chat_session("with-id", "ws", Some("/p"), "claude")
             .unwrap();
@@ -9453,9 +8356,6 @@ mod tests {
 
     #[test]
     fn collapse_duplicate_agent_chat_sessions_keeps_survivor() {
-        // Simulate the resume flow creating multiple rows for the
-        // same logical chat: each row shares an sdk_session_id but
-        // has a fresh thread_id.
         let db = init_test_database();
         {
             let conn = db.conn.lock().unwrap();
@@ -9485,17 +8385,12 @@ mod tests {
         db.collapse_duplicate_agent_chat_sessions("sdk-xyz")
             .unwrap();
 
-        // Only the newest row survives.
         assert!(db.get_agent_chat_session("oldest").is_none());
         assert!(db.get_agent_chat_session("middle").is_none());
         let survivor = db.get_agent_chat_session("newest").unwrap();
-        // Title carried forward from the original row.
         assert_eq!(survivor.title.as_deref(), Some("Original"));
-        // created_at carried forward to the earliest value.
         assert_eq!(survivor.created_at, "2025-01-01");
 
-        // An id no row carries touches nothing, including a chat that has
-        // no sdk_session_id bound yet.
         db.upsert_agent_chat_session("unbound", "ws", None, "claude")
             .unwrap();
         db.collapse_duplicate_agent_chat_sessions("sdk-missing").unwrap();
@@ -9505,16 +8400,9 @@ mod tests {
 
     #[test]
     fn collapse_duplicate_agent_chat_sessions_carries_forward_config() {
-        // Regression: reopening a session from the history dropdown
-        // starts a fresh (most-recently-active) resume row with NULL
-        // config, which becomes the survivor. The merge must carry the
-        // original row's per-thread model / effort / context /
-        // permission-mode onto the survivor before the original is
-        // DELETEd, or the user's saved selection is silently lost.
         let db = init_test_database();
         {
             let conn = db.conn.lock().unwrap();
-            // Original row (older) carries the user's real config.
             conn.execute(
                 "INSERT INTO agent_chat_sessions
                      (thread_id, sdk_session_id, workspace_id, provider, created_at, last_active_at,
@@ -9524,7 +8412,6 @@ mod tests {
                 [],
             )
             .unwrap();
-            // Freshly-minted resume row (more recent) with NULL config.
             conn.execute(
                 "INSERT INTO agent_chat_sessions
                      (thread_id, sdk_session_id, workspace_id, provider, created_at, last_active_at)
@@ -9537,8 +8424,6 @@ mod tests {
         db.collapse_duplicate_agent_chat_sessions("sdk-xyz")
             .unwrap();
 
-        // The resume row survives, but the original's config is
-        // backfilled onto it.
         assert!(db.get_agent_chat_session("original").is_none());
         let survivor = db.get_agent_chat_session("resume").unwrap();
         assert_eq!(survivor.model.as_deref(), Some("claude-opus-4-8"));
@@ -9550,9 +8435,6 @@ mod tests {
 
     #[test]
     fn a_reopened_chat_is_merged_even_when_its_session_id_changed() {
-        // Codex resumes a chat that never finished a turn under a new native
-        // id, and a reopened Claude row has no id until its first turn. The
-        // reopen still names the chat it continues.
         let db = init_test_database();
         {
             let conn = db.conn.lock().unwrap();
@@ -9583,7 +8465,6 @@ mod tests {
         let claude = db.get_agent_chat_session("claude-new").unwrap();
         assert_eq!(claude.sdk_session_id.as_deref(), Some("sdk-1"), "still listed in history");
 
-        // Another provider's chat, or one that is gone, is never merged.
         assert!(db.merge_reopened_agent_chat_session("codex-new", "claude-new").unwrap().thread_ids.is_empty());
         assert!(db.merge_reopened_agent_chat_session("missing", "other").unwrap().thread_ids.is_empty());
         assert!(db.get_agent_chat_session("codex-new").is_some());
@@ -9603,11 +8484,9 @@ mod tests {
             )
             .unwrap();
         let cleared = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<HashSet<_>>();
-        // The survivor needn't be cleared (it isn't deleted); "old" must be.
         let skipped = db.collapse_duplicate_agent_chat_sessions_if_cleared("sdk-1", &cleared(&["new"])).unwrap();
         assert!(skipped.thread_ids.is_empty());
         assert!(db.get_agent_chat_session("old").is_some());
-        // A row that joined the group after the caller looked wasn't cleared.
         db.conn
             .lock()
             .unwrap()
@@ -9693,9 +8572,6 @@ mod tests {
     #[test]
     fn agent_chat_sessions_list_orders_by_last_active_desc() {
         let db = init_test_database();
-        // Seed with explicit timestamps so ordering is deterministic.
-        // Each row needs a non-null sdk_session_id or list() filters
-        // it out.
         {
             let conn = db.conn.lock().unwrap();
             conn.execute(
@@ -9725,7 +8601,6 @@ mod tests {
         assert_eq!(rows[0].thread_id, "newest");
         assert_eq!(rows[1].thread_id, "mid");
         assert_eq!(rows[2].thread_id, "old");
-        // The limit keeps the newest rows.
         let capped = db.list_agent_chat_sessions("ws", None, 2);
         assert_eq!(capped.len(), 2);
         assert_eq!(capped[0].thread_id, "newest");
@@ -9751,11 +8626,9 @@ mod tests {
             )
             .unwrap();
         }
-        // Before touch, 'b' is on top.
         let before = db.list_agent_chat_sessions("ws", None, 10);
         assert_eq!(before[0].thread_id, "b");
 
-        // After touch on 'a', 'a' has today's timestamp → top.
         db.touch_agent_chat_session("a").unwrap();
         let after = db.list_agent_chat_sessions("ws", None, 10);
         assert_eq!(after[0].thread_id, "a");
@@ -9769,11 +8642,8 @@ mod tests {
         assert!(db.get_agent_chat_session("t").is_some());
         db.delete_agent_chat_session("t").unwrap();
         assert!(db.get_agent_chat_session("t").is_none());
-        // Second call is a no-op.
         db.delete_agent_chat_session("t").unwrap();
     }
-
-    // ── Per-thread chat config (restart-resume follow-up) ──
 
     #[test]
     fn agent_chat_update_session_config_only_overwrites_provided_fields() {
@@ -9793,8 +8663,6 @@ mod tests {
         )
         .unwrap();
 
-        // A partial update (only model) must leave the other columns
-        // untouched — an absent (`None`) field is omitted from the UPDATE.
         db.update_agent_chat_session_config(
             "t",
             &AgentChatSessionConfig {
@@ -9822,11 +8690,6 @@ mod tests {
 
     #[test]
     fn agent_chat_update_session_config_explicit_null_clears_column() {
-        // Regression: the model-change compat reset sends an explicit
-        // `null` for effort / context_window when the new model no longer
-        // supports them. That must CLEAR the column (`Some(None)`), not be
-        // dropped as "leave untouched" — otherwise a model-incompatible
-        // effort/context survives a restart and gets re-applied.
         let db = init_test_database();
         db.upsert_agent_chat_session("t", "ws", Some("/p"), "claude")
             .unwrap();
@@ -9841,9 +8704,6 @@ mod tests {
         )
         .unwrap();
 
-        // Switch to a model with no effort levels / no 1m context: the
-        // patch keeps `model`, but clears effort + context to NULL while
-        // leaving permission_mode (absent) untouched.
         db.update_agent_chat_session_config(
             "t",
             &AgentChatSessionConfig {
@@ -9868,9 +8728,6 @@ mod tests {
 
     #[test]
     fn agent_chat_update_session_config_null_deserializes_to_clear() {
-        // The tri-state must survive the JSON wire: an explicit `null`
-        // from the frontend patch deserializes to `Some(None)` (clear),
-        // while an absent field stays `None` (leave untouched).
         let cfg: AgentChatSessionConfig = serde_json::from_str(
             r#"{ "model": "claude-haiku-4-5", "effort": null, "context_window": null }"#,
         )
@@ -9894,8 +8751,6 @@ mod tests {
             },
         )
         .unwrap();
-        // A later upsert (e.g. a silent restart bumping last_active_at)
-        // must not clobber the persisted config.
         db.upsert_agent_chat_session("t", "ws", Some("/p2"), "claude")
             .unwrap();
         let rec = db.get_agent_chat_session("t").unwrap();
@@ -9968,7 +8823,6 @@ mod tests {
     #[test]
     fn update_config_on_missing_row_is_noop() {
         let db = init_test_database();
-        // No row for "ghost" — the UPDATE matches zero rows and returns Ok.
         db.update_agent_chat_session_config(
             "ghost",
             &AgentChatSessionConfig {
@@ -9979,8 +8833,6 @@ mod tests {
         .expect("update on missing row is a no-op, not an error");
         assert!(db.get_agent_chat_session("ghost").is_none());
     }
-
-    // ── Agent Chat Messages ──
 
     fn seed_session(db: &DatabaseStore, thread_id: &str) {
         db.upsert_agent_chat_session(thread_id, "ws", Some("/p"), "claude")
@@ -10323,7 +9175,6 @@ mod tests {
         let second = db.append_agent_chat_message("t", r#"{"i":1}"#).unwrap();
         assert!(first.is_some() && second.is_some());
         assert!(second.unwrap() > first.unwrap());
-        // The swallowed FK case wrote nothing, so it has no position.
         assert_eq!(
             db.append_agent_chat_message("ghost", r#"{}"#).unwrap(),
             None
@@ -10343,7 +9194,6 @@ mod tests {
             );
         }
 
-        // `None` == from the beginning.
         let all = db.list_agent_chat_messages_after("t", None).unwrap();
         assert_eq!(all.len(), 5);
         assert_eq!(all[0].0, ids[0]);
@@ -10351,18 +9201,14 @@ mod tests {
         assert!(all[0].2 > 1_700_000_000_000);
         assert!(all.windows(2).all(|w| w[0].0 < w[1].0));
 
-        // A cursor is exclusive.
         let tail = db.list_agent_chat_messages_after("t", Some(ids[2])).unwrap();
         assert_eq!(tail.len(), 2);
         assert_eq!(tail[0].1, r#"{"i":3}"#);
 
-        // Warm revisit with nothing new.
         assert!(db
             .list_agent_chat_messages_after("t", Some(ids[4]))
             .unwrap()
             .is_empty());
-        // A cursor above the head reads as "nothing new" — the frontend
-        // catches that case with `max_agent_chat_message_id`.
         assert!(db
             .list_agent_chat_messages_after("t", Some(ids[4] + 1000))
             .unwrap()
@@ -10389,8 +9235,6 @@ mod tests {
         );
     }
 
-    /// A thread of `turns` user turns, each followed by `per_turn` tool
-    /// rows. Returns the ids of the user rows in order.
     fn seed_turns(db: &DatabaseStore, thread_id: &str, turns: usize, per_turn: usize) -> Vec<i64> {
         let mut user_ids = Vec::new();
         for t in 0..turns {
@@ -10471,13 +9315,9 @@ mod tests {
     fn agent_chat_messages_tail_cuts_at_a_user_turn_boundary() {
         let db = init_test_database();
         seed_session(&db, "t");
-        // 4 turns × 6 rows = 24 rows; ids are contiguous from the first.
         let users = seed_turns(&db, "t", 4, 5);
         let head = db.max_agent_chat_message_id("t").unwrap();
 
-        // Asking for 8 rows: the newest 8 span the last turn (6 rows) plus
-        // two rows of the turn before, so the cut aligns to that turn's
-        // `user_message` and the tail holds the last TWO whole turns.
         let tail = db.list_agent_chat_messages_tail("t", 8).unwrap();
         assert_eq!(tail.total_rows, 24);
         assert!(!tail.complete);
@@ -10487,13 +9327,11 @@ mod tests {
         assert!(tail.rows.windows(2).all(|w| w[0].0 < w[1].0));
         assert!(tail.rows[0].1.contains(r#""type":"user_message""#));
 
-        // Exactly on a boundary: the newest 6 rows ARE the last turn.
         let exact = db.list_agent_chat_messages_tail("t", 6).unwrap();
         assert_eq!(exact.rows.len(), 6);
         assert_eq!(exact.rows[0].0, users[3]);
         assert!(!exact.complete);
 
-        // A limit that reaches the first turn returns the whole thread.
         let all = db.list_agent_chat_messages_tail("t", 20).unwrap();
         assert_eq!(all.rows.len(), 24);
         assert!(all.complete);
@@ -10510,9 +9348,6 @@ mod tests {
         assert_eq!(small.total_rows, 4);
         assert!(small.complete);
 
-        // No `user_message` at all (a thread of bare tool rows) — nothing
-        // to align to, so the tail is the whole thread rather than a
-        // fragment the reducer would render as orphans.
         seed_session(&db, "bare");
         for i in 0..10 {
             db.append_agent_chat_message("bare", &format!(r#"{{"i":{i}}}"#))
@@ -10522,8 +9357,6 @@ mod tests {
         assert_eq!(bare.rows.len(), 10);
         assert!(bare.complete);
 
-        // A malformed row that merely CONTAINS the marker is skipped by
-        // the JSON check, not mistaken for a boundary.
         seed_session(&db, "trap");
         let first = db
             .append_agent_chat_message("trap", r#"{"type":"user_message","text":"real"}"#)
@@ -10570,16 +9403,13 @@ mod tests {
         assert_eq!(page[0].1, r#"{"i":2}"#);
         assert!(page[0].2 > 1_700_000_000_000);
 
-        // Walking down: the next page starts strictly below the last one.
         let next = db.list_agent_chat_messages_before("t", page[0].0, 3).unwrap();
         assert_eq!(
             next.iter().map(|r| r.0).collect::<Vec<_>>(),
             vec![ids[0], ids[1]]
         );
-        // Short page == the beginning; one more read is empty.
         assert!(db.list_agent_chat_messages_before("t", ids[0], 3).unwrap().is_empty());
         assert!(db.list_agent_chat_messages_before("t", ids[6], 0).unwrap().is_empty());
-        // Thread-scoped: `other`'s interleaved rows never leak in.
         let all = db.list_agent_chat_messages_before("t", i64::MAX, 100).unwrap();
         assert_eq!(all.len(), 7);
         assert!(all.iter().all(|r| r.1.starts_with(r#"{"i""#)));
@@ -10613,9 +9443,6 @@ mod tests {
         assert!(before.starts_with("Err("), "row failure must reject the entire page: {before}");
         let tail = format!("{:?}", db.list_agent_chat_messages_tail("t", 10));
         assert!(tail.starts_with("Err("), "row failure must reject the entire tail: {tail}");
-        // The cursor read especially: an empty `Ok` here is exactly what a
-        // warm revisit with nothing new looks like, so the pane would stay
-        // stale without noticing.
         let after = format!("{:?}", db.list_agent_chat_messages_after("t", None));
         assert!(after.starts_with("Err("), "row failure must reject the cursor read: {after}");
     }
@@ -10663,9 +9490,6 @@ mod tests {
 
     #[test]
     fn agent_chat_messages_cascade_delete_on_session_drop() {
-        // Cleanup hygiene: deleting a session row from the dropdown
-        // also drops its persisted transcript, freeing disk and
-        // hiding the chat from any "leak" of orphan rows.
         let db = init_test_database();
         seed_session(&db, "t");
         db.append_agent_chat_message("t", r#"{"x":1}"#).unwrap();
@@ -10676,8 +9500,6 @@ mod tests {
         assert!(db.list_agent_chat_messages("t").is_empty());
     }
 
-    // Lives here rather than in agent_chat.rs because forcing a non-FK
-    // write failure needs the private connection (`PRAGMA query_only`).
     #[tokio::test]
     async fn provider_event_delivery_surfaces_transcript_write_failure_and_recovers() {
         use crate::agent_provider::{CompletedItem, ProviderRuntimeEvent, ThreadId, TurnId};
@@ -10763,7 +9585,6 @@ mod tests {
         assert!(received.lock().unwrap()[1].persisted_id.is_some());
         assert_eq!(warnings.lock().unwrap().len(), 1);
 
-        // A late event after explicit deletion remains an intentional no-op.
         db.delete_agent_chat_session("t").unwrap();
         forward_event(
             handle,
@@ -10781,11 +9602,6 @@ mod tests {
 
     #[test]
     fn migrate_agent_chat_session_moves_messages_to_new_thread() {
-        // Silent restart path: the user changes permission_mode mid-
-        // conversation. The store-side migrateThreadId carries the
-        // transcript forward in memory; the DB-side migration must
-        // do the same, otherwise the next list_messages call sees an
-        // empty history under the new thread id.
         let db = init_test_database();
         seed_session(&db, "old");
         db.append_agent_chat_message("old", r#"{"i":1}"#).unwrap();
@@ -10794,7 +9610,6 @@ mod tests {
         seed_session(&db, "new");
         db.migrate_agent_chat_session("old", "new").unwrap();
 
-        // Messages now live under "new", and the source row is gone.
         assert!(db.list_agent_chat_messages("old").is_empty());
         let migrated = db.list_agent_chat_messages("new");
         assert_eq!(
@@ -10806,12 +9621,6 @@ mod tests {
 
     #[test]
     fn collapse_duplicate_agent_chat_sessions_moves_messages_onto_survivor() {
-        // The dropdown's "Resume" path produces a new thread_id
-        // sharing the original's sdk_session_id. Without the
-        // pre-collapse UPDATE on agent_chat_messages, the FK cascade
-        // would wipe the historical transcript when the duplicate
-        // session row gets dropped — exactly the regression the
-        // resume feature is meant to avoid.
         let db = init_test_database();
         {
             let conn = db.conn.lock().unwrap();
@@ -10840,14 +9649,9 @@ mod tests {
         db.collapse_duplicate_agent_chat_sessions("sdk-xyz")
             .unwrap();
 
-        // Survivor "newest" now owns every message; the merged-out
-        // row is gone.
         assert!(db.get_agent_chat_session("oldest").is_none());
         assert!(db.list_agent_chat_messages("oldest").is_empty());
         let survivor = db.list_agent_chat_messages("newest");
-        // Order across the moved-in rows preserves the insertion id;
-        // we don't test exact ordering here (it can interleave by id)
-        // but verify count + every payload is present.
         assert_eq!(survivor.len(), 3);
         let joined = survivor.join(",");
         assert!(joined.contains(r#"{"i":"old1"}"#));
@@ -10862,18 +9666,12 @@ mod tests {
         db.append_agent_chat_message("t", r#"{"i":1}"#).unwrap();
         db.delete_agent_chat_messages_for_thread("t").unwrap();
         assert!(db.list_agent_chat_messages("t").is_empty());
-        // Second call on already-empty thread doesn't error.
         db.delete_agent_chat_messages_for_thread("t").unwrap();
-        // Session row is untouched by message-only deletion.
         assert!(db.get_agent_chat_session("t").is_some());
     }
 
     #[test]
     fn agent_chat_sessions_and_messages_survive_reopen() {
-        // End-to-end persistence guarantee: messages written to a
-        // file-backed DB are still there after the process restarts.
-        // Closes the loop — without this, replay-on-resume would only
-        // work within a single session.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("chat.db");
 
@@ -11009,13 +9807,6 @@ mod tests {
         );
     }
 
-    // ── Hosts CRUD tests ──
-    //
-    // These exercise the soft-delete + dirty-flag invariants the sync
-    // layer relies on. A bug here means hosts silently disappear or
-    // duplicate on the user's other devices — much worse than a UI
-    // glitch, so the coverage is intentionally thorough.
-
     #[test]
     fn hosts_insert_and_list() {
         let db = init_test_database();
@@ -11051,7 +9842,6 @@ mod tests {
         let db = init_test_database();
         let h = db.insert_host("orig", "old@host").unwrap();
         db.mark_host_synced(&h, Some("srv-1")).unwrap();
-        // After mark_synced, the row should be clean.
         let clean = db.list_hosts().into_iter().find(|x| x.id == h.id).unwrap();
         assert!(!clean.dirty);
         assert_eq!(clean.server_id.as_deref(), Some("srv-1"));
@@ -11080,11 +9870,8 @@ mod tests {
         let h = db.insert_host("doomed", "u@h").unwrap();
         db.delete_host(h.id).unwrap();
 
-        // Soft-deleted rows do NOT appear in list_hosts.
         assert!(db.list_hosts().is_empty());
 
-        // But they DO appear in list_hosts_for_sync so the tombstone
-        // can be pushed to the server.
         let pending = db.list_hosts_for_sync();
         assert_eq!(pending.len(), 1);
         assert!(pending[0].deleted_at.is_some());
@@ -11103,27 +9890,22 @@ mod tests {
         assert!(h.disk_measured_at.is_none());
         let find = || db.list_hosts().into_iter().find(|r| r.id == h.id).unwrap();
 
-        // A tick that carried a disk measurement stamps all three.
         db.record_host_seen(h.id, "2026-08-27T10:00:00Z", Some(4096)).unwrap();
         let row = find();
         assert_eq!(row.last_seen_at.as_deref(), Some("2026-08-27T10:00:00Z"));
         assert_eq!(row.disk_bytes, Some(4096));
         assert_eq!(row.disk_measured_at.as_deref(), Some("2026-08-27T10:00:00Z"));
 
-        // A tick without a walk advances last_seen_at only.
         db.record_host_seen(h.id, "2026-08-27T10:01:00Z", None).unwrap();
         let row = find();
         assert_eq!(row.last_seen_at.as_deref(), Some("2026-08-27T10:01:00Z"));
         assert_eq!(row.disk_bytes, Some(4096));
         assert_eq!(row.disk_measured_at.as_deref(), Some("2026-08-27T10:00:00Z"));
 
-        // Observations never dirty the row: nothing here is worth a push.
         db.mark_host_synced(&h, Some("srv-1")).unwrap();
         db.record_host_seen(h.id, "2026-08-27T10:02:00Z", Some(1)).unwrap();
         assert!(!find().dirty);
 
-        // A server pull rewrites the synced fields and leaves the
-        // local-only columns untouched.
         db.upsert_host_from_server(
             "srv-1",
             "renamed-elsewhere",
@@ -11139,8 +9921,6 @@ mod tests {
         assert_eq!(row.disk_bytes, Some(1));
         assert_eq!(row.disk_measured_at.as_deref(), Some("2026-08-27T10:02:00Z"));
 
-        // The facts go with the row once the tombstone is purged; no
-        // separate cleanup is needed.
         db.delete_host(h.id).unwrap();
         let tombstone = db.list_hosts_for_sync().into_iter().find(|r| r.id == h.id).unwrap();
         db.mark_host_synced(&tombstone, None).unwrap();
@@ -11171,10 +9951,8 @@ mod tests {
         let db = init_test_database();
         let h = db.insert_host("temp", "u@t").unwrap();
         db.delete_host(h.id).unwrap();
-        // Before mark_synced: still a tombstone, must NOT be purged.
         db.purge_acknowledged_deletes().unwrap();
         assert_eq!(db.list_hosts_for_sync().len(), 1);
-        // After mark_synced: tombstone is acknowledged, NOW purge.
         let tombstone = db.list_hosts_for_sync().remove(0);
         db.mark_host_synced(&tombstone, Some("srv-t")).unwrap();
         db.purge_acknowledged_deletes().unwrap();
@@ -11184,7 +9962,6 @@ mod tests {
     #[test]
     fn hosts_upsert_from_server_new_then_update() {
         let db = init_test_database();
-        // First sync: server has a row we don't.
         db.upsert_host_from_server(
             "srv-1",
             "from-cloud",
@@ -11202,8 +9979,6 @@ mod tests {
             "server-sourced rows must NOT be dirty (they already match the server)"
         );
 
-        // Second sync: server reports a rename. We must update in place,
-        // not insert a duplicate.
         db.upsert_host_from_server(
             "srv-1",
             "renamed-from-cloud",
@@ -11217,7 +9992,6 @@ mod tests {
         assert_eq!(after_second.len(), 1, "no duplicate row");
         assert_eq!(after_second[0].name, "renamed-from-cloud");
 
-        // Third sync: server marks the row deleted.
         db.upsert_host_from_server(
             "srv-1",
             "renamed-from-cloud",
@@ -11227,7 +10001,6 @@ mod tests {
             Some("2026-05-03 09:00:00"),
         )
         .unwrap();
-        // list_hosts hides deleted rows; list_hosts_for_sync sees them.
         assert!(db.list_hosts().is_empty());
         let raw = db.list_hosts_for_sync();
         assert_eq!(raw.len(), 1);
@@ -11236,8 +10009,6 @@ mod tests {
 
     #[test]
     fn hosts_pull_keeps_unpushed_edits_and_deletes() {
-        // Sync pulls before it pushes, so the server copy a pull sees
-        // predates any local change still waiting to go up.
         let db = init_test_database();
         let edited = db.insert_host("typo", "u@baad").unwrap();
         db.mark_host_synced(&edited, Some("srv-e")).unwrap();
@@ -11260,7 +10031,6 @@ mod tests {
         assert!(removed_row.deleted_at.is_some(), "a removed device stays removed");
         assert!(removed_row.dirty);
 
-        // Once pushed, the server copy applies again.
         db.mark_host_synced(edited_row, None).unwrap();
         db.upsert_host_from_server("srv-e", "renamed-elsewhere", "u@good", "t0", "t1", None)
             .unwrap();
@@ -11273,7 +10043,6 @@ mod tests {
     fn hosts_mark_synced_keeps_edits_made_while_in_flight() {
         let db = init_test_database();
         let pushed = db.insert_host("box", "u@old").unwrap();
-        // The user edits the row while its POST is in flight.
         db.update_host(pushed.id, "box", "u@new").unwrap();
         db.mark_host_synced(&pushed, Some("srv-1")).unwrap();
         let row = db.list_hosts_for_sync().remove(0);
@@ -11286,10 +10055,6 @@ mod tests {
 
     #[test]
     fn hosts_local_and_remote_coexist_until_paired() {
-        // Realistic scenario: user adds a host on their laptop while
-        // offline. Meanwhile their desktop synced a different host.
-        // Once auth comes back and pull/push run, both rows should
-        // coexist with distinct server_ids — no merge collision.
         let db = init_test_database();
         let local = db.insert_host("laptop-only", "u@laptop").unwrap();
         db.upsert_host_from_server(
@@ -11303,9 +10068,7 @@ mod tests {
         .unwrap();
         let list = db.list_hosts();
         assert_eq!(list.len(), 2);
-        // Pretend the local row got pushed; mark it synced.
         db.mark_host_synced(&local, Some("srv-laptop")).unwrap();
-        // Now both rows have distinct server_ids.
         let mut sids: Vec<String> = db
             .list_hosts()
             .into_iter()
@@ -11317,8 +10080,6 @@ mod tests {
             vec!["srv-desktop".to_string(), "srv-laptop".to_string()]
         );
     }
-
-    // ── Automations ──
 
     fn sample_automation(name: &str) -> AutomationInput {
         AutomationInput {
@@ -11374,12 +10135,10 @@ mod tests {
         db.set_automation_next_run(created.id, None).unwrap();
         assert!(db.get_automation(created.id).unwrap().next_run_at.is_none());
 
-        // Soft-delete drops it from both `list` and `get`.
         db.delete_automation(created.id).unwrap();
         assert_eq!(db.list_automations().len(), 0);
         assert!(db.get_automation(created.id).is_none());
 
-        // A soft-deleted automation can no longer be updated.
         assert!(db.update_automation(created.id, &edit).is_err());
     }
 
@@ -11395,13 +10154,11 @@ mod tests {
             .unwrap();
         assert!(first.is_some());
 
-        // A re-delivered fire for the same minute is a no-op.
         let dup = db
             .record_automation_run(a.id, "running", "2026-01-01T09:00:00Z", None, None)
             .unwrap();
         assert!(dup.is_none());
 
-        // A different minute is a distinct run.
         let next = db
             .record_automation_run(a.id, "running", "2026-01-01T10:00:00Z", None, None)
             .unwrap();
@@ -11492,7 +10249,6 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        // A ceiling far in the future makes every run older than it.
         let reconciled = db.reconcile_stale_runs("2999-01-01T00:00:00Z");
         assert_eq!(reconciled, 2, "only the two non-terminal runs are stale");
 
@@ -11632,8 +10388,6 @@ mod tests {
                 )
                 .unwrap();
             }
-            // Reproduce rows saved by the boolean-only client: the new
-            // column is absent, but Standard/Fast was explicitly selected.
             db.conn
                 .lock()
                 .unwrap()

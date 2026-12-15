@@ -37,16 +37,10 @@ use tauri::AppHandle;
 const CODEMUX: &str = env!("CARGO_BIN_EXE_codemux");
 const FAKE_CURSOR: &str = env!("CARGO_BIN_EXE_fake_cursor_acp");
 const FAKE_CODEX: &str = env!("CARGO_BIN_EXE_fake_codex_app_server");
-/// The connector speaks this revision after initialize (any supported one works).
 const HTTP_PROTOCOL: &str = "2025-06-18";
-/// How long a fake turn or a receipt may take to settle on a loaded CI runner.
 const SETTLE: Duration = Duration::from_secs(30);
-/// D13: parked HTTP waits per connector client.
 const WAITS_PER_CLIENT: usize = 8;
 
-/// The 62 legacy stdio tools in-app agents see as `mcp__codemux__*`
-/// (`mcp_server::LEGACY_TOOL_NAMES`). Agent-marked `codemux mcp` must keep
-/// exactly these.
 const LEGACY_TOOL_NAMES: [&str; 62] = [
     "delegation_targets", "delegate_remote_task", "task_status", "task_cancel",
     "browser_navigate", "browser_snapshot", "browser_accessibility_snapshot", "browser_click", "browser_fill",
@@ -63,9 +57,6 @@ const LEGACY_TOOL_NAMES: [&str; 62] = [
     "issue_list", "issue_get", "issue_link_workspace", "html_render",
 ];
 
-// ── The world ─────────────────────────────────────────────────────────────
-
-/// The allow-listed environment every child process gets, after `env_clear`.
 struct ChildEnv {
     vars: Vec<(String, String)>,
     logs: PathBuf,
@@ -78,7 +69,6 @@ impl ChildEnv {
         command
     }
 
-    /// `codemux <args>` with this env plus `extra`, stdin closed.
     fn cli(&self, args: &[&str], extra: &[(&str, &str)]) -> Output {
         self.command(CODEMUX, extra).args(args).stdin(Stdio::null()).output().expect("run the codemux CLI")
     }
@@ -88,12 +78,8 @@ struct World {
     handle: AppHandle<MockRuntime>,
     root: PathBuf,
     env: ChildEnv,
-    /// A git repository whose default branch is `trunk`, not `main`.
     repo: PathBuf,
-    /// The repository opened as a workspace by the fixture client, which
-    /// makes it a project connector clients may branch.
     repo_workspace: String,
-    /// The connector's `/mcp` URL on its own loopback port.
     mcp_url: String,
 }
 
@@ -103,8 +89,6 @@ fn world() -> &'static World {
     WORLD.get_or_init(boot)
 }
 
-/// Process environment the app must not inherit: identities and endpoints of
-/// whatever runs this suite, provider homes and keys, and displays.
 fn inherited(key: &str) -> bool {
     const PREFIXES: [&str; 12] =
         ["CODEMUX", "CLAUDE", "HERMES", "CODEX", "CURSOR", "OPENAI", "ANTHROPIC", "XDG_", "GIT_", "MCP_", "GH_", "GITHUB_"];
@@ -112,8 +96,6 @@ fn inherited(key: &str) -> bool {
         || matches!(key, "DISPLAY" | "WAYLAND_DISPLAY" | "DBUS_SESSION_BUS_ADDRESS")
 }
 
-/// The fake Codex's script: its first turn asks one question, and the answer
-/// (a `turn/steer`) finishes that turn with a reply.
 fn codex_script() -> Value {
     json!([
         {"after": "turn/start", "on_turn": 1, "emit": "notification", "method": "turn/started",
@@ -133,7 +115,6 @@ fn free_loopback_port() -> u16 {
 }
 
 fn boot() -> World {
-    // Under target/tmp (cargo clean removes it), kept for post-mortem.
     let root = tempfile::Builder::new()
         .prefix("outside-agent-control-")
         .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
@@ -141,8 +122,6 @@ fn boot() -> World {
         .keep()
         .canonicalize()
         .unwrap();
-    // The socket path must fit `sun_path`, so it gets a short dir of its own.
-    // The control socket requires a private runtime dir.
     let runtime = tempfile::Builder::new()
         .prefix("oac-")
         .permissions(std::fs::Permissions::from_mode(0o700))
@@ -155,8 +134,6 @@ fn boot() -> World {
     for dir in [&bin, &home, &logs] {
         std::fs::create_dir_all(dir).unwrap();
     }
-    // Codemux finds the providers on PATH. Symlinks, not copies: copy-then-exec
-    // races ETXTBSY.
     std::os::unix::fs::symlink(FAKE_CURSOR, bin.join("cursor-agent")).unwrap();
     std::os::unix::fs::symlink(FAKE_CODEX, bin.join("codex")).unwrap();
     let script = root.join("codex-script.json");
@@ -181,12 +158,10 @@ fn boot() -> World {
         ("XDG_RUNTIME_DIR", runtime.display().to_string()),
         ("PATH", format!("{}:/usr/bin:/bin", bin.display())),
         ("LANG", "C.UTF-8".into()),
-        // Terminals start in process and say nothing; nothing reaches the account API.
         ("SHELL", "/bin/true".into()),
         ("CODEMUX_DISABLE_PTY_DAEMON", "1".into()),
         ("CODEMUX_API_URL", "http://127.0.0.1:1".into()),
         ("GIT_CONFIG_NOSYSTEM", "1".into()),
-        // The fake Cursor's `exec-codemux` runs this binary.
         ("CODEMUX_TEST_BIN", CODEMUX.into()),
         ("FAKE_CODEX_SCRIPT", script.display().to_string()),
         ("FAKE_CODEX_ASYNC_MODE", "running".into()),
@@ -202,8 +177,6 @@ fn boot() -> World {
     for (key, value) in &vars {
         std::env::set_var(key, value);
     }
-    // The app opens a default workspace where it starts: keep that out of
-    // the source checkout (no indexing, no PR polling of this repository).
     std::env::set_current_dir(&home).unwrap();
     let env = ChildEnv { vars, logs };
 
@@ -214,8 +187,6 @@ fn boot() -> World {
     git(&repo, &["add", "README.md"]);
     git(&repo, &["commit", "-q", "-m", "seed"]);
 
-    // The connector, on its own free loopback port, is bound by the app's
-    // setup from the saved config.
     let port = free_loopback_port();
     {
         let db = codemux_lib::database::init_database().expect("open the isolated store");
@@ -223,13 +194,9 @@ fn boot() -> World {
     }
     let app = codemux_lib::build_headless_app().expect("boot the headless app");
     let handle = app.handle().clone();
-    // The app lives for the whole process; only the handle is kept.
     Box::leak(Box::new(app));
 
     eventually("the control socket answers", Duration::from_secs(30), || env.cli(&["json", "status", "{}"], &[]).status.success());
-    // Setup bound the saved port. Something may have taken it since it was
-    // probed; then move the connector to another free port (the bind is
-    // synchronous, so the status says at once whether it listens).
     let mut status = mcp_connector::agent_connector_status(handle.clone()).expect("the connector's status");
     for _ in 0..8 {
         if status.listener_running {
@@ -246,7 +213,6 @@ fn boot() -> World {
         .call("workspace_create", json!({"path": repo, "client_request_id": "fixture-repo"}))
         .expect("open the repository as a workspace");
     let repo_workspace = opened["workspace_id"].as_str().expect("a workspace id").to_owned();
-    // Providers register in the background after boot.
     eventually("Cursor is configured", Duration::from_secs(60), || {
         let probe = fixture.call("agent_capabilities", json!({"workspace_id": repo_workspace, "provider": "cursor"}));
         match probe {
@@ -266,14 +232,12 @@ impl World {
         self.env.cli(args, extra)
     }
 
-    /// A CLI command that must exit 0 and print one JSON value.
     fn cli_ok(&self, args: &[&str]) -> Value {
         let output = self.cli(args, &[]);
         assert_eq!(exit_code(&output), 0, "`codemux {}`: {}", args.join(" "), describe(&output));
         stdout_json(&output)
     }
 
-    /// `get_app_state`'s focused workspace.
     fn active_workspace(&self) -> Option<String> {
         let state = self.cli_ok(&["json", "get_app_state", "{}"]);
         id_text(&state["data"]["active_workspace_id"])
@@ -284,7 +248,6 @@ impl World {
         state["data"]["workspaces"].as_array().into_iter().flatten().filter_map(|w| id_text(&w["workspace_id"])).collect()
     }
 
-    /// A fresh plain folder opened as a workspace by the fixture client.
     fn fresh_workspace(&self, name: &str, cleanup: &mut Cleanup) -> String {
         let folder = self.root.join("folders").join(name);
         std::fs::create_dir_all(&folder).unwrap();
@@ -297,12 +260,10 @@ impl World {
         workspace
     }
 
-    /// The trunk commit every new worktree starts from.
     fn trunk(&self) -> String {
         git(&self.repo, &["rev-parse", "trunk"])
     }
 
-    /// A personal token, issued the way Settings does.
     fn issue(&self, label: &str, access: ControlAccess) -> Issued {
         let issued = mcp_connector::agent_connector_issue(self.handle.clone(), label.into(), access, Some(24))
             .expect("issue a personal token");
@@ -313,7 +274,6 @@ impl World {
         HttpDoor::new(&self.mcp_url, &issued.token, format!("mcp-client:{}", issued.client_id))
     }
 
-    /// Rows of a read-only query on the app's store.
     fn sql(&self, query: &str, params: &[&dyn rusqlite::ToSql]) -> Vec<serde_json::Map<String, Value>> {
         let path = self.root.join("config").join(codemux_lib::APP_DIR_NAME).join("codemux.db");
         let db = rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).expect("open the store read-only");
@@ -348,9 +308,6 @@ struct Issued {
     client_id: String,
 }
 
-// ── Small helpers ─────────────────────────────────────────────────────────
-
-/// 8 hex characters, unique per call: names, labels and keys of one test.
 fn tag() -> String {
     uuid::Uuid::new_v4().simple().to_string()[..8].to_owned()
 }
@@ -381,7 +338,6 @@ fn stdout_json(output: &Output) -> Value {
     serde_json::from_slice(&output.stdout).unwrap_or_else(|error| panic!("stdout is not one JSON value ({error}): {}", describe(output)))
 }
 
-/// A workspace id, serialized bare or as a newtype object.
 fn id_text(value: &Value) -> Option<String> {
     value.as_str().or_else(|| value["0"].as_str()).map(str::to_owned)
 }
@@ -398,7 +354,6 @@ fn unique(names: &[String]) -> bool {
     names.iter().collect::<BTreeSet<_>>().len() == names.len()
 }
 
-/// Whether a git repository has a worktree checked out on `branch`.
 fn worktrees_on(repo: &Path, branch: &str) -> usize {
     git(repo, &["worktree", "list", "--porcelain"]).lines().filter(|line| *line == format!("branch refs/heads/{branch}")).count()
 }
@@ -409,9 +364,6 @@ struct ToolError {
     message: String,
 }
 
-/// One door's `tools/call` result, the same shape on every door: `isError`,
-/// and `structuredContent` (`error {code, message}` on failure). Legacy stdio
-/// tools answer text only, `code: message` on failure.
 fn tool_result(result: &Value) -> Result<Value, ToolError> {
     let text = result["content"][0]["text"].as_str().unwrap_or_default();
     if result["isError"] == true {
@@ -434,15 +386,11 @@ fn rpc_error(reply: &Value) -> ToolError {
     ToolError { code: format!("rpc:{}", reply["error"]["code"]), message: reply["error"]["message"].as_str().unwrap_or_default().into() }
 }
 
-// ── Doors ─────────────────────────────────────────────────────────────────
-
 /// One MCP door. Both doors return the same result shape.
 trait Door {
-    /// The whole JSON-RPC reply to `tools/call`.
     fn call_raw(&mut self, tool: &str, arguments: Value) -> Value;
     fn list(&mut self) -> Vec<Value>;
     fn principal(&self) -> &str;
-    /// How often `settle` polls: HTTP shares a per-minute budget.
     fn poll(&self) -> Duration;
 
     fn call(&mut self, tool: &str, arguments: Value) -> Result<Value, ToolError> {
@@ -453,13 +401,11 @@ trait Door {
         tool_result(&reply["result"])
     }
 
-    /// A call that must succeed.
     fn ok(&mut self, tool: &str, arguments: Value) -> Value {
         let principal = self.principal().to_owned();
         self.call(tool, arguments).unwrap_or_else(|error| panic!("{principal} {tool}: {error:?}"))
     }
 
-    /// A call that must fail; returns its code.
     fn refused(&mut self, tool: &str, arguments: Value) -> ToolError {
         let principal = self.principal().to_owned();
         match self.call(tool, arguments) {
@@ -468,7 +414,6 @@ trait Door {
         }
     }
 
-    /// Polls `operation_status` until the receipt is no longer accepted or running.
     fn settle(&mut self, receipt: &Value) -> Value {
         let id = receipt["operation_id"].as_str().unwrap_or_else(|| panic!("not a receipt: {receipt}")).to_owned();
         let deadline = Instant::now() + SETTLE;
@@ -481,7 +426,6 @@ trait Door {
         current
     }
 
-    /// Runs a keyed thread mutation and settles it; it must succeed.
     fn run(&mut self, tool: &str, arguments: Value) -> Value {
         let receipt = self.ok(tool, arguments);
         let settled = self.settle(&receipt);
@@ -489,7 +433,6 @@ trait Door {
         settled
     }
 
-    /// One `thread_wait`.
     fn wait(&mut self, workspace: &str, thread: &str, turn: Option<&str>, timeout_ms: u64) -> Value {
         let mut arguments = json!({"workspace_id": workspace, "thread_id": thread, "timeout_ms": timeout_ms});
         if let Some(turn) = turn {
@@ -498,7 +441,6 @@ trait Door {
         self.ok("thread_wait", arguments)
     }
 
-    /// Waits until the run is no longer running.
     fn finish(&mut self, workspace: &str, thread: &str, turn: Option<&str>) -> Value {
         let deadline = Instant::now() + SETTLE;
         loop {
@@ -511,12 +453,10 @@ trait Door {
     }
 }
 
-/// The run a settled launch or send receipt started, if it names one.
 fn turn_of(receipt: &Value) -> Option<String> {
     receipt["result"]["turn"]["turn_id"].as_str().filter(|turn| !turn.is_empty()).map(str::to_owned)
 }
 
-/// `codemux mcp` as an outside client spawns it.
 struct StdioDoor {
     child: Child,
     stdin: Option<ChildStdin>,
@@ -526,13 +466,10 @@ struct StdioDoor {
     principal: String,
     log: PathBuf,
     initialized: Value,
-    /// The stateless era's per-request `_meta` (MCP 2026-07-28); `None` for
-    /// an initialize-era client.
     meta: Option<Value>,
 }
 
 impl StdioDoor {
-    /// `codemux mcp --client <client> [--access <access>]`.
     fn named(env: &ChildEnv, client: &str, access: Option<&str>) -> Self {
         let mut args = vec!["mcp", "--client", client];
         if let Some(access) = access {
@@ -541,7 +478,6 @@ impl StdioDoor {
         Self::spawn(env, &args, &[], &format!("local:{client}"))
     }
 
-    /// Runs `codemux <args>`, then `initialize` and `notifications/initialized`.
     fn spawn(env: &ChildEnv, args: &[&str], extra: &[(&str, &str)], principal: &str) -> Self {
         let mut door = Self::start(env, args, extra, principal);
         let id = door.send("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {},
@@ -551,9 +487,6 @@ impl StdioDoor {
         door
     }
 
-    /// Plain `codemux mcp` driven by a stateless-era (2026-07-28) client: no
-    /// `initialize`; every request carries `_meta` with the revision, the
-    /// client's capabilities and `clientInfo`, which names the client.
     fn stateless(env: &ChildEnv, client: &str) -> Self {
         let mut door = Self::start(env, &["mcp"], &[], &format!("local:{client}"));
         door.meta = Some(json!({
@@ -564,7 +497,6 @@ impl StdioDoor {
         door
     }
 
-    /// `params` with this client's `_meta`, if it has one.
     fn params(&self, mut params: Value) -> Value {
         if let Some(meta) = &self.meta {
             params["_meta"] = meta.clone();
@@ -572,7 +504,6 @@ impl StdioDoor {
         params
     }
 
-    /// Runs `codemux <args>` with no handshake.
     fn start(env: &ChildEnv, args: &[&str], extra: &[(&str, &str)], principal: &str) -> Self {
         let log = env.logs.join(format!("stdio-{}-{}.log", principal.replace(':', "_"), tag()));
         let mut child = env
@@ -605,7 +536,6 @@ impl StdioDoor {
         stdin.flush().unwrap();
     }
 
-    /// Sends a request without waiting for its answer.
     fn send(&mut self, method: &str, params: Value) -> i64 {
         self.next_id += 1;
         let id = self.next_id;
@@ -617,7 +547,6 @@ impl StdioDoor {
         self.write(&json!({"jsonrpc": "2.0", "method": method, "params": params}));
     }
 
-    /// The answer to `id`, whatever order answers arrive in.
     fn response(&mut self, id: i64, within: Duration) -> Value {
         if let Some(reply) = self.early.remove(&id) {
             return reply;
@@ -638,7 +567,6 @@ impl StdioDoor {
         }
     }
 
-    /// Whether an answer to `id` has arrived, without waiting.
     fn answered(&mut self, id: i64) -> bool {
         while let Ok(reply) = self.rx.try_recv() {
             if let Some(seen) = reply["id"].as_i64() {
@@ -653,7 +581,6 @@ impl StdioDoor {
         log.lines().rev().take(40).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n")
     }
 
-    /// Ends stdin (the client hung up) and waits for the server to exit.
     fn close(mut self) -> ExitStatus {
         self.stdin.take();
         self.wait_exit(Duration::from_secs(5)).unwrap_or_else(|| panic!("{} did not exit after EOF; stderr:\n{}", self.principal, self.stderr()))
@@ -675,7 +602,6 @@ impl StdioDoor {
 
 impl Drop for StdioDoor {
     fn drop(&mut self) {
-        // This test started the child; a failing test must not leave it running.
         self.stdin.take();
         if self.wait_exit(Duration::from_secs(5)).is_none() {
             let _ = self.child.kill();
@@ -707,8 +633,6 @@ impl Door for StdioDoor {
     }
 }
 
-/// The connector's `/mcp` with a bearer token. Cheap to clone, so parallel
-/// waits can share one.
 #[derive(Clone)]
 struct HttpDoor {
     client: reqwest::blocking::Client,
@@ -773,15 +697,10 @@ impl Door for HttpDoor {
     }
 }
 
-/// Best-effort owner cleanup when a test ends, passed or not: stop its
-/// threads, then close its workspaces (removing disposable worktrees), so a
-/// failed test leaks nothing into the others.
 #[derive(Default)]
 struct Cleanup {
     threads: Vec<(String, String)>,
-    /// Plain folders: closed, files kept.
     workspaces: Vec<String>,
-    /// Disposable worktrees: closed and removed.
     worktrees: Vec<String>,
 }
 
@@ -804,7 +723,6 @@ impl Drop for Cleanup {
     }
 }
 
-/// Launches a Cursor thread and settles its receipt: the thread and its run.
 fn launch(door: &mut dyn Door, workspace: &str, mode: &str, message: &str, key: &str) -> (String, Option<String>) {
     let receipt = door.ok("thread_launch", json!({"workspace_id": workspace, "provider": "cursor", "permission_mode": mode,
         "title": "Outside agent control", "message": message, "client_request_id": key}));
@@ -813,16 +731,11 @@ fn launch(door: &mut dyn Door, workspace: &str, mode: &str, message: &str, key: 
     (text(&settled["thread_id"]).to_owned(), turn_of(&settled))
 }
 
-/// Sends a follow-up and settles it; returns the run it started.
 fn send(door: &mut dyn Door, workspace: &str, thread: &str, message: &str, key: &str) -> Option<String> {
     let settled = door.run("thread_send", json!({"workspace_id": workspace, "thread_id": thread, "message": message, "client_request_id": key}));
     turn_of(&settled)
 }
 
-/// The thread's status once `turn` (else any run) has begun at the provider.
-/// A launch or send receipt can succeed before a queued adapter dispatches
-/// the run. The run's start changes the wait cursor, so a wait parked before
-/// it would answer then instead of staying parked.
 fn until_started(door: &mut dyn Door, workspace: &str, thread: &str, turn: Option<&str>) -> Value {
     let deadline = Instant::now() + SETTLE;
     loop {
@@ -836,9 +749,6 @@ fn until_started(door: &mut dyn Door, workspace: &str, thread: &str, turn: Optio
     }
 }
 
-/// A `thread_wait` meant to park. A probe of the same client can hold the
-/// last wait slot for a moment, so a refusal for the waiter budget is
-/// retried, for a bounded time.
 fn parked_wait(door: &mut dyn Door, wait: &Value) -> Result<Value, ToolError> {
     let deadline = Instant::now() + SETTLE;
     loop {
@@ -851,9 +761,6 @@ fn parked_wait(door: &mut dyn Door, wait: &Value) -> Result<Value, ToolError> {
     }
 }
 
-/// The thread's status once its run needs input. A wait without `since`
-/// does not return for input already pending when it starts, so this reads
-/// the status first and then waits for the next change, as the guide says.
 fn until_input(door: &mut dyn Door, workspace: &str, thread: &str) -> Value {
     let deadline = Instant::now() + SETTLE;
     loop {
@@ -868,7 +775,6 @@ fn until_input(door: &mut dyn Door, workspace: &str, thread: &str) -> Value {
     }
 }
 
-/// The principals of the receipts whose request key ends in `-<tag>`.
 fn receipts(world: &World, tag: &str) -> Vec<(String, String)> {
     world
         .sql("SELECT principal, tool FROM agent_control_operations WHERE request_key LIKE ?1 ORDER BY created_at", &[&format!("%-{tag}")])
@@ -881,19 +787,14 @@ fn modes(capabilities: &Value) -> Vec<String> {
     capabilities["providers"][0]["allowed_permission_modes"].as_array().into_iter().flatten().filter_map(|m| m.as_str().map(str::to_owned)).collect()
 }
 
-/// A worktree created through a door: its workspace and checkout, checked to
-/// start on `branch` from trunk.
 fn created_worktree(world: &World, created: &Value, branch: &str) -> (String, PathBuf) {
     assert_eq!(created["state"], "succeeded", "{created}");
     assert_eq!((created["adopted"].clone(), created["base_branch"].clone()), (json!(false), json!("trunk")), "{created}");
     let cwd = PathBuf::from(text(&created["cwd"]));
     assert_eq!(git(&cwd, &["rev-parse", "--abbrev-ref", "HEAD"]), branch);
-    // Base defaults to the repository's default branch, which is not `main` here.
     assert_eq!(git(&cwd, &["rev-parse", "HEAD"]), world.trunk());
     (text(&created["workspace_id"]).to_owned(), cwd)
 }
-
-// ── The flows ─────────────────────────────────────────────────────────────
 
 #[test]
 fn stdio_door_drives_the_full_outside_flow() {
@@ -934,7 +835,6 @@ fn stdio_door_drives_the_full_outside_flow() {
     assert!(text(&waited["final_text"]).contains(&format!("launch-{t}")), "{waited}");
     assert_eq!(waited["pending"], json!({"approvals": [], "questions": [], "secrets": []}));
     assert_eq!(waited["failure"], Value::Null);
-    // The fields waits returned before stay.
     assert!(waited["status"].is_object() && waited["settled"] == true && waited.get("selected_turn").is_some(), "{waited}");
 
     let page = door.ok("thread_read", json!({"workspace_id": workspace, "thread_id": thread}));
@@ -948,7 +848,6 @@ fn stdio_door_drives_the_full_outside_flow() {
     assert_eq!(waited["state"], "done", "{waited}");
     assert!(text(&waited["final_text"]).contains(&format!("send-{t}")), "{waited}");
 
-    // A held run: a short wait times out without ending it; an interrupt does.
     let held = send(&mut door, &workspace, &thread, "await-cancel", &format!("hold-{t}")).expect("the held run");
     until_started(&mut door, &workspace, &thread, Some(&held));
     let early = door.wait(&workspace, &thread, Some(&held), 500);
@@ -959,7 +858,6 @@ fn stdio_door_drives_the_full_outside_flow() {
     let ended = door.finish(&workspace, &thread, Some(&held));
     assert_eq!((ended["state"].clone(), ended["failure"].clone()), (json!("failed"), json!("interrupted")), "{ended}");
 
-    // Messages from an outside assistant say so, under its name.
     let rows = w.sql(
         "SELECT json_extract(payload, '$.created_by') AS created_by, json_extract(payload, '$.creation_source') AS source, \
          json_extract(payload, '$.sender_title') AS sender FROM agent_chat_messages \
@@ -986,7 +884,6 @@ fn stdio_door_drives_the_full_outside_flow() {
     for tool in ["worktree_create", "thread_launch", "thread_send", "thread_interrupt", "workspace_close"] {
         assert!(tools.contains(tool), "{tool} in {tools:?}");
     }
-    // Outside callers never move the desktop's focus.
     assert_eq!(w.active_workspace(), focus);
     assert!(door.close().success());
 }
@@ -1012,7 +909,6 @@ fn http_door_drives_the_full_outside_flow() {
     let page = door.ok("thread_read", json!({"workspace_id": workspace, "thread_id": thread}));
     assert!(page["messages"].as_array().unwrap().iter().any(|m| m["role"] == "assistant"), "{page}");
 
-    // Connector clients may remove a clean worktree, never force it.
     let forced = door.refused("workspace_close", json!({"workspace_id": workspace, "client_request_id": format!("force-{t}"),
         "delete_worktree": true, "force_delete": true}));
     assert_eq!(forced.code, "permission_denied", "{forced:?}");
@@ -1021,7 +917,6 @@ fn http_door_drives_the_full_outside_flow() {
     assert_eq!(closed["worktree_removed"], true, "{closed}");
     assert!(!cwd.exists());
 
-    // Only projects already opened in Codemux can be branched from the network.
     let stranger = w.root.join(format!("stranger-{t}"));
     std::fs::create_dir_all(&stranger).unwrap();
     git(&stranger, &["init", "-q", "-b", "trunk"]);
@@ -1050,7 +945,6 @@ fn doors_list_the_same_outside_tools_with_the_same_result_shape() {
         assert_eq!(twin["inputSchema"], tool["inputSchema"], "{}", tool["name"]);
         assert_eq!(twin["annotations"], tool["annotations"], "{}", tool["name"]);
     }
-    // The CLI's generated index is the same set (the guide's tool table).
     let capabilities = stdout_json(&w.cli(&["capabilities"], &[]));
     let indexed: BTreeSet<String> = names(capabilities["tools"].as_array().unwrap()).into_iter().collect();
     assert_eq!(http_names.iter().cloned().collect::<BTreeSet<_>>(), indexed);
@@ -1066,7 +960,6 @@ fn doors_list_the_same_outside_tools_with_the_same_result_shape() {
         let listed = door.call_raw("workspace_list", json!({}));
         let result = &listed["result"];
         assert_eq!(result["isError"], false, "{listed}");
-        // The text is the compact JSON of the structured value.
         let parsed: Value = serde_json::from_str(text(&result["content"][0]["text"])).unwrap();
         assert_eq!(parsed, result["structuredContent"], "{listed}");
         assert!(result["structuredContent"]["workspaces"].is_array(), "{listed}");
@@ -1079,7 +972,6 @@ fn doors_list_the_same_outside_tools_with_the_same_result_shape() {
 #[test]
 fn stateless_era_stdio_client_drives_a_thread_without_initialize() {
     if !codemux_lib::mcp::protocol::MODERN_ERA_ENABLED {
-        // Switched off, every request is initialize-era, which the other tests cover.
         eprintln!("skipped: the stateless era is switched off (mcp::protocol::MODERN_ERA_ENABLED)");
         return;
     }
@@ -1101,7 +993,6 @@ fn stateless_era_stdio_client_drives_a_thread_without_initialize() {
     assert_eq!(found["_meta"]["io.modelcontextprotocol/serverInfo"]["name"], "codemux", "{discover}");
     assert!(!text(&found["instructions"]).is_empty(), "{discover}");
 
-    // One catalog for both eras: the outside tools, as an initialize-era client sees them.
     let listing = door.params(json!({}));
     let id = door.send("tools/list", listing);
     let listed = door.response(id, Duration::from_secs(20));
@@ -1114,7 +1005,6 @@ fn stateless_era_stdio_client_drives_a_thread_without_initialize() {
     }
     assert!(legacy.close().success());
 
-    // Registry tools reach the app and come back in the outside result shape, marked complete.
     let reply = door.call_raw("workspace_list", json!({}));
     let result = &reply["result"];
     assert_eq!((result["resultType"].clone(), result["isError"].clone()), (json!("complete"), json!(false)), "{reply}");
@@ -1123,7 +1013,6 @@ fn stateless_era_stdio_client_drives_a_thread_without_initialize() {
     assert_eq!(reply["result"]["isError"], true, "{reply}");
     assert_eq!(reply["result"]["structuredContent"]["error"]["code"], "workspace_not_found", "{reply}");
 
-    // The whole loop: launch, a wait that parks on the stateless path, read.
     let workspace = w.fresh_workspace(&format!("modern{t}"), &mut cleanup);
     let (thread, turn) = launch(&mut door, &workspace, "agent", &format!("echo-prompt modern-{t}"), &format!("launch-{t}"));
     cleanup.threads.push((workspace.clone(), thread.clone()));
@@ -1133,11 +1022,9 @@ fn stateless_era_stdio_client_drives_a_thread_without_initialize() {
     let page = door.ok("thread_read", json!({"workspace_id": workspace, "thread_id": thread}));
     assert!(page["messages"].as_array().unwrap().iter().any(|m| m["role"] == "assistant"), "{page}");
 
-    // `clientInfo` in the requests named the client: it owns the receipts.
     let receipts = receipts(w, &t);
     assert!(!receipts.is_empty() && receipts.iter().all(|(principal, _)| *principal == format!("local:{client}")), "{receipts:?}");
 
-    // A revision Codemux does not speak lists the ones it does; the process keeps serving.
     let mut future = door.params(json!({}));
     future["_meta"]["io.modelcontextprotocol/protocolVersion"] = json!("2099-01-01");
     let id = door.send("tools/list", future);
@@ -1167,7 +1054,6 @@ fn read_only_credentials_cannot_mutate_on_either_door() {
         for (tool, arguments) in [("thread_launch", launch), ("worktree_create", worktree), ("thread_send", message)] {
             assert_eq!(door.refused(tool, arguments).code, "access_denied", "{} {tool}", door.principal());
         }
-        // Tools it cannot run are not offered.
         let offered = names(&door.list());
         assert!(!offered.contains(&"thread_launch".into()) && offered.contains(&"thread_wait".into()), "{offered:?}");
         let principal = door.principal().to_owned();
@@ -1176,8 +1062,6 @@ fn read_only_credentials_cannot_mutate_on_either_door() {
     }
     assert_eq!(worktrees_on(&w.repo, &format!("ro-{t}")), 0);
 
-    // `codemux mcp` also serves the legacy write tools, which run locally:
-    // a read-only connection must not commit, even with a change staged.
     let mut cleanup = Cleanup::default();
     let name = format!("ro-git-{t}");
     let checkout = w.root.join("folders").join(&name);
@@ -1202,7 +1086,6 @@ fn supervised_token_cannot_create_worktrees_escalate_modes_or_approve() {
     let t = tag();
     let mut cleanup = Cleanup::default();
     let mut door = w.http(&w.issue(&format!("sup-{t}"), ControlAccess::Supervised));
-    // Setup scripts are command execution: worktrees need full access.
     let refused = door.refused("worktree_create", json!({"repo_path": w.repo, "branch": format!("sup-{t}"), "client_request_id": format!("wt-{t}")}));
     assert_eq!(refused.code, "access_denied", "{refused:?}");
     assert_eq!(worktrees_on(&w.repo, &format!("sup-{t}")), 0);
@@ -1237,9 +1120,6 @@ fn token_revoked_mid_wait_ends_the_wait_with_grant_revoked() {
     cleanup.threads.push((workspace.clone(), thread.clone()));
     until_started(&mut door, &workspace, &thread, turn.as_deref());
 
-    // Every wait this client may hold, so a refused extra one proves they all
-    // parked: a request that reached the connector after the revoke would get
-    // a 401 instead of a wait to end.
     let wait = json!({"workspace_id": workspace, "thread_id": thread, "timeout_ms": 60_000});
     let waiters: Vec<_> = (0..WAITS_PER_CLIENT)
         .map(|_| {
@@ -1263,7 +1143,6 @@ fn token_revoked_mid_wait_ends_the_wait_with_grant_revoked() {
     }
     assert_eq!(door.ping(), 401);
 
-    // The owner can still stop what the revoked client started.
     let mut owner = StdioDoor::named(&w.env, &format!("owner-{t}"), None);
     let stopped = owner.run("thread_stop", json!({"workspace_id": workspace, "thread_id": thread, "client_request_id": format!("stop-{t}")}));
     assert_eq!(stopped["result"]["stopped"], true, "{stopped}");
@@ -1275,9 +1154,6 @@ fn parked_http_waits_release_permits_and_respect_the_waiter_budget() {
     let t = tag();
     let mut cleanup = Cleanup::default();
     let mut door = w.http(&w.issue(&format!("budget-{t}"), ControlAccess::FullAccess));
-    // A second client: two full budgets park as many waits as the connector
-    // has request permits (16), so a wait that kept its permit would leave
-    // none for the calls below.
     let mut other = w.http(&w.issue(&format!("budget-b-{t}"), ControlAccess::FullAccess));
     let workspace = w.repo_workspace.clone();
     let (thread, turn) = launch(&mut door, &workspace, "agent", "await-cancel", &format!("launch-{t}"));
@@ -1299,7 +1175,6 @@ fn parked_http_waits_release_permits_and_respect_the_waiter_budget() {
             client.call("thread_wait", probe.clone()).err().is_some_and(|error| error.code == "wait_budget_exhausted")
         });
     }
-    // Parked waits hold no request permits: both clients are still served.
     assert_eq!(door.rpc("tools/list", json!({})).0, 200);
     door.ok("thread_status", json!({"workspace_id": workspace, "thread_id": thread}));
     assert_eq!(other.rpc("tools/list", json!({})).0, 200);
@@ -1315,7 +1190,6 @@ fn parked_http_waits_release_permits_and_respect_the_waiter_budget() {
         assert_eq!((ended["state"].clone(), ended["failure"].clone()), (json!("failed"), json!("interrupted")), "{ended}");
     }
     assert!(interrupted_at.elapsed() < Duration::from_secs(10), "{:?}", interrupted_at.elapsed());
-    // Every slot came back.
     door.ok("thread_wait", probe);
 }
 
@@ -1338,7 +1212,6 @@ fn retry_with_the_same_client_request_id_is_deduplicated_across_processes() {
     cleanup.threads.push((workspace.clone(), text(&first["thread_id"]).to_owned()));
     let sessions = w.sessions_in(&workspace);
     assert_eq!(sessions, 1);
-    // A new process of the same client is the same principal.
     let mut again = StdioDoor::named(&w.env, &client, None);
     let second = again.ok("thread_launch", launch_args);
     assert_eq!((second["operation_id"].clone(), second["thread_id"].clone()), (first["operation_id"].clone(), first["thread_id"].clone()), "{second}");
@@ -1355,7 +1228,6 @@ fn retry_with_the_same_client_request_id_is_deduplicated_across_processes() {
     assert_eq!(replayed["replayed"], true, "{replayed}");
     assert_eq!(worktrees_on(&w.repo, &branch), 1);
 
-    // Over HTTP, and across a token reissued for the same label.
     let label = format!("dd-http-{t}");
     let issued = w.issue(&label, ControlAccess::FullAccess);
     let mut http = w.http(&issued);
@@ -1407,7 +1279,6 @@ fn same_request_key_from_two_clients_is_two_operations() {
     }
     assert_ne!(a["operation_id"], b["operation_id"]);
     assert_ne!(a["thread_id"], b["thread_id"]);
-    // Labels attribute; receipts are still each client's own.
     assert_eq!(alpha.refused("operation_status", json!({"operation_id": b["operation_id"]})).code, "operation_not_found");
     assert_eq!(beta.refused("operation_status", json!({"operation_id": a["operation_id"]})).code, "operation_not_found");
 }
@@ -1429,14 +1300,12 @@ fn interrupt_during_a_wait_on_one_stdio_connection() {
         interrupt["turn_id"] = json!(turn);
     }
     let waiting = door.send("tools/call", json!({"name": "thread_wait", "arguments": wait}));
-    // No head-of-line blocking: a read answers while the wait is parked.
     let status = door.send("tools/call", json!({"name": "thread_status", "arguments": {"workspace_id": workspace, "thread_id": thread}}));
     let status = door.response(status, Duration::from_secs(3));
     assert_eq!(status["result"]["isError"], false, "{status}");
     assert!(!door.answered(waiting), "the wait is still parked");
     let interrupted = door.send("tools/call", json!({"name": "thread_interrupt", "arguments": interrupt}));
     let receipt = door.response(interrupted, Duration::from_secs(5));
-    // Answers are read in arrival order: the wait's would be held as early.
     assert!(!door.early.contains_key(&waiting), "the interrupt's receipt came before the wait's answer");
     tool_result(&receipt["result"]).expect("an interrupt receipt");
     let ended = tool_result(&door.response(waiting, Duration::from_secs(5))["result"]).expect("the wait's result");
@@ -1457,7 +1326,6 @@ fn stdio_eof_during_a_wait_exits_promptly() {
     door.stdin.take();
     let status = door.wait_exit(Duration::from_secs(3)).expect("codemux mcp exits within 3 s of EOF during a wait");
     assert!(status.success(), "{status}");
-    // Ending the wait ended nothing else.
     let mut owner = StdioDoor::named(&w.env, &format!("owner-{t}"), None);
     let status = owner.ok("thread_status", json!({"workspace_id": workspace, "thread_id": thread}));
     assert_eq!(status["state"], "running", "{status}");
@@ -1554,7 +1422,6 @@ fn refresh_token_rotation_keeps_receipts_and_rejects_replay() {
     let same = after.ok("operation_status", json!({"operation_id": receipt["operation_id"]}));
     assert_eq!((same["operation_id"].clone(), same["thread_id"].clone()), (settled["operation_id"].clone(), settled["thread_id"].clone()));
 
-    // A spent refresh token is refused; inside the reuse grace it revokes nothing.
     let replayed = refresh(&r1);
     assert_eq!(replayed.status(), 400);
     assert_eq!(replayed.json::<Value>().unwrap(), json!({"error": "invalid_grant"}));
@@ -1573,7 +1440,6 @@ fn agent_processes_are_refused_admin_and_native_tools() {
     let list = json!({"workspace_id": workspace}).to_string();
     let approve = json!({"request_id": "x", "access": "full_access"}).to_string();
 
-    // The chat's own credential keeps `mcp-call` (ACP prompts) working.
     let (thread, turn) = launch(&mut owner, &workspace, "agent", "mcp-servers", &format!("servers-{t}"));
     cleanup.threads.push((workspace.clone(), thread.clone()));
     let servers = owner.finish(&workspace, &thread, turn.as_deref());
@@ -1591,7 +1457,6 @@ fn agent_processes_are_refused_admin_and_native_tools() {
     assert_eq!(exit_code(&listed), 0, "{}", describe(&listed));
     assert!(String::from_utf8_lossy(&listed.stdout).contains("thread_send"), "{}", describe(&listed));
 
-    // The env marker alone refuses (the only signal off Linux).
     let marker = [("CODEMUX_AGENT_PROCESS", "1")];
     let marked = w.cli(&["json", "agent_connector_approve", &approve], &marker);
     assert_eq!(exit_code(&marked), 1, "{}", describe(&marked));
@@ -1599,7 +1464,6 @@ fn agent_processes_are_refused_admin_and_native_tools() {
     let marked = w.cli(&["call", "thread_list", &list], &marker);
     assert_eq!(stdout_json(&marked)["error"]["code"], "agent_identity_required", "{}", describe(&marked));
 
-    // The refusals are about the caller: the owner runs the same administration command.
     let owner_label = format!("owner-{t}");
     let issued = w.cli(&["connector", "issue", "--label", &owner_label, "--access", "read-only", "--json"], &[]);
     assert_eq!(exit_code(&issued), 0, "{}", describe(&issued));
@@ -1611,8 +1475,6 @@ fn agent_processes_are_refused_admin_and_native_tools() {
     refused_by_ancestry(w, &mut owner, &workspace, &thread, &t);
 }
 
-/// The fake agent runs each command with no agent marker in its env: only
-/// its process ancestry tells the app it is an agent. Linux only.
 #[cfg(target_os = "linux")]
 fn refused_by_ancestry(w: &World, owner: &mut StdioDoor, workspace: &str, thread: &str, t: &str) {
     let label = format!("agent-{t}");
@@ -1637,7 +1499,6 @@ fn refused_by_ancestry(w: &World, owner: &mut StdioDoor, workspace: &str, thread
     let called: Value = serde_json::from_str(text(&results[3]["stdout"])).unwrap();
     assert_eq!((results[3]["code"].clone(), called["error"]["code"].clone()), (json!(1), json!("agent_identity_required")), "{called}");
     assert_eq!(results[4]["code"], 0, "{}", results[4]);
-    // Nothing happened.
     let status = mcp_connector::agent_connector_status(w.handle.clone()).unwrap();
     assert!(!status.clients.iter().any(|client| client.label.as_deref() == Some(label.as_str())));
     assert_eq!(w.cli_ok(&["json", "web_remote_status", "{}"])["data"]["running"], web_before);
@@ -1650,14 +1511,11 @@ fn approvals_from_outside_follow_the_access_level() {
     let mut cleanup = Cleanup::default();
     let mut owner = StdioDoor::named(&w.env, &format!("approver-{t}"), None);
     let workspace = w.repo_workspace.clone();
-    // Ask mode: the fake's approval reaches the person (here, outside clients).
-    // It asks 2 s into the run, so the wait below parks first.
     let (thread, turn) =
         launch(&mut owner, &workspace, "ask", &format!("hold-permission-after:2000 ap-{t}"), &format!("ap-{t}"));
     cleanup.threads.push((workspace.clone(), thread.clone()));
     let before = until_started(&mut owner, &workspace, &thread, turn.as_deref());
     assert_eq!(before["state"], "running", "the approval opened before the wait could park: {before}");
-    // Event-driven: a parked wait answers once the approval opens, not at its timeout.
     let started = Instant::now();
     let asking = owner.wait(&workspace, &thread, turn.as_deref(), 20_000);
     assert_eq!((asking["state"].clone(), asking["timed_out"] == true), (json!("needs_input"), false), "{asking}");
@@ -1679,14 +1537,12 @@ fn approvals_from_outside_follow_the_access_level() {
     let asking = until_input(&mut owner, &workspace, &thread);
     let second = text(&asking["pending"]["approvals"][0]["request_id"]).to_owned();
     assert_ne!(second, first);
-    // Connector clients never allow always, even at full access.
     let mut full = w.http(&w.issue(&format!("ap-full-{t}"), ControlAccess::FullAccess));
     assert_eq!(full.refused("thread_respond", respond(&second, "allow_always", format!("always-{t}"))).code, "permission_denied");
     owner.run("thread_respond", respond(&second, "allow_once", format!("once-{t}")));
     let allowed = owner.finish(&workspace, &thread, turn.as_deref());
     assert!(text(&allowed["final_text"]).contains("permission:yes"), "{allowed}");
 
-    // A request from an earlier run is stale, not a successful approval.
     let stale = owner.ok("thread_respond", respond(&first, "deny", format!("stale-{t}")));
     let stale = owner.settle(&stale);
     assert_eq!((stale["state"].clone(), stale["error"]["code"].clone()), (json!("failed"), json!("stale_provider_callback")), "{stale}");
@@ -1760,7 +1616,6 @@ fn cli_worktree_verbs_replay_refuse_supervised_and_clean_up() {
     assert_eq!(stdout_json(&refused)["error"]["code"], "access_denied", "{}", describe(&refused));
     assert_eq!(worktrees_on(&w.repo, &narrowed), 0);
 
-    // One command launches a thread in a new worktree and waits for it.
     let launch_branch = format!("cwt-{t}");
     let launch_key = format!("cwt-{t}");
     let message = format!("echo-prompt cwt-{t}");
@@ -1803,12 +1658,10 @@ fn agent_stdio_keeps_in_app_tools_and_refuses_native_control() {
     let refused = in_app.call_raw("thread_launch", json!({"workspace_id": active, "provider": "cursor", "permission_mode": "agent",
         "message": "echo-prompt in-app", "client_request_id": "in-app"}));
     assert!(text(&refused["error"]["message"]).contains("provider_control_denied"), "{refused}");
-    // vexis-agent reads the focused workspace with no arguments.
     let info = in_app.ok("workspace_info", json!({}));
     assert_eq!(id_text(&info["workspace_id"]), Some(active.clone()), "{info}");
     assert!(in_app.close().success());
 
-    // A stale written entry has no active agent marker and serves nothing.
     let mut obsolete = StdioDoor::spawn(&w.env, &["mcp"], &[("CODEMUX_MCP_PROVIDER_ORIGIN", "1")], "local");
     assert!(obsolete.list().is_empty());
     for name in ["workspace_info", "thread_launch"] {
@@ -1818,7 +1671,6 @@ fn agent_stdio_keeps_in_app_tools_and_refuses_native_control() {
     }
     assert!(obsolete.close().success());
 
-    // The outside door serves the same name from the registry, and keeps its shape.
     let mut outside = StdioDoor::spawn(&w.env, &["mcp"], &[], "local");
     let info = outside.ok("workspace_info", json!({}));
     assert_eq!(id_text(&info["workspace_id"]), Some(active), "{info}");
@@ -1855,8 +1707,6 @@ fn thread_launch_into_a_new_worktree_is_one_idempotent_operation() {
     assert_eq!(retried["operation_id"], receipt["operation_id"]);
     assert_eq!(worktrees_on(&w.repo, &branch), 1);
 
-    // Worktree launch runs setup scripts, so a supervised client is refused
-    // before anything is created.
     let mut supervised = w.http(&w.issue(&format!("wl-sup-{t}"), ControlAccess::Supervised));
     let narrowed = format!("wl-sup-{t}");
     let refused = supervised.refused("thread_launch", json!({"workspace_id": w.repo_workspace, "worktree": {"branch": narrowed},
@@ -1865,7 +1715,6 @@ fn thread_launch_into_a_new_worktree_is_one_idempotent_operation() {
     assert_eq!(git(&w.repo, &["branch", "--list", &narrowed]), "");
 }
 
-/// Ancestry is the only signal here, and it is Linux-only.
 #[cfg(target_os = "linux")]
 #[test]
 fn user_scope_codemux_mcp_inside_an_agent_is_refused_admin() {
@@ -1874,8 +1723,6 @@ fn user_scope_codemux_mcp_inside_an_agent_is_refused_admin() {
     let mut cleanup = Cleanup::default();
     let mut owner = StdioDoor::named(&w.env, &format!("user-scope-{t}"), None);
     let workspace = w.repo_workspace.clone();
-    // What an in-app Codex or Hermes chat would start from a user-level entry:
-    // `codemux mcp --client claude-code` with an env allow-list, so no marker.
     let lines = [
         json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {},
             "clientInfo": {"name": "claude-code", "version": "1"}}}),
@@ -1898,7 +1745,6 @@ fn user_scope_codemux_mcp_inside_an_agent_is_refused_admin() {
         .filter_map(|reply| Some((reply["id"].as_i64()?, reply)))
         .collect();
     assert!(replies[&1]["result"]["serverInfo"].is_object(), "{replies:?}");
-    // The server knows it is an agent only from the process ancestry.
     let admin = &replies[&2]["result"];
     assert_eq!(admin["isError"], true, "{admin}");
     assert!(admin.to_string().contains("admin_refused"), "{admin}");
@@ -1913,7 +1759,6 @@ fn outside_answer_resolves_a_codex_question_and_the_wait_returns_done() {
     let mut cleanup = Cleanup::default();
     let mut door = StdioDoor::named(&w.env, &format!("answer-{t}"), None);
     let workspace = w.repo_workspace.clone();
-    // A configured Codex is enough: the launch checks the model against the fake's catalog.
     eventually("Codex is configured", Duration::from_secs(60), || {
         door.call("agent_capabilities", json!({"workspace_id": workspace, "provider": "codex"}))
             .is_ok_and(|caps| caps["providers"][0]["configured"] == true)
@@ -1938,7 +1783,6 @@ fn outside_answer_resolves_a_codex_question_and_the_wait_returns_done() {
     assert_eq!(ended["state"], "done", "{ended}");
     assert!(text(&ended["final_text"]).contains("Using SQLite."), "{ended}");
     assert_eq!(ended["pending"]["questions"], json!([]), "{ended}");
-    // A retry replays the answer instead of sending it again.
     let replayed = door.ok("thread_answer", answer);
     assert_eq!((replayed["turn_id"].clone(), replayed["replayed"].clone()), (json!(turn), json!(true)), "{replayed}");
 }

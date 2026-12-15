@@ -1,12 +1,6 @@
-//! Test helpers that keep tests away from the developer's own Codemux state.
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// A test fixture binary (`fake_cursor_acp`, …) built next to the crate's
-/// own binaries. Unit-test executables used to sit one level below them in
-/// `target/<profile>/deps`; newer Cargo puts them deeper in the build
-/// directory, so look for the fixture in each ancestor directory. Falls
-/// back to the old location, so a missing fixture still names a path.
 pub(crate) fn fixture_bin(name: impl AsRef<Path>) -> PathBuf {
     let exe = std::env::current_exe().unwrap();
     exe.ancestors()
@@ -16,10 +10,8 @@ pub(crate) fn fixture_bin(name: impl AsRef<Path>) -> PathBuf {
         .unwrap_or_else(|| exe.parent().unwrap().parent().unwrap().join(name.as_ref()))
 }
 
-/// Set only in the child process [`isolated`] starts: its private root.
 const ROOT_ENV: &str = "CODEMUX_TEST_ISOLATED_ROOT";
 
-/// The private root of an [`isolated`] child; `None` in a normal test run.
 pub(crate) fn isolated_root() -> Option<PathBuf> {
     std::env::var_os(ROOT_ENV).map(PathBuf::from)
 }
@@ -47,8 +39,6 @@ pub(crate) fn isolated(test_path: &str) -> bool {
     let root = tempfile::tempdir().unwrap();
     let profile = root.path().join("profile");
     std::fs::create_dir(&profile).unwrap();
-    // A private runtime dir: a child that dials the control socket must never
-    // fall back to the developer's running app.
     let runtime = root.path().join("run");
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
@@ -63,7 +53,6 @@ pub(crate) fn isolated(test_path: &str) -> bool {
         .args(["--exact", test_path, "--nocapture"])
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        // Keep HOME different so Unix runs exercise the explicit override too.
         .env("HOME", &profile)
         .env("USERPROFILE", &profile)
         .env("XDG_CONFIG_HOME", root.path().join("config"))

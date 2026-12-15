@@ -19,13 +19,10 @@
 use std::collections::HashMap;
 use std::process::Command;
 
-/// Marker telling a re-executed child it is the inner half of a test.
 const CHILD_GUARD: &str = "CODEMUX_APPIMAGE_HYGIENE_CHILD";
 
-/// Stand-in for a real `/tmp/.mount_codemuXXXXXX` AppImage mount.
 const FAKE_APPDIR: &str = "/tmp/.mount_codemuTESTXX";
 
-/// True when we are the re-executed child and should run the real assertions.
 fn is_child() -> bool {
     std::env::var(CHILD_GUARD).is_ok()
 }
@@ -42,7 +39,6 @@ fn run_inner_test(name: &str) {
     let output = Command::new(&exe)
         .args(["--exact", name, "--ignored", "--nocapture", "--test-threads=1"])
         .env(CHILD_GUARD, "1")
-        // The environment AppRun would have handed us:
         .env("APPDIR", FAKE_APPDIR)
         .env("APPIMAGE", "/home/user/Downloads/codemux_0.0.0_amd64.AppImage")
         .env(
@@ -54,8 +50,6 @@ fn run_inner_test(name: &str) {
             "PATH",
             format!("{FAKE_APPDIR}/usr/bin/:{FAKE_APPDIR}/bin/:{host_path}"),
         )
-        // AppRun's toolkit overrides: not AppDir-rooted, but nothing of the
-        // user's is left in them either.
         .env("GTK_THEME", "Adwaita:dark")
         .env("APPIMAGE_GTK_THEME", "Adwaita:dark")
         .env("GDK_BACKEND", "x11")
@@ -70,11 +64,6 @@ fn run_inner_test(name: &str) {
         output.status.success(),
         "inner test `{name}` failed\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}",
     );
-    // A libtest filter that matches nothing still exits 0, which would make
-    // this whole test vacuously green if the inner test were ever renamed.
-    // Require positive evidence that exactly one test actually ran.
-    // Match the full libtest summary: a bare "1 passed" is also a substring of
-    // "11 passed", which would let an unrelated run satisfy this check.
     assert!(
         stdout.contains("test result: ok. 1 passed"),
         "inner test `{name}` did not run (filter matched nothing?)\
@@ -82,8 +71,6 @@ fn run_inner_test(name: &str) {
     );
 }
 
-/// Run `env` through a real PTY using the production sanitizer, and parse the
-/// child's environment out of the terminal output.
 fn pty_child_env() -> HashMap<String, String> {
     use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 
@@ -97,15 +84,12 @@ fn pty_child_env() -> HashMap<String, String> {
         .expect("openpty");
 
     let mut cmd = CommandBuilder::new("/usr/bin/env");
-    // The call under test — the exact function the PTY spawn paths use.
     codemux_lib::execution::sanitize_appimage_env_pty(&mut cmd);
 
     let mut child = pair.slave.spawn_command(cmd).expect("spawn env in pty");
     drop(pair.slave);
 
     let mut reader = pair.master.try_clone_reader().expect("clone reader");
-    // Drop the master writer so the child's read side sees EOF and our read
-    // loop below terminates instead of blocking forever on an open PTY.
     drop(pair.master);
 
     let mut buf = Vec::new();
@@ -118,8 +102,6 @@ fn pty_child_env() -> HashMap<String, String> {
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect()
 }
-
-// ── PTY path ────────────────────────────────────────────────────────────
 
 #[test]
 fn pty_children_do_not_inherit_appimage_library_path() {
@@ -138,25 +120,19 @@ fn inner_pty_child_env_is_clean() {
     );
     let env = pty_child_env();
 
-    // The headline bug: an all-AppDir LD_LIBRARY_PATH must be gone entirely.
     assert!(
         !env.contains_key("LD_LIBRARY_PATH"),
         "LD_LIBRARY_PATH leaked into PTY child: {:?}",
         env.get("LD_LIBRARY_PATH")
     );
-    // Scalar AppDir-rooted vars break system python/perl the same way.
     assert!(
         !env.contains_key("PYTHONHOME"),
         "PYTHONHOME leaked: {:?}",
         env.get("PYTHONHOME")
     );
-    // Launch markers must not convince a child it is running inside a bundle.
     assert!(!env.contains_key("APPDIR"), "APPDIR leaked");
     assert!(!env.contains_key("APPIMAGE"), "APPIMAGE leaked");
 
-    // AppRun's toolkit overrides: `GDK_BACKEND=x11` drags every GTK program
-    // started from a terminal through XWayland, and the GTK theme pair pins
-    // them to Adwaita:dark whatever the user's desktop theme is.
     for key in [
         "GDK_BACKEND",
         "GTK_THEME",
@@ -170,8 +146,6 @@ fn inner_pty_child_env_is_clean() {
         );
     }
 
-    // PATH keeps the host entries but loses the AppDir bin dirs, so the
-    // bundle's binaries cannot shadow the user's toolchain.
     let path = env.get("PATH").expect("PATH must survive, not be removed");
     assert!(
         !path.contains(FAKE_APPDIR),
@@ -182,8 +156,6 @@ fn inner_pty_child_env_is_clean() {
         "host PATH entries were lost: {path}"
     );
 }
-
-// ── Agent-CLI (tokio) path ──────────────────────────────────────────────
 
 #[test]
 fn agent_cli_children_do_not_inherit_appimage_library_path() {
@@ -218,8 +190,6 @@ fn inner_tokio_child_env_is_clean() {
     let path = env.get("PATH").expect("PATH must survive");
     assert!(!path.contains(FAKE_APPDIR), "AppDir bin dirs on PATH: {path}");
 }
-
-// ── host_command constructors ───────────────────────────────────────────
 
 #[test]
 fn host_command_strips_appimage_env() {
@@ -257,8 +227,6 @@ fn host_command_preserves_gui_env_for_editor_launch() {
     if is_child() {
         return;
     }
-    // Must go through the re-exec harness like the others: without APPDIR the
-    // fixup list is empty and every assertion below holds trivially.
     run_inner_test("inner_host_command_keeps_gui_env");
 }
 
@@ -293,18 +261,12 @@ fn inner_host_command_keeps_gui_env() {
         env.get("XAUTHORITY").map(String::as_str),
         Some("/home/user/.Xauthority")
     );
-    // Meanwhile the AppImage layer still did its job in the same spawn.
     assert!(!env.contains_key("LD_LIBRARY_PATH"), "LD_LIBRARY_PATH leaked");
     assert!(!env.contains_key("APPDIR"), "APPDIR leaked");
 }
 
-// ── Non-AppImage installs (AUR / deb / rpm) ─────────────────────────────
-
 #[test]
 fn non_appimage_install_is_completely_untouched() {
-    // No APPDIR in this process (the harness does not set one), so the
-    // sanitizers must be a strict no-op — this is what guarantees the AUR
-    // build behaves exactly as it did before.
     if std::env::var("APPDIR").is_ok() || is_child() {
         return;
     }

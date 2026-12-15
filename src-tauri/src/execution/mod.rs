@@ -26,7 +26,6 @@ fn user_cli_path(
 ) -> Result<std::ffi::OsString, std::env::JoinPathsError> {
     let local_bin = profile.join(".local").join("bin");
     let paths = current.map(std::env::split_paths).into_iter().flatten();
-    // Put the native CLI before WindowsApps aliases, just as our PTY does.
     std::env::join_paths(std::iter::once(local_bin.clone()).chain(paths.filter(|path| {
         !path.as_os_str().to_string_lossy().eq_ignore_ascii_case(&local_bin.to_string_lossy())
     })))
@@ -39,27 +38,21 @@ fn user_cli_path(
 /// directly, so callers must not treat this as sandboxing.
 pub fn gui_env_keys() -> &'static [&'static str] {
     &[
-        // X11
         "DISPLAY",
         "XAUTHORITY",
-        // Wayland
         "WAYLAND_DISPLAY",
         "WAYLAND_SOCKET",
-        // Session bus
         "DBUS_SESSION_BUS_ADDRESS",
-        // Desktop-environment discovery
         "XDG_SESSION_TYPE",
         "XDG_CURRENT_DESKTOP",
         "XDG_SESSION_DESKTOP",
         "DESKTOP_SESSION",
         "GNOME_DESKTOP_SESSION_ID",
-        // Compositor-specific reach-back
         "HYPRLAND_INSTANCE_SIGNATURE",
         "HYPRCURSOR_THEME",
         "HYPRCURSOR_SIZE",
         "AQ_DRM_DEVICES",
         "SWAYSOCK",
-        // Toolkit backend selectors
         "GDK_BACKEND",
         "QT_QPA_PLATFORM",
         "QT_QPA_PLATFORMTHEME",
@@ -68,9 +61,7 @@ pub fn gui_env_keys() -> &'static [&'static str] {
         "NIXOS_OZONE_WL",
         "MOZ_ENABLE_WAYLAND",
         "MOZ_X11_EGL",
-        // Portal / gio bridges
         "GTK_USE_PORTAL",
-        // Startup notification
         "DESKTOP_STARTUP_ID",
     ]
 }
@@ -93,9 +84,6 @@ pub fn gui_env_overrides() -> &'static [(&'static str, &'static str)] {
     ]
 }
 
-/// Apply GUI-environment hygiene to a `std::process::Command`.
-///
-/// Call this after setting explicit environment pairs so these overrides win.
 pub fn sanitize_gui_env_std(cmd: &mut std::process::Command) {
     for key in gui_env_keys() {
         cmd.env_remove(key);
@@ -105,7 +93,6 @@ pub fn sanitize_gui_env_std(cmd: &mut std::process::Command) {
     }
 }
 
-/// Tokio equivalent of [`sanitize_gui_env_std`].
 pub fn sanitize_gui_env_tokio(cmd: &mut tokio::process::Command) {
     for key in gui_env_keys() {
         cmd.env_remove(key);
@@ -115,10 +102,6 @@ pub fn sanitize_gui_env_tokio(cmd: &mut tokio::process::Command) {
     }
 }
 
-/// Variant of [`sanitize_gui_env_std`] that preserves the D-Bus session bus.
-///
-/// Trusted credential-handling CLIs may need the bus to reach the user's
-/// keyring. Display, compositor, portal, and browser hygiene remains applied.
 pub fn sanitize_gui_env_std_keep_dbus(cmd: &mut std::process::Command) {
     for key in gui_env_keys() {
         if *key != "DBUS_SESSION_BUS_ADDRESS" {
@@ -132,29 +115,6 @@ pub fn sanitize_gui_env_std_keep_dbus(cmd: &mut std::process::Command) {
     }
 }
 
-// ── AppImage environment hygiene ────────────────────────────────────────
-//
-// When Codemux runs from an AppImage, `AppRun` rewrites a batch of loader and
-// toolkit variables to point into the mounted AppDir (`/tmp/.mount_codemuXXXX`)
-// so the bundled binary finds its bundled libraries. Those values are correct
-// for *us* and wrong for everyone else: a child process that inherits
-// `LD_LIBRARY_PATH` resolves system binaries against our bundled `libssl`,
-// `libpcre2`, etc. On a host whose libraries are newer than the bundle, that is
-// a hard failure before `main` — e.g. `cargo` dying with
-// "version `OPENSSL_3.5.0' not found" without ever reading `Cargo.toml`.
-//
-// The AppDir libraries must stay visible to the Codemux binary itself (and to
-// the pty-daemon, which is the same binary re-executed), so this hygiene is
-// applied at the *leaf* child spawns only — never at the daemon supervisor.
-
-/// Variables whose value is a `:`-separated search path.
-///
-/// AppRun *prepends* AppDir entries to these, so the user's original entries
-/// are still present and must be preserved. Only AppDir entries are dropped.
-///
-/// `LD_PRELOAD` deliberately does **not** belong here: it is space-*or*-colon
-/// separated, so the `:` split would mangle a space-separated value, and no
-/// AppRun variant sets it — every value we could see is the user's own.
 const APPIMAGE_PATH_LIST_KEYS: &[&str] = &[
     "PATH",
     "LD_LIBRARY_PATH",
@@ -172,11 +132,6 @@ const APPIMAGE_PATH_LIST_KEYS: &[&str] = &[
     "GST_PLUGIN_PATH",
 ];
 
-/// Variables whose value is a single AppDir-rooted path or prefix.
-///
-/// AppRun *overwrites* these outright, so a value pointing into the AppDir has
-/// no user-supplied part worth keeping. Removed only when the value actually
-/// points into the AppDir, so a user's own `PYTHONHOME` survives.
 const APPIMAGE_SCALAR_KEYS: &[&str] = &[
     "PYTHONHOME",
     "GTK_EXE_PREFIX",
@@ -225,7 +180,6 @@ const APPIMAGE_OVERWRITTEN_KEYS: &[&str] = &["GTK_THEME", "APPIMAGE_GTK_THEME"];
 const APPIMAGE_FIXED_VALUE_KEYS: &[(&str, &str)] =
     &[("GDK_BACKEND", "x11"), ("PYTHONDONTWRITEBYTECODE", "1")];
 
-/// The AppDir mount root, when running from an AppImage.
 fn appdir_root() -> Option<String> {
     std::env::var("APPDIR")
         .ok()
@@ -233,10 +187,7 @@ fn appdir_root() -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-/// True when `value` names a path inside `appdir`.
 fn is_under_appdir(value: &str, appdir: &str) -> bool {
-    // AppRun emits both `/mount/usr/lib` and doubled-slash forms like
-    // `/mount//usr/lib`, so compare on the prefix rather than exact segments.
     value == appdir || value.starts_with(&format!("{appdir}/"))
 }
 
@@ -264,11 +215,6 @@ fn compute_appimage_fixups(
 
     for key in APPIMAGE_PATH_LIST_KEYS {
         let Some(value) = lookup(key) else { continue };
-        // Empty entries are dropped along with AppDir entries, uniformly: an
-        // empty field means "the current directory", which is never what the
-        // user asked for and is exactly what AppRun's trailing `:` leaves
-        // behind. Dropping them only when an AppDir entry happened to be
-        // present too would make the rule depend on unrelated input.
         let original: Vec<&str> = value.split(':').collect();
         let kept: Vec<&str> = original
             .iter()
@@ -276,7 +222,7 @@ fn compute_appimage_fixups(
             .filter(|entry| !entry.is_empty() && !is_under_appdir(entry, appdir))
             .collect();
         if kept.len() == original.len() {
-            continue; // nothing of ours (and no empties) in here; leave it alone
+            continue;
         }
         if kept.is_empty() {
             fixups.push(((*key).to_string(), None));
@@ -320,7 +266,6 @@ pub fn sanitized_child_path() -> String {
     }
 }
 
-/// Pure core of [`sanitized_child_path`].
 fn strip_appdir_from_path_list(raw: &str, appdir: &str) -> String {
     raw.split(':')
         .filter(|entry| !entry.is_empty() && !is_under_appdir(entry, appdir))
@@ -328,7 +273,6 @@ fn strip_appdir_from_path_list(raw: &str, appdir: &str) -> String {
         .join(":")
 }
 
-/// Apply AppImage hygiene to a PTY [`portable_pty::CommandBuilder`].
 pub fn sanitize_appimage_env_pty(cmd: &mut portable_pty::CommandBuilder) {
     for (key, value) in appimage_env_fixups() {
         match value {
@@ -338,7 +282,6 @@ pub fn sanitize_appimage_env_pty(cmd: &mut portable_pty::CommandBuilder) {
     }
 }
 
-/// Apply AppImage hygiene to a `std::process::Command`.
 pub fn sanitize_appimage_env_std(cmd: &mut std::process::Command) {
     for (key, value) in appimage_env_fixups() {
         match value {
@@ -352,7 +295,6 @@ pub fn sanitize_appimage_env_std(cmd: &mut std::process::Command) {
     }
 }
 
-/// Tokio equivalent of [`sanitize_appimage_env_std`].
 pub fn sanitize_appimage_env_tokio(cmd: &mut tokio::process::Command) {
     for (key, value) in appimage_env_fixups() {
         match value {
@@ -388,7 +330,6 @@ pub fn host_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Comma
     cmd
 }
 
-/// Tokio equivalent of [`host_command`].
 pub fn host_command_tokio(program: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(program);
     sanitize_appimage_env_tokio(&mut cmd);
@@ -474,11 +415,8 @@ mod tests {
         assert_eq!(bus.1, Some(OsStr::new("unix:path=/dev/null")));
     }
 
-    // ── AppImage hygiene ────────────────────────────────────────────────
-
     const APPDIR: &str = "/tmp/.mount_codemuAfDPIN";
 
-    /// Build a lookup over a fixed key/value table.
     fn env_of<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
         move |key| {
             pairs
@@ -497,8 +435,6 @@ mod tests {
 
     #[test]
     fn appimage_fixups_drop_apprun_only_library_path() {
-        // Verbatim from an AppImage-launched shell: every entry is AppDir, and
-        // AppRun's trailing `:` leaves an empty final field.
         let ld = "/tmp/.mount_codemuAfDPIN/usr/lib/:\
                   /tmp/.mount_codemuAfDPIN/usr/lib/x86_64-linux-gnu/:\
                   /tmp/.mount_codemuAfDPIN/lib/:";
@@ -512,7 +448,6 @@ mod tests {
 
     #[test]
     fn appimage_fixups_preserve_user_entries_in_mixed_path() {
-        // AppRun *prepends* to PATH; the user's own entries must survive.
         let path = "/tmp/.mount_codemuAfDPIN/usr/bin/:\
                     /tmp/.mount_codemuAfDPIN/bin/:\
                     /home/zeus/.local/bin:/usr/bin";
@@ -525,8 +460,6 @@ mod tests {
 
     #[test]
     fn appimage_fixups_ignore_env_with_no_appdir_entries() {
-        // A user-set LD_LIBRARY_PATH with nothing of ours in it must be left
-        // completely alone — no fixup emitted at all.
         let fixups = compute_appimage_fixups(
             APPDIR,
             env_of(&[
@@ -546,7 +479,6 @@ mod tests {
             APPDIR,
             env_of(&[
                 ("PYTHONHOME", "/tmp/.mount_codemuAfDPIN/usr/"),
-                // AppRun emits doubled slashes for some keys.
                 (
                     "GDK_PIXBUF_MODULE_FILE",
                     "/tmp/.mount_codemuAfDPIN//usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/2.10.0/loaders.cache",
@@ -574,10 +506,6 @@ mod tests {
 
     #[test]
     fn appimage_fixups_drop_empty_path_entries_uniformly() {
-        // A trailing/duplicated `:` means "current directory". Whether the
-        // list also happened to contain an AppDir entry must not change what
-        // happens to the empties, so this list (empties only, no AppDir) is
-        // still rewritten.
         let fixups = compute_appimage_fixups(
             APPDIR,
             env_of(&[("PYTHONPATH", "/opt/py::/usr/lib/py:")]),
@@ -591,8 +519,6 @@ mod tests {
 
     #[test]
     fn appimage_fixups_leave_ld_preload_alone() {
-        // LD_PRELOAD is space-or-colon separated and never set by AppRun, so
-        // splitting it on `:` would corrupt a legitimate user value.
         let fixups = compute_appimage_fixups(
             APPDIR,
             env_of(&[("LD_PRELOAD", "/opt/a.so /opt/b.so")]),
@@ -629,8 +555,6 @@ mod tests {
 
     #[test]
     fn appimage_fixups_keep_fixed_value_keys_with_other_values() {
-        // The value match is what keeps this conservative: a GDK_BACKEND that
-        // is not AppRun's `x11` did not come from AppRun.
         let fixups = compute_appimage_fixups(
             APPDIR,
             env_of(&[
@@ -677,8 +601,6 @@ mod tests {
 
     #[test]
     fn appdir_prefix_match_is_not_a_bare_substring_match() {
-        // A sibling mount that merely shares a textual prefix must not be
-        // swallowed, or we would strip an unrelated directory.
         assert!(!is_under_appdir("/tmp/.mount_codemuAfDPIN-other/lib", APPDIR));
         assert!(is_under_appdir("/tmp/.mount_codemuAfDPIN/usr/lib", APPDIR));
         assert!(is_under_appdir(APPDIR, APPDIR));

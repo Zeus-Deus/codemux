@@ -1,11 +1,3 @@
-//! Integration test for the cross-provider skills discovery pipeline.
-//!
-//! Exercises the same code path as the `list_skills` Tauri command —
-//! enumerate paths → scan each base dir → collect into a flat list — but
-//! against a synthetic home/project fixture so the test is hermetic.
-//!
-//! Stage 1 of Step 7. Stage 2+ wires this into the frontend.
-
 use std::fs;
 use std::path::Path;
 
@@ -15,9 +7,6 @@ use codemux_lib::skills::{
 };
 use tempfile::TempDir;
 
-/// Mirrors the body of `commands::skills::list_skills`, but lets us inject
-/// a fake home directory so we don't read the developer's real
-/// `~/.claude/skills/` during the test.
 fn collect_skills(
     home: &Path,
     project_root: Option<&Path>,
@@ -53,7 +42,6 @@ fn discovers_skills_across_all_provider_directories() {
     let home = TempDir::new().unwrap();
     let project = TempDir::new().unwrap();
 
-    // Claude user-wide.
     let claude_user = home.path().join(".claude").join("skills");
     fs::create_dir_all(&claude_user).unwrap();
     write_skill(
@@ -62,7 +50,6 @@ fn discovers_skills_across_all_provider_directories() {
         "---\nname: codemux-release\ndescription: Release a new Codemux version\n---\nRun `gh release create`.\n",
     );
 
-    // Codex user-wide; the .system/ subdir should be excluded.
     let codex_user = home.path().join(".codex").join("skills");
     fs::create_dir_all(&codex_user).unwrap();
     write_skill(
@@ -78,7 +65,6 @@ fn discovers_skills_across_all_provider_directories() {
         "---\nname: imagegen\ndescription: Built-in\n---\nBody.",
     );
 
-    // Codemux user-wide — pure prompt skill, should be `compatible`.
     let codemux_user = home.path().join(".codemux").join("skills");
     fs::create_dir_all(&codemux_user).unwrap();
     write_skill(
@@ -87,7 +73,6 @@ fn discovers_skills_across_all_provider_directories() {
         "---\nname: post-generator\ndescription: Pure prompt heuristics\n---\nWrite engaging copy.",
     );
 
-    // Project Claude skill.
     let project_claude = project.path().join(".claude").join("skills");
     fs::create_dir_all(&project_claude).unwrap();
     write_skill(
@@ -96,7 +81,6 @@ fn discovers_skills_across_all_provider_directories() {
         "---\nname: project-only\ndescription: Project-scoped skill\n---\nBody.",
     );
 
-    // Plugin-bundled Claude skill — under marketplaces/<m>/plugins/<p>/skills/.
     let plugin_skills = home
         .path()
         .join(".claude")
@@ -117,15 +101,12 @@ fn discovers_skills_across_all_provider_directories() {
 
     let names: Vec<&str> = skills.iter().map(|s| s.name.as_str()).collect();
 
-    // User-wide skills present from each provider that has fixtures.
     assert!(names.contains(&"codemux-release"), "missing claude/user skill: {names:?}");
     assert!(names.contains(&"user-codex"), "missing codex/user skill: {names:?}");
     assert!(names.contains(&"post-generator"), "missing codemux/user skill: {names:?}");
 
-    // Project-scoped Claude skill.
     assert!(names.contains(&"project-only"), "missing project skill: {names:?}");
 
-    // Plugin-bundled skill arrived with scope=Plugin and slug populated.
     let plugin = skills
         .iter()
         .find(|s| s.name == "frontend-design")
@@ -181,10 +162,6 @@ fn both_codex_project_roots_are_scanned_independently() {
     assert_eq!(found.scope, SkillScope::Project);
 }
 
-/// When a repo symlinks `.agents/skills` at `.codex/skills` to serve both
-/// conventions from one directory, the skill must be listed once. Listing
-/// it twice would trip the name-based conflict detector in Settings for
-/// what is a single file on disk.
 #[cfg(unix)]
 #[test]
 fn aliased_codex_project_roots_yield_one_listing() {
@@ -280,7 +257,6 @@ fn symlinked_skill_resolves_and_is_flagged() {
 
     let home = TempDir::new().unwrap();
 
-    // Real skill lives outside the scan tree.
     let outside = TempDir::new().unwrap();
     let real_dir = outside.path().join("omarchy-real");
     fs::create_dir_all(&real_dir).unwrap();
@@ -290,7 +266,6 @@ fn symlinked_skill_resolves_and_is_flagged() {
     )
     .unwrap();
 
-    // Symlink it into ~/.claude/skills/omarchy.
     let claude_user = home.path().join(".claude").join("skills");
     fs::create_dir_all(&claude_user).unwrap();
     symlink(&real_dir, claude_user.join("omarchy")).unwrap();

@@ -31,11 +31,8 @@ use crate::json_rpc_child::{JsonRpcChild, RpcChildError, SpawnConfig};
 /// Claude CLI does not implement (`RPC_CLI_UNSUPPORTED` in its `rpc.ts`).
 const SIDECAR_CLI_UNSUPPORTED: i64 = -32001;
 
-/// Upper bound on one provider read, spawn included. A probe that hangs must
-/// not hold the refresh button forever.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(25);
 
-/// What one provider read produced.
 #[derive(Debug, Clone, PartialEq)]
 struct QuotaReading {
     windows: Vec<PlanUsageWindow>,
@@ -43,19 +40,12 @@ struct QuotaReading {
     auth_mode: Option<PlanAuthMode>,
 }
 
-/// How one provider's read went, so the page can tell "no limits apply"
-/// from "could not read limits" instead of showing nothing for both.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum QuotaProbeOutcome {
-    /// Windows were read and recorded.
     Ok,
-    /// The provider answered, but no plan limits apply (API key, or a CLI
-    /// too old to report them).
     Unavailable,
-    /// The read itself failed.
     Failed,
-    /// The provider's CLI is not on PATH; it has nothing to report.
     NotInstalled,
 }
 
@@ -69,7 +59,6 @@ pub struct QuotaProbeStatus {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct QuotaRefreshReport {
-    /// Every provider's newest reading after this refresh.
     pub quota: HashMap<String, ProviderQuota>,
     pub statuses: Vec<QuotaProbeStatus>,
     pub refreshed_at_ms: i64,
@@ -88,13 +77,8 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// Serializes refreshes: a second caller waits for the read in flight and
-/// reuses its result instead of spawning another pair of CLIs.
 static REFRESH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Read Claude and Codex plan limits now and record them, for the CLI's
-/// own sign-in and every extra provider account (keyed as
-/// `provider@account`, see `crate::provider_accounts::quota_key`).
 #[tauri::command]
 pub async fn usage_refresh_quota(
     quota: State<'_, PlanQuotaStore>,
@@ -103,8 +87,6 @@ pub async fn usage_refresh_quota(
     let guard = match REFRESH_LOCK.try_lock() {
         Ok(guard) => guard,
         Err(_) => {
-            // Another refresh is running; its answer is as fresh as ours
-            // would be.
             let _wait = REFRESH_LOCK.lock().await;
             return Ok(QuotaRefreshReport {
                 quota: quota.snapshot(),
@@ -148,7 +130,6 @@ async fn with_timeout(
         .unwrap_or_else(|_| Err(ProbeError::Failed("timed out".into())))
 }
 
-/// Record a reading and describe the outcome.
 fn settle(
     store: &PlanQuotaStore,
     provider: &str,
@@ -195,8 +176,6 @@ fn settle(
     }
 }
 
-// ── Claude ──
-
 async fn probe_claude(env: HashMap<String, String>) -> Result<QuotaReading, ProbeError> {
     let claude_binary = which::which("claude").map_err(|_| ProbeError::NotInstalled)?;
     let sidecar = crate::agent_provider::claude::sidecar_path::resolve_sidecar_path()
@@ -221,9 +200,6 @@ async fn probe_claude(env: HashMap<String, String>) -> Result<QuotaReading, Prob
         .await;
     let _ = child.shutdown().await;
     let response = response.map_err(|e| {
-        // A CLI that predates `get_usage` refuses the subtype; the sidecar
-        // reports exactly that with its own code. It is a version gap, not a
-        // broken install. Everything else is a real failure.
         if matches!(&e, RpcChildError::RpcError(rpc) if rpc.code == SIDECAR_CLI_UNSUPPORTED) {
             ProbeError::Unavailable("Update Claude Code to read plan limits.".into())
         } else {
@@ -249,9 +225,6 @@ fn claude_reading_from_get_usage(response: &Value) -> QuotaReading {
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let plan_label = subscription.map(claude_plan_label);
-    // No plan and no limits is not proof of an API key: Bedrock, Vertex, and
-    // a login without the profile scope answer the same way. Claim only what
-    // the response shows.
     let auth_mode = (subscription.is_some() || available).then_some(PlanAuthMode::Subscription);
 
     let mut windows = Vec::new();
@@ -274,7 +247,6 @@ fn claude_reading_from_get_usage(response: &Value) -> QuotaReading {
         }
     }
 
-    // Model-scoped weeklies (newer CLIs) carry their model's display name.
     if let Some(scoped) = limits.get("model_scoped").and_then(Value::as_array) {
         for entry in scoped {
             let Some(name) = entry.get("display_name").and_then(Value::as_str) else {
@@ -291,7 +263,6 @@ fn claude_reading_from_get_usage(response: &Value) -> QuotaReading {
         }
     }
 
-    // Paid extra usage is a monthly credit pool, not a rolling window.
     if let Some(extra) = limits.get("extra_usage").filter(|v| {
         v.get("is_enabled").and_then(Value::as_bool).unwrap_or(false)
     }) {
@@ -312,8 +283,6 @@ fn claude_reading_from_get_usage(response: &Value) -> QuotaReading {
     }
 }
 
-/// One `{ utilization, resets_at }` entry, or `None` when it carries no
-/// figure (a `null` utilization means the window does not apply).
 fn percent_window(
     entry: Option<&Value>,
     kind: PlanWindowKind,
@@ -354,8 +323,6 @@ fn claude_plan_label(subscription: &str) -> String {
         }
     }
 }
-
-// ── Codex ──
 
 async fn probe_codex(env: HashMap<String, String>) -> Result<QuotaReading, ProbeError> {
     let binary: PathBuf = which::which("codex").map_err(|_| ProbeError::NotInstalled)?;
@@ -442,22 +409,15 @@ async fn read_codex_limits(child: &JsonRpcChild) -> Result<QuotaReading, ProbeEr
         windows: crate::agent_provider::codex::translate::plan_windows_from_rate_limits(
             &limits.rate_limits,
         ),
-        // The plan type names the subscription; the snapshot's
-        // `limit_name` is only a fallback.
         plan_label: plan_label.or(limits.rate_limits.limit_name),
         auth_mode,
     })
 }
 
-/// Whether the app-server rejected the method itself, i.e. a build that
-/// predates it. Timeouts, crashes, and other errors are real failures and
-/// must not read as "no limits".
 fn is_unknown_method(error: &RpcChildError) -> bool {
     match error {
         RpcChildError::RpcError(rpc) => {
             let message = rpc.message.to_ascii_lowercase();
-            // JSON-RPC "method not found", or the app-server's serde
-            // rejection of a method name it has no variant for.
             rpc.code == -32601
                 || message.contains("unknown variant")
                 || message.contains("method not found")
@@ -500,7 +460,6 @@ mod tests {
             ]
         );
         let five = &reading.windows[0];
-        // Already a percent on this path — no ×100.
         assert_eq!(five.used_pct, 41.0);
         assert_eq!(five.resets_at_ms, Some(1_791_316_800_000));
         assert_eq!(five.window_mins, Some(300));
@@ -533,8 +492,6 @@ mod tests {
         let reading = claude_reading_from_get_usage(&response);
         assert!(reading.windows.is_empty());
         assert_eq!(reading.plan_label, None);
-        // Bedrock, Vertex, and a missing profile scope look the same as an
-        // API key here, so the page says "no limits reported", not "API key".
         assert_eq!(reading.auth_mode, None);
     }
 

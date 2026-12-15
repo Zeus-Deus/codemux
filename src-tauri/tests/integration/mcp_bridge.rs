@@ -1,5 +1,3 @@
-//! `codemux mcp-bridge` as a real child process against a live gateway.
-
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
@@ -25,8 +23,6 @@ impl Bridge {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        // A proxy that refuses every connection, with loopback not exempted:
-        // the bridge must still reach the loopback gateway directly.
         for name in ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
             if hostile_proxy {
                 command.env(name, "http://127.0.0.1:9");
@@ -127,7 +123,6 @@ async fn bridge_exits_when_the_agent_closes_stdin() {
         bridge.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
         bridge.send(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
         assert!(bridge.reply(2)["result"]["tools"].is_array());
-        // Give the GET event stream time to open, then hang up like an agent.
         std::thread::sleep(Duration::from_millis(500));
         drop(bridge.stdin.take());
         bridge.exits_within(Duration::from_secs(5))

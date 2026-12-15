@@ -212,8 +212,6 @@ impl PortStore {
             return Ok((*port, false));
         }
         let reserved = self.reserved_ports();
-        // An inclusive range terminates correctly at u16::MAX, so there is no
-        // counter to overflow here.
         for port in base..=max {
             if reserved.contains(&port) || !is_free(port) {
                 continue;
@@ -266,9 +264,6 @@ impl StoreLock {
             fs::create_dir_all(dir)
                 .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
         }
-        // The pid makes a wedged holder identifiable by hand; the uuid makes
-        // the token unique even against a recycled pid or a second attempt
-        // from this same process.
         let token = format!("{}\n{}", std::process::id(), uuid::Uuid::new_v4());
         let deadline = Instant::now() + timeout;
         loop {
@@ -286,9 +281,6 @@ impl StoreLock {
                     return Ok(Self { path, token });
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    // Read the holder before judging staleness so the reclaim
-                    // can prove it is moving *this* file and not a fresh lock
-                    // that replaced it in the meantime.
                     let holder = fs::read_to_string(&path).unwrap_or_default();
                     if lock_is_stale(&path, stale_after) && reclaim_stale_lock(&path, &holder) {
                         continue;
@@ -311,10 +303,6 @@ impl StoreLock {
 
 impl Drop for StoreLock {
     fn drop(&mut self) {
-        // Remove the file only while it still carries our token. Deleting by
-        // path alone is what turns one reclaim race into a cascade: a process
-        // whose lock was reclaimed would drop the *next* holder's lock on its
-        // way out, and so on.
         if fs::read_to_string(&self.path).unwrap_or_default() == self.token {
             let _ = fs::remove_file(&self.path);
         }
@@ -343,7 +331,6 @@ fn reclaim_stale_lock(path: &Path, observed_holder: &str) -> bool {
     let reclaimed = PathBuf::from(reclaimed);
 
     if fs::rename(path, &reclaimed).is_err() {
-        // Someone else reclaimed it first (or it was released normally).
         return false;
     }
     if fs::read_to_string(&reclaimed).unwrap_or_default() == observed_holder {
@@ -351,21 +338,14 @@ fn reclaim_stale_lock(path: &Path, observed_holder: &str) -> bool {
         return true;
     }
 
-    // A live lock, created after the observation. Put it back with
-    // `hard_link`, which fails if the path exists rather than overwriting the
-    // way a second `rename` would.
     match fs::hard_link(&reclaimed, path) {
         Ok(()) => {
             let _ = fs::remove_file(&reclaimed);
         }
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            // A lock reappeared while ours was moved aside; that one is live
-            // and the copy in hand is redundant.
             let _ = fs::remove_file(&reclaimed);
         }
         Err(_) => {
-            // A filesystem without hard links. Fall back to renaming it back,
-            // which restores the same bytes minus the exclusivity guarantee.
             let _ = fs::rename(&reclaimed, path);
         }
     }
@@ -374,8 +354,6 @@ fn reclaim_stale_lock(path: &Path, observed_holder: &str) -> bool {
 
 fn lock_is_stale(path: &Path, stale_after: Duration) -> bool {
     let Ok(modified) = fs::metadata(path).and_then(|meta| meta.modified()) else {
-        // No readable timestamp means we can't prove the holder is alive;
-        // treat it as stale rather than blocking forever.
         return true;
     };
     modified
@@ -461,8 +439,6 @@ pub fn run(command: PortsCommand) -> Result<(), String> {
             if changed {
                 store.save(&path)?;
             }
-            // Bare number on stdout so `$(codemux ports allocate web)` is
-            // directly usable in a compose file or an env var.
             println!("{port}");
         }
         PortsCommand::List => {
@@ -485,9 +461,6 @@ pub fn run(command: PortsCommand) -> Result<(), String> {
             let name = normalize_name(&name)?;
             let _lock = StoreLock::acquire(lock_path(&path))?;
             let mut store = PortStore::load(&path, OnCorruption::MoveAside);
-            // Releasing something that isn't allocated is a success, not an
-            // error: cleanup usually runs from a trap or a teardown step that
-            // can't know whether the allocation happened.
             match store.release(&worktree, &name) {
                 Some(port) => {
                     store.save(&path)?;
@@ -529,8 +502,6 @@ mod tests {
         let second = allocate(&mut store, WORKTREE_A, "web");
         assert_eq!(first, second);
 
-        // And across a save/load round trip, which is what "survives an agent
-        // restart" actually means.
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("port_allocations.json");
         store.save(&path).expect("store saves");
@@ -547,8 +518,6 @@ mod tests {
         let b = allocate(&mut store, WORKTREE_B, "web");
         assert_ne!(a, b, "two worktrees were handed the same port");
 
-        // Same for a third name in a third worktree — every handed-out port
-        // is distinct.
         let c = allocate(&mut store, "/tmp/project/worktree-c", "web");
         let mut all = vec![a, b, c];
         all.sort_unstable();
@@ -649,7 +618,6 @@ mod tests {
             "the unreadable file is kept for inspection"
         );
 
-        // And allocation carries on normally from the fresh store.
         allocate(&mut store, WORKTREE_A, "web");
         store.save(&path).expect("store saves");
         assert_eq!(
@@ -740,8 +708,6 @@ mod tests {
         let path = dir.path().join("port_allocations.json.lock");
         fs::write(&path, "999999").expect("plant an orphaned lock");
 
-        // Zero staleness window stands in for "the holder died a long time
-        // ago" without having to fake the file's mtime.
         StoreLock::acquire_with(path, Duration::from_millis(50), Duration::ZERO)
             .expect("a stale lock is reclaimed");
     }
@@ -775,12 +741,10 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("port_allocations.json.lock");
 
-        // The winner's fresh lock, sitting where the stale one used to be.
         let live =
             StoreLock::acquire_with(path.clone(), Duration::from_millis(50), STALE_LOCK_AFTER)
                 .expect("the winner holds a fresh lock");
 
-        // The loser is still working from the token it observed as stale.
         assert!(
             !reclaim_stale_lock(&path, "stale-holder"),
             "grabbing a live lock is not a successful reclaim"
@@ -792,11 +756,9 @@ mod tests {
             "the restored lock still belongs to its original holder"
         );
 
-        // And the holder can still release its own lock normally.
         drop(live);
         assert!(!path.exists(), "the original holder still owns the release");
 
-        // No reclaim scratch files are left lying around.
         let leftovers: Vec<_> = fs::read_dir(dir.path())
             .expect("read dir")
             .filter_map(|entry| entry.ok())
@@ -820,7 +782,6 @@ mod tests {
         let stolen =
             StoreLock::acquire_with(path.clone(), Duration::from_millis(50), STALE_LOCK_AFTER)
                 .expect("acquire");
-        // Stand in for "someone reclaimed this lock and took it themselves".
         fs::write(&path, "a-different-holder").expect("overwrite the lock");
 
         drop(stolen);
@@ -859,9 +820,6 @@ mod tests {
     #[test]
     fn worktree_key_falls_back_to_the_working_directory() {
         let dir = tempfile::tempdir().expect("temp dir");
-        // The temp root is not normally inside a repository, but a machine
-        // with TMPDIR pointing under one would legitimately report a
-        // toplevel; only the fallback path is under test here.
         let inside_repo = std::process::Command::new("git")
             .arg("-C")
             .arg(dir.path())

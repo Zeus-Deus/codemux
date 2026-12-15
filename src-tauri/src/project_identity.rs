@@ -23,9 +23,6 @@
 use std::path::Path;
 use uuid::Uuid;
 
-/// Fixed namespace for Codemux project UUIDv5s. Never change this — it
-/// would re-key every existing project. (Random constant, generated
-/// once for this purpose.)
 const CODEMUX_PROJECT_NAMESPACE: Uuid = Uuid::from_bytes([
     0xc0, 0xde, 0x34, 0x17, 0x00, 0x00, 0x40, 0x00, 0x80, 0x00, 0x00, 0x00, 0xc0, 0xde, 0xc0,
     0xde,
@@ -47,16 +44,12 @@ pub fn canonical_remote(remote: &str) -> Option<String> {
     remote_host_path(remote).map(|s| s.to_lowercase())
 }
 
-/// [`canonical_remote`] without the lowercasing: `host/owner/repo` in the
-/// remote's own spelling. For building URLs (an https clone fallback) and
-/// display names, where the original case should survive.
 pub fn remote_host_path(remote: &str) -> Option<String> {
     let s = remote.trim();
     if s.is_empty() {
         return None;
     }
 
-    // scp-like `git@host:owner/repo` → `host/owner/repo`
     let s = if let Some(rest) = s.strip_prefix("git@") {
         match rest.split_once(':') {
             Some((host, path)) => format!("{host}/{path}"),
@@ -66,20 +59,16 @@ pub fn remote_host_path(remote: &str) -> Option<String> {
         s.to_string()
     };
 
-    // strip `scheme://`
     let s = match s.split_once("://") {
         Some((_scheme, rest)) => rest.to_string(),
         None => s,
     };
 
-    // strip a leading `user[:pass]@` authority (only if it's before the
-    // first path separator, so an `@` inside the path is left alone)
     let s = match s.split_once('@') {
         Some((authority, rest)) if !authority.contains('/') => rest.to_string(),
         _ => s,
     };
 
-    // strip trailing slash, then `.git`, then any leftover slash
     let s = s.trim_end_matches('/');
     let s = s.strip_suffix(".git").unwrap_or(s);
     let s = s.trim_end_matches('/');
@@ -123,15 +112,10 @@ pub fn redact_remote_url(remote: &str) -> String {
     format!("{scheme}://{authority}{tail}")
 }
 
-/// Compute the deterministic `project_uid` from the canonical key
-/// (`canonical_remote(...)` when available, otherwise the absolute
-/// project-root path).
 pub fn project_uid(canonical_key: &str) -> String {
     Uuid::new_v5(&CODEMUX_PROJECT_NAMESPACE, canonical_key.as_bytes()).to_string()
 }
 
-/// Convenience: derive the `project_uid` from a remote (preferred) or a
-/// project-root path (fallback), matching the documented rule.
 pub fn project_uid_for(remote: Option<&str>, project_root: &str) -> String {
     let key = remote
         .and_then(canonical_remote)
@@ -168,10 +152,6 @@ pub fn git_canonical_remote(dir: &Path) -> Option<String> {
     canonical_remote(url.trim())
 }
 
-/// `main` (the repo root checkout — `.git` is a directory) vs
-/// `worktree` (`.git` is a file pointing at the parent repo). When the
-/// path doesn't exist or has no `.git`, default to `main`: a plain
-/// project folder is a root, never a worktree.
 pub fn derive_kind(path: &Path) -> &'static str {
     let git = path.join(".git");
     if git.is_file() {
@@ -271,14 +251,12 @@ mod tests {
 
     #[test]
     fn project_uid_is_deterministic_and_remote_wins_over_path() {
-        // Same remote, different local paths on two devices → same uid.
         let a = project_uid_for(Some("git@github.com:acme/app.git"), "/home/alice/app");
         let b = project_uid_for(
             Some("https://github.com/acme/app"),
             "/Users/bob/projects/app",
         );
         assert_eq!(a, b, "deterministic convergence across devices");
-        // It's a valid UUID string.
         assert!(Uuid::parse_str(&a).is_ok());
     }
 
@@ -293,8 +271,6 @@ mod tests {
 
     #[test]
     fn worktree_and_main_grouping_share_uid_via_remote() {
-        // A repo's main checkout and its worktree resolve to the same
-        // project_uid because they share the remote.
         let remote = Some("git@github.com:acme/app.git");
         let main_uid = project_uid_for(remote, "/home/alice/app");
         let wt_uid = project_uid_for(remote, "/home/alice/.codemux/worktrees/app/feature");
@@ -314,7 +290,6 @@ mod tests {
         fs::write(wt.join(".git"), "gitdir: /repo/.git/worktrees/wt\n").unwrap();
         assert_eq!(derive_kind(&wt), "worktree");
 
-        // No .git at all → treated as a root project.
         let bare = dir.path().join("plain");
         fs::create_dir_all(&bare).unwrap();
         assert_eq!(derive_kind(&bare), "main");

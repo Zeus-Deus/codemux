@@ -132,8 +132,6 @@ pub(crate) async fn run(door: &Door, command: WorkspaceCommand) -> Result<Exit, 
             })
         }
         WorkspaceCommand::Info { id, out } => {
-            // Without an id or $CODEMUX_WORKSPACE_ID the app answers with
-            // the focused workspace.
             let arguments = match id.or_else(|| std::env::var("CODEMUX_WORKSPACE_ID").ok()).filter(|id| !id.is_empty()) {
                 Some(id) => json!({"workspace_id": id}),
                 None => json!({}),
@@ -164,8 +162,6 @@ pub(crate) async fn run(door: &Door, command: WorkspaceCommand) -> Result<Exit, 
             output::report(verbs::WORKSPACE_CLOSE, outcome, out.json, Some(&key), |closed| {
                 let removed = closed["worktree_removed"] == true || closed["result"]["worktree_removed"] == true;
                 output::out(&format!("Closed {}{}.", workspace_id(closed), if removed { " and removed its worktree" } else { "" }))?;
-                // A non-forced close keeps a worktree or branch that gained a
-                // commit while it ran, and says why.
                 match closed["kept_because"].as_str().or_else(|| closed["result"]["kept_because"].as_str()) {
                     Some(reason) => output::out(&format!("Kept: {reason}")),
                     None => Ok(()),

@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-# Synthetic ACP peer for native guard/queue/approval/Stop regressions.
-# The Rust fixture supplies a distinct disposable rig through the child env.
 import json,sys,os,pathlib,threading,time
 held={};session='review-session';mode='';rig=pathlib.Path(os.environ['CODEMUX_AGENT_CONTROL_FIXTURE_ROOT'])
 rig.mkdir(exist_ok=True)

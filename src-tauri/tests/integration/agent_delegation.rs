@@ -51,21 +51,14 @@ use codemux_lib::state::{AppStateStore, WorkspaceSnapshot};
 
 use self::mock_agent_provider::{MockAgentProvider, MockCall};
 
-/// The tool's registry name; Codex's model-visible spelling maps back to it.
 const DELEGATE_TOOL: &str = "mcp__codemux__delegate_task";
 const FULL: Option<&str> = Some("bypassPermissions");
 const TASK: &str = "Add slugify(text) to src/lib/strings.ts: lowercase, fold accents, collapse non-alphanumerics into one hyphen. Add table tests in src/lib/strings.test.ts.";
-/// Appended to the task as the child's first message, verbatim.
 const CHILD_FOOTER: &str = "\n\n---\nFrom Codemux: another coding agent handed you this task and will read your final message. Work independently. Ask a question if truly blocked; it reaches the coordinator. Otherwise choose a safe option and explain it. End with a short report: what you changed (files), how you checked it, and anything left undone.";
 const STOPPED_WITH_PARENT: &str = "Stopped together with this chat.";
 const STOPPED_BY_USER: &str =
     "The user stopped this task. Partial changes may be in the working tree.";
 
-// ── Harness ──
-
-/// One app with a Full-access Claude parent chat in its own tab (a second,
-/// later tab holds focus), its session live on the mock, and the delegation
-/// setting on.
 struct Harness {
     _app: tauri::App<MockRuntime>,
     handle: AppHandle<MockRuntime>,
@@ -143,8 +136,6 @@ fn args(provider: &str, title: &str) -> Value {
     json!({ "provider": provider, "title": title, "task": TASK })
 }
 
-/// Poll until `done` holds; the backend's own spawned work runs on another
-/// runtime, so this only ever waits for that, never for a timer.
 async fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !done() {
@@ -153,7 +144,6 @@ async fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-/// Index of the tab whose surface holds `thread`'s chat pane.
 fn tab_index(state: &AppStateStore, workspace: &WorkspaceSnapshot, thread: &str) -> usize {
     let pane = state
         .agent_chat_pane_id_for_thread(thread)
@@ -184,7 +174,6 @@ impl Harness {
                 .join(format!("agent-delegation-layout-{}.json", std::process::id())),
         );
         let app = tauri::test::mock_app();
-        // The delegation setting is left unset: the feature is on by default.
         let db = DatabaseStore::new_in_memory();
         app.manage(db);
         app.manage(AgentChatChannelRegistry::default());
@@ -221,7 +210,6 @@ impl Harness {
                 )
                 .unwrap()
                 .0;
-            // A later tab holds focus, so "beside the parent" is not "last".
             state
                 .create_agent_chat_pane(
                     &workspace,
@@ -283,7 +271,6 @@ impl Harness {
         }
     }
 
-    /// Call the tool as `caller`: the started JSON, or the refusal text.
     fn call_as(&self, caller: &HostCaller, arguments: Value) -> Result<Value, String> {
         let result = self
             .host
@@ -304,7 +291,6 @@ impl Harness {
         self.call_as(&self.caller(mode), arguments)
     }
 
-    /// Delegate from the Full-access parent; returns the child thread.
     fn delegate(&self, arguments: Value) -> String {
         let started = self.call(FULL, arguments).expect("delegation accepted");
         started["started"]["thread"]
@@ -313,7 +299,6 @@ impl Harness {
             .to_string()
     }
 
-    /// Delegate and wait until the child has the task (card Running).
     async fn delegate_and_dispatch(&self, arguments: Value) -> String {
         let child = self.delegate(arguments);
         wait_for("the task to reach its child", || {
@@ -325,7 +310,6 @@ impl Harness {
         child
     }
 
-    /// Every delegated card the parent persisted for `child`, in order.
     fn cards(&self, child: &str) -> Vec<SubagentSnapshot> {
         let id = format!("delegate:{child}");
         self.db()
@@ -347,7 +331,6 @@ impl Harness {
         self.cards(child).pop().expect("the parent has a card")
     }
 
-    /// Texts `provider`'s mock was asked to send on `thread`.
     fn sent(&self, provider: ProviderKind, thread: &str) -> Vec<String> {
         self.mock(provider)
             .calls
@@ -360,7 +343,6 @@ impl Harness {
             .collect()
     }
 
-    /// Results messages posted into the parent.
     fn wakes(&self) -> Vec<String> {
         self.sent(ProviderKind::Claude, &self.parent)
             .into_iter()
@@ -399,7 +381,6 @@ impl Harness {
         );
     }
 
-    /// The child's final message and a clean end of its turn.
     fn child_reports(&self, child: &str, report: &str) {
         self.child_says(child, report);
         self.turn_ends(child, TurnStatus::Success);
@@ -413,10 +394,6 @@ impl Harness {
         deliver(&self.handle, &self.parent).await;
     }
 
-    /// Wait until the parent has received exactly `n` results messages,
-    /// retrying delivery as the sweep would: a report can come due while an
-    /// earlier delivery (or a settle the backend spawned) still holds the
-    /// parent's activity lock.
     async fn wait_for_wakes(&self, n: usize) -> Vec<String> {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -435,7 +412,6 @@ impl Harness {
         }
     }
 
-    /// The parent's persisted user messages, as the transcript shows them.
     fn parent_user_messages(&self) -> Vec<String> {
         self.db()
             .list_agent_chat_messages(&self.parent)
@@ -447,12 +423,8 @@ impl Harness {
     }
 }
 
-/// Every scenario lives under `delegation::`, so the usual
-/// `cargo test delegat` filter runs all of them.
 mod delegation {
     use super::*;
-
-    // ── Delegating ──
 
     #[tokio::test]
     async fn delegating_opens_a_background_child_workspace_and_sends_the_exact_task() {
@@ -488,8 +460,6 @@ mod delegation {
         );
         assert!(started["note"].as_str().unwrap().contains("durable"));
 
-        // Its own workspace nested under the parent's, in the same folder,
-        // titled; the parent's workspace and focus stay put.
         let after = state.find_workspace(&h.workspace).unwrap();
         assert_eq!(state.snapshot().active_workspace_id, active_workspace);
         assert_eq!(after.active_tab_id, before.active_tab_id);
@@ -506,7 +476,6 @@ mod delegation {
         assert_eq!(ws.project_root, after.project_root);
         assert_eq!(ws.tabs.len(), 1);
         assert_eq!(ws.tabs[tab_index(&state, &ws, &child)].title, "Codex · Add slugify helper");
-        // Its first chat is selected inside it, so opening it shows the chat.
         let child_surface = ws.surfaces.iter().find(|s| s.active_pane_id.0 == child_pane).unwrap();
         assert_eq!(ws.active_surface_id, child_surface.surface_id);
         assert_eq!(ws.active_tab_id, ws.tabs[0].tab_id);
@@ -516,9 +485,6 @@ mod delegation {
             Some((ProviderKind::Codex, child.clone()))
         );
 
-        // The child gets exactly the task plus the footer, in Codex's full
-        // mode, with the requested model and effort, in the parent's folder.
-        // (The Running card goes out only once that send has fully returned.)
         wait_for("the Running card", || {
             h.card(&child).status == SubagentStatus::Running
         })
@@ -540,7 +506,6 @@ mod delegation {
         assert_eq!(input.cwd.to_string_lossy(), h.cwd);
         assert_eq!(input.workspace_id.as_deref(), Some(child_workspace.as_str()));
 
-        // An ordinary chat row: its title, full mode and the exact task text.
         let db = h.db();
         let record = db.get_agent_chat_session(&child).unwrap();
         assert_eq!(record.provider, "codex");
@@ -563,7 +528,6 @@ mod delegation {
         assert_eq!(user_rows[0]["text"], TASK);
         assert_eq!(user_rows[0]["agent_text"], expected_text);
 
-        // The parent's card: Starting, then Working, each with every field.
         let cards = h.cards(&child);
         assert_eq!(cards[0].status, SubagentStatus::Pending);
         assert_eq!(cards[0].activity.as_deref(), Some("Starting…"));
@@ -582,8 +546,6 @@ mod delegation {
         assert!(running.result_text.is_none());
         assert!(running.duration_ms.is_none());
 
-        // Tracked as a delegated child (its own finish pushes are muted),
-        // journaled for a relaunch, and nothing posted to the parent yet.
         assert!(is_delegated_child(&h.handle, &child));
         assert!(!is_delegated_child(&h.handle, &h.parent));
         assert!(h.wakes().is_empty());
@@ -672,7 +634,6 @@ mod delegation {
     #[tokio::test]
     async fn a_failure_posts_at_once_while_the_rest_of_the_round_runs() {
         let h = Harness::new().await;
-        // Running first, so the failure below always has a sibling to name.
         let claude = h
             .delegate_and_dispatch(args("claude", "Review the parser"))
             .await;
@@ -697,7 +658,6 @@ mod delegation {
             card.result_text.as_deref(),
             Some("It could not start: not signed in: Run `codex login` and try again.")
         );
-        // The child's tab keeps the reason too.
         let errors: Vec<String> = h
             .db()
             .list_agent_chat_messages(&codex)
@@ -716,8 +676,6 @@ mod delegation {
             vec!["It could not start: not signed in: Run `codex login` and try again.".to_string()]
         );
 
-        // A Claude child whose run ends in an API error (signed out, bad key)
-        // fails as well, and the rest of the round posts with it.
         h.child_says(&claude, "Invalid API key · Please run /login");
         h.turn_ends(
             &claude,
@@ -732,8 +690,6 @@ mod delegation {
         assert!(wakes[1].contains("Invalid API key · Please run /login"));
         assert!(!wakes[1].contains("Add slugify helper"), "posted once only");
     }
-
-    // ── Stop, close and restart ──
 
     #[tokio::test]
     async fn parent_stop_keeps_published_results_and_disposes_future_wakes() {
@@ -863,8 +819,6 @@ mod delegation {
             .delegate_and_dispatch(args("codex", "Add slugify helper"))
             .await;
 
-        // New Chat stops the old session in place first; a parent restart
-        // alone leaves its tasks running.
         agent_chat_stop_session(
             h.handle.clone(),
             ProviderKind::Claude,
@@ -874,7 +828,6 @@ mod delegation {
         .unwrap();
         assert_eq!(h.card(&child).status, SubagentStatus::Running);
 
-        // Then it starts a new thread on the same pane, rebinding it.
         let fresh = unique("fresh");
         agent_chat_start_session(
             h.handle.clone(),
@@ -897,7 +850,6 @@ mod delegation {
         let card = h.card(&child);
         assert_eq!(card.status, SubagentStatus::Stopped);
         assert_eq!(card.result_text.as_deref(), Some(STOPPED_WITH_PARENT));
-        // Its own workspace closed with it.
         let child_workspace = h.db().delegation_task_for_child(&child).unwrap().unwrap().workspace_id;
         assert_ne!(child_workspace, h.workspace);
         assert!(h.app_state().find_workspace(&child_workspace).is_none());
@@ -926,7 +878,6 @@ mod delegation {
             .await
             .expect("the child's start is in flight");
 
-        // The row Stop lands while the starter still holds the child's lock.
         let stop = tokio::spawn(agent_chat_interrupt_turn(
             h.handle.clone(),
             ProviderKind::Codex,
@@ -947,8 +898,6 @@ mod delegation {
         assert_eq!(h.wait_for_wakes(1).await.len(), 1);
     }
 
-    // ── Backstops ──
-
     #[tokio::test]
     async fn a_slow_start_is_never_swept() {
         let h = Harness::new().await;
@@ -958,7 +907,6 @@ mod delegation {
             .await
             .expect("the child's start is in flight");
 
-        // No session and no turn: idle by every signal, but not yet dispatched.
         for _ in 0..3 {
             sweep_pass(&h.handle).await;
         }
@@ -1000,8 +948,6 @@ mod delegation {
             )
         };
 
-        // The user answers in its tab. Codex never reports the request as
-        // resolved, so the answer itself moves the card on.
         request("req-1");
         assert_eq!(
             h.card(&child).activity.as_deref(),
@@ -1032,7 +978,6 @@ mod delegation {
             Some("Working in its workspace")
         );
 
-        // Only an explicit answer resolves an approval.
         request("req-2");
         forward_event(
             &h.handle,
@@ -1073,9 +1018,6 @@ mod delegation {
             );
         };
 
-        // The turn fails while the child's question is still open: the
-        // question can no longer be answered into this task, so it fails and
-        // reports instead of waiting forever.
         let failed = h
             .delegate_and_dispatch(args("codex", "Add slugify helper"))
             .await;
@@ -1100,7 +1042,6 @@ mod delegation {
         let wakes = h.wait_for_wakes(1).await;
         assert!(wakes[0].contains("Status: Failed"));
 
-        // The session dies with a question open and no turn end at all.
         let dead = h
             .delegate_and_dispatch(args("codex", "Review the parser"))
             .await;
@@ -1123,8 +1064,6 @@ mod delegation {
         let wakes = h.wait_for_wakes(2).await;
         assert!(wakes[1].contains("Status: Failed"));
 
-        // A successful turn that left its question open is a real wait, until
-        // the session dies: then nobody can answer into this task any more.
         let waiting = h
             .delegate_and_dispatch(args("codex", "Pick a storage engine"))
             .await;
@@ -1154,7 +1093,6 @@ mod delegation {
         let wakes = h.wait_for_wakes(3).await;
         assert!(wakes[2].contains("Status: Failed"));
 
-        // A session that dies mid-turn with nothing asked fails plainly.
         let crashed = h
             .delegate_and_dispatch(args("codex", "Bump the lockfile"))
             .await;
@@ -1180,10 +1118,8 @@ mod delegation {
         let child = h
             .delegate_and_dispatch(args("codex", "Add slugify helper"))
             .await;
-        // Its turn end is lost (broadcast lag); only this text arrived.
         h.child_says(&child, "Halfway through the parser.");
 
-        // An approval prompt in the child's tab.
         forward_event(
             &h.handle,
             ProviderRuntimeEvent::RequestOpened {
@@ -1220,7 +1156,6 @@ mod delegation {
             Some("Working in its workspace")
         );
 
-        // A native async question, answered (here: dismissed) in its tab.
         forward_event(
             &h.handle,
             ProviderRuntimeEvent::QuestionsAsked {
@@ -1260,7 +1195,6 @@ mod delegation {
             Some("Working in its workspace")
         );
 
-        // One idle pass is not enough; the second finalizes, failing closed.
         sweep_pass(&h.handle).await;
         assert_eq!(h.card(&child).status, SubagentStatus::Running);
         assert!(h.wakes().is_empty());
@@ -1301,8 +1235,6 @@ mod delegation {
         assert!(h.wakes().is_empty());
     }
 
-    // ── Usage limits ──
-
     #[tokio::test]
     async fn a_usage_limited_child_pauses_then_reports_and_leaves_no_resume() {
         let h = Harness::new().await;
@@ -1334,7 +1266,6 @@ mod delegation {
             .expect("auto-resume is on by default");
         assert!(armed.resume_at_ms.is_some());
 
-        // Paused, not finished: neither settling nor the sweep ends it.
         h.settle(&child).await;
         sweep_pass(&h.handle).await;
         sweep_pass(&h.handle).await;
@@ -1346,7 +1277,6 @@ mod delegation {
             .is_some_and(|line| line.starts_with("Paused: Codex usage limit · resumes ")));
         assert!(h.wakes().is_empty());
 
-        // The scheduler fires the resume, and the child finishes this time.
         assert!(db.mark_agent_chat_usage_resume_fired(&armed).unwrap());
         send_turn_with_origin(
             h.handle.clone(),
@@ -1410,9 +1340,6 @@ mod delegation {
         );
         assert!(h.db().get_agent_chat_usage_resume(&child).is_some());
 
-        // "Resume now" drops the resume and announces it before its send
-        // reaches the provider; the settle that announcement schedules must
-        // not read the paused turn as the child's last word.
         let (entered, release) = h.codex.hold_next_send();
         let resume = tokio::spawn(agent_chat_resume_after_usage_limit(
             h.handle.clone(),
@@ -1429,7 +1356,6 @@ mod delegation {
         assert_eq!(h.card(&child).status, SubagentStatus::Running);
         assert!(h.wakes().is_empty());
 
-        // The provider has the turn, so it reads as running from here.
         h.codex.set_turn_active(&child, true);
         release.notify_one();
         resume.await.unwrap().unwrap();
@@ -1474,15 +1400,12 @@ mod delegation {
         assert!(h.db().get_agent_chat_usage_resume(&child).is_none());
     }
 
-    // ── Relaunch ──
-
     #[tokio::test]
     async fn a_relaunch_marks_open_tasks_stopped_and_starts_nothing() {
         let h = Harness::new().await;
         let child = unique("child-left-open");
         let created_at_ms = now_ms() - 60_000;
         let db = h.db();
-        // What the last run left: the child's chat row and its journal entry.
         db.upsert_agent_chat_session(&child, &h.workspace, Some(&h.cwd), "codex")
             .unwrap();
         db.update_agent_chat_session_config(
@@ -1502,7 +1425,6 @@ mod delegation {
             created_at_ms,
         })
         .unwrap();
-        // A resume that came due while Codemux was closed.
         db.upsert_agent_chat_usage_resume(&child, "codex", Some(now_ms() - 1_000))
             .unwrap();
 
@@ -1529,7 +1451,6 @@ mod delegation {
         assert!(db.get_agent_chat_usage_resume(&child).is_none());
         assert_eq!(db.list_delegated_open_tasks().unwrap().len(), 1);
 
-        // Nothing starts and nothing is posted.
         sweep_pass(&h.handle).await;
         h.deliver().await;
         assert!(h.codex.calls.snapshot().is_empty());
@@ -1537,9 +1458,6 @@ mod delegation {
         assert!(h.wakes()[0].contains("Codemux closed before this task finished."));
     }
 
-    // ── The parent's own status ──
-
-    /// Threads the stall watchdog would flag, however long they were silent.
     fn stall_candidates(h: &Harness) -> Vec<String> {
         let activity: State<'_, RunActivityTracker> = h.handle.state();
         activity
@@ -1555,8 +1473,6 @@ mod delegation {
     #[tokio::test]
     async fn delegated_cards_never_touch_the_parents_status_or_stall_clock() {
         let h = Harness::new().await;
-        // The parent's workspace is in the background, where a finished turn
-        // would show a Review dot.
         let state = h.app_state();
         let elsewhere = tempfile::tempdir().unwrap();
         let other = state.create_workspace_at_path(elsewhere.path().to_path_buf());
@@ -1587,8 +1503,6 @@ mod delegation {
         assert!(!stall_candidates(&h).contains(&h.parent));
         assert!(!tracker.delegated_work_holding_turn(&h.parent));
 
-        // The same snapshot from a native subagent does count, so the checks
-        // above would see a missing guard.
         forward_event(
             &h.handle,
             ProviderRuntimeEvent::SubagentUpdated {
@@ -1602,8 +1516,6 @@ mod delegation {
         );
         assert!(stall_candidates(&h).contains(&h.parent));
     }
-
-    // ── Gating and refusals ──
 
     #[tokio::test]
     async fn refusals_name_the_reason_and_create_nothing() {
@@ -1648,8 +1560,6 @@ mod delegation {
             "This chat has no open workspace."
         );
 
-        // None of them created a workspace, a tab, a card, a session or a
-        // journal row.
         assert_eq!(h.app_state().snapshot().workspaces.len(), workspaces_before);
         assert_eq!(
             h.app_state()
@@ -1667,9 +1577,6 @@ mod delegation {
         assert!(h.codex.calls.snapshot().is_empty());
         assert!(h.db().drain_delegated_open_tasks().unwrap().is_empty());
 
-        // With the setting off, the tool is neither listed nor served.
-        // (`suggest_tasks` shares this host but starts nothing, so it is not
-        // gated on the delegation setting.)
         h.db().set_setting(DELEGATION_SETTING_KEY, "false").unwrap();
         assert!(h
             .host
@@ -1690,18 +1597,14 @@ mod delegation {
             h.host
                 .tools_for(caller)
                 .into_iter()
-                // The host also serves `suggest_tasks`; this test is about
-                // the delegate tool alone.
                 .filter(|tool| tool.prefixed_name == DELEGATE_TOOL)
                 .map(|tool| tool.input_schema["properties"]["provider"]["enum"].clone())
                 .collect::<Vec<_>>()
         };
-        // Claude lists by the setting alone; its live mode is checked per call.
         assert_eq!(
             listed(&h.caller(Some("plan"))),
             vec![json!(["claude", "codex", "opencode", "grok", "antigravity"])]
         );
-        // Codex decides once, from the mode its session started in.
         let codex = |mode: &str| HostCaller {
             control: None,
             provider: ProviderKind::Codex,
@@ -1710,7 +1613,6 @@ mod delegation {
         };
         assert_eq!(listed(&codex("danger-full-access")).len(), 1);
         assert_eq!(listed(&codex("workspace-write")).len(),1);
-        // Every provider receives the same authenticated orchestration facade.
         let cursor = HostCaller {
             control: None,
             provider: ProviderKind::Cursor,
@@ -1718,7 +1620,6 @@ mod delegation {
         };
         assert_eq!(listed(&cursor).len(), 1);
 
-        // A running child neither sees the tool nor may call it.
         let child = h
             .delegate_and_dispatch(args("codex", "Add slugify helper"))
             .await;
@@ -1741,7 +1642,6 @@ mod delegation {
             agent_chat_interrupt_turn(h.handle.clone(), ProviderKind::Codex, ThreadId(child), None)
         };
 
-        // At most 3 running per chat.
         let mut first = Vec::new();
         for n in 0..3 {
             first.push(
@@ -1751,7 +1651,6 @@ mod delegation {
         }
         assert!(h.call(FULL,args("codex","Task 3")).unwrap_err().starts_with("resource_limit:"));
 
-        // At most 6 per user message, however many have stopped meanwhile.
         for child in first {
             stop(child).await.unwrap();
         }
@@ -1767,8 +1666,6 @@ mod delegation {
         }
         assert!(h.call(FULL,args("codex","Task 6")).unwrap_err().starts_with("resource_limit:"));
 
-        // The user's next message starts a new round with a fresh budget;
-        // a results message does not.
         send_turn_with_origin(
             h.handle.clone(),
             ProviderKind::Claude,

@@ -5,8 +5,6 @@
 
 #![allow(dead_code)]
 
-// Compile the production modules directly so running this benchmark does not
-// require building or starting the desktop app or touching its live sessions.
 #[path = "../../src-tauri/src/agent_browser.rs"]
 mod agent_browser;
 #[path = "../../src-tauri/src/browser_viewport.rs"]
@@ -16,7 +14,6 @@ mod os_input;
 #[path = "../../src-tauri/src/stream_input.rs"]
 mod stream_input;
 
-// Keep the fixture viewport independent of the user's synced settings.
 mod settings_sync {
     pub struct Browser {
         pub default_viewport: Option<String>,

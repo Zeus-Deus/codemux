@@ -1,16 +1,3 @@
-//! `request_secret`: an agent asks the user for an API key, token or
-//! password in a private card above the composer instead of in the chat.
-//!
-//! The value never enters the transcript, events, logs or the model's
-//! context. It goes straight from the card into an owner-only file, and the
-//! agent only receives that file's path to read inside its own commands
-//! (`TOKEN="$(cat <file>)" …`, `sudo -S -p '' … < <file>`). Files live in the
-//! user's runtime directory when there is one (tmpfs on Linux) and are deleted
-//! after 24 hours.
-//!
-//! Requests are in memory only: a restart forgets the open cards, and the
-//! turn that asked has ended by then anyway.
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -28,15 +15,10 @@ use crate::state::AppStateStore;
 
 const TOOL_NAME: &str = "request_secret";
 
-/// `request_secret` as host tools are listed to agent chats.
 pub const REQUEST_SECRET_REGISTRY_NAME: &str = "mcp__codemux__request_secret";
 
-/// Fired with a chat's open requests whenever they change.
 pub const SECRET_REQUESTS_CHANGED_EVENT: &str = "secret-requests-changed";
 
-/// Session instructions for chats that list `request_secret`. Claude sees
-/// MCP tools by name only until it searches for one, so without this an
-/// agent asks the user to paste the secret into the chat.
 pub const REQUEST_SECRET_GUIDANCE: &str = "For user-supplied secrets (API keys, tokens, passwords including sudo), always call Codemux MCP `request_secret`. \
 Never ask for the value in chat or ask the user to put it in a file. Read the returned owner-only file inside the command that needs it. Never print, echo or log its contents.";
 
@@ -44,18 +26,13 @@ const TOOL_DESCRIPTION: &str = "Ask the user for a secret (API key, token, passw
 
 Each call waits up to about 50 seconds. If it returns `waiting`, the card is still open: call again with the returned `request_id` to keep waiting, and do not ask in chat. `declined`: the user chose not to. `cancelled` or `expired`: ask again only if you still need it.";
 
-/// How long one call waits for the user. Below the 60 s every provider
-/// allows a tool call, so a slow answer turns into `waiting`, not a failure.
 const CALL_WAIT: Duration = Duration::from_secs(50);
-/// How long a card stays open without an answer.
 const REQUEST_LIFETIME_MS: i64 = 15 * 60 * 1000;
-/// How long the agent can read a saved value.
 const FILE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_LABEL_CHARS: usize = 120;
 const MAX_REASON_CHARS: usize = 600;
 const MAX_SECRET_BYTES: usize = 64 * 1024;
 
-/// An open card, as the UI renders it. Never carries the value.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SecretRequestView {
     pub id: String,
@@ -82,8 +59,6 @@ enum Outcome {
 
 struct Entry {
     view: SecretRequestView,
-    /// The turn that asked, when the provider names it: only its end
-    /// cancels the card.
     turn_id: Option<String>,
     outcome: watch::Sender<Option<Outcome>>,
 }
@@ -94,8 +69,6 @@ impl Entry {
     }
 }
 
-/// Every chat's requests, open and answered. An answered one stays until it
-/// would have expired, so every call waiting on it reads the same outcome.
 #[derive(Default)]
 struct Registry {
     entries: HashMap<String, Entry>,
@@ -118,7 +91,6 @@ struct ToolArgs {
     request_id: Option<String>,
 }
 
-/// What a call waits on: an existing request, or a new one.
 enum Opened {
     Existing(String, watch::Receiver<Option<Outcome>>),
     Created(String, watch::Receiver<Option<Outcome>>),
@@ -135,8 +107,6 @@ fn bounded(field: &str, value: Option<&str>, max: usize) -> Result<Option<String
 }
 
 impl Registry {
-    /// Continue `request_id`, reuse the chat's open card with the same label
-    /// (an agent retrying without its id), or open a new card.
     fn open(&mut self, thread_id: &str, turn_id: Option<&str>, args: &ToolArgs, now_ms: i64) -> Result<Opened, String> {
         self.prune(now_ms);
         if let Some(id) = args.request_id.as_deref() {
@@ -179,14 +149,12 @@ impl Registry {
         Ok(Opened::Created(id, rx))
     }
 
-    /// Settle an open request. Returns its chat when it was still open.
     fn settle(&mut self, id: &str, outcome: Outcome) -> Option<String> {
         let entry = self.entries.get(id).filter(|e| e.is_open())?;
         entry.outcome.send_replace(Some(outcome));
         Some(entry.view.thread_id.clone())
     }
 
-    /// Expire the open requests past their lifetime. Returns their chats.
     fn expire(&mut self, now_ms: i64) -> Vec<String> {
         let due: Vec<String> = self
             .entries
@@ -197,15 +165,11 @@ impl Registry {
         due.iter().filter_map(|id| self.settle(id, Outcome::Expired)).collect()
     }
 
-    /// Forget settled requests nobody collected.
     fn prune(&mut self, now_ms: i64) {
         self.entries
             .retain(|_, e| e.is_open() || e.view.expires_at_ms > now_ms);
     }
 
-    /// Cancel the chat's open requests that `turn_id` asked, or whose turn
-    /// is unknown. A completion without its turn's id may arrive after the
-    /// next turn asked, so it cancels nothing.
     fn cancel_turn(&mut self, thread_id: &str, turn_id: &str) -> bool {
         if turn_id.is_empty() {
             return false;
@@ -215,7 +179,6 @@ impl Registry {
         })
     }
 
-    /// Cancel every open request in the chat: the user stopped it.
     fn cancel_all(&mut self, thread_id: &str) -> bool {
         self.cancel_where(|e| e.view.thread_id == thread_id)
     }
@@ -245,16 +208,12 @@ impl Registry {
     }
 }
 
-/// Where saved values go: the user's runtime directory (tmpfs, owner-only,
-/// cleared at logout) when the platform has one, else the app's data
-/// directory.
 fn secrets_dir() -> Option<PathBuf> {
     dirs::runtime_dir()
         .or_else(dirs::data_dir)
         .map(|root| root.join(crate::APP_DIR_NAME).join("secrets"))
 }
 
-/// Write `value` to a new owner-only file in `dir` and return its path.
 fn write_private_file(dir: &Path, value: &str) -> Result<PathBuf, String> {
     let fail = |error: std::io::Error| format!("Could not save the secret: {}", error.kind());
     std::fs::create_dir_all(dir).map_err(fail)?;
@@ -276,7 +235,6 @@ fn write_private_file(dir: &Path, value: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// Delete saved values older than [`FILE_TTL`]. Returns how many it removed.
 fn sweep_dir(dir: &Path, now: SystemTime) -> usize {
     let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
     let mut removed = 0;
@@ -294,7 +252,6 @@ fn sweep_dir(dir: &Path, now: SystemTime) -> usize {
     removed
 }
 
-/// Sweep expired files now and then every hour, for the app's lifetime.
 pub fn spawn_sweeper() {
     tauri::async_runtime::spawn(async {
         let mut tick = tokio::time::interval(Duration::from_secs(60 * 60));
@@ -309,8 +266,6 @@ pub fn spawn_sweeper() {
 
 fn emit<R: Runtime>(app: &AppHandle<R>, thread_id: &str) {
     let requests = registry().open_for(thread_id);
-    // Every open, answer, decline, expiry and cancel ends here, after the
-    // registry changed, so a thread wait woken now sees the new cards.
     crate::agent_control::wait::signal(Some(thread_id));
     let _ = app.emit(
         SECRET_REQUESTS_CHANGED_EVENT,
@@ -318,9 +273,6 @@ fn emit<R: Runtime>(app: &AppHandle<R>, thread_id: &str) {
     );
 }
 
-/// The chat's cards a person can still answer, for thread waits. Views never
-/// carry a value; a card past its lifetime is left out even before the next
-/// sweep settles it.
 pub(crate) fn open_for_thread(thread_id: &str) -> Vec<SecretRequestView> {
     let now = now_ms();
     let mut open = registry().open_for(thread_id);
@@ -328,8 +280,6 @@ pub(crate) fn open_for_thread(thread_id: &str) -> Vec<SecretRequestView> {
     open
 }
 
-/// Open a card as `request_secret` would, without an agent call waiting on
-/// it, and wake thread waits. Returns the request id.
 #[cfg(test)]
 pub(crate) fn open_for_test(thread_id: &str, turn_id: Option<&str>, label: &str) -> String {
     let args = ToolArgs { label: Some(label.into()), reason: Some(format!("Needed for {label}")), placeholder: None, request_id: None };
@@ -340,28 +290,23 @@ pub(crate) fn open_for_test(thread_id: &str, turn_id: Option<&str>, label: &str)
     id
 }
 
-/// A chat's turn ended: nobody is left to receive its answers.
 pub fn end_turn<R: Runtime>(app: &AppHandle<R>, thread_id: &str, turn_id: &str) {
     if registry().cancel_turn(thread_id, turn_id) {
         emit(app, thread_id);
     }
 }
 
-/// The user stopped the chat: end every card it has open.
 pub fn stop_thread<R: Runtime>(app: &AppHandle<R>, thread_id: &str) {
     if registry().cancel_all(thread_id) {
         emit(app, thread_id);
     }
 }
 
-/// Observe the lifecycle evidence that makes a request lose its caller.
 pub fn observe_event<R: Runtime>(app: &AppHandle<R>, event: &ProviderRuntimeEvent) {
     match event {
         ProviderRuntimeEvent::TurnCompleted { thread_id, turn_id, .. } => {
             end_turn(app, &thread_id.0, &turn_id.0);
         }
-        // A broken or closed session can disappear without completing its
-        // turn. Its outstanding callbacks can no longer receive a secret.
         ProviderRuntimeEvent::SessionStateChanged {
             thread_id,
             status: SessionStatus::Closed | SessionStatus::Error { .. },
@@ -377,9 +322,6 @@ fn expire_and_emit<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-// ── Commands ───────────────────────────────────────────────────────────
-
-/// The chat's open cards, for a pane that mounts after they opened.
 #[tauri::command]
 pub fn agent_secret_requests(thread_id: String) -> Vec<SecretRequestView> {
     registry().open_for(&thread_id)
@@ -392,7 +334,6 @@ pub enum SecretAnswer {
     Decline,
 }
 
-// Hand-written so a failed command can never print the value.
 impl std::fmt::Debug for SecretAnswer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
@@ -423,7 +364,6 @@ fn answer_request(id: &str, answer: SecretAnswer, dir: Option<PathBuf>) -> Resul
     let outcome = match answer {
         SecretAnswer::Decline => Outcome::Declined,
         SecretAnswer::Save { secret } => {
-            // Stored exactly as typed: a password may begin or end with a space.
             if secret.trim().is_empty() {
                 return Err("Enter the secret, or decline.".into());
             }
@@ -439,8 +379,6 @@ fn answer_request(id: &str, answer: SecretAnswer, dir: Option<PathBuf>) -> Resul
         Outcome::Saved(path) => Some(path.clone()),
         _ => None,
     };
-    // Rechecked under the same lock as the settle: it may have expired or
-    // ended while the file was written.
     let settled = {
         let mut reg = registry();
         if reg.entries.get(id).is_some_and(live) {
@@ -451,7 +389,6 @@ fn answer_request(id: &str, answer: SecretAnswer, dir: Option<PathBuf>) -> Resul
     };
     match settled {
         Some(thread_id) => Ok(thread_id),
-        // It ended while the file was written: nobody receives this path.
         None => {
             if let Some(path) = saved {
                 let _ = std::fs::remove_file(path);
@@ -460,8 +397,6 @@ fn answer_request(id: &str, answer: SecretAnswer, dir: Option<PathBuf>) -> Resul
         }
     }
 }
-
-// ── Agent-facing tool ──────────────────────────────────────────────────
 
 fn tool() -> McpTool {
     McpTool {
@@ -505,7 +440,6 @@ fn outcome_result(outcome: Outcome) -> Value {
     }
 }
 
-/// Whether the chat's commands run on this computer, where the file is.
 fn runs_locally<R: Runtime>(app: &AppHandle<R>, caller: &HostCaller) -> bool {
     let Some(workspace_id) = caller.workspace_id.as_deref() else { return false };
     app.try_state::<AppStateStore>()
@@ -532,7 +466,6 @@ impl<R: Runtime> SecretRequestHost<R> {
         let (id, mut rx) = match opened {
             Ok(Opened::Created(id, rx)) => {
                 emit(&self.app, thread_id);
-                // Closes the card on time even when the agent stops waiting.
                 let app = self.app.clone();
                 tauri::async_runtime::spawn(async move {
                     tokio::time::sleep(Duration::from_millis(REQUEST_LIFETIME_MS as u64)).await;
@@ -547,7 +480,6 @@ impl<R: Runtime> SecretRequestHost<R> {
         let wait = CALL_WAIT.min(Duration::from_millis((deadline - now_ms()).max(0) as u64));
         let _ = tokio::time::timeout(wait, rx.wait_for(Option::is_some)).await;
         expire_and_emit(&self.app);
-        // Every call waiting on this request reads the same outcome.
         let outcome = rx.borrow().clone();
         match outcome {
             Some(outcome) => result_text(outcome_result(outcome), false),
@@ -561,8 +493,6 @@ impl<R: Runtime> SecretRequestHost<R> {
 
 impl<R: Runtime> HostTools for SecretRequestHost<R> {
     fn tools_for(&self, caller: &HostCaller) -> Vec<McpTool> {
-        // A delegated task has no one watching its pane; it reports to its
-        // parent, which can ask.
         let is_child = self
             .app
             .try_state::<super::delegation::DelegationState>()
@@ -593,7 +523,6 @@ impl<R: Runtime> HostTools for SecretRequestHost<R> {
     }
 
     fn call(&self, _caller: &HostCaller, name: &str, _arguments: &Value) -> Option<Value> {
-        // Waiting for the user needs the asynchronous route.
         (name == REQUEST_SECRET_REGISTRY_NAME)
             .then(|| result_text(json!("request_secret is not available to this chat."), true))
     }
@@ -633,7 +562,6 @@ mod tests {
         assert_eq!(id_of(reg.open("chat", None, &args("API key"), 1).unwrap()), (id.clone(), false));
         let resume = ToolArgs { request_id: Some(id.clone()), ..args("") };
         assert_eq!(id_of(reg.open("chat", None, &resume, 2).unwrap()), (id.clone(), false));
-        // Another chat can neither see nor continue it.
         assert!(reg.open("other", None, &resume, 2).is_err());
         assert!(reg.open_for("other").is_empty());
         assert_eq!(reg.open_for("chat").len(), 1);
@@ -654,11 +582,9 @@ mod tests {
         let Opened::Existing(_, second) = reg.open("chat", None, &args("Token"), 1).unwrap() else { panic!() };
         assert_eq!(reg.settle(&id, Outcome::Declined), Some("chat".into()));
         assert!(reg.open_for("chat").is_empty());
-        // A second answer cannot overwrite the first.
         assert_eq!(reg.settle(&id, Outcome::Cancelled), None);
         assert_eq!(*first.borrow(), Some(Outcome::Declined));
         assert_eq!(*second.borrow(), Some(Outcome::Declined));
-        // A later call resuming the id still reads it, until it would have expired.
         let resume = ToolArgs { request_id: Some(id.clone()), ..args("") };
         assert!(matches!(reg.open("chat", None, &resume, 2).unwrap(), Opened::Existing(..)));
         reg.prune(REQUEST_LIFETIME_MS);
@@ -673,15 +599,12 @@ mod tests {
         let (unknown, _) = id_of(reg.open("chat", None, &args("Unknown"), REQUEST_LIFETIME_MS).unwrap());
         assert_eq!(reg.expire(REQUEST_LIFETIME_MS), vec!["chat".to_string()]);
         assert_eq!(outcome(&reg, &old), Some(Outcome::Expired));
-        // An earlier turn ending late leaves the next turn's card alone.
         assert!(reg.cancel_turn("chat", "t1"));
         assert_eq!(outcome(&reg, &live), None);
         assert_eq!(outcome(&reg, &unknown), Some(Outcome::Cancelled));
         assert!(reg.cancel_turn("chat", "t2"));
         assert!(!reg.cancel_turn("chat", "t2"));
         assert_eq!(outcome(&reg, &live), Some(Outcome::Cancelled));
-        // A completion that lost its id, arriving after the next turn asked,
-        // leaves that card alone; a Stop ends them all.
         let (next, _) = id_of(reg.open("chat", Some("t3"), &args("Next"), REQUEST_LIFETIME_MS).unwrap());
         assert!(!reg.cancel_turn("chat", ""));
         assert_eq!(outcome(&reg, &next), None);
@@ -715,8 +638,6 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             assert!(answer_request(&id, SecretAnswer::Save { secret: "test-only-value".into() }, Some(dir.path().into())).is_err());
             assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
-            // A retry belongs to the replacement turn rather than reusing
-            // a card whose original caller has disappeared.
             let (next, created) = id_of(registry().open(&thread, Some("next"), &args("Token"), now_ms()).unwrap());
             assert!(created);
             end_turn(app.handle(), &thread, "next");
@@ -758,7 +679,6 @@ mod tests {
         let (app, _root, _, _) = crate::agent_control::guard_tests::fixture(provider, &thread).await;
         let (id, _) = id_of(registry().open(&thread, Some("turn"), &args("Token"), now_ms()).unwrap());
         let stops = super::super::agent_chat::shutdown_agent_chat_threads(app.handle(), vec![(ProviderKind::Claude, thread.clone())]);
-        // Synchronous cleanup, before any provider can reply or emit Closed.
         assert_eq!(outcome(&registry(), &id), Some(Outcome::Cancelled));
         assert!(agent_secret_requests(thread).is_empty());
         crate::checkout_claims::wait_for(stops).await.unwrap();
@@ -805,9 +725,7 @@ mod tests {
         let saved = answer_request(&id, SecretAnswer::Save { secret: " pass word ".into() }, Some(dir.path().into()));
         assert_eq!(saved.unwrap(), "answer-chat");
         let Some(Outcome::Saved(path)) = outcome(&registry(), &id) else { panic!("expected a saved file") };
-        // Exactly as typed.
         assert_eq!(std::fs::read_to_string(path).unwrap(), " pass word ");
-        // An ended request writes nothing.
         assert!(answer_request(&id, SecretAnswer::Save { secret: "sk-2".into() }, Some(dir.path().into())).is_err());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }

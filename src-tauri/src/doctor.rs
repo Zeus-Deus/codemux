@@ -1,12 +1,3 @@
-//! `codemux doctor` — local environment diagnostics.
-//!
-//! Runs entirely offline against the local machine (no control
-//! socket, no running app needed) so it works precisely when the app
-//! itself is misbehaving. Designed for support: "run `codemux doctor`
-//! and paste the output" should be enough to triage environment
-//! problems like issue #95 (file dialogs silently failing on minimal
-//! window-manager setups).
-
 fn env_or(name: &str, fallback: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| fallback.to_string())
 }
@@ -15,7 +6,6 @@ pub async fn run() {
     println!("codemux doctor (v{})", env!("CARGO_PKG_VERSION"));
     println!();
 
-    // ── Environment ─────────────────────────────────────────────
     println!("environment");
     println!("  os:               {}", std::env::consts::OS);
     #[cfg(target_os = "linux")]
@@ -40,9 +30,6 @@ pub async fn run() {
     }
     println!();
 
-    // ── File dialogs (Linux-only concern) ───────────────────────
-    // The compiled dialog backend is portal-first with a zenity
-    // fallback; macOS/Windows use native dialogs that need nothing.
     #[cfg(target_os = "linux")]
     {
         println!("file dialogs");
@@ -72,7 +59,6 @@ pub async fn run() {
         println!();
     }
 
-    // ── Logs ────────────────────────────────────────────────────
     println!("logs");
     match crate::app_logs::app_log_file() {
         Some(path) if path.exists() => {

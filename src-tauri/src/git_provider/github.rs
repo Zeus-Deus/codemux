@@ -1,9 +1,3 @@
-//! GitHub adapter — thin delegation to `crate::github` / `crate::github_cache`.
-//!
-//! Most methods preserve the existing cached/uncached read choice. Selected
-//! branch detail hydrates the lightweight association row; background polling
-//! keeps the cheaper discovery path.
-
 use std::path::Path;
 
 use super::detect::ProviderKind;
@@ -17,8 +11,6 @@ use crate::github_cache;
 
 pub struct GitHubProvider;
 
-// Keep the selected-detail contract independently testable without CLI or
-// process-wide authentication state. Polling continues to use lightweight rows.
 fn hydrate_branch_detail(
     lookup: Result<Option<PullRequestInfo>, String>,
     fetch: impl FnOnce(u32) -> Result<PullRequestInfo, String>,
@@ -27,9 +19,6 @@ fn hydrate_branch_detail(
         return Ok(None);
     };
     let detail = fetch(selected.number)?;
-    // The two reads resolve mutable local remote/account configuration.
-    // Never attach another repository's same-number PR to this selection.
-    // A newer head SHA is valid metadata, not a different branch identity.
     let owner_matches = selected
         .head_repository_owner
         .as_deref()
@@ -70,8 +59,6 @@ impl SourceControlProvider for GitHubProvider {
         }
     }
 
-    /// Everything. GitHub is the host every one of these operations was
-    /// written against, and each is exercised by a shipped surface.
     fn operations(&self) -> OperationCapabilities {
         OperationCapabilities::all()
     }
@@ -85,7 +72,6 @@ impl SourceControlProvider for GitHubProvider {
     }
 
     fn branch_pull_request(&self, repo_path: &Path) -> Result<Option<PullRequestInfo>, String> {
-        // The selected review surface needs full detail; polling does not.
         hydrate_branch_detail(github::get_branch_pr(repo_path), |number| {
             github::get_pull_request(repo_path, number)
         })
@@ -117,9 +103,6 @@ impl SourceControlProvider for GitHubProvider {
 
     fn pull_requests_overview(&self, repo_path: &Path) -> Result<PrsOverview, String> {
         let items = github::list_prs_overview(repo_path)?;
-        // Who is asking decides how the page groups, but not whether it
-        // can list: a login that won't resolve costs the grouping, not
-        // the rows, so it never fails the call.
         let viewer = match github::check_gh_status_for_path(repo_path) {
             GhStatus::Authenticated { username } if !username.is_empty() => Some(username),
             _ => None,
@@ -226,13 +209,6 @@ impl SourceControlProvider for GitHubProvider {
         github_cache::cached_get_pr_diff(repo_path, number, full)
     }
 
-    /// Deliberately uncached.
-    ///
-    /// The diff cache holds entries for five minutes, and the one moment
-    /// this diff must be fresh is the moment a force-push lands — the
-    /// caller re-anchors pending notes against whatever comes back, so a
-    /// stale body here would move notes onto lines that no longer exist.
-    /// React Query holds it client-side keyed by head sha instead.
     fn pull_request_review_diff(&self, repo_path: &Path, number: u32) -> Result<String, String> {
         github::get_pr_review_diff(repo_path, number)
     }

@@ -1,4 +1,3 @@
-//! Native regression coverage with synthetic credentials and an isolated gh.
 #![cfg(target_os = "linux")]
 
 use codemux_lib::{git_provider, github, github_cache};
@@ -54,8 +53,6 @@ esac
         let path = std::env::var_os("PATH");
         let token = std::env::var_os("GH_TOKEN");
         let gh_config = std::env::var_os("GH_CONFIG_DIR");
-        // The fixture host stands in for an enterprise host signed in with
-        // gh; an unconfigured remote host is never queried.
         let config = root.path().join("gh-config");
         fs::create_dir(&config).unwrap();
         fs::write(
@@ -146,7 +143,6 @@ fn selected_pr_detail_exposes_the_head_used_for_review_drafts() {
     assert_eq!(pr.head_ref_oid.as_deref(), Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
 }
 
-// Head-bound regressions also run in the dedicated exact-source helper harness.
 #[test]
 fn head_bound_diff_rejects_a_push_before_fetch_without_reading_the_patch() {
     let _guard = ENVIRONMENT.lock().unwrap_or_else(|error| error.into_inner());

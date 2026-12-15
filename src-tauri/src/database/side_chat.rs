@@ -1,5 +1,3 @@
-//! Saved side-chat transcripts. Provider sessions remain disposable.
-
 use super::*;
 use crate::agent_provider::side_chat::{SideChatStarted, SideChatUpdate};
 
@@ -170,7 +168,6 @@ impl DatabaseStore {
                     .query_map([&chat.side_id], |row| {
                         let status: String = row.get(2)?;
                         let error: Option<String> = row.get(3)?;
-                        // A saved transcript can outlive an interrupted process.
                         let (status, error) = if status == "streaming" {
                             (
                                 "error".into(),

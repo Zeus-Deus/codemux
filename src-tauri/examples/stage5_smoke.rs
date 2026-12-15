@@ -1,34 +1,3 @@
-// Stage 5 programmatic smoke. Drives the SyncEngine end-to-end
-// against api.codemux.org with a fresh test user, exercising the
-// full Stage 1-4 pipeline through the engine's actual public API
-// (not the wire-level commands `skills_smoke` already covered).
-//
-// What this proves over `skills_smoke`:
-//
-//   - SyncEngine::sync_now() walks the syncable paths AND pushes
-//     diffs (skills_smoke pushes one record directly).
-//   - The mapping table at `<home>/.codemux/sync/skills-mapping-<account>.json`
-//     gets created and updated correctly across multiple cycles.
-//   - Pull writes to the canonical `<home>/.codemux/skills/<name>/SKILL.md`
-//     destination on a "fresh" device (simulated via a tempdir
-//     home).
-//   - Edit-then-resync produces an update on the server, not a
-//     duplicate.
-//   - Local export → wipe server → import re-pushes the skills.
-//
-// Operator flow (same shape as Stage 1's `skills_smoke`):
-//
-//   1. Sign up + verify a smoke user out-of-band:
-//        curl -X POST .../api/auth/desktop/signup -d '{...}'
-//        ssh ... UPDATE "user" SET "emailVerified"=true WHERE email='smoke-stage5@example.test';
-//   2. Run this binary; it derives the AuthSecret + key, signs
-//      in, runs the cycles, prints PASS/FAIL on each step.
-//   3. Cleanup the test user when done.
-//
-// Idempotent re-runs: if signin returns 401 the binary attempts
-// signup with the derived AuthSecret as the password (same
-// pattern as `skills_smoke`).
-
 use std::fs;
 use std::path::PathBuf;
 
@@ -92,7 +61,6 @@ async fn main() {
         .build()
         .unwrap();
 
-    // ── Derivation + signin ──────────────────────────────────
     step("derive credentials + signin");
     let auth = derive_auth_secret(&password, &email)
         .unwrap_or_else(|e| fail(format!("derivation failed: {e}")));
@@ -101,15 +69,11 @@ async fn main() {
     let bearer = signin_or_signup(&client, &api_url, &email, &auth_secret).await;
     ok(format!("signed in (bearer length {})", bearer.len()));
 
-    // Wipe any leftover state from a previous run so the smoke is
-    // hermetic. Server side: DELETE /api/skills. Returns 200 even
-    // when empty.
     api_client::wipe_skills(&bearer)
         .await
         .unwrap_or_else(|e| fail(format!("pre-test wipe failed: {e}")));
     ok("server skills wiped (clean slate)");
 
-    // ── Build engine on a tempdir home ───────────────────────
     step("set up engine in a tempdir home");
     let home = tempfile::tempdir().unwrap();
     let skills_root = home.path().join(".codemux/skills");
@@ -120,7 +84,6 @@ async fn main() {
     let user_paths: Vec<PathBuf> = vec![skills_root.clone()];
     ok(format!("engine home={}", home.path().display()));
 
-    // ── Cycle 1: create a skill locally + sync_now → push ────
     step("cycle 1: write skill, sync_now → push");
     let skill_dir = skills_root.join("stage5-smoke");
     fs::create_dir_all(&skill_dir).unwrap();
@@ -139,7 +102,6 @@ async fn main() {
         r1.pushed_count, r1.pulled_count
     ));
 
-    // Mapping should now have the new entry.
     let mapping_path = account_mapping_path(home.path(), SMOKE_ACCOUNT);
     let mapping_json = fs::read_to_string(&mapping_path)
         .unwrap_or_else(|e| fail(format!("read mapping: {e}")));
@@ -148,7 +110,6 @@ async fn main() {
     }
     ok("mapping records the skill with a remote_id");
 
-    // ── Cycle 2: edit + sync_now → update (no duplicate) ────
     step("cycle 2: edit skill, sync_now → update");
     fs::write(
         &skill_path,
@@ -164,7 +125,6 @@ async fn main() {
     }
     ok("cycle 2 pushed the update");
 
-    // Server should still have exactly 1 skill (PUT not POST).
     let listed = api_client::list_skills(&bearer)
         .await
         .unwrap_or_else(|e| fail(format!("list_skills: {e}")));
@@ -173,7 +133,6 @@ async fn main() {
     }
     ok("server has exactly 1 skill (no duplicate)");
 
-    // ── Cycle 3: idempotent sync_now is a no-op ─────────────
     step("cycle 3: sync_now with no local changes → no-op");
     let r3 = engine
         .sync_now(&bearer, SMOKE_ACCOUNT, user_paths.clone())
@@ -184,7 +143,6 @@ async fn main() {
     }
     ok("cycle 3 was a no-op");
 
-    // ── Pull on a fresh-home engine writes to ~/.codemux/skills/ ─
     step("pull on a fresh-home engine writes to canonical path");
     let fresh_home = tempfile::tempdir().unwrap();
     let fresh_engine = SyncEngine::with_home(fresh_home.path());
@@ -215,7 +173,6 @@ async fn main() {
         dest.display()
     ));
 
-    // ── Export → wipe local → import → re-push ──────────────
     step("export → wipe local → import → re-push");
     let export_path = home.path().join("stage5-export.json");
     let exported = export_all_synced_skills(&bearer, &export_path, &email)
@@ -231,8 +188,6 @@ async fn main() {
         exported.path.display()
     ));
 
-    // Wipe the server side as the reset flow would, then import
-    // the local export to repopulate.
     api_client::wipe_skills(&bearer)
         .await
         .unwrap_or_else(|e| fail(format!("post-export wipe: {e}")));
@@ -266,7 +221,6 @@ async fn main() {
     }
     ok("server has 1 skill again");
 
-    // ── Cleanup ─────────────────────────────────────────────
     step("cleanup");
     api_client::wipe_skills(&bearer)
         .await

@@ -27,18 +27,11 @@ use tokio::time::sleep;
 async fn boot_daemon(tmp: &TempDir) -> (PathBuf, std::sync::Arc<PtyDaemonClient>) {
     let socket_path: PathBuf = tmp.path().join("ptyd.sock");
     let server_socket = socket_path.clone();
-    // Scope the manifest to the test tempdir so we don't clobber the
-    // user's real `~/.local/share/codemux[-dev]/pty-daemon-manifest.json`.
     std::env::set_var("CODEMUX_PTY_DAEMON_DIR", tmp.path());
     tokio::spawn(async move {
-        // run() never returns Ok; either listens forever or errors. We
-        // don't care which because the test fixture is torn down when
-        // the TempDir drops.
         let _ = server::run(server_socket).await;
     });
 
-    // Wait for the bind to land — the run loop calls bind synchronously,
-    // but we hand off to the task first.
     for _ in 0..50 {
         if socket_path.exists() {
             break;
@@ -49,7 +42,6 @@ async fn boot_daemon(tmp: &TempDir) -> (PathBuf, std::sync::Arc<PtyDaemonClient>
         socket_path.exists(),
         "daemon failed to create socket within 1s"
     );
-    // Tiny extra beat so listener.accept() is ready.
     sleep(Duration::from_millis(50)).await;
 
     let client = PtyDaemonClient::connect(&socket_path)
@@ -58,9 +50,6 @@ async fn boot_daemon(tmp: &TempDir) -> (PathBuf, std::sync::Arc<PtyDaemonClient>
     (socket_path, client)
 }
 
-/// The headline test: the spawned child must survive the client
-/// disconnecting. This is the whole point of the daemon — without it,
-/// the agent dies when Codemux closes.
 #[tokio::test(flavor = "multi_thread")]
 async fn child_survives_client_disconnect() {
     let tmp = TempDir::new().unwrap();
@@ -78,7 +67,6 @@ async fn child_survives_client_disconnect() {
     }
     sleep(Duration::from_millis(50)).await;
 
-    // Connect, spawn, disconnect by dropping the client.
     let pid = {
         let client = PtyDaemonClient::connect(&socket_path)
             .await
@@ -95,7 +83,6 @@ async fn child_survives_client_disconnect() {
             )
             .await
             .expect("spawn");
-        // Drop the client at the end of this scope.
         drop(client);
         pid
     };
@@ -111,7 +98,6 @@ async fn child_survives_client_disconnect() {
          the daemon is supposed to keep it alive"
     );
 
-    // Reconnect and clean up so we don't leak processes across tests.
     let client = PtyDaemonClient::connect(&socket_path)
         .await
         .expect("connect 2");
@@ -124,9 +110,6 @@ async fn child_survives_client_disconnect() {
     let _ = unsafe { libc::kill(pid as i32, libc::SIGKILL) };
 }
 
-/// One daemon answers the basic protocol: hello, spawn + list, resize, and
-/// clear "unknown session" errors (rather than panics) for a stale resize or
-/// write after the agent exited.
 #[tokio::test(flavor = "multi_thread")]
 async fn hello_spawn_list_resize_and_unknown_session_errors() {
     let tmp = TempDir::new().unwrap();
@@ -137,7 +120,6 @@ async fn hello_spawn_list_resize_and_unknown_session_errors() {
     assert!(!version.is_empty(), "daemon must report a version");
     assert_eq!(proto, codemux_lib::pty_daemon::PROTOCOL_VERSION);
 
-    // A `sleep` keeps the PTY alive long enough for the list call.
     let session_id = "spawn-list-test".to_string();
     let pid = client
         .spawn(
@@ -160,8 +142,6 @@ async fn hello_spawn_list_resize_and_unknown_session_errors() {
     assert_eq!(entry.pid, pid);
     assert_eq!(entry.workspace_id, "ws-1");
 
-    // We can't observe the new size from outside (TIOCGWINSZ needs a TTY
-    // fd), but success means the daemon resized without panicking.
     client
         .resize(session_id.clone(), 50, 200)
         .await
@@ -184,8 +164,6 @@ async fn hello_spawn_list_resize_and_unknown_session_errors() {
     client.close(session_id).await.expect("close");
 }
 
-/// Headline test for the waiter thread: a daemon-owned child that exits,
-/// with any code, is reaped and evicted from the session list.
 #[tokio::test(flavor = "multi_thread")]
 async fn exited_children_are_reaped_and_evicted_regardless_of_code() {
     let tmp = TempDir::new().unwrap();
@@ -206,7 +184,6 @@ async fn exited_children_are_reaped_and_evicted_regardless_of_code() {
             .unwrap_or_else(|e| panic!("spawn {program}: {e}"));
     }
 
-    // Give the waiter thread time to reap.
     sleep(Duration::from_millis(500)).await;
 
     let list = client.list().await.expect("list");
@@ -218,8 +195,6 @@ async fn exited_children_are_reaped_and_evicted_regardless_of_code() {
     }
 }
 
-/// On reconnect, the daemon's `list` must still report the previously-
-/// spawned session — the data structure must outlive a single connection.
 #[tokio::test(flavor = "multi_thread")]
 async fn second_client_sees_session_from_first() {
     let tmp = TempDir::new().unwrap();
@@ -254,7 +229,7 @@ async fn second_client_sees_session_from_first() {
             )
             .await
             .expect("spawn");
-        drop(client); // simulate Tauri app exit
+        drop(client);
         pid
     };
 
@@ -270,18 +245,11 @@ async fn second_client_sees_session_from_first() {
         .expect("session should persist across client reconnect");
     assert_eq!(entry.pid, pid_from_first);
 
-    // Clean up.
     client2.close(session_id).await.expect("close");
     sleep(Duration::from_millis(100)).await;
     let _ = unsafe { libc::kill(pid_from_first as i32, libc::SIGKILL) };
 }
 
-// ── Terminal output flow control ──
-
-/// Drain everything currently buffered on `rx` until it goes quiet for
-/// `quiet` (no new bytes), or `max` elapses. Used to flush in-flight output
-/// (broadcast channel + socket + client mpsc) before measuring a steady
-/// state.
 async fn drain_until_quiet(
     rx: &mut tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
     quiet: Duration,
@@ -293,14 +261,13 @@ async fn drain_until_quiet(
             break;
         }
         match tokio::time::timeout(quiet, rx.recv()).await {
-            Ok(Some(_)) => continue, // got bytes — keep draining
-            Ok(None) => break,       // channel closed
-            Err(_) => break,         // quiet window with no bytes
+            Ok(Some(_)) => continue,
+            Ok(None) => break,
+            Err(_) => break,
         }
     }
 }
 
-/// Count bytes received on `rx` over `dur`.
 async fn count_bytes_for(
     rx: &mut tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
     dur: Duration,
@@ -321,10 +288,6 @@ async fn count_bytes_for(
     total
 }
 
-/// The headline flow-control test: pausing a session stops the daemon from
-/// draining the PTY (so a flooding child blocks on write), and resuming lets
-/// output flow again. `yes` is the flood source — it writes "y\n" forever and
-/// blocks once the kernel PTY buffer fills behind a paused reader.
 #[tokio::test(flavor = "multi_thread")]
 async fn set_flow_paused_stops_and_resumes_output() {
     let tmp = TempDir::new().unwrap();
@@ -346,15 +309,12 @@ async fn set_flow_paused_stops_and_resumes_output() {
 
     let mut rx = client.attach(session_id.clone()).await.expect("attach");
 
-    // Phase 1 — flowing. `yes` floods; we should see plenty quickly.
     let flowing = count_bytes_for(&mut rx, Duration::from_millis(300)).await;
     assert!(
         flowing > 50_000,
         "expected a flood of output while flowing, got only {flowing} bytes"
     );
 
-    // Pause, then flush whatever was already in flight (broadcast + socket +
-    // client mpsc) so we measure the steady paused state, not the backlog.
     client
         .set_flow_paused(session_id.clone(), true)
         .await
@@ -366,17 +326,12 @@ async fn set_flow_paused_stops_and_resumes_output() {
     )
     .await;
 
-    // Phase 2 — paused. The read thread is parked, the kernel PTY buffer is
-    // full, and `yes` is blocked on write, so essentially nothing new arrives.
-    // (FLOW_MAX_PARK is 10s, well beyond this window, so the backstop can't
-    // fire and mask a broken pause.)
     let while_paused = count_bytes_for(&mut rx, Duration::from_millis(500)).await;
     assert!(
         while_paused < 8192,
         "expected ~no output while paused, got {while_paused} bytes (pause not honoured?)"
     );
 
-    // Phase 3 — resumed. Output must flow again.
     client
         .set_flow_paused(session_id.clone(), false)
         .await
@@ -390,10 +345,6 @@ async fn set_flow_paused_stops_and_resumes_output() {
     client.close(session_id).await.expect("close");
 }
 
-/// A fresh `Attach` must clear a stale pause — the fail-safe that prevents a
-/// crashed client from leaving a PTY wedged forever. We pause, drop the
-/// client (simulating a crash without a resume), reconnect, re-attach, and
-/// confirm output flows again.
 #[tokio::test(flavor = "multi_thread")]
 async fn attach_clears_a_stale_flow_pause() {
     let tmp = TempDir::new().unwrap();
@@ -415,7 +366,6 @@ async fn attach_clears_a_stale_flow_pause() {
 
     {
         let mut rx = client.attach(session_id.clone()).await.expect("attach 1");
-        // Confirm it's flowing, then pause and abandon the connection.
         let flowing = count_bytes_for(&mut rx, Duration::from_millis(200)).await;
         assert!(flowing > 0, "expected output before pause");
         client
@@ -423,12 +373,9 @@ async fn attach_clears_a_stale_flow_pause() {
             .await
             .expect("pause");
     }
-    // Drop the first client entirely — a crashed app that never resumed.
     drop(client);
     sleep(Duration::from_millis(150)).await;
 
-    // Reconnect and re-attach. The daemon clears flow_paused on Attach, so
-    // output must flow despite the earlier pause never being released.
     let client2 = PtyDaemonClient::connect(&socket_path)
         .await
         .expect("reconnect");

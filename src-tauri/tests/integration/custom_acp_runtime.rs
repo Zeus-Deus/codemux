@@ -1,4 +1,3 @@
-//! Credential-free process qualification; parent owns execution of this lane.
 #[path = "../helpers/custom_acp_python.rs"]
 mod test_python;
 
@@ -120,7 +119,6 @@ async fn replacement_restart(mode: &str, old_id: &str, new_id: &str) {
     f.provider.set_model(thread.clone(), "vendor:model [1m]".into()).await.unwrap();
     let binding = f.store.binding(&thread.0).unwrap().unwrap();
     f.provider.stop_session(thread.clone()).await.unwrap();
-    // Reach actual resume before inspecting intent: retired values must not wedge startup.
     let resumed = f.provider.start_session(f.input(&thread.0, None)).await;
     if resumed.is_ok() { f.provider.stop_session(thread.clone()).await.unwrap(); }
     assert!(resumed.is_ok(), "replacement catalog must remain resumable: {resumed:?}");
@@ -280,8 +278,6 @@ async fn generic_acp_queue_is_bounded_and_cancellation_releases_capacity() {
 }
 #[tokio::test]
 async fn generic_acp_malformed_protocol_and_process_exit_settle_and_teardown() {
-    // bad-json requires the parent's JsonRpcChild internal health notification;
-    // raw malformed bytes cannot be observed through today's lossy transport API.
     for mode in ["bad-update", "exit", "bad-json"] {
         let f = Fixture::new(mode);
         f.provider

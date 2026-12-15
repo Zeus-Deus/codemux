@@ -1,16 +1,3 @@
-// A small MCP client library for live scenarios: the outside doors an
-// outside agent uses, driven from a script.
-//
-//   StdioMcpClient.spawn(env, argv, opts)  `codemux mcp …` inside the sandbox (sandbox-run.sh)
-//   new HttpMcpClient(url, token)          the agent connector's /mcp
-//   codemuxCli(env, args, opts)            any `codemux` verb on the host, against the root
-//   toolResult(result)                     a tools/call result → its value, or throws McpToolError
-//   settle(client, receipt)                poll operation_status until the receipt settles
-//   finishRun(client, …)                   thread_wait until the run is no longer running
-//
-// Every request is id-correlated, so answers may arrive in any order; the
-// stdio client records the order they arrived in, which scenarios use to
-// prove one connection served calls concurrently.
 import { execFile, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { dirname, join } from "node:path";
@@ -19,10 +6,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const SANDBOX_RUN = join(here, "sandbox-run.sh");
-/** The revision these clients ask for (any supported one works). */
 export const PROTOCOL_VERSION = "2025-06-18";
 
-/** A tool call that answered `isError`: the shared `code: message` shape. */
 export class McpToolError extends Error {
   constructor(code, message, result) {
     super(`${code}: ${message}`);
@@ -50,9 +35,6 @@ export class HttpStatusError extends Error {
   }
 }
 
-/** One door's tools/call result, the same shape on every door: `isError`
- *  and `structuredContent` (`error {code, message, retryable}` on failure).
- *  Legacy stdio tools answer text only, `code: message` on failure. */
 export function toolResult(result) {
   const text = result?.content?.[0]?.text ?? "";
   if (result?.isError) {
@@ -81,9 +63,6 @@ export function xdgEnv(env) {
   };
 }
 
-/** `codemux <args>` on the host against the root (no sandbox; it reaches only
- *  the root's socket). Resolves to `{code, stdout, stderr}` whatever the exit
- *  code; rejects only when the command could not run or was aborted. */
 export function codemuxCli(env, args, { signal, extraEnv = {}, input } = {}) {
   return new Promise((resolve, reject) => {
     const child = execFile(env.BIN, args, {
@@ -102,10 +81,6 @@ export function codemuxCli(env, args, { signal, extraEnv = {}, input } = {}) {
   });
 }
 
-/** `argv` inside the sandbox (sandbox-run.sh), to completion: `{code,
- *  stdout, stderr}` whatever the exit code. `input` is written to its stdin,
- *  which is then closed. The sandbox's `timeout -s TERM` stops it; an
- *  aborted `signal` closes its stdin, nothing more (never a kill). */
 export function sandboxRun(env, argv, { signal, timeoutSec = 600, cwd, extraEnv = {}, input = "" } = {}) {
   const args = ["--root", env.ROOT, "--cwd", cwd ?? env.ROOT, "--timeout", String(timeoutSec)];
   for (const [key, value] of Object.entries(extraEnv)) args.push("--env", `${key}=${value}`);
@@ -125,7 +100,6 @@ export function sandboxRun(env, argv, { signal, timeoutSec = 600, cwd, extraEnv 
   });
 }
 
-/** The JSON a CLI run printed, or null. */
 export function printed(run) {
   try {
     return JSON.parse(run.stdout);
@@ -134,15 +108,12 @@ export function printed(run) {
   }
 }
 
-/** `codemux mcp …` as an outside client spawns it, inside the sandbox. */
 export class StdioMcpClient {
-  /** `argv` is the whole command, e.g. `[env.BIN, "mcp", "--client", "hermes"]`. */
   static spawn(env, argv, { signal, timeoutSec = 600, cwd, extraEnv = {} } = {}) {
     const args = ["--root", env.ROOT, "--cwd", cwd ?? env.ROOT, "--timeout", String(timeoutSec)];
     for (const [key, value] of Object.entries(extraEnv)) args.push("--env", `${key}=${value}`);
     const child = spawn(SANDBOX_RUN, [...args, "--", ...argv], {
       stdio: ["pipe", "pipe", "pipe"],
-      // sandbox-run.sh builds the sandbox's own allow-listed env.
       env: { HOME: process.env.HOME, PATH: process.env.PATH ?? "/usr/bin:/bin", USER: process.env.USER ?? "", LANG: process.env.LANG ?? "C.UTF-8" },
     });
     return new StdioMcpClient(child, signal);
@@ -153,7 +124,6 @@ export class StdioMcpClient {
     this.nextId = 0;
     this.waiting = new Map();
     this.early = new Map();
-    /** Arrival order of every answer, by request id. */
     this.arrival = new Map();
     this.arrivals = 0;
     this.stderr = "";
@@ -176,7 +146,6 @@ export class StdioMcpClient {
       }
     });
     child.stderr.on("data", (chunk) => { this.stderr = (this.stderr + chunk).slice(-20_000); });
-    // An aborted scenario hangs up, which is how a stdio server is stopped.
     signal?.addEventListener("abort", () => this.child.stdin.end(), { once: true });
     this.signal = signal;
   }
@@ -185,7 +154,6 @@ export class StdioMcpClient {
     this.child.stdin.write(`${JSON.stringify(message)}\n`);
   }
 
-  /** Sends a request without waiting; returns its id. */
   send(method, params = {}) {
     const id = (this.nextId += 1);
     this.write({ jsonrpc: "2.0", id, method, params });
@@ -196,12 +164,10 @@ export class StdioMcpClient {
     this.write({ jsonrpc: "2.0", method, params });
   }
 
-  /** The order an answer arrived in (1-based), or undefined if it has not. */
   arrivedAt(id) {
     return this.arrival.get(id);
   }
 
-  /** The answer to `id`, whatever order answers arrive in. */
   response(id, ms = 60_000) {
     if (this.early.has(id)) {
       const message = this.early.get(id);
@@ -237,20 +203,16 @@ export class StdioMcpClient {
     return (await this.request("tools/list", {}, 30_000)).tools;
   }
 
-  /** A tool's value, or throws McpToolError / McpRpcError. */
   async call(tool, args = {}, { timeoutMs = 120_000 } = {}) {
     return toolResult(await this.request("tools/call", { name: tool, arguments: args }, timeoutMs + 30_000));
   }
 
-  /** Ends stdin and waits up to 10 s for the server to exit: its exit code,
-   *  or null if it is still running (it then ends at sandbox-run's timeout). */
   async close() {
     this.child.stdin.end();
     return Promise.race([this.exited, sleep(10_000).then(() => null)]);
   }
 }
 
-/** The connector's /mcp with a bearer token. */
 export class HttpMcpClient {
   constructor(url, token, { signal } = {}) {
     this.url = url;
@@ -259,7 +221,6 @@ export class HttpMcpClient {
     this.nextId = 0;
   }
 
-  /** One JSON-RPC request: `{status, body}` (body null when not JSON). */
   async rpc(method, params = {}) {
     const response = await fetch(this.url, {
       method: "POST",
@@ -305,7 +266,6 @@ export class HttpMcpClient {
   }
 }
 
-/** Polls `operation_status` until the receipt is no longer accepted or running. */
 export async function settle(client, receipt, { timeoutMs = 300_000, intervalMs = 500, signal } = {}) {
   const deadline = Date.now() + timeoutMs;
   let current = receipt;
@@ -317,12 +277,10 @@ export async function settle(client, receipt, { timeoutMs = 300_000, intervalMs 
   return current;
 }
 
-/** The run a settled launch or send receipt started, if it names one. */
 export function turnOf(receipt) {
   return receipt?.result?.turn?.turn_id || null;
 }
 
-/** `thread_wait` until the run is not running (or `timeoutMs` passes). */
 export async function finishRun(client, { workspaceId, threadId, turnId = null, waitMs = 120_000, timeoutMs = 300_000, signal } = {}) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
@@ -335,9 +293,6 @@ export async function finishRun(client, { workspaceId, threadId, turnId = null, 
   }
 }
 
-/** The thread's status once its run needs input. A wait without `since` does
- *  not return for input already pending when it starts, so read the status,
- *  then wait for the next change. */
 export async function untilInput(client, { workspaceId, threadId, timeoutMs = 300_000, signal } = {}) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {

@@ -11,19 +11,12 @@ use std::path::{Path, PathBuf};
 
 #[tauri::command]
 pub async fn check_is_git_repo(path: String) -> bool {
-    // Expand a leading `~` — the New Project / project-picker paths can be
-    // typed by hand, and `is_git_repo` does no shell-style expansion.
     let path = crate::project::expand_tilde(&path);
     tokio::task::spawn_blocking(move || crate::git::is_git_repo(Path::new(&path)))
         .await
         .unwrap_or(false)
 }
 
-// Bare-init variant behind the user-facing "Initialize Git" affordance:
-// runs ONLY `git init`, never staging or committing the user's existing
-// files. `create_empty_repo`'s new-project flow uses the commit-ful
-// `crate::git::git_init_repo` instead — see `crate::git::git_init_no_commit`
-// for the full rationale.
 #[tauri::command]
 pub async fn init_git_repo_no_commit(path: String) -> Result<String, String> {
     let path = crate::project::expand_tilde(&path);
@@ -32,9 +25,6 @@ pub async fn init_git_repo_no_commit(path: String) -> Result<String, String> {
         .map_err(|e| format!("init_git_repo_no_commit task join failed: {e}"))?
 }
 
-/// Project locations must be absolute once `~` is expanded. A relative path
-/// resolves against the app process's cwd, which is never where the user
-/// meant the project to go.
 fn require_absolute_location(path: &str) -> Result<(), String> {
     if Path::new(path).is_absolute() {
         Ok(())
@@ -65,8 +55,6 @@ fn new_project_path(location: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(repo_path)
 }
 
-/// The new-project flow commits everything in the folder, so it may only
-/// claim a folder that is missing or empty, never a user's existing files.
 fn ensure_new_project_dir(repo_path: &Path) -> Result<(), String> {
     match std::fs::read_dir(repo_path) {
         Ok(mut entries) => match entries.next() {
@@ -81,10 +69,6 @@ fn ensure_new_project_dir(repo_path: &Path) -> Result<(), String> {
     }
 }
 
-/// Claim `repo_path` for a new project. Returns whether this call created
-/// the folder. The final component is made with `create_dir`, never
-/// `create_dir_all`, so `AlreadyExists` proves the folder isn't ours; such a
-/// folder is only accepted while empty.
 fn claim_new_project_dir(repo_path: &Path) -> Result<bool, String> {
     if let Some(parent) = repo_path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create directory: {e}"))?;
@@ -102,10 +86,6 @@ fn claim_new_project_dir(repo_path: &Path) -> Result<bool, String> {
     }
 }
 
-/// Make the empty `.git` that `git init` then fills in. `create_dir` fails
-/// if anything is already there, so a `.git` another process put in the
-/// folder after it was claimed is refused, and a rollback only ever removes
-/// a `.git` this call made.
 fn claim_git_dir(repo_path: &Path) -> Result<(), String> {
     std::fs::create_dir(repo_path.join(".git")).map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
@@ -116,15 +96,8 @@ fn claim_git_dir(repo_path: &Path) -> Result<(), String> {
     })
 }
 
-/// One project creation at a time, so two requests can't claim and init the
-/// same folder together, and a rollback never races another creation.
 static NEW_PROJECT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Create `repo_path` (missing or empty) and an empty `.git` in it, then run
-/// `init` there. When `init` fails, undo only what this call made so a retry
-/// finds the folder as it was. Without this, a failed initial commit (no git
-/// identity, signing error) leaves a `.git` that makes every retry hit
-/// "isn't empty".
 fn create_new_project(
     repo_path: &Path,
     init: impl FnOnce(&Path) -> Result<String, String>,
@@ -142,10 +115,6 @@ fn create_new_project(
     Ok(())
 }
 
-/// Remove what a failed `create_new_project` made: the `.git` it claimed
-/// and `git init` filled in, then the folder itself if this call created it
-/// and it is empty again. The folder is never removed recursively: anything
-/// else in it was put there by someone else.
 fn roll_back_new_project(repo_path: &Path, created_dir: bool, owns_git_dir: bool) {
     if owns_git_dir {
         let git_dir = repo_path.join(".git");
@@ -164,10 +133,6 @@ fn roll_back_new_project(repo_path: &Path, created_dir: bool, owns_git_dir: bool
 
 #[tauri::command]
 pub async fn create_empty_repo(parent_dir: String, name: String) -> Result<String, String> {
-    // A literal `~` is never expanded by the filesystem, so without this
-    // creating the folder would make a phantom directory named `~` under the
-    // process cwd and the workspace would store a broken `~/...` path that
-    // no terminal can `chdir` into.
     let parent_dir = crate::project::expand_tilde(&parent_dir);
     require_absolute_location(&parent_dir)?;
     let repo_path = new_project_path(Path::new(&parent_dir), &name)?;
@@ -298,9 +263,6 @@ pub async fn git_discard_file(path: String, file: String) -> Result<(), String> 
         .map_err(|e| format!("git_discard_file task join failed: {e}"))?
 }
 
-/// Commits this branch has that `base` does not — the create-pull-request
-/// form's draft material. Capped by `limit` so a branch that never got
-/// rebased can't hand the form a thousand subjects.
 #[tauri::command]
 pub async fn git_commits_ahead(
     path: String,
@@ -414,8 +376,6 @@ struct CloneProgress {
     detail: String,
 }
 
-/// Serde payload for the `git-clone-progress` Tauri event. `targetDir` lets a
-/// listener filter to its own in-flight clone (there could be several).
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct GitCloneProgress {
@@ -425,12 +385,8 @@ struct GitCloneProgress {
     detail: String,
 }
 
-/// Wire event name shared with the frontend (`src/tauri/events.ts`).
 const GIT_CLONE_PROGRESS_EVENT: &str = "git-clone-progress";
 
-/// git's progress phases that carry a `NN%` completion. Anything else
-/// (remote chatter, `fatal:` errors, `done.` footers) is treated as
-/// non-progress and routed to the error tail instead.
 const CLONE_PROGRESS_PHASES: &[&str] = &[
     "Counting objects",
     "Compressing objects",
@@ -440,9 +396,6 @@ const CLONE_PROGRESS_PHASES: &[&str] = &[
     "Unpacking objects",
 ];
 
-/// Extract a trailing/embedded `NN%` from a progress fragment, clamped to
-/// 0–100. Hand-rolled (no regex dep) — walk to each `%` and read the digit
-/// run before it.
 fn parse_percent(s: &str) -> Option<u8> {
     let bytes = s.as_bytes();
     for (i, &b) in bytes.iter().enumerate() {
@@ -474,8 +427,6 @@ fn parse_clone_progress(line: &str) -> Option<CloneProgress> {
         return None;
     }
 
-    // Strip any number of leading `remote:` prefixes — server-side phases
-    // arrive as `remote: Counting objects: 42% (...)`.
     let mut content = trimmed;
     while let Some(rest) = content.strip_prefix("remote:") {
         content = rest.trim_start();
@@ -484,7 +435,6 @@ fn parse_clone_progress(line: &str) -> Option<CloneProgress> {
         return None;
     }
 
-    // "Cloning into 'repo'..." — the opening line, no percent.
     if content.starts_with("Cloning into") {
         return Some(CloneProgress {
             phase: "Cloning".to_string(),
@@ -493,8 +443,6 @@ fn parse_clone_progress(line: &str) -> Option<CloneProgress> {
         });
     }
 
-    // Progress lines are "<label>: <rest with NN%>". Only accept a known
-    // phase label so arbitrary remote chatter falls through to the tail.
     let colon = content.find(':')?;
     let label = content[..colon].trim();
     let phase = CLONE_PROGRESS_PHASES
@@ -521,32 +469,19 @@ pub async fn git_clone_repo<R: tauri::Runtime>(
     use tauri::Emitter;
     use tokio::io::AsyncReadExt;
 
-    // Fail if git produces NO new output for this long. A healthy slow clone
-    // keeps emitting `--progress` lines, so it can run for hours without ever
-    // tripping this — only a genuinely wedged transfer stalls. (This replaces
-    // the old absolute 120s cap that killed legitimate slow clones.)
     const STALL: Duration = Duration::from_secs(120);
 
-    // A literal `~` would clone into a phantom `~` directory under the
-    // process cwd, and so would any other relative target. Expand the one,
-    // refuse the other.
     let target_dir = crate::project::expand_tilde(&target_dir);
     require_absolute_location(&target_dir)?;
 
-    // Record pre-existence so a stall-kill only removes a dir WE created —
-    // never a directory the user already had.
     let existed_before = Path::new(&target_dir).exists();
 
     let mut child = crate::git::git_command_tokio()
-        // `--` keeps a URL that starts with `-` from reading as an option.
         .args(["clone", "--progress", "--", &url, &target_dir])
         .stderr(Stdio::piped())
         .stdout(Stdio::null())
         .stdin(Stdio::null())
-        // No interactive credential prompt: an auth-required URL should fail
-        // fast instead of blocking forever on a hidden password prompt.
         .env("GIT_TERMINAL_PROMPT", "0")
-        // If this future is dropped (command cancelled), reap the child.
         .kill_on_drop(true)
         .spawn()
         .map_err(|e| format!("Failed to run git clone: {e}"))?;
@@ -558,8 +493,6 @@ pub async fn git_clone_repo<R: tauri::Runtime>(
 
     let mut buf = [0u8; 4096];
     let mut pending: Vec<u8> = Vec::new();
-    // Last ~20 non-progress lines, so a real failure returns git's own
-    // message instead of progress spam.
     let mut tail: VecDeque<String> = VecDeque::new();
     let mut last_phase: Option<String> = None;
     let mut last_percent: Option<u8> = None;
@@ -567,19 +500,15 @@ pub async fn git_clone_repo<R: tauri::Runtime>(
 
     loop {
         match tokio::time::timeout(STALL, stderr.read(&mut buf)).await {
-            // No output at all for STALL seconds → wedged transfer.
             Err(_) => {
                 stalled = true;
                 let _ = child.start_kill();
                 break;
             }
-            // EOF — git has closed stderr and is exiting.
             Ok(Ok(0)) => break,
             Ok(Ok(n)) => {
                 pending.extend_from_slice(&buf[..n]);
 
-                // git delimits in-place progress with `\r`, real lines with
-                // `\n` — split on both. Keep any trailing partial fragment.
                 let mut lines: Vec<String> = Vec::new();
                 let mut start = 0;
                 for i in 0..pending.len() {
@@ -595,8 +524,6 @@ pub async fn git_clone_repo<R: tauri::Runtime>(
                 for line in lines {
                     match parse_clone_progress(&line) {
                         Some(progress) => {
-                            // Light throttle: only emit when the phase or the
-                            // percent actually changed.
                             if last_phase.as_deref() != Some(progress.phase.as_str())
                                 || last_percent != progress.percent
                             {
@@ -631,12 +558,9 @@ pub async fn git_clone_repo<R: tauri::Runtime>(
         }
     }
 
-    // Reap the child (also completes the kill we started on stall).
     let status = child.wait().await;
 
     if stalled {
-        // We killed it, so git didn't get to clean up its own partial work.
-        // Remove the target ONLY if it didn't exist before we started.
         if !existed_before {
             let _ = std::fs::remove_dir_all(&target_dir);
         }
@@ -674,14 +598,12 @@ mod clone_progress_tests {
             ("Cloning into 'my-repo'...", "Cloning", None),
             ("remote: Counting objects:  42% (1260/2934)", "Counting objects", Some(42)),
             ("remote: Compressing objects: 100% (10/10), done.", "Compressing objects", Some(100)),
-            // The throughput detail is kept verbatim.
             (
                 "Receiving objects:  42% (1234/2934), 12.00 MiB | 1.20 MiB/s",
                 "Receiving objects",
                 Some(42),
             ),
             ("Resolving deltas:  10% (29/290)", "Resolving deltas", Some(10)),
-            // Defensive: a malformed 999% must never overflow the u8 payload.
             ("Receiving objects: 999% (1/1)", "Receiving objects", Some(100)),
         ] {
             assert_eq!(
@@ -696,8 +618,6 @@ mod clone_progress_tests {
         }
     }
 
-    /// Non-progress lines must fall through so they can land in the error
-    /// tail rather than firing a bogus progress event.
     #[test]
     fn non_progress_lines_are_none() {
         for line in [
@@ -735,7 +655,6 @@ mod project_location_tests {
         for bad in ["", "  ", ".", "..", "a/b", "a\\b", "/abs"] {
             assert!(new_project_path(&location, bad).is_err(), "{bad:?} should be refused");
         }
-        // A relative location never yields a project path, whatever the name.
         assert!(new_project_path(Path::new("Projects"), "app").is_err());
     }
 
@@ -757,7 +676,6 @@ mod project_location_tests {
         assert!(ensure_new_project_dir(dir.path()).is_err());
     }
 
-    /// Stands in for `git init` succeeding and the initial commit failing.
     fn init_then_fail(path: &Path) -> Result<String, String> {
         std::fs::create_dir_all(path.join(".git").join("objects")).unwrap();
         std::fs::write(path.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
@@ -796,7 +714,6 @@ mod project_location_tests {
             repo.join(".git").canonicalize().unwrap()
         );
 
-        // A real init followed by a failure is undone completely.
         let failed = dir.path().join("failed");
         assert!(create_new_project(&failed, |p| {
             crate::git::git_init_no_commit(p)?;
@@ -840,8 +757,6 @@ mod project_location_tests {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("app");
         std::fs::create_dir(&repo).unwrap();
-        // Another process makes `.git` between the empty-folder check and
-        // the `.git` claim.
         claim_new_project_dir(&repo).unwrap();
         std::fs::create_dir(repo.join(".git")).unwrap();
         std::fs::write(repo.join(".git").join("HEAD"), "theirs").unwrap();

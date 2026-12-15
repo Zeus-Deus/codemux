@@ -1,18 +1,6 @@
-//! Small, safe replacement of config files Codemux edits or owns.
-//!
-//! Every change is staged in a uniquely named sibling file, flushed, and
-//! renamed over the target, so a reader never sees a half-written file and
-//! two writers never share a staging file. An edit of a file someone else
-//! also writes (an agent's own config) passes the bytes it was planned from:
-//! if the file changed meanwhile, nothing is replaced and the caller can plan
-//! again. That check narrows the race with an uncooperative writer; it cannot
-//! close it.
-
 use std::io::{ErrorKind, Write as _};
 use std::path::Path;
 
-/// The file's bytes, or `None` when it does not exist. Any other read error
-/// is returned, so a caller never mistakes an unreadable file for a missing one.
 pub fn read_existing(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
     match std::fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
@@ -21,8 +9,6 @@ pub fn read_existing(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
     }
 }
 
-/// Write `contents` to `path` unless it already holds exactly them. Returns
-/// whether it wrote. Creates the parent directory when needed.
 pub fn write_if_changed(path: &Path, contents: &[u8]) -> std::io::Result<bool> {
     let current = read_existing(path)?;
     if current.as_deref() == Some(contents) {
@@ -35,10 +21,6 @@ pub fn write_if_changed(path: &Path, contents: &[u8]) -> std::io::Result<bool> {
     Ok(true)
 }
 
-/// Atomically replace `path` with `contents`, provided it still holds
-/// `original` (`None`: it must still be missing). The existing file's
-/// permissions are kept. A file that changed meanwhile is left alone and
-/// reported as an error that says so.
 pub fn replace_if_unchanged(path: &Path, original: Option<&[u8]>, contents: &[u8]) -> std::io::Result<()> {
     let parent = parent_of(path)?;
     let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
@@ -49,13 +31,11 @@ pub fn replace_if_unchanged(path: &Path, original: Option<&[u8]>, contents: &[u8
     staged.write_all(contents)?;
     staged.as_file().sync_all()?;
     ensure_unchanged(path, original)?;
-    // Dropping `staged` on any error above removes the staging file.
     staged.persist(path).map_err(|error| error.error)?;
     sync_dir(parent);
     Ok(())
 }
 
-/// Delete `path`, provided it still holds `original`.
 pub fn remove_if_unchanged(path: &Path, original: &[u8]) -> std::io::Result<()> {
     ensure_unchanged(path, Some(original))?;
     std::fs::remove_file(path)?;
@@ -78,7 +58,6 @@ fn parent_of(path: &Path) -> std::io::Result<&Path> {
     }
 }
 
-/// Makes a rename durable across power loss. Best effort; Unix only.
 fn sync_dir(dir: &Path) {
     #[cfg(unix)]
     if let Ok(dir) = std::fs::File::open(dir) {
@@ -150,7 +129,6 @@ mod tests {
         assert!(remove_if_unchanged(&path, b"planned from").is_err());
         assert!(path.exists());
         assert!(leftovers(dir.path()).is_empty(), "the staging file is cleaned up");
-        // A file planned as missing must still be missing.
         let fresh = dir.path().join("b.json");
         std::fs::write(&fresh, b"appeared").unwrap();
         assert!(replace_if_unchanged(&fresh, None, b"ours").is_err());
@@ -166,7 +144,6 @@ mod tests {
                 let path = path.clone();
                 std::thread::spawn(move || {
                     let contents = format!("writer-{i}-").repeat(4096);
-                    // Each either wins or sees another's file; none tears.
                     let _ = replace_if_unchanged(&path, read_existing(&path).unwrap().as_deref(), contents.as_bytes());
                 })
             })
@@ -184,7 +161,6 @@ mod tests {
     fn unreadable_is_not_missing() {
         let dir = tempfile::tempdir().unwrap();
         assert!(read_existing(&dir.path().join("absent")).unwrap().is_none());
-        // A directory where a file is expected is an error, not "missing".
         assert!(read_existing(dir.path()).is_err());
     }
 }

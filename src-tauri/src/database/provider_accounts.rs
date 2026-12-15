@@ -1,22 +1,8 @@
-//! Extra provider accounts (`crate::provider_accounts`).
-//!
-//! The CLI's own sign-in is the implicit `default` account and has no row.
-//! Each extra account owns a home directory the CLI is pointed at with
-//! `CLAUDE_CONFIG_DIR` / `CODEX_HOME`. Defaults are scoped: the empty scope
-//! is the app-wide default. Other scopes are workspace ids from when defaults
-//! could be set per workspace; nothing reads them any more. A binding
-//! pins the account a chat thread runs on. No foreign keys: a binding must
-//! survive its session row being rebuilt, and a removed account simply
-//! stops resolving.
 use super::*;
 
-/// One extra account, as stored.
-/// What removing an account took from its chats.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RemovedAccount {
-    /// `(thread, native id)` of chats whose native id was cleared.
     pub cleared: Vec<(String, String)>,
-    /// `(thread, provider)` of every binding that named the account.
     pub unbound: Vec<(String, String)>,
 }
 
@@ -52,8 +38,6 @@ pub(super) fn create_schema(conn: &Connection) -> Result<(), String> {
         );",
     )
     .map_err(|e| format!("Failed to create provider account tables: {e}"))?;
-    // Which account produced each usage row. NULL is the default account,
-    // which is also what every row written before accounts existed means.
     if let Err(e) = conn.execute("ALTER TABLE agent_usage_ledger ADD COLUMN account_id TEXT", []) {
         if !e.to_string().contains("duplicate column name") {
             return Err(format!("Failed to add usage account column: {e}"));
@@ -73,7 +57,6 @@ fn account_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProviderAccount
 }
 
 impl DatabaseStore {
-    /// Every extra account, oldest first.
     pub fn provider_accounts(&self) -> Result<Vec<ProviderAccountRow>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn
@@ -126,10 +109,6 @@ impl DatabaseStore {
         Ok(changed > 0)
     }
 
-    /// Remove an account with every default and binding naming it. Chats
-    /// that ran on it fall back to whatever default applies next, starting
-    /// fresh: their native id names a transcript that left with the account,
-    /// and any older copy elsewhere predates what the chat shows.
     pub fn delete_provider_account(&self, id: &str) -> Result<RemovedAccount, String> {
         let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
@@ -179,7 +158,6 @@ impl DatabaseStore {
         Ok(RemovedAccount { cleared, unbound })
     }
 
-    /// The default for `provider` in `scope` (`""` = app-wide).
     pub fn provider_account_default(&self, scope: &str, provider: &str) -> Result<Option<String>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.query_row(
@@ -191,7 +169,6 @@ impl DatabaseStore {
         .map_err(|e| e.to_string())
     }
 
-    /// Every default in `scope`, keyed by provider.
     pub fn provider_account_defaults(&self, scope: &str) -> Result<HashMap<String, String>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn
@@ -205,7 +182,6 @@ impl DatabaseStore {
         Ok(rows)
     }
 
-    /// Set the default, or clear it with `None` so the next scope applies.
     pub fn set_provider_account_default(
         &self,
         scope: &str,
@@ -228,9 +204,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// The account `thread_id` is pinned to for `provider`. A chat that
-    /// moved between providers keeps one binding per provider, so switching
-    /// back resumes on the account that holds that provider's transcript.
     pub fn provider_account_binding(&self, thread_id: &str, provider: &str) -> Result<Option<String>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.query_row(
@@ -258,7 +231,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// Give `to` every binding `from` has (a provider re-keyed the thread).
     pub fn copy_provider_account_bindings(&self, from: &str, to: &str) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute(
@@ -367,8 +339,6 @@ mod tests {
             account_id: account.map(str::to_string),
         };
         db.upsert_provider_usage_rows(&[row(Some("work"), 1)]).unwrap();
-        // A later scan sees the copy in another home: totals update, the
-        // owner does not.
         db.upsert_provider_usage_rows(&[row(None, 2)]).unwrap();
         let rows = db.usage_rows_since(0).unwrap();
         assert_eq!(rows.len(), 1);

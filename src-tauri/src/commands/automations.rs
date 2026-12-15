@@ -1,14 +1,3 @@
-//! Tauri commands for the Automations feature.
-//!
-//! These wrap the `DatabaseStore` CRUD with frontend-shaped errors and
-//! keep the derived `next_run_at` column in step with the `schedule`:
-//! every create, schedule edit, or resume recomputes the next fire time
-//! from now, so a paused automation never fires a backlog when resumed.
-//!
-//! Account sync is intentionally not wired here yet — automations carry
-//! the same `dirty` flag as hosts, so a future `automations_sync` can
-//! push deltas without any change to this surface.
-
 use crate::automations::{recurrence, webhook};
 use crate::database::automation_triggers::{AutomationTrigger, SignatureEncoding, WebhookSignature};
 use crate::database::{AutomationInput, AutomationRecord, AutomationRunRecord, DatabaseStore};
@@ -16,8 +5,6 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
-/// Maximum prompt length. Matches the cap other agentic tools use for a
-/// single instruction blob and keeps a stray paste from bloating the DB.
 const MAX_PROMPT_LEN: usize = 100_000;
 const MAX_NAME_LEN: usize = 200;
 const MAX_AGENT_LEN: usize = 50;
@@ -25,9 +12,6 @@ const MAX_SCHEDULE_LEN: usize = 2_000;
 const MAX_TIMEZONE_LEN: usize = 100;
 const MAX_RETENTION: i64 = 1_000;
 
-/// Frontend-facing view of an automation. Drops `deleted_at` (soft-delete
-/// tombstones never reach the UI) but keeps `dirty` so a later sync-status
-/// indicator has the data it needs.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct AutomationView {
     pub id: i64,
@@ -44,44 +28,33 @@ pub struct AutomationView {
     pub retention_limit: i64,
     pub last_run_at: Option<String>,
     pub next_run_at: Option<String>,
-    /// Status of the most recent run — drives the at-a-glance health
-    /// dot in the list. `None` until the automation has fired.
     pub last_run_status: Option<String>,
     pub created_at: String,
     pub updated_at: String,
     pub dirty: bool,
     pub trigger_type: AutomationTrigger,
-    /// Webhook setup, for webhook automations. Leaves out the URL token,
-    /// since this view also reaches agents over MCP; the desktop UI reads
-    /// it with `automations_webhook_credentials`.
     pub webhook: Option<WebhookView>,
 }
 
-/// A webhook automation's public setup.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct WebhookView {
     pub id: String,
-    /// The signature check, if one is configured.
     pub signature: Option<WebhookSignature>,
-    /// `secrets.id` of the signing secret. Never the value.
     pub secret_ref: Option<String>,
 }
 
-/// The two halves of a webhook automation's URL.
 #[derive(Debug, Serialize)]
 pub struct WebhookCredentials {
     pub webhook_id: String,
     pub token: String,
 }
 
-/// A signature check to save, naming its stored signing secret.
 #[derive(Debug, Deserialize)]
 pub struct WebhookSignatureInput {
     pub header: String,
     pub encoding: SignatureEncoding,
     #[serde(default)]
     pub prefix: String,
-    /// `secrets.id` returned by `secrets_store`.
     pub secret_ref: String,
 }
 
@@ -102,8 +75,6 @@ impl From<AutomationRecord> for AutomationView {
             retention_limit: r.retention_limit,
             last_run_at: r.last_run_at,
             next_run_at: r.next_run_at,
-            // Populated by `list_automations_impl`; a bare conversion
-            // has no run data.
             last_run_status: None,
             created_at: r.created_at,
             updated_at: r.updated_at,
@@ -118,18 +89,12 @@ impl From<AutomationRecord> for AutomationView {
     }
 }
 
-/// Result of probing whether a host can reach an automation's repo.
 #[derive(Debug, Serialize)]
 pub struct RepoAccessResult {
     pub ok: bool,
     pub message: String,
 }
 
-/// Resolve a project's `origin` remote URL — the GitHub backbone a host
-/// without `project_path` clones from. `None` for a repo with no
-/// `origin` (such an automation can only run on "This machine").
-/// Credentials embedded in the URL are stripped: the value is uploaded to
-/// the cloud, synced to every device, and displayed.
 fn resolve_project_remote(project_path: &str) -> Option<String> {
     let output = crate::git::git_command()
         .arg("-C")
@@ -148,16 +113,12 @@ fn resolve_project_remote(project_path: &str) -> Option<String> {
     }
 }
 
-/// Normalise and validate user input shared by create and update.
-/// Returns a cleaned `AutomationInput` (trimmed strings) on success.
-/// `trigger` is the automation's trigger, which input cannot change.
 fn clean_input(
     mut input: AutomationInput,
     trigger: AutomationTrigger,
 ) -> Result<AutomationInput, String> {
     input.trigger_type = Some(trigger);
     if trigger == AutomationTrigger::Webhook {
-        // No recurrence; a leftover one would only mislead.
         input.schedule.clear();
     }
     input.name = input.name.trim().to_string();
@@ -218,8 +179,6 @@ fn clean_input(
         // at the boundary so the host scheduler never has to.
         AutomationTrigger::Schedule => recurrence::validate(&input.schedule)?,
         AutomationTrigger::Webhook => {
-            // Requests arrive at this machine, and webhook automations do
-            // not sync to hosts, so the run must happen here too.
             if input.host_id.is_some() {
                 return Err("A webhook automation runs on this machine; clear the host".into());
             }
@@ -228,10 +187,6 @@ fn clean_input(
     Ok(input)
 }
 
-/// Recompute and persist `next_run_at` from the current time. The
-/// schedule is already validated by `clean_input`, so a parse failure
-/// here is unexpected — surface it rather than silently swallowing it.
-/// A webhook automation has no next run.
 fn refresh_next_run(db: &DatabaseStore, record: &AutomationRecord) -> Result<(), String> {
     if record.trigger_type == AutomationTrigger::Webhook {
         return db.set_automation_next_run(record.id, None);
@@ -240,19 +195,10 @@ fn refresh_next_run(db: &DatabaseStore, record: &AutomationRecord) -> Result<(),
     db.set_automation_next_run(record.id, next.map(|dt| dt.to_rfc3339()).as_deref())
 }
 
-// ── Shared implementation ──
-//
-// The `*_impl` functions take a plain `&DatabaseStore` so both the Tauri
-// command surface (desktop UI) and the control socket (agents / MCP)
-// run the exact same validation and `next_run_at` bookkeeping. The
-// `#[tauri::command]` wrappers below are thin adapters over them.
-
 pub fn list_automations_impl(db: &DatabaseStore) -> Vec<AutomationView> {
     db.list_automations()
         .into_iter()
         .map(|record| {
-            // Stamp the latest run's status so the list can show a
-            // health dot without the frontend fetching per-row history.
             let last_run_status = db
                 .list_automation_runs(record.id, 1)
                 .into_iter()
@@ -300,15 +246,12 @@ pub fn update_automation_impl(
     }
     let input = clean_input(input, existing.trigger_type)?;
     let record = db.update_automation(id, &input)?;
-    // The schedule may have changed — recompute the next fire time.
     refresh_next_run(db, &record)?;
     db.get_automation(id)
         .map(Into::into)
         .ok_or_else(|| format!("No automation with id {id}"))
 }
 
-/// Pause or resume an automation. Resuming recomputes `next_run_at` from
-/// now so the automation never fires the slots it missed while paused.
 pub fn set_automation_enabled_impl(
     db: &DatabaseStore,
     id: i64,
@@ -329,8 +272,6 @@ pub fn delete_automation_impl(db: &DatabaseStore, id: i64) -> Result<(), String>
     db.delete_automation(id)
 }
 
-/// Run history for one automation, newest fire first. `limit` is
-/// clamped to 1..=100.
 pub fn list_automation_runs_impl(
     db: &DatabaseStore,
     automation_id: i64,
@@ -347,7 +288,6 @@ fn webhook_credentials(record: AutomationRecord) -> Result<WebhookCredentials, S
     }
 }
 
-/// The URL id and token of a webhook automation.
 pub fn webhook_credentials_impl(db: &DatabaseStore, id: i64) -> Result<WebhookCredentials, String> {
     let record = db
         .get_automation(id)
@@ -355,12 +295,10 @@ pub fn webhook_credentials_impl(db: &DatabaseStore, id: i64) -> Result<WebhookCr
     webhook_credentials(record)
 }
 
-/// Replace a webhook automation's URL token. The old URL stops working.
 pub fn rotate_webhook_token_impl(db: &DatabaseStore, id: i64) -> Result<WebhookCredentials, String> {
     webhook_credentials(db.rotate_automation_webhook_token(id)?)
 }
 
-/// Set or clear a webhook automation's signature check.
 pub fn set_webhook_signature_impl(
     db: &DatabaseStore,
     id: i64,
@@ -380,10 +318,6 @@ pub fn set_webhook_signature_impl(
     Ok(record.into())
 }
 
-/// Fire-and-forget background sync after a mutation, so the user's
-/// other devices pick up the change within seconds. A failed sync is
-/// logged, not surfaced — the row stays `dirty` and the next sync
-/// retries. Mirrors `commands::hosts::schedule_background_sync`.
 pub fn schedule_automations_sync<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
     tauri::async_runtime::spawn(async move {
         if let Err(error) = crate::automations_sync::try_sync_with_app(&app).await {
@@ -391,8 +325,6 @@ pub fn schedule_automations_sync<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
         }
     });
 }
-
-// ── Tauri command surface ──
 
 #[tauri::command]
 pub fn automations_list(db: State<'_, DatabaseStore>) -> Vec<AutomationView> {
@@ -462,9 +394,6 @@ pub fn automations_runs(
     list_automation_runs_impl(db.inner(), automation_id, limit)
 }
 
-// Webhook settings are device-local (see `database::automation_triggers`),
-// so these commands skip the account sync the other mutations trigger.
-
 #[tauri::command]
 pub fn automations_webhook_credentials(
     db: State<'_, DatabaseStore>,
@@ -490,26 +419,14 @@ pub fn automations_set_webhook_signature(
     set_webhook_signature_impl(db.inner(), id, signature)
 }
 
-// ── Repo-access preflight ──
-//
-// `git ls-remote` does a real authentication handshake against the
-// exact repo URL without cloning — the canonical "can this host reach
-// this repository" probe. It is read-only and remote-agnostic (works
-// for GitHub, GitLab, a private server).
-
-/// Marker the host-side probe echoes on a successful `git ls-remote`.
 const REPO_PROBE_MARKER: &str = "CODEMUX_LSREMOTE_OK";
 
-/// Whether the host-side probe output indicates success. Pure.
 fn interpret_repo_probe(stdout: &str) -> bool {
     stdout.contains(REPO_PROBE_MARKER)
 }
 
 fn repo_access_probe_command(remote: &str) -> Option<String> {
-    // Probe the same credential-free URL the automation stores.
     let remote = crate::project_identity::redact_remote_url(remote);
-    // Older Git versions do not accept -- here. Refuse option-like remotes
-    // and keep the URL inside a single-quoted shell argument.
     if remote.starts_with('-') || remote.contains('\'') {
         return None;
     }
@@ -536,15 +453,6 @@ async fn run_repo_access_probe(
         .await
 }
 
-/// Check whether the automation's host can reach its project repo.
-///
-/// "This machine" always passes — it uses the local project directly.
-/// For a remote host this SSHes in and runs `git ls-remote`; a failure
-/// is reported (never thrown) so the form can warn without blocking.
-///
-/// The repo is identified by `project_remote` when known (the detail
-/// view has it), else resolved from `project_path` (the create form
-/// only has the path).
 #[tauri::command]
 pub async fn automations_check_repo_access(
     db: State<'_, DatabaseStore>,
@@ -730,12 +638,10 @@ exec /bin/sh -c "$2" </dev/null
         let webhook = view.webhook.expect("webhook setup");
         assert!(webhook.signature.is_none());
 
-        // Resuming must not compute a next run from an empty schedule.
         set_automation_enabled_impl(&db, view.id, false).unwrap();
         let resumed = set_automation_enabled_impl(&db, view.id, true).unwrap();
         assert!(resumed.next_run_at.is_none());
 
-        // The view never carries the URL token; the credentials call does.
         let json = serde_json::to_string(&get_automation_impl(&db, view.id).unwrap()).unwrap();
         let credentials = webhook_credentials_impl(&db, view.id).unwrap();
         assert_eq!(credentials.webhook_id, webhook.id);
@@ -776,7 +682,6 @@ exec /bin/sh -c "$2" </dev/null
             update_automation_impl(&db, scheduled.id, input(Some(AutomationTrigger::Webhook)))
                 .is_err()
         );
-        // Omitting the trigger keeps it.
         let updated = update_automation_impl(&db, scheduled.id, input(None)).unwrap();
         assert_eq!(updated.trigger_type, AutomationTrigger::Schedule);
         assert!(updated.next_run_at.is_some());

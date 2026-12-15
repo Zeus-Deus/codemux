@@ -40,66 +40,31 @@ use super::agent_chat::{
     SendTurnCommandInput, SubagentTracker, TurnOrigin,
 };
 
-/// Settings key gating automatic resumes. Absent or anything but `"false"`
-/// means enabled — the feature defaults ON.
 pub const AUTO_RESUME_SETTING_KEY: &str = "agents.auto_resume_usage_limit";
 
-/// Added after the reported reset before resuming. Resuming a hair early
-/// would spend an attempt on the same wall; the margin also absorbs clock
-/// skew between this machine and the provider and the scheduler's coarse
-/// tick.
 pub const RESUME_GRACE_MS: i64 = 45_000;
 
-/// A reset further out than this is reported to the user but not armed —
-/// nobody wants a thread to spring back to life days later.
 pub const MAX_RESUME_WAIT_MS: i64 = 26 * 60 * 60 * 1000;
 
-/// Automatic resumes allowed since the user's last own message.
 pub const MAX_AUTO_ATTEMPTS: i64 = 2;
 
-/// How often the scheduler looks for due resumes. Coarse on purpose: the
-/// grace period absorbs the skew.
 const SCHEDULER_TICK: Duration = Duration::from_secs(15);
 
-/// Leading text of every automatically built resume turn.
-///
-/// The frontend matches on this prefix to render the resumed turn compactly
-/// instead of as a wall of repeated request text, and the resume-text
-/// builder skips user rows that start with it so a second resume re-sends
-/// the user's own request rather than the previous note. Changing it
-/// breaks both.
 pub const USAGE_RESUME_NOTE_PREFIX: &str =
     "[Resumed automatically after a provider usage limit reset";
 
-/// What every automatic resume note starts with, this one and the restart
-/// resume's ([`super::restart_resume::RESTART_RESUME_NOTE_PREFIX`]). The
-/// resume text skips user rows starting with it, so it quotes the user's
-/// own request rather than an earlier note.
 pub const AUTOMATIC_RESUME_PREFIX: &str = "[Resumed automatically after ";
 
 const USAGE_RESUME_NOTE: &str = "[Resumed automatically after a provider usage limit reset. \
 Some of the work may already be complete — check the current state before redoing anything, \
 then finish the task. The interrupted request was:]";
 
-/// Longest slice of the interrupted request quoted back, in characters.
 const MAX_QUOTED_REQUEST_CHARS: usize = 8000;
 
-/// Sent when the thread has no prior user message to quote.
 const BARE_CONTINUE_TEXT: &str = "Continue.";
 
-/// Sent instead of a quoted request when the interrupted request was a goal
-/// command: the provider's goal loop resumes itself.
 const GOAL_RESUME_TEXT: &str = "/goal resume";
 
-/// When an automatic resume should fire, or `None` for "do not arm".
-///
-/// Pure so the whole policy is unit-testable:
-/// * disabled by the user → not armed;
-/// * reset unknown, or already in the past → not armed (nothing reported to
-///   wait for);
-/// * reset more than [`MAX_RESUME_WAIT_MS`] out → not armed;
-/// * [`MAX_AUTO_ATTEMPTS`] already spent → not armed;
-/// * otherwise the reported reset plus [`RESUME_GRACE_MS`].
 pub fn plan_auto_resume(
     now_ms: i64,
     resets_at_ms: Option<i64>,
@@ -127,8 +92,6 @@ fn auto_resume_blocked_reason(
     None
 }
 
-/// Whether `text` is a `/goal` command (`^/goal(\s|$)`, case-insensitive,
-/// after trimming).
 fn is_goal_command(text: &str) -> bool {
     let trimmed = text.trim();
     let Some(head) = trimmed.get(..5) else {
@@ -141,8 +104,6 @@ fn is_goal_command(text: &str) -> bool {
             .is_none_or(char::is_whitespace)
 }
 
-/// The text a usage-limit resume sends, built from the thread's most recent
-/// user message that is not itself a resume note.
 pub fn build_usage_resume_text(last_user_text: Option<&str>) -> String {
     let Some(original) = last_user_text.filter(|t| !t.trim().is_empty()) else {
         return BARE_CONTINUE_TEXT.to_string();
@@ -182,29 +143,13 @@ fn auto_resume_enabled(db: &DatabaseStore) -> bool {
     db.get_setting(AUTO_RESUME_SETTING_KEY).as_deref() != Some("false")
 }
 
-// ── Per-turn dedupe ──────────────────────────────────────────────────
-
-/// Which threads already produced a usage-limit notice in their current
-/// turn, and the reset it reported.
-///
-/// A provider can signal the same limit twice (Claude sends a rejected
-/// rate-limit reading, and some providers also end the turn with a
-/// `rate_limit` error status), so the notice is emitted once per turn. A
-/// later signal passes only when it reports a *later* reset — that is a
-/// more accurate wait (e.g. the weekly window behind the 5-hour one) and
-/// re-arms the resume.
 #[derive(Default)]
 struct TurnNotices {
     by_thread: HashMap<String, Option<i64>>,
-    /// Notices admitted per thread, across turns. A failure report compares
-    /// it against the value read before its dispatch, so it never overwrites
-    /// a limit reported while the dispatch was in flight.
     generation: HashMap<String, u64>,
 }
 
 impl TurnNotices {
-    /// Record a notice; `false` means it duplicates one already emitted this
-    /// turn and must be dropped.
     fn admit(&mut self, thread_id: &str, resets_at_ms: Option<i64>) -> bool {
         match self.by_thread.get(thread_id) {
             Some(prev) if resets_at_ms <= *prev => false,
@@ -240,8 +185,6 @@ fn notice_generation(thread_id: &str) -> u64 {
         .map(|n| n.generation(thread_id))
         .unwrap_or(0)
 }
-
-// ── forward_event hooks ──────────────────────────────────────────────
 
 /// Build the `UsageLimitReached` to emit ahead of a `TurnCompleted` whose
 /// status is the `rate_limit` error, for providers that signal the limit
@@ -280,19 +223,12 @@ pub(super) fn synthesize_for_rate_limited_turn<R: Runtime>(
     })
 }
 
-/// The turn is over: the next turn may raise its own notice.
 pub(super) fn end_turn(thread_id: &ThreadId) {
     if let Ok(mut notices) = turn_notices().lock() {
         notices.end_turn(&thread_id.0);
     }
 }
 
-/// Central arming step for a `UsageLimitReached` passing through
-/// `forward_event`: dedupe, decide, persist the schedule, and fill in
-/// `auto_resume_at_ms` before the event is persisted and fanned out.
-///
-/// Returns `false` when the event duplicates this turn's notice and must be
-/// dropped entirely.
 pub(super) fn arm_usage_limit_event<R: Runtime>(
     app: &AppHandle<R>,
     event: &mut ProviderRuntimeEvent,
@@ -310,8 +246,6 @@ pub(super) fn arm_usage_limit_event<R: Runtime>(
         return true;
     };
     let now = now_ms();
-    // Assistant errors and ACP failures may report the stop without timing.
-    // Use only the quota readings that the same provider actually supplied.
     if resets_at_ms.is_none() {
         let quota_key =
             crate::provider_accounts::quota_key_for_thread(app, &provider_id(*provider), &thread_id.0);
@@ -335,9 +269,6 @@ pub(super) fn arm_usage_limit_event<R: Runtime>(
     let enabled = auto_resume_enabled(&db);
     let plan = plan_auto_resume(now, *resets_at_ms, enabled, attempts);
     *blocked_reason = auto_resume_blocked_reason(now, *resets_at_ms, enabled, attempts);
-    // Only claim an armed resume once the schedule is durably stored; a row
-    // is written for a disarmed plan only when one already exists, so its
-    // attempt count is kept.
     *auto_resume_at_ms = if plan.is_some() || existing.is_some() {
         match db.upsert_agent_chat_usage_resume(&thread_id.0, &provider_id(*provider), plan) {
             Ok(()) => plan,
@@ -356,9 +287,6 @@ pub(super) fn arm_usage_limit_event<R: Runtime>(
     true
 }
 
-/// The user sent a turn on this thread: forget any pending resume and reset
-/// the attempt count. No event — the frontend clears its countdown on the
-/// new user message itself.
 pub(super) fn forget_on_user_activity(db: &DatabaseStore, thread_id: &str) {
     if let Err(error) = db.dispose_superseded_resume_deliveries(thread_id) {
         log::error!("Failed to dispose superseded resumes for {thread_id}: {error}");
@@ -369,9 +297,6 @@ pub(super) fn forget_on_user_activity(db: &DatabaseStore, thread_id: &str) {
     }
 }
 
-// Serialize a resume with user activity on the same thread, including the
-// asynchronous session rebuild before provider dispatch. Weak entries do not
-// keep locks alive after a thread stops receiving activity.
 pub(super) fn activity_lock(thread_id: &str) -> Arc<tokio::sync::Mutex<()>> {
     static LOCKS: OnceLock<Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>> = OnceLock::new();
     let mut locks = LOCKS
@@ -387,10 +312,6 @@ pub(super) fn activity_lock(thread_id: &str) -> Arc<tokio::sync::Mutex<()>> {
     lock
 }
 
-// ── Dispatch ─────────────────────────────────────────────────────────
-
-/// Send the resume turn through the same path as a user send. The origin
-/// tells that path not to treat this as user activity.
 async fn dispatch_resume<R: Runtime>(
     app: &AppHandle<R>,
     provider: ProviderKind,
@@ -411,8 +332,6 @@ async fn dispatch_resume<R: Runtime>(
         .map(|_| ())
 }
 
-/// A plain queued turn whose full text is persisted as the user message
-/// (`display_text: None`), so the transcript shows exactly what was sent.
 pub(crate) fn queued_turn(thread_id: ThreadId, text: String) -> SendTurnCommandInput {
     SendTurnCommandInput {
         input_source: None,
@@ -431,8 +350,6 @@ pub(crate) fn queued_turn(thread_id: ThreadId, text: String) -> SendTurnCommandI
     }
 }
 
-/// Whether the thread has a run in flight — the same two signals
-/// `agent_chat_turn_active` ORs.
 pub(super) async fn thread_busy<R: Runtime>(
     app: &AppHandle<R>,
     provider: ProviderKind,
@@ -459,10 +376,6 @@ fn emit_cancelled<R: Runtime>(app: &AppHandle<R>, thread_id: &ThreadId, reason: 
     );
 }
 
-/// Report a failed resume dispatch, unless a newer limit was admitted since
-/// `generation` was read: that notice already carries the thread's current
-/// resume state. The check and the emit share the notice lock, so a limit
-/// arriving meanwhile is fanned out after this report, never before it.
 fn emit_dispatch_failed<R: Runtime>(app: &AppHandle<R>, thread_id: &ThreadId, generation: u64) {
     let notices = turn_notices().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if notices.generation(&thread_id.0) == generation {
@@ -470,8 +383,6 @@ fn emit_dispatch_failed<R: Runtime>(app: &AppHandle<R>, thread_id: &ThreadId, ge
     }
 }
 
-/// Stopping or closing a thread has no new user message to clear its UI.
-/// It also drops the thread's restart resume, if any.
 pub(super) fn cancel_for_stopped_thread<R: Runtime>(app: &AppHandle<R>, thread_id: &str) {
     super::restart_resume::forget_stopped_thread(app, thread_id);
     let db: State<'_, DatabaseStore> = app.state();
@@ -484,7 +395,6 @@ pub(super) fn cancel_for_stopped_thread<R: Runtime>(app: &AppHandle<R>, thread_i
     }
 }
 
-/// One scheduler pass: fire every due resume.
 async fn fire_due_resumes<R: Runtime>(app: &AppHandle<R>) {
     let due = {
         let db: State<'_, DatabaseStore> = app.state();
@@ -507,7 +417,6 @@ async fn fire_due_resumes<R: Runtime>(app: &AppHandle<R>) {
             auto_resume_enabled(&db)
         };
         if !enabled {
-            // Turned off after this resume was armed: disarm, keep attempts.
             let db: State<'_, DatabaseStore> = app.state();
             if db.disarm_agent_chat_usage_resume(&row).unwrap_or(false) {
                 emit_cancelled(app, &thread_id, UsageResumeBlockedReason::Disabled);
@@ -515,15 +424,12 @@ async fn fire_due_resumes<R: Runtime>(app: &AppHandle<R>) {
             continue;
         }
         if thread_busy(app, provider, &thread_id).await {
-            // The user is already driving the thread; step aside, without
-            // erasing a later limit reported while the busy check awaited.
             let db: State<'_, DatabaseStore> = app.state();
             if db.disarm_agent_chat_usage_resume(&row).unwrap_or(false) {
                 emit_cancelled(app, &thread_id, UsageResumeBlockedReason::Cancelled);
             }
             continue;
         }
-        // Closed/archived workspaces keep history, but must never restart work.
         let open_workspace = {
             let db: State<'_, DatabaseStore> = app.state();
             let state: State<'_, crate::state::AppStateStore> = app.state();
@@ -536,8 +442,6 @@ async fn fire_due_resumes<R: Runtime>(app: &AppHandle<R>) {
             emit_cancelled(app, &thread_id, UsageResumeBlockedReason::Cancelled);
             continue;
         }
-        // Mark fired BEFORE dispatching, so a crash mid-dispatch can never
-        // fire the same resume twice. `false` = disarmed meanwhile.
         let claimed = {
             let db: State<'_, DatabaseStore> = app.state();
             db.mark_agent_chat_usage_resume_fired(&row)
@@ -566,32 +470,22 @@ async fn fire_due_resumes<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// Start the single usage-limit resume scheduler. Called once from app
-/// setup, next to the stall watchdog.
 pub async fn spawn_usage_resume_scheduler<R: Runtime>(app: AppHandle<R>) {
     tauri::async_runtime::spawn(async move {
         let mut interval = tokio::time::interval(SCHEDULER_TICK);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            // The first tick completes immediately, so resumes that came due
-            // while the app was closed fire right after startup.
             interval.tick().await;
             fire_due_resumes(&app).await;
         }
     });
 }
 
-/// Exercise a scheduler tick with mock providers, without a wall-clock wait.
 #[cfg(feature = "test-fixtures")]
 pub async fn fire_usage_resumes_for_test<R: Runtime>(app: &AppHandle<R>) {
     fire_due_resumes(app).await;
 }
 
-// ── Commands ─────────────────────────────────────────────────────────
-
-/// "Resume now": send the resume turn immediately. User-initiated, so on
-/// dispatch the thread's pending resume is forgotten and its attempt count
-/// reset, exactly like a user send.
 #[tauri::command]
 pub async fn agent_chat_resume_after_usage_limit<R: Runtime>(
     app: AppHandle<R>,
@@ -607,8 +501,6 @@ pub async fn agent_chat_resume_after_usage_limit<R: Runtime>(
     if thread_busy(&app, provider, &thread_id).await {
         return Err("The thread is already running".into());
     }
-    // Reset before dispatch. A fast provider can report a new limit during
-    // the send; deleting afterward would erase that newly armed schedule.
     {
         let db: State<'_, DatabaseStore> = app.state();
         db.delete_agent_chat_usage_resume(&thread_id.0)?;
@@ -617,14 +509,11 @@ pub async fn agent_chat_resume_after_usage_limit<R: Runtime>(
     emit_cancelled(&app, &thread_id, UsageResumeBlockedReason::Cancelled);
     let result = dispatch_resume(&app, provider, &thread_id, true).await;
     if result.is_err() {
-        // The schedule is already gone; say why nothing will happen next.
         emit_dispatch_failed(&app, &thread_id, generation);
     }
     result
 }
 
-/// Disarm a pending automatic resume, keeping its attempt count. Persists
-/// and fans out `UsageResumeCancelled` so every client drops the countdown.
 #[tauri::command]
 pub async fn agent_chat_cancel_usage_resume<R: Runtime>(
     app: AppHandle<R>,
@@ -660,16 +549,12 @@ mod tests {
             (Some(NOW + HOUR), true, 0, armed),
             (Some(NOW + HOUR), true, MAX_AUTO_ATTEMPTS - 1, armed),
             (Some(NOW + 26 * HOUR), true, 0, Some(NOW + 26 * HOUR + RESUME_GRACE_MS)),
-            // Disabled.
             (Some(NOW + HOUR), false, 0, None),
-            // Unknown or past reset.
             (None, true, 0, None),
             (Some(NOW), true, 0, None),
             (Some(NOW - 1), true, 0, None),
-            // Beyond the max wait.
             (Some(NOW + 26 * HOUR + 1), true, 0, None),
             (Some(NOW + 7 * 24 * HOUR), true, 0, None),
-            // Attempts exhausted.
             (Some(NOW + HOUR), true, MAX_AUTO_ATTEMPTS, None),
             (Some(NOW + HOUR), true, 99, None),
         ] {
@@ -686,7 +571,6 @@ mod tests {
         let text = build_usage_resume_text(Some("Refactor the parser"));
         assert!(text.starts_with(USAGE_RESUME_NOTE_PREFIX));
         assert!(text.ends_with("The interrupted request was:]\n\nRefactor the parser"));
-        // Without a prior message there is nothing to quote.
         assert_eq!(build_usage_resume_text(None), "Continue.");
         assert_eq!(build_usage_resume_text(Some("   ")), "Continue.");
     }
@@ -696,7 +580,6 @@ mod tests {
         for goal in ["/goal ship it", "  /GOAL  ship it ", "/goal", "/Goal\nmultiline"] {
             assert_eq!(build_usage_resume_text(Some(goal)), "/goal resume", "for {goal:?}");
         }
-        // Only the exact command, not a lookalike.
         assert!(build_usage_resume_text(Some("/goals are nice")).starts_with(USAGE_RESUME_NOTE_PREFIX));
         assert!(build_usage_resume_text(Some("please /goal x")).starts_with(USAGE_RESUME_NOTE_PREFIX));
     }

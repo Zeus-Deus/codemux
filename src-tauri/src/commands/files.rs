@@ -54,15 +54,12 @@ fn list_directory_blocking(
     let mut entries: Vec<FileEntry> = Vec::new();
     let read_dir = std::fs::read_dir(dir).map_err(|e| format!("Failed to read directory: {e}"))?;
 
-    // Collect raw entries
     let mut raw: Vec<(String, std::path::PathBuf, bool, Option<u64>)> = Vec::new();
     for entry in read_dir.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        // Always hide .git directory regardless of show_hidden
         if name == ".git" {
             continue;
         }
-        // Skip hidden files/dirs starting with '.' unless show_hidden is set
         if !show_hidden && name.starts_with('.') {
             continue;
         }
@@ -80,7 +77,6 @@ fn list_directory_blocking(
     // Filter out git-ignored files using git check-ignore
     let ignored = git_ignored_set(dir, &raw);
 
-    // Common directories to always skip (even outside git repos)
     const SKIP_DIRS: &[&str] = &[
         "node_modules",
         "target",
@@ -106,7 +102,6 @@ fn list_directory_blocking(
         });
     }
 
-    // Sort: directories first, then files, alphabetical within each group
     entries.sort_by(|a, b| {
         b.is_dir
             .cmp(&a.is_dir)
@@ -171,9 +166,6 @@ fn git_ignored_set(
         });
 
     if let Ok(output) = output {
-        // `-z` output: each ignored input path echoed back verbatim,
-        // NUL-terminated. We fed bare entry names, so each chunk IS
-        // the entry name (modulo the directory marker we appended).
         for chunk in output.stdout.split(|b| *b == 0) {
             if chunk.is_empty() {
                 continue;
@@ -212,15 +204,10 @@ pub async fn search_in_files(
     };
 
     tokio::task::spawn_blocking(move || {
-        // rg still exits with a JSON summary for a missing or unreadable root,
-        // and the summary's searched-file count is unreliable before rg 15, so
-        // a vanished or locked workspace is caught here rather than read from
-        // rg's output.
         let root_error = |e: std::io::Error| format!("{path}: {e}");
         if std::fs::metadata(&path).map_err(root_error)?.is_dir() {
             std::fs::read_dir(&path).map_err(root_error)?;
         }
-        // Try ripgrep first; fall back to grep only when rg isn't installed.
         match search_with_rg(&path, &query, &opts) {
             Some(result) => result,
             None => search_with_grep(&path, &query, &opts),
@@ -245,8 +232,6 @@ fn utf16_offset(text: &str, byte: usize) -> u32 {
         .unwrap_or(byte as u32)
 }
 
-/// The useful line of a search tool's error output. rg prints a multi-line
-/// caret diagram for a bad regex and ends with `error: <reason>`.
 fn search_error_message(stderr: &str) -> String {
     let line = stderr
         .lines()
@@ -257,8 +242,6 @@ fn search_error_message(stderr: &str) -> String {
     line.strip_prefix("error: ").unwrap_or(line).to_string()
 }
 
-/// `None` when rg can't be spawned (not installed), so the caller can fall
-/// back to grep. A search rg ran and rejected is a real error.
 fn search_with_rg(
     path: &str,
     query: &str,
@@ -281,8 +264,6 @@ fn search_with_rg(
         .output()
         .ok()?;
 
-    // Exit 2 with nothing on stdout means rg never searched (bad pattern).
-    // Exit 2 alongside output is just an unreadable file among readable ones.
     if output.status.code() == Some(2) && output.stdout.is_empty() {
         return Some(Err(search_error_message(&String::from_utf8_lossy(
             &output.stderr,
@@ -296,7 +277,6 @@ fn search_with_rg(
         if results.len() >= opts.limit as usize {
             break;
         }
-        // Parse rg JSON output
         let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
         };
@@ -322,7 +302,6 @@ fn search_with_rg(
             .and_then(|t| t.as_str())
             .unwrap_or("");
 
-        // Extract first submatch offset
         let (match_start, match_end) = data
             .get("submatches")
             .and_then(|s| s.as_array())
@@ -351,8 +330,6 @@ fn search_with_grep(
     query: &str,
     opts: &ContentSearchOptions,
 ) -> Result<Vec<SearchResult>, String> {
-    // grep only reports the line, so the match position is recomputed with
-    // the same pattern semantics.
     let pattern = if opts.regex {
         query.to_string()
     } else {
@@ -388,7 +365,6 @@ fn search_with_grep(
         if results.len() >= opts.limit as usize {
             break;
         }
-        // Format: file:line_number:content
         let mut parts = line.splitn(3, ':');
         let file_path = parts.next().unwrap_or("").to_string();
         let line_number: u32 = parts.next().and_then(|n| n.parse().ok()).unwrap_or(0);
@@ -434,8 +410,6 @@ pub async fn search_file_names(
     }
 
     tokio::task::spawn_blocking(move || {
-        // An absolute root is always a path argument to find, even when
-        // the caller supplied a name starting with a dash.
         let base = std::path::absolute(&path)
             .map_err(|error| format!("Invalid file search path: {error}"))?;
         search_with_fd(&base, &query, limit).or_else(|_| search_with_find(&base, &query, limit))
@@ -517,11 +491,6 @@ fn relative_filename_matches(base: &Path, output: &[u8], limit: u32) -> Vec<Stri
         .collect()
 }
 
-// Existence probe for chat file links. Agents sometimes emit a bare
-// filename whose real location is elsewhere, and opening a tab for a
-// guessed path produces a dead viewer — so the frontend stats the resolved
-// candidate (and any turn-context fallbacks) before opening. `async fn` so
-// the stat runs on the blocking pool (see note at top of file).
 #[tauri::command]
 pub async fn file_exists(path: String) -> Result<bool, String> {
     tokio::task::spawn_blocking(move || Path::new(&path).is_file())
@@ -529,9 +498,6 @@ pub async fn file_exists(path: String) -> Result<bool, String> {
         .map_err(|e| format!("file_exists task join failed: {e}"))
 }
 
-/// Cheap change token for a file the editor has open: size plus modification
-/// time. The editor polls this instead of re-reading the file, and only reads
-/// the content again when the token moves.
 #[tauri::command]
 pub async fn file_signature(path: String) -> Result<String, String> {
     tokio::task::spawn_blocking(move || {
@@ -555,7 +521,7 @@ pub async fn file_signature(path: String) -> Result<String, String> {
     .map_err(|e| format!("file_signature task join failed: {e}"))?
 }
 
-const MAX_FILE_SIZE: u64 = 2 * 1024 * 1024; // 2 MB
+const MAX_FILE_SIZE: u64 = 2 * 1024 * 1024;
 
 // `async fn` so the metadata stat + file read run on the blocking pool
 // instead of the GTK main thread (see note at top of file).
@@ -577,7 +543,6 @@ pub async fn read_file(path: String) -> Result<String, String> {
 
         let bytes = std::fs::read(p).map_err(|e| format!("Failed to read file: {e}"))?;
 
-        // Detect binary: check for null bytes in first 8 KB
         let check_len = bytes.len().min(8192);
         if bytes[..check_len].contains(&0) {
             return Err("Binary file".into());
@@ -600,19 +565,8 @@ pub async fn write_file(path: String, content: String) -> Result<(), String> {
     .map_err(|e| format!("write_file task join failed: {e}"))?
 }
 
-/// Hard ceiling for clipboard image payloads. Mirrors the soft 5 MB
-/// warning the chat composer surfaces — anything larger almost
-/// certainly wasn't intended for a prompt and would just blow up the
-/// agent's context. Reject at the IPC boundary so a runaway paste
-/// can't fill the disk via the temp directory.
-pub(crate) const MAX_CLIPBOARD_IMAGE_BYTES: usize = 25 * 1024 * 1024; // 25 MB
+pub(crate) const MAX_CLIPBOARD_IMAGE_BYTES: usize = 25 * 1024 * 1024;
 
-/// Resolve a stable extension for a clipboard image MIME type.
-///
-/// We deliberately keep this list short — these are the formats a
-/// browser/OS clipboard realistically hands us. Anything else falls
-/// back to `bin` so the file is still written (the agent can sniff
-/// the bytes) but the filename doesn't lie about the format.
 fn clipboard_image_extension(mime: &str) -> &'static str {
     match mime.to_ascii_lowercase().as_str() {
         "image/png" => "png",
@@ -625,12 +579,6 @@ fn clipboard_image_extension(mime: &str) -> &'static str {
     }
 }
 
-/// Validation and disk-write logic for clipboard image payloads.
-///
-/// The `paste_clipboard_image_to_file` command reads the OS clipboard
-/// server-side, encodes PNG bytes in Rust, and calls this helper
-/// directly — avoiding the (slow!) round-trip of shipping the image
-/// bytes through the JS boundary just to ship them back.
 fn write_clipboard_image_to_disk(bytes: &[u8], mime: &str) -> Result<String, String> {
     if bytes.is_empty() {
         return Err("Clipboard image payload is empty".into());
@@ -646,8 +594,6 @@ fn write_clipboard_image_to_disk(bytes: &[u8], mime: &str) -> Result<String, Str
         return Err(format!("Unsupported clipboard MIME type: {mime}"));
     }
 
-    // Owner-only, never the shared temp dir: pasted screenshots often hold
-    // secrets. The folder name is how the attachment chip spots a paste.
     let dir = crate::private_dir::user_private_dir("codemux-clipboard-images")
         .map_err(|e| format!("Failed to create clipboard image dir: {e}"))?;
 
@@ -666,13 +612,6 @@ fn write_clipboard_image_to_disk(bytes: &[u8], mime: &str) -> Result<String, Str
     Ok(path.to_string_lossy().to_string())
 }
 
-/// Encode a raw RGBA pixel buffer (8 bits per channel) as PNG.
-///
-/// Extracted from `paste_clipboard_image_to_file` so the encoding
-/// logic is unit-testable without an OS clipboard. The `rgba` slice
-/// must be exactly `width * height * 4` bytes; we return an error
-/// rather than panicking on a mismatch so a misbehaving clipboard
-/// source can't crash the app.
 fn encode_rgba_to_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
     let expected = (width as usize)
         .checked_mul(height as usize)
@@ -696,7 +635,7 @@ fn encode_rgba_to_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, S
     writer
         .write_image_data(rgba)
         .map_err(|e| format!("PNG body write failed: {e}"))?;
-    drop(writer); // flush
+    drop(writer);
 
     Ok(out)
 }
@@ -728,10 +667,6 @@ pub async fn paste_clipboard_image_to_file<R: tauri::Runtime>(
     tokio::task::spawn_blocking(move || {
         use tauri_plugin_clipboard_manager::ClipboardExt;
 
-        // `read_image` resolves with an error when the clipboard does
-        // not hold an image (e.g. text-only). Surface a stable error
-        // string so the frontend can distinguish "no image" from a
-        // genuine failure and let the default paste behaviour run.
         let img = app
             .clipboard()
             .read_image()
@@ -752,27 +687,12 @@ pub async fn paste_clipboard_image_to_file<R: tauri::Runtime>(
     .map_err(|e| format!("paste_clipboard_image_to_file task join failed: {e}"))?
 }
 
-/// Encoded clipboard image handed back to JS by `paste_clipboard_image`.
-///
-/// Unlike the dialog's file-path flow, the agent-chat composer stages
-/// image *bytes* in memory, so the encoded PNG has to cross the IPC
-/// boundary. `serde` serialises `Vec<u8>` as a JSON number array, which
-/// WebKit hands the frontend as a `number[]` (rewrapped in a `Uint8Array`
-/// by the TS wrapper).
 #[derive(Debug, Clone, Serialize)]
 pub struct ClipboardImagePayload {
     pub bytes: Vec<u8>,
     pub mime: String,
 }
 
-/// Encode a raw RGBA buffer as PNG and wrap it with its MIME, enforcing
-/// the same size ceiling the disk-write path applies.
-///
-/// Extracted from `paste_clipboard_image` so the encode + size-guard
-/// logic is unit-testable without an OS clipboard (mirrors how
-/// `encode_rgba_to_png` and `write_clipboard_image_to_disk` are split
-/// out). The `image/png` MIME is fixed because we always re-encode to
-/// PNG regardless of the clipboard's original format.
 fn build_clipboard_image_payload(
     rgba: &[u8],
     width: u32,
@@ -838,16 +758,6 @@ pub async fn paste_clipboard_image<R: tauri::Runtime>(
     .map_err(|e| format!("paste_clipboard_image task join failed: {e}"))?
 }
 
-/// Count occurrences of `pattern` across `cwd` using ripgrep.
-///
-/// `cwd` must be an absolute, existing directory. The pattern is passed
-/// to `rg` verbatim. ripgrep respects `.gitignore` by default, so build
-/// artifacts and `node_modules` are skipped without extra flags.
-///
-/// Returns 0 (not an error) when ripgrep exits with code 1 — that
-/// indicates "no matches", which is a normal outcome for the
-/// debug-marker grep on a clean codebase. Higher exit codes propagate
-/// as `Err`.
 #[tauri::command]
 pub async fn grep_count_pattern(cwd: String, pattern: String) -> Result<usize, String> {
     let path = Path::new(&cwd);
@@ -871,7 +781,6 @@ pub async fn grep_count_pattern(cwd: String, pattern: String) -> Result<usize, S
         .map_err(|e| format!("Failed to run ripgrep: {e}"))?;
 
     if !output.status.success() {
-        // rg exits 1 when no matches — that's not an error.
         if output.status.code() == Some(1) {
             return Ok(0);
         }
@@ -879,7 +788,6 @@ pub async fn grep_count_pattern(cwd: String, pattern: String) -> Result<usize, S
         return Err(format!("ripgrep failed: {stderr}"));
     }
 
-    // --count-matches output: "path:N" per file. Sum the Ns.
     let stdout = String::from_utf8_lossy(&output.stdout);
     let total: usize = stdout
         .lines()
@@ -912,7 +820,6 @@ mod tests {
             .unwrap();
         assert!(!missing);
 
-        // A directory is not an openable doc target.
         let dir_hit = file_exists(dir.path().to_string_lossy().to_string())
             .await
             .unwrap();
@@ -948,13 +855,8 @@ mod tests {
         assert!(err.contains("absolute"));
     }
 
-    /// Callers (AgentChatPane) treat `Err` as recoverable `count = 0`, so a
-    /// missing directory or a file path must surface as an error.
     #[tokio::test]
     async fn grep_count_pattern_rejects_missing_dir_and_non_directory() {
-        // Joining a fresh tempdir keeps the path absolute on every
-        // platform; a hardcoded POSIX `/this/path/...` failed the early
-        // `is_absolute()` check on Windows with a different error.
         let dir = tempfile::tempdir().unwrap();
         let not_a_dir = dir.path().join("not-a-dir.txt");
         fs::write(&not_a_dir, "").unwrap();
@@ -969,26 +871,16 @@ mod tests {
         }
     }
 
-    /// Regression guard for the Stage 6 cleanup pattern: the
-    /// CODEMUX_DEBUG marker is written by Claude in whatever comment
-    /// syntax the surrounding language uses. A bare-pattern grep
-    /// (no comment-prefix) must catch every form so the cleanup
-    /// turn can later remove them.
     #[tokio::test]
     async fn grep_count_pattern_catches_all_comment_syntaxes() {
         let dir = tempfile::tempdir().unwrap();
-        // JS / TS / Rust / C / C++ / Java / Go / Swift
-        // Two markers in one file: the count is matching lines, not files.
         fs::write(
             dir.path().join("a.rs"),
             "// CODEMUX_DEBUG slash style\n// CODEMUX_DEBUG second marker\n",
         )
         .unwrap();
-        // Python / Ruby / shell / Make
         fs::write(dir.path().join("b.py"), "# CODEMUX_DEBUG hash style\n").unwrap();
-        // SQL / Lua / Haskell / Ada
         fs::write(dir.path().join("c.sql"), "-- CODEMUX_DEBUG dash style\n").unwrap();
-        // HTML / XML / Vue templates / Markdown comments
         fs::write(
             dir.path().join("d.html"),
             "<!-- CODEMUX_DEBUG html style -->\n",
@@ -1015,13 +907,6 @@ mod tests {
         assert_eq!(count, 0);
     }
 
-    // ── write_clipboard_image_to_disk ───────────────────────────
-
-    /// Helper: clean up any file write_clipboard_image_to_disk might
-    /// leave behind in the shared temp directory. The helper writes
-    /// to a stable per-app subdir (so multiple paste-cycles share
-    /// it), which means tests can't rely on tempdir isolation — they
-    /// must clean up their own artifacts.
     fn cleanup_clipboard_temp(path: &str) {
         let _ = fs::remove_file(path);
     }
@@ -1036,13 +921,8 @@ mod tests {
             ("image/webp", "webp"),
             ("image/bmp", "bmp"),
             ("image/svg+xml", "svg"),
-            // Some platforms (e.g. macOS clipboard providers) hand us
-            // uppercase MIME types.
             ("IMAGE/PNG", "png"),
             ("Image/Jpeg", "jpg"),
-            // Unknown but valid image/* types still get persisted — the
-            // agent can sniff the bytes — but the filename uses `bin` so
-            // it doesn't claim a format we don't recognise.
             ("image/heic", "bin"),
             ("image/x-icon", "bin"),
         ] {
@@ -1052,7 +932,6 @@ mod tests {
 
     #[test]
     fn write_clipboard_image_to_disk_writes_png_and_returns_path() {
-        // Minimal PNG signature — enough to verify the bytes round-trip.
         let payload: Vec<u8> = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
         let path = write_clipboard_image_to_disk(&payload, "image/png")
             .expect("png write should succeed");
@@ -1065,8 +944,6 @@ mod tests {
 
         let on_disk = fs::read(&path).expect("written file should be readable");
         assert_eq!(on_disk, payload, "bytes on disk must match payload");
-        // Artifacts land under a clearly-named subdir so operators can wipe
-        // the cache without grepping through every UUID beside them.
         assert!(
             path.contains("codemux-clipboard-images"),
             "expected path under codemux-clipboard-images/, got {path}",
@@ -1077,10 +954,6 @@ mod tests {
 
     #[test]
     fn write_clipboard_image_to_disk_uses_correct_extension_per_mime() {
-        // Spot-check that the filename extension follows the MIME.
-        // Doesn't re-test every mapping (clipboard_image_extension
-        // covers that) — just verifies the write path actually wires
-        // the helper into the path.
         let cases = [
             ("image/jpeg", ".jpg"),
             ("image/gif", ".gif"),
@@ -1099,11 +972,6 @@ mod tests {
 
     #[test]
     fn write_clipboard_image_to_disk_generates_unique_filenames() {
-        // Two paste-cycles in a row must not clobber each other —
-        // the UUID in the filename guarantees this. Regression
-        // guard: if someone "simplifies" the naming and a user
-        // pastes twice quickly, the second image would silently
-        // overwrite the first attachment.
         let bytes = vec![0x89, 0x50, 0x4e, 0x47];
         let a = write_clipboard_image_to_disk(&bytes, "image/png")
             .unwrap();
@@ -1116,9 +984,6 @@ mod tests {
 
     #[test]
     fn write_clipboard_image_to_disk_rejects_empty_non_image_and_oversize_payloads() {
-        // The write path must not trust its caller — nothing may write
-        // arbitrary blobs to the clipboard image directory. The oversize
-        // case is exactly one byte over the cap.
         for (bytes, mime, expected) in [
             (vec![], "image/png", "empty"),
             (vec![1, 2, 3], "text/plain", "unsupported"),
@@ -1144,26 +1009,14 @@ mod tests {
         cleanup_clipboard_temp(&path);
     }
 
-    // ── encode_rgba_to_png ───────────────────────────────────────
-
-    /// Smallest valid PNG signature — used to assert the encoder
-    /// produced a real PNG (not raw RGBA dumped to bytes). The
-    /// regression we're guarding against: previously the JS side
-    /// wrote raw RGBA into a .png file because the plugin didn't
-    /// expose a PNG encoder.
     const PNG_MAGIC: [u8; 8] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
     #[test]
     fn encode_rgba_to_png_roundtrips_through_decoder() {
-        // 3×1 image with three distinct pixels. Decode the encoder
-        // output with the same `png` crate and verify the pixels
-        // round-trip. This is the strongest correctness assertion:
-        // even a bogus encoder that wrote PNG magic followed by
-        // garbage would fail this.
         let rgba: Vec<u8> = vec![
-            10, 20, 30, 255, //
-            40, 50, 60, 255, //
-            70, 80, 90, 255, //
+            10, 20, 30, 255,
+            40, 50, 60, 255,
+            70, 80, 90, 255,
         ];
         let out = encode_rgba_to_png(&rgba, 3, 1).expect("encode should succeed");
 
@@ -1184,8 +1037,6 @@ mod tests {
 
     #[test]
     fn encode_rgba_to_png_rejects_mismatched_length() {
-        // 2×2 needs 16 bytes; supplying 12 must error instead of
-        // panicking on the slice index inside the encoder.
         let rgba = vec![0u8; 12];
         let err = encode_rgba_to_png(&rgba, 2, 2).unwrap_err();
         assert!(
@@ -1196,9 +1047,6 @@ mod tests {
 
     #[test]
     fn encode_rgba_to_png_rejects_dimension_overflow() {
-        // width * height * 4 must not overflow usize. On a 64-bit
-        // target the largest single u32 dim is enough — pair two
-        // u32::MAX values to force the overflow path.
         let err = encode_rgba_to_png(&[], u32::MAX, u32::MAX).unwrap_err();
         assert!(
             err.contains("overflow") || err.contains("does not match"),
@@ -1206,20 +1054,11 @@ mod tests {
         );
     }
 
-    // ── build_clipboard_image_payload (agent-chat paste flow) ────
-    //
-    // Pure logic behind the `paste_clipboard_image` command: encode +
-    // size-guard, no OS clipboard required. The command itself only
-    // reads pixels off the clipboard and delegates here.
-
     #[test]
     fn build_clipboard_image_payload_returns_png_that_roundtrips() {
-        // The MIME is the fixed image/png we always re-encode to, and the
-        // bytes decode back to the exact input pixels so the File the
-        // composer builds is a real PNG.
         let rgba: Vec<u8> = vec![
-            11, 22, 33, 255, //
-            44, 55, 66, 255, //
+            11, 22, 33, 255,
+            44, 55, 66, 255,
         ];
         let payload =
             build_clipboard_image_payload(&rgba, 2, 1).expect("encode should succeed");
@@ -1239,24 +1078,12 @@ mod tests {
 
     #[test]
     fn build_clipboard_image_payload_propagates_encode_errors() {
-        // A pixel/dimension mismatch must surface as an error (from
-        // encode_rgba_to_png) rather than panic or a bogus payload.
         let err = build_clipboard_image_payload(&vec![0u8; 12], 2, 2).unwrap_err();
         assert!(
             err.contains("does not match"),
             "expected length-mismatch error, got: {err}",
         );
     }
-
-    // ── async file commands (off-main-thread conversion) ─────────
-    //
-    // These exercise the real command fns end-to-end: actual
-    // subprocesses (`git check-ignore`, `rg`/`grep`, `fd`/`find`)
-    // against real temp directories, through the async +
-    // `spawn_blocking` path the GTK process uses. They double as
-    // behavior-preservation guards for the conversion — each command
-    // here used to be a sync `#[tauri::command]` that ran on the GTK
-    // main thread.
 
     fn path_str(p: &std::path::Path) -> String {
         p.to_string_lossy().to_string()
@@ -1329,8 +1156,6 @@ mod tests {
         );
     }
 
-    /// Initialise a repo in `repo` that ignores `ignored`, then list
-    /// `listed` (the repo, or a path that reaches it) and check the flags.
     async fn assert_gitignore_flags(repo: &std::path::Path, listed: &std::path::Path, ignored: &str) {
         let init = std::process::Command::new("git")
             .arg("init")
@@ -1375,8 +1200,6 @@ mod tests {
             assert!(init.status.success(), "git init failed");
             fs::write(dir.join(".gitignore"), "ignored-*\n").unwrap();
 
-            // Git accepts nonexistent paths, so exercise backpressure without
-            // creating thousands of files. Include names requiring NUL framing.
             let special = if cfg!(unix) {
                 "tschüss\t\n"
             } else {
@@ -1453,8 +1276,6 @@ mod tests {
     #[tokio::test]
     async fn list_directory_marks_gitignored_entries_via_symlinked_path() {
         let real = tempfile::tempdir().unwrap();
-        // Reach the repo through a symlink so the caller-visible path
-        // and git's resolved cwd disagree.
         let link_parent = tempfile::tempdir().unwrap();
         let link = link_parent.path().join("repo-link");
         std::os::unix::fs::symlink(real.path(), &link).unwrap();
@@ -1473,13 +1294,10 @@ mod tests {
     /// reproduces the same class on every platform.
     #[tokio::test]
     async fn list_directory_marks_gitignored_entries_with_non_ascii_names() {
-        // If this fails, git's core.quotepath quoting is leaking into the
-        // parsed names.
         let dir = tempfile::tempdir().unwrap();
         assert_gitignore_flags(dir.path(), dir.path(), "tschüss.txt").await;
     }
 
-    /// E2E through the real `rg` (or `grep` fallback) subprocess.
     #[tokio::test]
     async fn search_in_files_finds_matches_with_positions() {
         let dir = tempfile::tempdir().unwrap();
@@ -1503,7 +1321,6 @@ mod tests {
         );
         assert_eq!(r.line_number, 2);
         assert_eq!(r.line_content, "the needle is here");
-        // The fixture is ASCII, so these UTF-16 offsets are also byte offsets.
         assert_eq!(
             &r.line_content[r.match_start as usize..r.match_end as usize],
             "needle",
@@ -1521,7 +1338,6 @@ mod tests {
         assert!(results.is_empty());
     }
 
-    /// The dialog's toggles: literal and case-insensitive unless asked.
     #[tokio::test]
     async fn search_in_files_honours_regex_and_case_toggles() {
         let dir = tempfile::tempdir().unwrap();
@@ -1553,7 +1369,6 @@ mod tests {
             .expect_err("an unclosed group is not a valid regex");
         assert!(!err.is_empty());
 
-        // The same text as a literal is fine.
         let hits = search_in_files(root, "(".to_string(), Some(false), None, None)
             .await
             .unwrap();
@@ -1569,8 +1384,6 @@ mod tests {
             .expect_err("a vanished workspace is an error, not an empty result");
     }
 
-    /// A root that exists but can't be listed is an error too, not an empty
-    /// result: rg stats it fine, then fails to enumerate it.
     #[cfg(unix)]
     #[tokio::test]
     async fn search_in_files_reports_an_unreadable_root() {
@@ -1581,7 +1394,6 @@ mod tests {
         fs::create_dir(&root).unwrap();
         fs::write(root.join("a.txt"), "needle\n").unwrap();
         fs::set_permissions(&root, fs::Permissions::from_mode(0o000)).unwrap();
-        // A privileged user reads through mode 000, so there is nothing to test.
         let privileged = fs::read_dir(&root).is_ok();
 
         let result =
@@ -1592,8 +1404,6 @@ mod tests {
         }
     }
 
-    /// rg exits 2 here on every version, but only rg 15+ counts the readable
-    /// file in its summary, so the outcome must not depend on that count.
     #[cfg(unix)]
     #[tokio::test]
     async fn search_in_files_skips_an_unreadable_file_without_matches() {
@@ -1762,12 +1572,6 @@ mod tests {
                 "payload".to_string(),
             ));
 
-            // This timer shares the executor thread with `task`. With
-            // spawn_blocking it fires at ~200 ms while the write is
-            // still pending. If the command blocked inline, the
-            // executor would be wedged in open(2) until the reader
-            // thread drains the FIFO at ~2 s — by which point the task
-            // has finished and the assertion below fails.
             tokio::time::sleep(Duration::from_millis(200)).await;
             assert!(
                 !task.is_finished(),

@@ -7,8 +7,6 @@ use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use tokio::sync::Notify;
 
-// ── Settings Types ──────────────────────────────────────────────
-
 #[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
 pub struct UserSettings {
     #[serde(default)]
@@ -35,7 +33,6 @@ pub struct UserSettings {
     pub browser: BrowserSettings,
 }
 
-/// Whether the exact settings snapshot reached the account or remains queued locally.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct SettingsPersistence {
     pub settings: UserSettings,
@@ -58,19 +55,6 @@ impl SettingsPersistence {
     }
 }
 
-/// Agent-browser behavior knobs.
-///
-/// `default_viewport` is the user's preferred starting viewport for
-/// agent-browser sessions, as a spec string accepted by
-/// `browser_viewport::parse_spec` — a preset name (`"desktop-large"`)
-/// or custom `"WxH"` (`"2560x1440"`). When set, a freshly launched
-/// agent-browser daemon gets this viewport applied before its first
-/// action, and `viewport reset` returns to it instead of the built-in
-/// `RESET_SPEC` baseline — so screenshots the agent takes match the
-/// user's own screen proportions. `None` (the default) keeps today's
-/// behavior everywhere (1280×800 baseline). Invalid strings are
-/// treated as unset rather than erroring — settings blobs sync across
-/// devices and a bad value must never break browser startup.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct BrowserSettings {
     #[serde(default)]
@@ -81,8 +65,6 @@ pub struct BrowserSettings {
 pub struct AppearanceSettings {
     #[serde(default = "default_theme")]
     pub theme: String,
-    /// Versioned custom theme payloads. The frontend owns the extensible role
-    /// schema; raw JSON keeps settings forward-compatible across clients.
     #[serde(default)]
     pub custom_themes: Vec<serde_json::Value>,
     #[serde(default)]
@@ -99,20 +81,14 @@ pub struct AppearanceSettings {
     pub conversation_font_size: f32,
     #[serde(default)]
     pub code_font_family: Option<String>,
-    /// `None` is the migration marker for settings written before code and
-    /// terminal typography were separated. The frontend resolves it from the
-    /// existing terminal size, preserving large-text accessibility choices.
     #[serde(default)]
     pub code_font_size: Option<f32>,
     #[serde(default)]
     pub terminal_font_family: Option<String>,
     #[serde(default = "default_font_size")]
     pub terminal_font_size: f32,
-    /// Show the resource monitor (CPU/memory) icon in the title bar.
     #[serde(default = "default_true")]
     pub show_resource_monitor: bool,
-    /// Engraved backdrop behind the workspace: "titan" or "none". Unknown
-    /// values from a newer client render as the default on older ones.
     #[serde(default = "default_backdrop")]
     pub backdrop: String,
 }
@@ -175,21 +151,6 @@ impl Default for GitSettings {
     }
 }
 
-/// Git *hosting* knobs, as opposed to the local-git ones in
-/// [`GitSettings`].
-///
-/// `custom_hosts` maps a bare hostname to a hosting product
-/// (`"git.acme.internal" -> "gitlab"`), for self-hosted instances whose
-/// domain gives nothing away. It is the highest-priority input to
-/// provider detection — see `crate::git_provider::detect::classify_host`.
-/// Values are read leniently: an entry naming a product this build does
-/// not know is skipped rather than failing the whole settings blob,
-/// because these sync across devices and versions.
-///
-/// `open_pr_links_in_browser` opts out of opening a host pull-request URL
-/// on the Pull Requests page: with it set, such a link goes to the
-/// system browser like any other. Defaults to `false` — the in-app page
-/// is the better destination — and is only ever read by the frontend.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct SourceControlSettings {
     #[serde(default)]
@@ -249,7 +210,6 @@ pub struct AgentChatSettings {
 }
 
 impl AgentChatSettings {
-    /// Settings files from before this section was added had checkpoints off.
     fn legacy_defaults() -> Self {
         Self {
             checkpoints_enabled: false,
@@ -324,8 +284,6 @@ fn default_max_total_mb() -> u32 {
     100
 }
 
-// ── Local Cache ─────────────────────────────────────────────────
-
 fn cache_dir() -> PathBuf {
     let data_dir = dirs::data_dir()
         .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".local/share"));
@@ -348,20 +306,11 @@ struct ScopedSettingsCache {
 
 static CACHE_OWNER: LazyLock<Mutex<Option<String>>> = LazyLock::new(|| Mutex::new(None));
 
-/// Bumped on every settings cache write. All writes funnel through
-/// [`save_cache_as_owner`], whose callers hold the `CACHE_OWNER` lock, so
-/// comparing this counter under that lock is race-free. A fetch captures it
-/// together with its dirty snapshot and refuses to install the server
-/// response over a cache state it never observed — see
-/// [`install_fetched_settings`].
 static CACHE_WRITE_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct CacheScope(Option<String>);
 
-/// Select the account that may read/write the settings cache. Changing owner
-/// invalidates process-local derived values immediately; a cache owned by a
-/// different account is treated as absent rather than leaked across sessions.
 pub fn set_cache_owner(user_id: Option<&str>) {
     let next = user_id.map(str::to_owned);
     let changed = if let Ok(mut owner) = CACHE_OWNER.lock() {
@@ -381,12 +330,6 @@ pub fn set_cache_owner(user_id: Option<&str>) {
     CHECKPOINTS_ENABLED_CACHE.store(0, Ordering::Release);
     crate::git_provider::invalidate_detection_cache(None);
 
-    // Claim an old unscoped cache eagerly only for a concrete cached
-    // identity, rewriting it into that account's envelope. The unowned
-    // scope needs no rewrite: it can read the legacy blob in place (see
-    // `settings_from_cache_data`) and the first local write re-encodes it
-    // as a `user_id: None` envelope. Leaving the file untouched here keeps
-    // the sign-in claim above intact for a signed-out user who never edits.
     let Some(owner) = next else {
         return;
     };
@@ -427,10 +370,6 @@ fn ensure_scope_current(scope: &CacheScope) -> Result<(), String> {
     }
 }
 
-// Turn dispatch is latency-sensitive. Reading and deserializing the complete
-// settings file for every prompt is unnecessary because every in-process
-// settings mutation funnels through `save_cache`/`clear_cache`. Zero means
-// uninitialized, one means disabled, and two means enabled.
 static CHECKPOINTS_ENABLED_CACHE: AtomicU8 = AtomicU8::new(0);
 
 fn set_cached_checkpoints_enabled(enabled: bool) {
@@ -451,14 +390,6 @@ pub fn agent_chat_checkpoints_enabled() -> bool {
     }
 }
 
-/// Parse a pre-scoping cache file: a bare `UserSettings` blob written before
-/// the `ScopedSettingsCache` envelope existed.
-///
-/// `UserSettings` defaults every field, so almost any JSON object would
-/// "parse" as one — including a scoped envelope or a truncated one. Only an
-/// object that carries neither envelope key counts as legacy; anything
-/// mentioning `user_id` is an envelope (possibly damaged) and must go through
-/// the owner check instead of being read as ownerless data.
 fn parse_legacy_cache_data(data: &str) -> Option<UserSettings> {
     let value: serde_json::Value = serde_json::from_str(data).ok()?;
     let object = value.as_object()?;
@@ -468,17 +399,6 @@ fn parse_legacy_cache_data(data: &str) -> Option<UserSettings> {
     serde_json::from_value(value).ok()
 }
 
-/// Decode the on-disk cache as seen by `owner`.
-///
-/// A scoped envelope is readable only by the exact account it was written
-/// for. A legacy unscoped blob predates account scoping, so it has no owner
-/// to compare against: it is readable through the unowned (signed-out /
-/// never-signed-in) scope so an upgrade keeps the user's local theme,
-/// keybinds, terminal and session-restore settings instead of reverting them
-/// to defaults — and, worse, letting the first signed-out edit overwrite the
-/// file with those defaults. Under a concrete owner the legacy blob is not
-/// read directly; `set_cache_owner(Some(identity))` claims it by rewriting it
-/// into that account's envelope.
 fn settings_from_cache_data(data: &str, owner: &Option<String>) -> Option<UserSettings> {
     if let Ok(scoped) = serde_json::from_str::<ScopedSettingsCache>(data) {
         return (scoped.user_id == *owner).then_some(scoped.settings);
@@ -494,11 +414,6 @@ fn save_cache_as_owner(settings: &UserSettings, owner: &Option<String>) -> Resul
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("mkdir: {e}"))?;
     }
-    // Read before write: provider detection reads `source_control` out of
-    // this file and caches its answer for a minute, so a new custom-host
-    // mapping would otherwise not take effect until that lapsed. Every
-    // settings write funnels through here, which is why the hook lives
-    // here rather than at each call site.
     let host_mapping_changed = fs::read_to_string(&path)
         .ok()
         .and_then(|data| settings_from_cache_data(&data, owner))
@@ -527,12 +442,6 @@ pub fn save_cache(settings: &UserSettings) -> Result<(), String> {
     save_cache_as_owner(settings, &owner)
 }
 
-/// Save the settings and set the dirty marker as one step under the cache
-/// owner lock. Commands that cannot reach the server (signed out, or a
-/// pending unverified identity) use this instead of `save_cache` +
-/// `set_dirty` so a concurrent fetch can never interleave between the write
-/// and the marker: it either observes both (and stands down, see
-/// [`install_fetched_settings`]) or neither.
 pub fn save_cache_dirty(settings: &UserSettings) -> Result<(), String> {
     let owner = CACHE_OWNER
         .lock()
@@ -542,10 +451,6 @@ pub fn save_cache_dirty(settings: &UserSettings) -> Result<(), String> {
     Ok(())
 }
 
-/// Commit a network response only if the account that launched the request is
-/// still current. A sign-out or account switch may happen while an HTTP future
-/// is suspended; without this guard, the old response would be relabelled with
-/// the new global cache owner and exposed on that account's next local boot.
 fn save_cache_for_scope(settings: &UserSettings, scope: &CacheScope) -> Result<bool, String> {
     let owner = CACHE_OWNER
         .lock()
@@ -557,9 +462,6 @@ fn save_cache_for_scope(settings: &UserSettings, scope: &CacheScope) -> Result<b
     Ok(true)
 }
 
-/// Scope-guarded counterpart of [`save_cache_dirty`]: save an unpushed edit
-/// and its dirty marker atomically, but only while `scope` still owns the
-/// cache.
 fn save_dirty_cache_for_scope(settings: &UserSettings, scope: &CacheScope) -> Result<bool, String> {
     let owner = CACHE_OWNER
         .lock()
@@ -583,16 +485,6 @@ fn clear_dirty_for_scope(scope: &CacheScope) -> bool {
     true
 }
 
-/// Commit a fetched server snapshot to the cache — unless a local settings
-/// write landed after `observed_write_generation` was captured. A
-/// pending-identity edit can commit (save + dirty marker) while the GET is
-/// in flight; overwriting it and clearing its marker would silently discard
-/// the edit with no push. The fetch stands down instead and the sync path
-/// re-reads and flushes the newer dirty state.
-///
-/// Returns `Ok(true)` when the snapshot was installed and the dirty marker
-/// cleared, `Ok(false)` when a newer local write won, and `Err` when the
-/// cache owner changed while the request was in flight.
 fn install_fetched_settings(
     settings: &UserSettings,
     scope: &CacheScope,
@@ -622,11 +514,6 @@ pub(crate) fn load_cache_at(dir: &Path) -> Option<UserSettings> {
     settings_from_cache_data(&data, &owner)
 }
 
-/// Capture the dirty local settings for `scope` together with the cache
-/// write generation observed by the read, atomically under the owner lock.
-/// The generation lets the fetch that follows prove no local write landed
-/// between this snapshot and the moment the server response is installed —
-/// see [`install_fetched_settings`].
 fn load_dirty_cache_for_scope(scope: &CacheScope) -> Result<(u64, Option<UserSettings>), String> {
     let owner = CACHE_OWNER
         .lock()
@@ -644,12 +531,6 @@ fn load_dirty_cache_for_scope(scope: &CacheScope) -> Result<(u64, Option<UserSet
     if let Some(settings) = settings_from_cache_data(&data, &owner) {
         return Ok((write_generation, Some(settings)));
     }
-    // Edits made while signed out are cached under owner `None` with the
-    // dirty marker set. The first sign-in for a scope must adopt and flush
-    // them — otherwise the initial fetch would overwrite the cache and clear
-    // the dirty flag, silently discarding the user's pre-account edits. Only
-    // the dirty (unpushed) case is adopted; a clean unscoped cache still
-    // loses to the server fetch.
     if owner.is_some() {
         return Ok((write_generation, settings_from_cache_data(&data, &None)));
     }
@@ -681,8 +562,6 @@ pub fn set_dirty(dirty: bool) {
 pub fn is_dirty() -> bool {
     dirty_flag_path().exists()
 }
-
-// ── API Communication ───────────────────────────────────────────
 
 #[derive(Deserialize)]
 struct ApiSettingsResponse {
@@ -721,8 +600,6 @@ async fn fetch_settings_in_scope(
     let api_resp: ApiSettingsResponse = resp.json().await.map_err(|e| format!("Parse: {e}"))?;
     let settings: UserSettings = serde_json::from_value(api_resp.settings).unwrap_or_default();
 
-    // A local edit that committed while the GET was in flight keeps the
-    // cache and its dirty marker; the sync path re-reads and pushes it.
     install_fetched_settings(&settings, scope, observed_write_generation)?;
     Ok(settings)
 }
@@ -759,7 +636,6 @@ async fn push_settings_in_scope(
         }
         Ok(r) => Err(format!("API error: {}", r.status())),
         Err(error) => {
-            // Offline — save locally and mark dirty
             if !save_dirty_cache_for_scope(settings, scope)? {
                 return Err("Settings account changed while update was in flight".into());
             }
@@ -873,9 +749,6 @@ impl SyncFlight {
         loop {
             let notified = self.notify.notified();
             tokio::pin!(notified);
-            // Register before checking the result. `notify_waiters` does not
-            // retain a permit for a future that has not been polled yet, so
-            // checking first leaves a completion-in-the-gap hang.
             notified.as_mut().enable();
             let ready = self.result_snapshot()?;
             if let Some(result) = ready {
@@ -902,30 +775,16 @@ fn token_key(token: &str) -> TokenKey {
 }
 
 async fn sync_settings_once(token: &str, scope: CacheScope) -> Result<UserSettings, String> {
-    // Capture dirty state BEFORE fetch clears it, paired to the account that
-    // owns the token rather than whichever account happens to be current when
-    // the HTTP future is first polled. The write generation captured with it
-    // is what lets the fetch prove no edit landed in between.
     let (write_generation, dirty_snapshot) = load_dirty_cache_for_scope(&scope)?;
 
-    // Fetch from server (confirms we're online, gets latest state).
     let server_settings = fetch_settings_in_scope(token, &scope, write_generation).await?;
 
-    // An edit that committed while the GET was in flight bumped the write
-    // generation, so the fetch left the local cache and dirty marker alone.
-    // Re-read after the fetch: the freshest dirty state supersedes the
-    // pre-fetch snapshot (any raced edit merged over it), so this same sync
-    // pushes it instead of leaving it stranded.
     let (_, post_fetch_dirty) = load_dirty_cache_for_scope(&scope)?;
 
-    // Flush offline changes now that we know we're online.
     if let Some(local) = post_fetch_dirty.or(dirty_snapshot) {
         match push_settings_in_scope(token, &local, &scope, false).await {
             Ok(pushed) => return Ok(pushed.settings),
             Err(error) => {
-                // The GET may have installed the server snapshot. Restore the
-                // unflushed local edit and its dirty marker so a transient
-                // server rejection cannot silently discard offline work.
                 if !save_dirty_cache_for_scope(&local, &scope)? {
                     return Err("Settings account changed while sync was in flight".into());
                 }
@@ -937,8 +796,6 @@ async fn sync_settings_once(token: &str, scope: CacheScope) -> Result<UserSettin
     Ok(server_settings)
 }
 
-/// Fetch settings from server, then flush any offline changes.
-/// Safe ordering: fetch first (confirms connectivity + gets latest), then push dirty cache.
 async fn sync_settings_in_scope(token: &str, scope: CacheScope) -> Result<UserSettings, String> {
     ensure_scope_current(&scope)?;
     let key = SyncKey {
@@ -988,15 +845,11 @@ pub async fn sync_settings_for_owner(token: &str, user_id: &str) -> Result<UserS
     sync_settings_in_scope(token, cache_scope_for_owner(user_id)).await
 }
 
-// ── Tests ───────────────────────────────────────────────────────
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serial_test::serial;
 
-    /// Pins the hand-written `impl Default` (not a derive): what a fresh
-    /// account starts with. Field-level serde defaults differ on purpose.
     #[test]
     fn default_settings_have_expected_values() {
         let s = UserSettings::default();
@@ -1030,8 +883,6 @@ mod tests {
 
     #[test]
     fn deserialize_empty_json_gives_defaults() {
-        // A stored blob predates the checkpoint default, so it keeps the
-        // legacy opt-out; everything else matches a new install.
         let s: UserSettings = serde_json::from_str("{}").unwrap();
         let mut expected = UserSettings::default();
         expected.agent_chat.checkpoints_enabled = false;
@@ -1041,7 +892,7 @@ mod tests {
     #[test]
     #[serial]
     fn cache_save_load_roundtrip() {
-        clear_cache(); // ensure clean start (tests run in parallel)
+        clear_cache();
 
         let mut s = UserSettings::default();
         s.appearance.theme = "dark".into();
@@ -1090,7 +941,6 @@ mod tests {
         assert!(!is_dirty());
     }
 
-    /// Every field round-trips through JSON serialize/deserialize.
     #[test]
     #[serial]
     fn all_fields_roundtrip_through_serde() {
@@ -1160,21 +1010,14 @@ mod tests {
         assert_eq!(back, s);
     }
 
-    /// Blobs saved before a section or field existed still deserialize: new
-    /// sections take their serde defaults, and explicit saved values win.
     #[test]
     fn legacy_blobs_fill_newer_sections_with_defaults() {
         let parse = |json: &str| serde_json::from_str::<UserSettings>(json).unwrap();
         let legacy = parse(r#"{"appearance":{"theme":"dark"}}"#);
-        // No browser viewport: the built-in baseline applies.
         assert_eq!(legacy.browser.default_viewport, None);
-        // No custom hosts: provider detection uses its built-in heuristics.
         assert!(legacy.source_control.custom_hosts.is_empty());
-        // Checkpoint opt-in stays OFF; the desktop-viewport pin defaults ON.
         assert!(!legacy.agent_chat.checkpoints_enabled);
         assert!(legacy.agent_chat.background_browser_desktop_viewport);
-        // Appearance saved before the backdrop setting upgrades to the
-        // engraved backdrop rather than failing to parse.
         assert_eq!(legacy.appearance.backdrop, "titan");
 
         assert_eq!(
@@ -1188,7 +1031,6 @@ mod tests {
                 .get("git.acme.internal"),
             Some(&"gitlab".to_string())
         );
-        // An agent_chat section without the newer field still gets it ON.
         let chat = parse(r#"{"agent_chat":{"checkpoints_enabled":true}}"#).agent_chat;
         assert!(chat.checkpoints_enabled && chat.background_browser_desktop_viewport);
         let explicit_off = parse(
@@ -1213,13 +1055,10 @@ mod tests {
         }
     }
 
-    /// Simulates the sign-out → sign-in flow:
-    /// User A saves settings, sign_out clears cache, User B should get defaults (not A's).
     #[test]
     #[serial]
     fn clear_cache_prevents_cross_user_leakage() {
         clear_cache();
-        // User A saves custom settings
         let mut user_a = UserSettings::default();
         user_a.appearance.theme = "dark".into();
         user_a.appearance.terminal_font_size = 20.0;
@@ -1227,14 +1066,11 @@ mod tests {
         save_cache(&user_a).unwrap();
         set_dirty(true);
 
-        // Verify User A's settings are cached
         let loaded = load_cache().unwrap();
         assert_eq!(loaded.appearance.terminal_font_size, 20.0);
 
-        // User A signs out — simulates sign_out() clearing cache
         clear_cache();
 
-        // User B signs in — cache should be empty, fallback is defaults
         let user_b_settings = load_cache().unwrap_or_default();
         assert_eq!(user_b_settings.appearance.theme, "default");
         assert_eq!(user_b_settings.appearance.terminal_font_size, 13.0);
@@ -1272,8 +1108,6 @@ mod tests {
         std::fs::create_dir_all(cache_dir()).unwrap();
         std::fs::write(cache_file_path(), serde_json::to_string(&legacy).unwrap()).unwrap();
 
-        // Signed-out startup reads the pre-upgrade blob in place without
-        // rewriting it, so a later sign-in can still claim it.
         assert_eq!(
             load_cache().unwrap().appearance.theme,
             "legacy-private-theme"
@@ -1296,13 +1130,10 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(cache_file_path()).unwrap()).unwrap();
         assert_eq!(envelope.user_id.as_deref(), Some("cached-user"));
 
-        // Once claimed, the data belongs to that account only.
         set_cache_owner(None);
         assert!(load_cache().is_none());
         clear_cache();
     }
-
-    // ── Legacy (pre-scoping) cache files ────────────────────────
 
     fn write_legacy_cache(settings: &UserSettings) {
         std::fs::create_dir_all(cache_dir()).unwrap();
@@ -1325,9 +1156,6 @@ mod tests {
         legacy
     }
 
-    /// Regression: a pre-scoping install that never signed in keeps its
-    /// locally edited settings after upgrading, instead of booting with
-    /// defaults.
     #[test]
     #[serial]
     fn legacy_unscoped_cache_is_readable_when_signed_out() {
@@ -1344,8 +1172,6 @@ mod tests {
         clear_cache();
     }
 
-    /// A concrete owner never reads a legacy blob directly — it only gets
-    /// it through the explicit `set_cache_owner(Some(..))` claim.
     #[test]
     #[serial]
     fn legacy_unscoped_cache_is_not_readable_by_a_concrete_owner_without_claiming() {
@@ -1385,9 +1211,6 @@ mod tests {
         clear_cache();
     }
 
-    /// Envelope-shaped JSON is never mistaken for a legacy blob, even when it
-    /// fails to decode as a `ScopedSettingsCache` (e.g. a damaged file):
-    /// `UserSettings` defaults every field, so it would otherwise "parse".
     #[test]
     fn envelope_shaped_data_is_never_read_as_legacy() {
         assert_eq!(
@@ -1406,7 +1229,6 @@ mod tests {
             settings_from_cache_data(r#"{"user_id":"a","settings":"corrupt"}"#, &None),
             None
         );
-        // A genuine legacy blob with no envelope keys still parses.
         assert_eq!(
             parse_legacy_cache_data(r#"{"appearance":{"theme":"legacy"}}"#)
                 .map(|s| s.appearance.theme),
@@ -1414,9 +1236,6 @@ mod tests {
         );
     }
 
-    /// Regression: the first signed-out edit after upgrading merges into the
-    /// legacy values rather than into defaults, and the rewrite keeps every
-    /// legacy field under the unowned envelope.
     #[test]
     #[serial]
     fn signed_out_write_over_legacy_cache_preserves_legacy_values() {
@@ -1425,7 +1244,6 @@ mod tests {
         let legacy = customized_legacy_settings();
         write_legacy_cache(&legacy);
 
-        // Mirrors `update_setting`'s signed-out arm: load, patch one key, save.
         let mut merged = load_cache().unwrap_or_default();
         merged.appearance.theme = "edited-theme".into();
         save_cache_dirty(&merged).unwrap();
@@ -1447,7 +1265,6 @@ mod tests {
         assert_eq!(loaded.session_restore.max_total_mb, 42);
         assert!(is_dirty());
 
-        // The rewritten unowned envelope is still adopted by a later sign-in.
         set_cache_owner(Some("later-user"));
         let (_, dirty) = load_dirty_cache_for_scope(&cache_scope()).unwrap();
         assert_eq!(
@@ -1499,8 +1316,6 @@ mod tests {
         clear_cache();
         std::env::remove_var("CODEMUX_API_URL");
     }
-
-    // ── sync_settings integration tests (mockito) ──────────────
 
     fn mock_api_response(settings: &UserSettings) -> String {
         let val = serde_json::to_value(settings).unwrap();
@@ -1586,13 +1401,11 @@ mod tests {
         std::env::set_var("CODEMUX_API_URL", server.url());
         clear_cache();
 
-        // Offline changes: user set theme to "dark"
         let mut local = UserSettings::default();
         local.appearance.theme = "dark".into();
         save_cache(&local).unwrap();
         set_dirty(true);
 
-        // Server has default settings
         let server_defaults = UserSettings::default();
         let fetch_mock = server
             .mock("GET", "/api/settings")
@@ -1602,7 +1415,6 @@ mod tests {
             .create_async()
             .await;
 
-        // PUT should receive the local dirty settings
         let push_mock = server
             .mock("PUT", "/api/settings")
             .with_status(200)
@@ -1638,7 +1450,6 @@ mod tests {
             .create_async()
             .await;
 
-        // No PUT mock — if sync_settings tries PUT, mockito will return 501
         let push_mock = server
             .mock("PUT", "/api/settings")
             .expect(0)
@@ -1648,7 +1459,7 @@ mod tests {
         let result = sync_settings("test-token").await.unwrap();
 
         fetch_mock.assert_async().await;
-        push_mock.assert_async().await; // asserts 0 calls
+        push_mock.assert_async().await;
         assert_eq!(result, server_settings);
         assert!(!is_dirty());
 
@@ -1663,7 +1474,6 @@ mod tests {
         std::env::set_var("CODEMUX_API_URL", server.url());
         clear_cache();
 
-        // Offline changes
         let mut local = UserSettings::default();
         local.appearance.theme = "dark".into();
         save_cache(&local).unwrap();
@@ -1678,7 +1488,6 @@ mod tests {
             .create_async()
             .await;
 
-        // The settings service rejects the offline edit after GET succeeds.
         let _push_mock = server
             .mock("PUT", "/api/settings")
             .with_status(500)
@@ -1702,13 +1511,11 @@ mod tests {
         std::env::set_var("CODEMUX_API_URL", server.url());
         clear_cache();
 
-        // Offline changes
         let mut local = UserSettings::default();
         local.appearance.theme = "dark".into();
         save_cache(&local).unwrap();
         set_dirty(true);
 
-        // Fetch fails
         let _fetch_mock = server
             .mock("GET", "/api/settings")
             .with_status(503)
@@ -1716,7 +1523,6 @@ mod tests {
             .create_async()
             .await;
 
-        // No PUT expected
         let push_mock = server
             .mock("PUT", "/api/settings")
             .expect(0)
@@ -1725,11 +1531,8 @@ mod tests {
 
         let result = sync_settings("test-token").await;
         assert!(result.is_err());
-        push_mock.assert_async().await; // no PUT attempted
+        push_mock.assert_async().await;
 
-        // Dirty flag was captured before fetch, but fetch_settings didn't
-        // clear it (it returned Err before save_cache/set_dirty).
-        // So dirty is preserved for retry.
         assert!(is_dirty());
 
         clear_cache();
@@ -1743,7 +1546,6 @@ mod tests {
         std::env::set_var("CODEMUX_API_URL", server.url());
         clear_cache();
 
-        // Set up dirty state
         let mut local = UserSettings::default();
         local.appearance.theme = "dark".into();
         save_cache(&local).unwrap();
@@ -1751,9 +1553,6 @@ mod tests {
 
         let server_defaults = UserSettings::default();
 
-        // Both mocks succeed — we verify ordering by: if PUT happened before
-        // GET, the dirty snapshot would already be cleared and no PUT would fire.
-        // The fact that both fire proves GET ran first (captured snapshot), then PUT.
         let fetch_mock = server
             .mock("GET", "/api/settings")
             .with_status(200)
@@ -1789,7 +1588,6 @@ mod tests {
         std::env::set_var("CODEMUX_API_URL", server.url());
         clear_cache();
 
-        // Set up dirty state
         let mut local = UserSettings::default();
         local.appearance.theme = "dark".into();
         save_cache(&local).unwrap();
@@ -1797,7 +1595,6 @@ mod tests {
 
         let server_defaults = UserSettings::default();
 
-        // Every waiter receives the same shared result: exactly one GET.
         let fetch_mock = server
             .mock("GET", "/api/settings")
             .with_status(200)
@@ -1807,7 +1604,6 @@ mod tests {
             .create_async()
             .await;
 
-        // PUT should only happen once — the guard prevents double-flush
         let push_mock = server
             .mock("PUT", "/api/settings")
             .with_status(200)
@@ -1817,25 +1613,17 @@ mod tests {
             .create_async()
             .await;
 
-        // Launch two concurrent syncs
         let (r1, r2) = tokio::join!(sync_settings("test-token"), sync_settings("test-token"),);
         assert!(r1.is_ok());
         assert!(r2.is_ok());
 
         fetch_mock.assert_async().await;
-        // Only one PUT (flush) should have occurred.
         push_mock.assert_async().await;
 
         clear_cache();
         std::env::remove_var("CODEMUX_API_URL");
     }
 
-    // ── Signed-out dirty edits across first sign-in ─────────────
-
-    /// Settings edited while signed out are cached under owner `None` with
-    /// the dirty flag set. The first sign-in must adopt those edits into the
-    /// new owner's scope and push them — not let the initial fetch clobber
-    /// them.
     #[tokio::test]
     #[serial]
     async fn sync_adopts_and_pushes_signed_out_dirty_edits_on_first_sign_in() {
@@ -1843,7 +1631,6 @@ mod tests {
         std::env::set_var("CODEMUX_API_URL", server.url());
         clear_cache();
 
-        // Signed out: user customizes settings locally.
         set_cache_owner(None);
         let mut local = UserSettings::default();
         local.appearance.theme = "pre-account-theme".into();
@@ -1854,7 +1641,6 @@ mod tests {
         save_cache(&local).unwrap();
         set_dirty(true);
 
-        // Sign-in happens; the account has never stored settings.
         set_cache_owner(Some("new-user"));
 
         let fetch_mock = server
@@ -1866,7 +1652,6 @@ mod tests {
             .create_async()
             .await;
 
-        // The PUT must carry the signed-out edits.
         let push_mock = server
             .mock("PUT", "/api/settings")
             .match_body(mockito::Matcher::PartialJsonString(
@@ -1891,7 +1676,6 @@ mod tests {
             result.keyboard.shortcuts.get("ctrl+k").map(String::as_str),
             Some("palette")
         );
-        // Edits are retained locally under the new owner and no longer dirty.
         assert_eq!(load_cache().unwrap().appearance.theme, "pre-account-theme");
         assert!(!is_dirty());
 
@@ -1900,8 +1684,6 @@ mod tests {
         std::env::remove_var("CODEMUX_API_URL");
     }
 
-    /// A clean (non-dirty) unscoped cache has nothing unpushed, so sign-in
-    /// keeps today's behavior: the server fetch wins and no PUT happens.
     #[tokio::test]
     #[serial]
     async fn sync_server_wins_over_clean_unscoped_cache_on_sign_in() {
@@ -1913,7 +1695,6 @@ mod tests {
         let mut local = UserSettings::default();
         local.appearance.theme = "stale-local-theme".into();
         save_cache(&local).unwrap();
-        // No set_dirty — the cache is clean.
 
         set_cache_owner(Some("new-user"));
 
@@ -1938,7 +1719,7 @@ mod tests {
             .unwrap();
 
         fetch_mock.assert_async().await;
-        push_mock.assert_async().await; // asserts 0 calls
+        push_mock.assert_async().await;
         assert_eq!(result.appearance.theme, "server-theme");
         assert_eq!(load_cache().unwrap().appearance.theme, "server-theme");
         assert!(!is_dirty());
@@ -1948,9 +1729,6 @@ mod tests {
         std::env::remove_var("CODEMUX_API_URL");
     }
 
-    /// If the flush of adopted signed-out edits fails, the edits and the
-    /// dirty marker survive for retry — the flag clears only after a
-    /// successful push.
     #[tokio::test]
     #[serial]
     async fn sign_in_flush_failure_keeps_signed_out_edits_dirty() {
@@ -1982,8 +1760,6 @@ mod tests {
 
         let result = sync_settings_for_owner("test-token", "new-user").await;
         assert!(result.is_err());
-        // The edits are preserved (now under the signing-in owner) and still
-        // marked dirty so the next sync retries the flush.
         assert_eq!(load_cache().unwrap().appearance.theme, "pre-account-theme");
         assert!(is_dirty());
 
@@ -1992,11 +1768,6 @@ mod tests {
         std::env::remove_var("CODEMUX_API_URL");
     }
 
-    // ── Edits racing an in-flight fetch ─────────────────────────
-
-    /// A dirty edit committed after the fetch captured its snapshot must not
-    /// be overwritten by the server response, and its marker must not be
-    /// cleared — the fetch stands down.
     #[test]
     #[serial]
     fn fetch_install_stands_down_for_an_edit_committed_after_capture() {
@@ -2007,9 +1778,6 @@ mod tests {
         let (observed, dirty) = load_dirty_cache_for_scope(&scope).unwrap();
         assert!(dirty.is_none());
 
-        // The edit commits while the GET is in flight (e.g. a
-        // pending-identity command whose session snapshot predates
-        // verification).
         let mut edit = UserSettings::default();
         edit.appearance.theme = "raced-edit-theme".into();
         save_cache_dirty(&edit).unwrap();
@@ -2020,8 +1788,6 @@ mod tests {
         assert_eq!(load_cache().unwrap().appearance.theme, "raced-edit-theme");
         assert!(is_dirty(), "the raced edit must stay queued for a push");
 
-        // A capture with no interleaved write installs normally and clears
-        // the marker.
         let (observed, dirty) = load_dirty_cache_for_scope(&scope).unwrap();
         assert_eq!(dirty.unwrap().appearance.theme, "raced-edit-theme");
         assert!(install_fetched_settings(&server_settings, &scope, observed).unwrap());
@@ -2032,9 +1798,6 @@ mod tests {
         clear_cache();
     }
 
-    /// End to end: an edit that commits while the sync's GET is in flight
-    /// survives and is pushed by that same sync — not clobbered by the
-    /// fetched snapshot and not stranded until some later sync.
     #[tokio::test]
     #[serial]
     async fn sync_pushes_an_edit_committed_while_the_fetch_was_in_flight() {
@@ -2047,9 +1810,6 @@ mod tests {
         let mut edit = UserSettings::default();
         edit.appearance.theme = "raced-edit-theme".into();
 
-        // The GET body callback runs while the fetch is being served —
-        // commit the dirty edit right there, after the sync captured its
-        // (clean) dirty snapshot but before the response is installed.
         let edit_during_get = edit.clone();
         let fetch_mock = server
             .mock("GET", "/api/settings")
@@ -2063,7 +1823,6 @@ mod tests {
             .create_async()
             .await;
 
-        // The raced edit must be flushed by this sync.
         let push_mock = server
             .mock("PUT", "/api/settings")
             .match_body(mockito::Matcher::PartialJsonString(

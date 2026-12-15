@@ -277,9 +277,7 @@ mod tests {
         for (spelling, access) in [("read_only", AccessArg::ReadOnly), (" full ", AccessArg::FullAccess), ("full-access", AccessArg::FullAccess)] {
             assert_eq!(none.clone().or_env(env(&[(ACCESS_ENV, spelling)])).unwrap().access, Some(access), "{spelling}");
         }
-        // A blank variable (an env file's `CODEMUX_CLIENT=`) is unset.
         assert_eq!(none.clone().or_env(env(&[(CLIENT_ENV, ""), (ACCESS_ENV, "  ")])), Ok(CallerArgs::default()));
-        // Given flags win, so a bad variable they override does not matter.
         let flags = CallerArgs { client: Some("cli".into()), access: Some(AccessArg::ReadOnly) };
         assert_eq!(flags.clone().or_env(env(&[(CLIENT_ENV, "---"), (ACCESS_ENV, "readonly")])), Ok(flags));
         // An unusable value fails closed instead of running as the owner at full access.

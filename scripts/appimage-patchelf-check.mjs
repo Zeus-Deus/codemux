@@ -1,6 +1,3 @@
-// Policy tests need no provider calls. The native regression additionally uses
-// CODEMUX_TEST_BUN_SIDECAR (the bundled codemux-sidecar binary staged by
-// scripts/build-sidecars.sh) and CODEMUX_TEST_PATCHELF or PATH.
 import assert from "node:assert/strict";
 import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
@@ -69,13 +66,11 @@ test("only exact RPATH writes to owned GNU Bun sidecars are skipped; other argum
       assert.equal(result.status, 27);
       assert.deepEqual((await readFile(log, "utf8")).split("\0").slice(0, -1), args);
     }
-    // A matching filename alone cannot opt an ordinary ELF out of relocation.
     await executable(join(root, "readelf"), '#!/bin/sh\nprintf "[4] .text PROGBITS\\n"\n');
     assert.equal(spawnSync(wrapper, ["--set-rpath", "$ORIGIN", owned], { env }).status, 27);
     for (const [arch, helper] of [["x64", "rg"], ["arm64", "rg"], ["x64", "cursorsandbox"], ["arm64", "cursorsandbox"]]) {
       const native = join(resource, `node_modules/@cursor/sdk-linux-${arch}/bin/${helper}`);
       run(wrapper, ["--set-rpath", "$ORIGIN", native], { env });
-      // Either a needed shared library or an interpreter keeps real relocation.
       for (const metadata of ["(NEEDED) Shared library: libc.so", " INTERP "]) {
         await executable(join(root, "readelf"), `#!/bin/sh\nprintf '%s\\n' '${metadata}'\n`);
         assert.equal(spawnSync(wrapper, ["--set-rpath", "$ORIGIN", native], { env }).status, 27);
@@ -113,8 +108,6 @@ test("actual Bun sidecar stays byte-identical, dynamically loadable and native-r
     run(wrapper, ["--set-rpath", "$ORIGIN", sandbox], { env: { ...process.env, CODEMUX_REAL_PATCHELF: real } });
     assert.deepEqual(await readFile(sandbox), sandboxBytes);
     assert.match(run(sandbox, ["--help"]).stdout, /Sandboxing helper/);
-    // The SDK's native files still use the real patcher; this compiled native
-    // fixture proves relocation and execution, even under a matching filename.
     const nativeSource = join(root, "fixture.c"), native = join(resource, "codemux-sidecar-aarch64-unknown-linux-gnu");
     await writeFile(nativeSource, '#include <stdio.h>\nint main(void) { puts("native helper"); return 0; }\n');
     run("cc", [nativeSource, "-o", native]);

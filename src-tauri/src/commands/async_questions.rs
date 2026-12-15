@@ -1,4 +1,3 @@
-//! Commands for conversation-owned questions. Approval callbacks are unchanged.
 use std::sync::Arc;
 
 use serde::Deserialize;
@@ -81,8 +80,6 @@ fn change<R: Runtime>(
     Ok(row_id)
 }
 
-/// A question answer can start a turn without a message-delivery row. Its
-/// authority must be captured before resume and retained through preparation.
 struct AnswerCheckpoint<R: Runtime> {
     app: AppHandle<R>,
     thread: String,
@@ -125,11 +122,6 @@ pub async fn agent_chat_answer_question<R: Runtime>(
     answer_question_guarded(app, thread_id, question_id, action, None).await
 }
 
-/// The question card's action, taken for an outside controller when
-/// `control` is set. Its authority (grant, thread binding, mode ceiling and
-/// live worker mode) is rechecked before the answer claims the question,
-/// through any resume, and again at the provider's dispatch, so an answer
-/// still waiting for delivery stops once that authority is withdrawn.
 pub(crate) async fn answer_question_guarded<R: Runtime>(
     app: AppHandle<R>,
     thread_id: ThreadId,
@@ -194,7 +186,6 @@ pub(crate) async fn answer_question_guarded<R: Runtime>(
             retry_unknown,
             ..
         } => {
-            // Reject arbitrary oversized identifiers before they reach RPC or DB.
             uuid::Uuid::parse_str(&submission_id).map_err(|_| "Invalid submission ID.")?;
             question.answer_text(&answers)?;
             if !matches!(
@@ -207,7 +198,6 @@ pub(crate) async fn answer_question_guarded<R: Runtime>(
             (submission_id, answers, false)
         }
     };
-    // Claim before any await, including resume. A second window sees submitting.
     let submitting = QuestionResolution::Submitting {
         submission_id: submission_id.clone(),
         answers: answers.clone(),
@@ -234,8 +224,6 @@ pub(crate) async fn answer_question_guarded<R: Runtime>(
                 Some(control) => Some(Arc::new(GuardedTurnCheckpoint { app: app.clone(), control, inner: checkpoint }) as Arc<dyn TurnDispatchCheckpoint>),
                 None => checkpoint,
             };
-            // Resume may have waited on the worker's startup. The provider
-            // authorizes again at the wire, before `turn/steer` or a new turn.
             let ready = checkpoint.as_ref().map_or(Ok(()), |checkpoint| checkpoint.verify_dispatch());
             let delivered = match ready {
                 Err(error) => Err(QuestionDeliveryError::Rejected(error.to_string())),
@@ -272,19 +260,8 @@ pub(crate) async fn answer_question_guarded<R: Runtime>(
             change(&app, &thread_id, &question_id, &current, &resolution)?;
         }
     }
-    // New turns retain the checkpoint captured immediately before dispatch.
-    // Binding to this late acknowledgment would retain output from the turn
-    // being reverted. Its client nonce already associates the reply bubble.
     Ok(db.async_question(&thread_id.0, &question_id)?.1)
 }
-
-// ── Agent-facing tool (Claude) ──────────────────────────────────────────
-//
-// Codex asks natively (`request_user_input_async`). Claude only has the
-// blocking `AskUserQuestion`, so Codemux serves `ask_user_async`: the call
-// validates and returns at once, the Claude stream translator turns the
-// same `tool_use` block into the question card, and the answer reaches
-// Claude later as an ordinary user message (see `ClaudeSession::answer_question`).
 
 pub const ASK_USER_ASYNC_TOOL: &str = "ask_user_async";
 pub const ASK_USER_ASYNC_REGISTRY_NAME: &str = "mcp__codemux__ask_user_async";
@@ -332,16 +309,12 @@ fn ask_user_async_tool() -> crate::mcp::runtime::McpTool {
     }
 }
 
-/// Whether a provider-visible tool name is `ask_user_async`
-/// (Claude registers host tools as `mcp__codemux__mcp__codemux__<name>`).
 pub fn is_ask_user_async_name(name: &str) -> bool {
     name == ASK_USER_ASYNC_TOOL
         || name == ASK_USER_ASYNC_REGISTRY_NAME
         || name.ends_with(&format!("__{ASK_USER_ASYNC_REGISTRY_NAME}"))
 }
 
-/// Serves `ask_user_async` to Claude chats. Codex asks natively and other
-/// providers cannot deliver an answer into their conversation.
 pub struct AsyncQuestionHost;
 
 impl crate::mcp::registry::HostTools for AsyncQuestionHost {
@@ -464,7 +437,6 @@ mod tests {
         }
     }
 
-    /// A checkpoint whose authority was withdrawn: a revoked grant, a Stop.
     #[derive(Debug)]
     struct Withdrawn;
     #[async_trait::async_trait]
@@ -478,9 +450,6 @@ mod tests {
         async fn abort(&self) {}
     }
 
-    /// An answer steered into a running turn is authorized at the wire, as a
-    /// new turn is before `turn/start`: withdrawn authority keeps it off the
-    /// turn, and the same answer goes through once authorized.
     #[tokio::test]
     async fn steered_answer_is_authorized_before_turn_steer() {
         let binary = crate::test_isolation::fixture_bin("fake_codex_app_server");

@@ -85,13 +85,6 @@ use crate::observability::{
 };
 use tauri::{Runtime, State};
 
-/// Read the current feature-flag snapshot.
-///
-/// Thin wrapper around
-/// [`ObservabilityStore::feature_flags`](crate::observability::ObservabilityStore::feature_flags)
-/// so the frontend can check a single gate without pulling the whole
-/// observability snapshot. Used by the agent-chat pane shell to decide
-/// whether to offer the `agent_chat` pane kind.
 #[tauri::command]
 pub fn get_feature_flags(
     store: State<'_, ObservabilityStore>,
@@ -126,21 +119,6 @@ pub fn quit_app<R: Runtime>(app: tauri::AppHandle<R>) -> Result<(), String> {
     Ok(())
 }
 
-/// Atomic flip of the Agent Chat GUI master toggle (default on;
-/// turning it off returns to the classic terminal-first interface).
-/// Sets `enable_agent_chat` and `enable_lazy_workspace_creation` to
-/// the same value in one mutex-held write so the two flags can never
-/// end up half-on (the chat surface assumes both are true to
-/// function correctly).
-///
-/// The two flags exist as separate fields for wire-compat with
-/// dogfooding observability.json files; every production read-site
-/// pairs them with `&&`, so there's no real toggle matrix to expose.
-/// Use this command from the Settings → Interface UI to keep the two
-/// paired without forcing the frontend to read-modify-write the whole
-/// `FeatureFlags` struct.
-///
-/// Other flags (`unstable_*`) are left untouched.
 #[tauri::command]
 pub fn set_agent_chat_enabled(
     store: State<'_, ObservabilityStore>,
@@ -176,10 +154,6 @@ pub async fn pick_folder_dialog<R: Runtime>(
     use tauri_plugin_dialog::DialogExt;
     use tokio::sync::oneshot;
 
-    // Decide the dialog backend up front (issue #95). On Linux, when
-    // the portal is unusable but zenity exists, drive zenity ourselves
-    // with a sanitized env + timeout instead of letting rfd inherit the
-    // broken session environment (which hangs the picker).
     #[cfg(target_os = "linux")]
     {
         match crate::dialog_preflight::select_backend().await {
@@ -228,7 +202,6 @@ pub async fn pick_files_dialog<R: Runtime>(
     use tauri_plugin_dialog::DialogExt;
     use tokio::sync::oneshot;
 
-    // See pick_folder_dialog — same backend decision (issue #95).
     #[cfg(target_os = "linux")]
     {
         match crate::dialog_preflight::select_backend().await {
@@ -273,11 +246,6 @@ pub async fn pick_files_dialog<R: Runtime>(
     rx.await.map_err(|error| error.to_string())
 }
 
-/// Save-as dialog. Used by the skills export flow (Stage 4).
-/// Caller passes a default filename (e.g.
-/// `codemux-skills-export-2026-04-29.json`) and an optional title.
-/// Returns `Some(path)` when the user picks one, `None` if they
-/// cancel.
 #[tauri::command]
 pub async fn pick_save_file_dialog<R: Runtime>(
     window: tauri::Window<R>,
@@ -291,7 +259,6 @@ pub async fn pick_save_file_dialog<R: Runtime>(
     use tauri_plugin_dialog::DialogExt;
     use tokio::sync::oneshot;
 
-    // See pick_folder_dialog — same backend decision (issue #95).
     #[cfg(target_os = "linux")]
     {
         match crate::dialog_preflight::select_backend().await {
@@ -344,10 +311,6 @@ pub async fn pick_save_file_dialog<R: Runtime>(
     rx.await.map_err(|error| error.to_string())
 }
 
-/// Single-file open-dialog with filter. Used by the skills
-/// import flow (Stage 4) where the user is picking a previously-
-/// saved JSON backup. Returns `Some(path)` on selection, `None`
-/// on cancel.
 #[tauri::command]
 pub async fn pick_open_file_dialog<R: Runtime>(
     window: tauri::Window<R>,
@@ -360,7 +323,6 @@ pub async fn pick_open_file_dialog<R: Runtime>(
     use tauri_plugin_dialog::DialogExt;
     use tokio::sync::oneshot;
 
-    // See pick_folder_dialog — same backend decision (issue #95).
     #[cfg(target_os = "linux")]
     {
         match crate::dialog_preflight::select_backend().await {
@@ -408,8 +370,6 @@ pub async fn pick_open_file_dialog<R: Runtime>(
 
     rx.await.map_err(|error| error.to_string())
 }
-
-// ---- Port management ----
 
 #[tauri::command]
 pub fn kill_port(port: u16) -> Result<(), String> {

@@ -15,7 +15,6 @@ s.addEventListener('scroll',()=>scrolls.push([performance.now(),s.scrollTop]),{p
 requestAnimationFrame(function tick(t){start??=t;frames.push([t,s.scrollTop]);if(t-start<6000)requestAnimationFrame(tick);else window.webkit.messageHandlers.probe.postMessage(JSON.stringify({frames,wheels,scrolls,ua:navigator.userAgent,viewport:[innerWidth,innerHeight]}));});
 </script>'''
 view.load_uri(sys.argv[3]) if len(sys.argv)>3 else view.load_html(html,'http://localhost/');win.show_all()
-# Native GDK input enters WebKit's normal wheel pipeline, unlike DOM dispatchEvent.
 count=0
 pointer=Gdk.Display.get_default().get_default_seat().get_pointer()
 def wheel():

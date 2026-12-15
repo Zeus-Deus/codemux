@@ -1,4 +1,3 @@
-// Opt-in provider matrix. Missing executables/accounts are explicit gaps.
 import { randomUUID } from 'node:crypto';
 export const name = 'providers';
 export const description = 'OpenCode, Cursor, Grok and Hermes act as coordinators and as workers, returning an authenticated thread_send report.';
@@ -75,14 +74,10 @@ export async function run(ctx) {
       continue;
     }
     for(const role of ['coordinator','worker']) {
-      // OpenCode and Hermes run an unrestricted shell in every mode: only a
-      // full-access coordinator may launch them, and only a full-access
-      // worker may report back to them.
       try {await report(ctx,role==='coordinator'?config:{...CLAUDE,permissionMode:['opencode','hermes'].includes(provider)||config.permissionMode==='agent'?'bypassPermissions':'default'},role==='worker'?config:{...CLAUDE,mode:['opencode','hermes'].includes(provider)||config.permissionMode==='agent'?'bypassPermissions':'default'});matrix.push({provider,role,status:'pass'});}
       catch(error){matrix.push({provider,role,status:'fail',reason:String(error)});ctx.observe(`failure ${provider} ${role}`,String(error));await ctx.shot(`pr4-${provider}-${role}-failure`).catch(()=>{});}
     }
   }
   ctx.observe('provider matrix',matrix);
-  // Gaps remain visible in the machine report and never count as a pass.
   ctx.check('all requested provider roles passed',matrix.length===selected.length*2&&matrix.every(r=>r.status==='pass'),matrix);
 }

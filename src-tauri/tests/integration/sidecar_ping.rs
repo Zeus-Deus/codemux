@@ -20,23 +20,16 @@ use std::time::Duration;
 use codemux_lib::json_rpc_child::{JsonRpcChild, RpcChildError, SpawnConfig};
 use serde_json::{json, Value};
 
-/// Resolve the sidecar binary path for the current target triple. Returns
-/// `None` with a diagnostic if the binary has not been built yet.
 fn try_sidecar_binary_path() -> Option<PathBuf> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    // CARGO_MANIFEST_DIR points at `src-tauri/`, so binaries/ is a
-    // direct sibling.
     let binaries = manifest_dir.join("binaries");
 
-    // Current build target triple. `rustc -vV | grep host` is the
-    // conventional way to discover this at runtime.
     let triple = current_target_triple();
     let ext = if triple.contains("windows") { ".exe" } else { "" };
     let path = binaries.join(format!("codemux-sidecar-{triple}{ext}"));
     if path.exists() && is_executable(&path) {
         Some(path)
     } else {
-        // Fallback: the triple-less name some environments flatten to.
         let bare = binaries.join(format!("codemux-sidecar{ext}"));
         if bare.exists() && is_executable(&bare) {
             Some(bare)
@@ -47,14 +40,9 @@ fn try_sidecar_binary_path() -> Option<PathBuf> {
 }
 
 fn current_target_triple() -> String {
-    // rustc records the target triple the crate was built with into an
-    // env var that build.rs can read. We don't want to run `rustc` here,
-    // so we fall back to a compile-time default via cfg macros.
     option_env!("TARGET")
         .map(|s| s.to_string())
         .unwrap_or_else(|| {
-            // cfg-based fallback covering the platforms we actually
-            // support.
             if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
                 "x86_64-unknown-linux-gnu".into()
             } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
@@ -84,8 +72,6 @@ fn is_executable(path: &std::path::Path) -> bool {
     path.is_file()
 }
 
-/// Emit a skip marker and return `None` if the sidecar binary is
-/// missing. Callers use `?`-style early return after this check.
 fn require_sidecar() -> Option<PathBuf> {
     match try_sidecar_binary_path() {
         Some(p) => Some(p),
@@ -124,7 +110,6 @@ async fn ping_echo_unknown_method_and_clean_shutdown() {
         .get("server_time")
         .and_then(|v| v.as_str())
         .expect("server_time string");
-    // Loose ISO-8601 check — the sidecar emits Date.toISOString().
     assert!(
         st.contains('T') && st.ends_with('Z'),
         "server_time not ISO-8601: {st}"
@@ -154,7 +139,6 @@ async fn ping_echo_unknown_method_and_clean_shutdown() {
 
     assert!(child.is_alive(), "child alive before shutdown");
     child.shutdown().await.expect("shutdown ok");
-    // The sidecar's main() logs "stdin closed, exiting" and exits 0.
     assert!(!child.is_alive(), "child still marked alive after shutdown");
 }
 
@@ -164,12 +148,6 @@ async fn sidecar_stderr_does_not_pollute_stdout() {
         return;
     };
     let child = JsonRpcChild::spawn(spawn_config(bin)).await.expect("spawn");
-    // Issue several requests in quick succession. If stderr were
-    // accidentally merged with stdout, the sidecar's startup log
-    // ("sidecar started", etc.) would cause `JsonRpcChild` to emit a
-    // JsonParseError somewhere along the way — which does not fail
-    // the request but would be visible as a stream warning. Here we
-    // assert simply that every request succeeds.
     for i in 0..10 {
         let response = child
             .request("ping", json!({"i": i}))

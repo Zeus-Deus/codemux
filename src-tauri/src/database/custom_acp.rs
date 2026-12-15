@@ -1,4 +1,3 @@
-//! Device-local custom ACP definitions and durable thread identity. Never synced.
 use super::*;
 use crate::agent_provider::custom_acp::{
     config::{AcpAgent, AcpAgentInput, AcpLaunchConfig}, AcpBinding,
@@ -20,7 +19,6 @@ pub(super) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
 fn decode_definition(raw: &str) -> Result<AcpAgent, String> {
     let mut agent: AcpAgent = serde_json::from_str(raw)
         .map_err(|_| "The saved ACP definition is invalid; repair it in Agent settings.".to_string())?;
-    // Even a damaged/legacy definition must not expose a value in a listing.
     for value in agent.environment.values_mut() { *value = None; }
     Ok(agent)
 }
@@ -37,7 +35,6 @@ fn project_binding(tx: &rusqlite::Transaction<'_>, binding: &AcpBinding) -> Resu
         .and_then(|option| option.current_value.as_str());
     let sdk = binding.session_id.as_deref().map(|native|
         serde_json::json!(["acp", binding.agent_id, binding.revision, native]).to_string());
-    // One transaction for both authorities; never project delayed bridge state.
     tx.execute("UPDATE agent_chat_sessions SET model=?2, effort=?3
         WHERE thread_id=?1 AND provider='acp' AND cwd=?4
         AND (sdk_session_id IS NULL OR sdk_session_id=?5)",
@@ -78,8 +75,6 @@ impl DatabaseStore {
         let old_environment = match previous.as_ref().map(|(_, raw)| decode_environment(raw)).transpose() {
             Ok(value) => value,
             Err(error) if input.environment.values().any(Option::is_none) => return Err(error),
-            // Complete replacement/removal needs no old values. Unknown launch
-            // equivalence deliberately rotates the revision below.
             Err(_) => None,
         };
         let mut environment = HashMap::new();
@@ -90,7 +85,6 @@ impl DatabaseStore {
             };
             environment.insert(name.clone(), value);
         }
-        // Revalidate the resolved environment too: redacted retained values still count toward the size limit.
         AcpAgentInput {
             id: input.id.clone(), name: input.name.clone(), executable: input.executable.clone(), args: input.args.clone(),
             environment: environment.iter().map(|(name, value)| (name.clone(), Some(value.clone()))).collect(),
@@ -128,7 +122,6 @@ impl DatabaseStore {
     pub fn delete_acp_agent(&self, id: &str) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|_| "ACP storage is unavailable".to_string())?;
         conn.execute("DELETE FROM custom_acp_agents WHERE id=?1", [id]).map_err(|e| e.to_string())?;
-        // Keep bindings and transcript history. They must never fall through to another definition.
         Ok(())
     }
 
@@ -140,8 +133,6 @@ impl DatabaseStore {
     }
 
     pub fn update_acp_binding(&self, binding: &AcpBinding) -> Result<(), String> {
-        // Updates belong only to the already admitted process. Definition edits
-        // cannot rebind its identity, and this path cannot admit a new launch.
         let mut conn = self.conn.lock().map_err(|_| "ACP storage is unavailable".to_string())?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         let previous: Option<String> = tx.query_row("SELECT binding FROM custom_acp_bindings WHERE thread_id=?1 AND agent_id=?2",
