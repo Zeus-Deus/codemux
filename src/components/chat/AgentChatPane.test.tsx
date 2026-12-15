@@ -4756,7 +4756,19 @@ describe("GUI delivery commands", () => {
     setInputDraftMock.mockClear();
     vi.mocked(agentChatSendTurn).mockClear().mockResolvedValue({ turn_id: "turn-1", queued_id: null });
   });
-  it.each(["queue", "steer", "interrupt"])("sends /%s as delivery metadata, not provider prompt text", async (delivery) => {
+  it("leaves ordinary follow-ups to Auto without stacking guidance toasts", async () => {
+    const success = vi.spyOn(toast, "success");
+    vi.mocked(agentChatSendTurn).mockResolvedValueOnce({ turn_id: "turn-1", queued_id: null, steered: true });
+    currentSliceOverrides = { "thread-x": { inputDraft: "Use SQLite", streaming: true } };
+    const { container } = render(<AgentChatPane pane={pane} />);
+    await act(async () => {});
+    fireEvent.click(container.querySelector('[data-testid="composer-submit"]')!);
+    await waitFor(() => expect(agentChatSendTurn).toHaveBeenCalledOnce());
+    expect(vi.mocked(agentChatSendTurn).mock.calls[0][1]).toMatchObject({ delivery: "auto", text: "Use SQLite" });
+    expect(success).not.toHaveBeenCalledWith("Guidance accepted", expect.anything());
+    success.mockRestore();
+  });
+  it.each(["auto", "queue", "steer", "interrupt"])("sends /%s as delivery metadata, not provider prompt text", async (delivery) => {
     currentSliceOverrides = { "thread-x": { inputDraft: `/${delivery} Use SQLite` } };
     const { container } = render(<AgentChatPane pane={pane} />);
     await act(async () => {});

@@ -144,6 +144,38 @@ describe("Composer", () => {
     expect(onSubmit).toHaveBeenCalledTimes(3);
   });
 
+  it("previews Auto and lets the user override just this draft", () => {
+    const onDraftChange = vi.fn();
+    const onSubmit = vi.fn();
+    const { container } = renderComposer({
+      draft: "Use SQLite", streaming: true, supportsSteering: true, onDraftChange, onSubmit,
+    });
+    expect(screen.getByText("Enter to steer")).toBeInTheDocument();
+    fireEvent.keyDown(container.querySelector("textarea")!, { key: "Enter" });
+    expect(onSubmit).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole("button", { name: "Message delivery: Auto" }));
+    fireEvent.click(screen.getByRole("option", { name: /Queue \/queue/ }));
+    expect(onDraftChange).toHaveBeenCalledWith("/queue Use SQLite");
+  });
+
+  it("can clear an explicit override from the picker", () => {
+    const onDraftChange = vi.fn();
+    renderComposer({ draft: "/queue Later", streaming: true, supportsSteering: true, onDraftChange });
+    expect(screen.getByText("Enter to queue")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Message delivery: Queue" }));
+    fireEvent.click(screen.getByRole("option", { name: /^Auto Default/ }));
+    expect(onDraftChange).toHaveBeenCalledWith("Later");
+  });
+
+  it.each([
+    { provider: "codex", autoQueue: true },
+    { provider: "opencode", autoQueue: false },
+  ] as const)("previews Queue when Auto cannot steer on $provider", ({ provider, autoQueue }) => {
+    renderComposer({ draft: "Later", provider, streaming: true, supportsSteering: true, autoQueue });
+    expect(screen.getByText("Enter to queue")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Queue message" })).toBeEnabled();
+  });
+
   it("keeps Enter-to-queue enabled while native configuration is frozen", () => {
     const onSubmit = vi.fn();
     const onModeActivate = vi.fn();
