@@ -1,9 +1,3 @@
-/// Build the agent context string with actual workspace information.
-///
-/// When workspace info is available, includes worktree-specific guidance.
-/// When a value is `None`, that line is omitted rather than showing an empty value.
-/// When `worktree_path` is `None` (workspace opened directly, not as a worktree),
-/// the "Your worktree" line is omitted but all other guidance remains.
 pub fn build_agent_context(
     workspace_name: Option<&str>,
     worktree_path: Option<&str>,
@@ -75,7 +69,6 @@ pub fn build_agent_context(
     sections.join("\n\n")
 }
 
-/// Match the shell selected when Codemux creates a local or remote pane.
 pub(crate) fn launch_shell_for_workspace(
     state: &crate::state::AppStateStore,
     workspace_id: &str,
@@ -90,8 +83,6 @@ pub(crate) fn launch_shell_for_workspace(
     }
 }
 
-/// Existing panes keep the shell they were spawned with, even if the default
-/// changes before a preset is applied. Fresh panes use the workspace default.
 pub(crate) fn launch_shell_for_session(
     state: &crate::state::AppStateStore,
     workspace_id: &str,
@@ -179,8 +170,6 @@ pub fn inject_agent_context(command: &str, workspace_id: &str, shell: &str) -> S
             gemini_injection_command(&path, command, shell)
         }
         "droid" => {
-            // Respect a user-supplied settings file rather than
-            // double-injecting our own.
             if command.contains("--settings") {
                 command.to_string()
             } else {
@@ -188,17 +177,10 @@ pub fn inject_agent_context(command: &str, workspace_id: &str, shell: &str) -> S
                 droid_injection_command(&path, command, shell)
             }
         }
-        // OpenCode, and the other agent CLIs (Antigravity, Copilot,
-        // Cursor Agent, Amp, Grok) carry their skip-permissions flag
-        // directly in the preset command — no rewrite needed here.
         _ => command.to_string(),
     }
 }
 
-/// Factory Droid runtime settings JSON enabling full autonomy. `droid`
-/// has no interactive skip-permissions flag; this file, passed via
-/// `--settings`, is its YOLO equivalent. The exact `sessionDefaultSettings`
-/// / `autonomyLevel` schema is what the `droid` binary itself documents.
 const DROID_AUTONOMY_JSON: &str = r#"{"sessionDefaultSettings":{"autonomyLevel":"high"}}"#;
 
 /// Folder for Gemini and Droid launch files in POSIX and Fish panes. `$HOME`
@@ -208,12 +190,7 @@ const DROID_AUTONOMY_JSON: &str = r#"{"sessionDefaultSettings":{"autonomyLevel":
 /// lets another local user plant an entry before the file is created.
 const LAUNCH_DIR: &str = "$HOME/.codemux-agent-launch";
 
-/// Base name for one launch's `kind` file. The host running the pane adds a
-/// fresh suffix at execution time, so even identical rendered commands sent
-/// to several panes receive separate files.
 fn launch_file_path(workspace_id: &str, kind: &str, shell: &str) -> String {
-    // Workspace ids are generated, but the path is spliced into a shell
-    // command, so keep only characters that need no quoting.
     let id: String = workspace_id
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
@@ -222,12 +199,9 @@ fn launch_file_path(workspace_id: &str, kind: &str, shell: &str) -> String {
     if uses_posix_shell(shell) {
         return format!("{LAUNCH_DIR}/{name}");
     }
-    // %TEMP% is already private to the user on Windows.
     std::env::temp_dir().join(name).to_string_lossy().into_owned()
 }
 
-/// Allocate a private directory at execution time and return the file path to
-/// the pane shell. The writer's no-clobber option stays in its child shell.
 fn write_launch_file(path: &str, kind: &str, contents: &str) -> String {
     let name = path.rsplit('/').next().expect("launch file has a name");
     let script = format!(
@@ -263,10 +237,6 @@ fn remove_launch_file(path: &str, kind: &str) -> String {
 }
 
 fn run_with_launch_file(path: &str, kind: &str, contents: &str, run: &str, shell: &str) -> String {
-    // The agent command must run in the pane's shell: users can define a
-    // shell function for an agent and use shell redirects in their preset.
-    // The writer returns a fresh path. Cleanup only runs after that writer
-    // succeeds, so a failed allocation cannot remove another launch's file.
     let write = write_launch_file(path, kind, contents);
     let remove = remove_launch_file(path, kind);
     if shell_name(shell) == "fish" {
@@ -312,7 +282,6 @@ fn powershell_literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
-/// Returns the context variable syntax for the pane shell.
 fn agent_context_shell_expansion(shell: &str) -> &'static str {
     if uses_posix_shell(shell) {
         "$CODEMUX_AGENT_CONTEXT"
@@ -357,10 +326,6 @@ fn gemini_injection_command(path: &str, command: &str, shell: &str) -> String {
     )
 }
 
-/// Builds the Factory Droid pre-command pipeline: write the autonomy
-/// settings file, then launch `droid` with `--settings` pointed at it.
-/// This is droid's interactive skip-permissions equivalent — see the
-/// `inject_agent_context` doc comment.
 fn droid_injection_command(path: &str, command: &str, shell: &str) -> String {
     if uses_posix_shell(shell) {
         return run_with_launch_file(
@@ -523,9 +488,6 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn inject_adds_the_context_flag_per_agent_windows() {
-        // Windows' default shell is PowerShell, which expands `$env:VAR`,
-        // not `$VAR`: the POSIX form would pass the literal
-        // "$CODEMUX_AGENT_CONTEXT" string as the system prompt.
         for (cmd, expected) in [
             (
                 "claude --dangerously-skip-permissions",
@@ -542,12 +504,9 @@ mod tests {
 
     #[test]
     fn inject_leaves_other_commands_unchanged() {
-        // Includes a droid launch that already passes its own --settings.
         for cmd in ["vim main.rs", "", "ls -la", "opencode", "droid --settings /my/own.json"] {
             assert_eq!(inject_agent_context(cmd, "ws-1"), cmd);
         }
-        // A preset that somehow already has a system prompt still gets ours
-        // appended; double system prompts are fine.
         let result = inject_agent_context("claude --system-prompt \"existing\"", "ws-1");
         assert!(result.contains(agent_context_shell_expansion(TEST_SHELL)));
     }
@@ -555,7 +514,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn inject_gemini_writes_file_and_sets_env_unix() {
-        // A guarded child shell writes the file before launching Gemini.
         let result = inject_agent_context("gemini --yolo", "test-ws-gemini");
         assert!(result.contains("printf"));
         assert!(result.contains("GEMINI_SYSTEM_MD="));
@@ -589,7 +547,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn inject_droid_writes_settings_and_appends_flag_unix() {
-        // A guarded child shell writes the settings before launching Droid.
         let result = inject_agent_context("droid", "test-ws-droid");
         assert!(result.contains("printf"));
         assert!(result.contains(r#"{"sessionDefaultSettings":{"autonomyLevel":"high"}}"#));
@@ -658,9 +615,6 @@ mod tests {
         );
     }
 
-    /// On Unix the launch files live in an owner-only folder under the
-    /// user's home, never the shared temp dir, where another local user
-    /// could create or symlink the predictable name first.
     #[cfg(unix)]
     #[test]
     fn unix_launch_files_stay_out_of_shared_temp() {
@@ -690,9 +644,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn unix_launch_files_run_in_a_shell() {
-        // Run the generated command with a scratch HOME and a stand-in
-        // agent so the real write, folder mode, and argument are all
-        // exercised.
         use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();
         let home_path = home.path().canonicalize().unwrap();
@@ -1186,7 +1137,6 @@ mod tests {
     fn test_gemini_context_path_is_cross_platform() {
         let result = inject_agent_context("gemini", "test-ws-xplat");
 
-        // Build what the expected temp path SHOULD look like on this OS.
         let expected_temp = std::env::temp_dir()
             .join("codemux-test-ws-xplat-")
             .to_string_lossy()
@@ -1202,10 +1152,6 @@ mod tests {
         // on Windows — it's harmless on Linux.
         #[cfg(windows)]
         {
-            // Build the forbidden prefix at runtime so the literal
-            // "/tmp/" never appears in the source file — otherwise the
-            // sibling meta-test `test_no_hardcoded_tmp_paths_in_modified_sources`
-            // would flag this assertion as a regression.
             let unix_tmp_prefix = format!("/{}/", "tmp");
             assert!(
                 !expected_temp.starts_with(&unix_tmp_prefix),
@@ -1213,7 +1159,6 @@ mod tests {
             );
         }
 
-        // The file name component is the same on every platform.
         assert!(result.contains("codemux-test-ws-xplat-"));
         assert!(result.contains("-gemini-system.md"));
     }

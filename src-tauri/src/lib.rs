@@ -78,7 +78,6 @@ pub mod project;
 pub mod pty_daemon;
 #[cfg(unix)]
 pub mod remote;
-// Wire DTOs are shared by portable delegation clients and the Unix receiver.
 #[path = "remote/tasks/types.rs"]
 pub mod remote_task_protocol;
 // SSH transport for the cloud-push feature. Unix-only — relies on
@@ -117,54 +116,29 @@ pub mod terminal;
 #[cfg(test)]
 pub(crate) mod test_isolation;
 pub mod utility_ai;
-// Opt-in cloud-push diagnostic tracing. Defines the crate-wide
-// `trace_cloud_push!` macro (gated on `CODEMUX_TRACE_CLOUD_PUSH`).
 pub mod trace;
 pub mod turn_diff;
-// WebKitGTK renderer transport + smooth-scrolling tuning (Linux). Also owns
-// the startup crash sentinel that picks the renderer flags for this process.
 pub mod webview_tuning;
 #[cfg(target_os = "linux")]
 mod precise_wheel;
-// Reloads the main window when its WebKitGTK web process dies (Linux).
 pub mod webview_recovery;
-// VS Code Marketplace theme import — search the public gallery and pull the
-// dark colour themes out of a downloaded .vsix.
 pub mod vscode_marketplace;
-// Embedded web remote-access server (default-off HTTP+WebSocket). Lets a
-// browser on another device drive this running instance as a second frontend.
 pub mod web_remote;
-// Identity of this backend and native client connections to the account's
-// other Codemux backends (docs/plans/environments.md).
 pub mod environments;
 pub mod pr_watch;
 
-/// Which surface the app is booting. The GUI desktop build runs
-/// [`AppMode::Gui`] on Wry; the headless `codemux serve` daemon boots the
-/// same command surface on `tauri::test::MockRuntime` under
-/// [`AppMode::ServeHeadless`] with no display attached. The mode is managed
-/// state so commands and the setup closure can read it via
-/// `app.state::<AppMode>()`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AppMode {
     Gui,
     ServeHeadless,
 }
 
-/// Read the managed [`AppMode`]. Defaults to [`AppMode::Gui`] when the state
-/// was never managed (e.g. a lightweight test harness that builds a mock app
-/// without `.manage(mode)`), so behavior is unchanged for anything that does
-/// not explicitly opt into headless mode.
 pub fn app_mode<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> AppMode {
     app.try_state::<AppMode>()
         .map(|state| *state.inner())
         .unwrap_or(AppMode::Gui)
 }
 
-/// Guard for display-coupled commands (native dialogs, clipboard, updater)
-/// that have no headless implementation. Returns a clean `Err` under
-/// [`AppMode::ServeHeadless`] instead of reaching an unregistered plugin
-/// (which would panic).
 pub fn ensure_gui_mode<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(), String> {
     if app_mode(app) == AppMode::Gui {
         Ok(())
@@ -173,7 +147,6 @@ pub fn ensure_gui_mode<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(
     }
 }
 
-/// Save window dimensions and position to SQLite before close.
 fn save_window_state<R: tauri::Runtime>(handle: &tauri::AppHandle<R>) {
     let db: tauri::State<'_, database::DatabaseStore> = handle.state();
     if let Some(w) = handle.get_webview_window("main") {
@@ -231,7 +204,6 @@ fn set_window_background<R: tauri::Runtime>(
 ) -> Result<(), String> {
     let (r, g, b) = parse_hex_rgb(&color).ok_or_else(|| format!("not a #rrggbb color: {color}"))?;
     let Some(window) = app.get_webview_window("main") else {
-        // Headless serve mode has no window; the caller is fire-and-forget.
         return Ok(());
     };
     window
@@ -239,8 +211,6 @@ fn set_window_background<R: tauri::Runtime>(
         .map_err(|e| e.to_string())
 }
 
-/// `#rrggbb` (or `#rgb`) to a byte triple. The frontend normalizes OKLCH to
-/// hex before calling, so nothing else needs parsing here.
 fn parse_hex_rgb(value: &str) -> Option<(u8, u8, u8)> {
     let hex = value.strip_prefix('#')?;
     if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -276,7 +246,6 @@ mod window_background_tests {
     }
 }
 
-/// Convert host PR rows into the snapshot's stored shape.
 pub(crate) fn workspace_pr_rows(
     prs: Vec<crate::github::SourcedPr>,
 ) -> Vec<crate::state::WorkspacePr> {
@@ -293,8 +262,6 @@ pub(crate) fn workspace_pr_rows(
         .collect()
 }
 
-/// Publish the answers from one completed batch. Count shape mismatches are
-/// non-authoritative and leave every workspace untouched.
 fn publish_workspace_pr_batch(
     state: &state::AppStateStore,
     targets: &[state::WorkspacePrLookup],
@@ -465,9 +432,6 @@ mod pr_publication_wiring_tests {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // An app started from an agent's shell must not pass that agent's
-    // identity to the terminals and tools it starts. First, before anything
-    // can start a thread or a child (pinned by a test in control_identity).
     control_identity::scrub_inherited_agent_identity();
     diagnostics::record_startup_milestone("startup.run-enter");
     // Set WebKitGTK env vars before any GTK/Tauri initialization.
@@ -545,8 +509,6 @@ pub fn run() {
             diagnostics::stderr_line(&format!("[codemux] Desktop startup failed: {error}"));
             std::process::exit(1);
         });
-    // Build finishes duplicate routing and validates ownership. The first
-    // webview is created on the Ready event after the run loop starts.
     #[cfg(target_os = "linux")]
     if track_renderer_startup {
         webview_tuning::arm_renderer_startup();
@@ -554,7 +516,6 @@ pub fn run() {
     app.run(
         |app, event| {
             if let tauri::RunEvent::Exit = event {
-                // Stop taking outside-assistant connections first.
                 mcp_connector::listener::stop(app);
                 let _ = tauri::async_runtime::block_on(async {
                     tokio::time::timeout(
@@ -566,9 +527,7 @@ pub fn run() {
                 tauri::async_runtime::block_on(
                     app.state::<plugins::host::PluginHostState>().shutdown(),
                 );
-                // Closing sessions cancel their queues; keep the saved copy.
                 commands::queued_turns::mark_exiting();
-                // Chats still running resume on the next launch.
                 commands::restart_resume::on_exit(app);
                 if let Some(coordinator) = app.try_state::<delegation::coordinator::Coordinator>() {
                     if let Err(error) = tauri::async_runtime::block_on(coordinator.shutdown()) {
@@ -585,12 +544,10 @@ pub fn run() {
                 ) {
                     eprintln!("[codemux::opencode] shutdown incomplete: {error}");
                 }
-                // Side chats own their own provider processes; reap them.
                 tauri::async_runtime::block_on(
                     app.state::<commands::side_chat::SideChatStore>()
                         .shutdown_all(&app.state::<database::DatabaseStore>()),
                 );
-                // Remote-workspace ssh tunnels otherwise outlive the app.
                 #[cfg(unix)]
                 let _ = tauri::async_runtime::block_on(async {
                     tokio::time::timeout(std::time::Duration::from_secs(3), ssh::shutdown_all())
@@ -615,9 +572,7 @@ pub fn run() {
                 // Ownership-gated inside, so the sticky compatibility
                 // fallback stays sticky.
                 webview_tuning::mark_clean_exit();
-                // Kill agent-browser daemons so they don't persist across restarts.
                 agent_browser::kill_stream_daemons();
-                // Tauri can launch a replacement process after this callback.
                 drop(app.state::<StartupLayout>().ownership.lock().unwrap().take());
             }
         },
@@ -654,13 +609,9 @@ fn core_startup_plugin<R: tauri::Runtime>(
 ) -> tauri::plugin::TauriPlugin<R> {
     tauri::plugin::Builder::new("core-startup")
         .setup(move |app, _| {
-            // A duplicate desktop launch has already been forwarded by the
-            // first plugin. Ownership and layout validation precede window
-            // creation, import recovery, and initialization of these stores.
             let (ownership, snapshot) = match mode {
                 AppMode::Gui => {
                     let lock = state::acquire_layout_lock().map_err(std::io::Error::other)?;
-                    // Also exclude a running backend that predates the layout lock.
                     if control::control_server_is_running() {
                         return Err(std::io::Error::other(
                             "Another Codemux backend is already using the control endpoint.",
@@ -692,13 +643,6 @@ fn core_startup_plugin<R: tauri::Runtime>(
         .build()
 }
 
-/// Wire the full command surface — managed state, channel interceptor,
-/// plugins, setup closure, and invoke handler — onto `builder`. Shared
-/// verbatim by the GUI desktop app (`run`, on Wry) and the headless serve
-/// daemon (`build_headless_app`, on `MockRuntime`) so the ~350-command
-/// surface is byte-identical across both. Display-coupled pieces (native
-/// dialog/updater/clipboard plugins, window restore, close handling, the
-/// Hyprland float rule) are gated on `mode == AppMode::Gui`.
 fn build_core_app<R: tauri::Runtime>(
     builder: tauri::Builder<R>,
     mode: AppMode,
@@ -711,18 +655,11 @@ fn build_core_app<R: tauri::Runtime>(
     } else {
         builder
     };
-    // Web-remote state must exist before the builder so the channel
-    // interceptor (registered below) and the WS dispatcher share one
-    // channel routing table. The interceptor reroutes a synthesized
-    // invoke's channel frames to the owning browser instead of the
-    // desktop webview.
     let web_remote_state = web_remote::WebRemoteState::default();
     let web_remote_channel_router = web_remote_state.channel_router();
 
     let builder = builder
         .plugin(core_startup_plugin(mode, headless_layout))
-        // Mode is managed state so commands and the setup closure can gate
-        // display-coupled behavior on it.
         .manage(mode)
         .manage(plugins::commands::PluginsState::default())
         .manage(plugins::platform_transport::PluginPlatformState::default())
@@ -731,10 +668,7 @@ fn build_core_app<R: tauri::Runtime>(
         // never probed. The persisted facts (last seen, disk) live on
         // the `hosts` rows themselves, so nothing needs seeding here.
         .manage(hosts_status::HostStatusStore::default())
-        // Live plan-quota readings for Settings → Usage. In-memory only;
-        // see `commands::usage::PlanQuotaStore`.
         .manage(commands::usage::PlanQuotaStore::default())
-        // Ephemeral `/btw` side chats; each owns its provider process.
         .manage(commands::side_chat::SideChatStore::default())
         .manage(indexing::ProjectIndexStore::default())
         .manage(terminal::PtyState::default())
@@ -751,72 +685,31 @@ fn build_core_app<R: tauri::Runtime>(
         // events (incl. the content_delta token stream) to it instead
         // of broadcasting on the global event bus. See issue #75.
         .manage(commands::agent_chat::AgentChatChannelRegistry::default())
-        // Grok reports an exact per-prompt bill over ACP but has no separate
-        // local-history importer. Hold that bill until TurnCompleted supplies
-        // its stable turn id, then materialize it in the usage ledger.
         .manage(commands::agent_chat::GrokUsageLedgerBridge::default())
-        // Per-thread running-subagent tracker: keeps the sidebar
-        // "working" spinner alive when the parent chat turn finishes
-        // while subagents it spawned are still running. Consulted by
-        // forward_event → publish_pane_status. See agent_chat.rs.
         .manage(commands::agent_chat::SubagentTracker::default())
         .manage(commands::agent_chat::RunActivityTracker::default())
-        // Cross-provider delegation's in-memory task map. Managed here, not
-        // in the gated setup task, so its forward_event / stop hooks can
-        // always `try_state` it and return at once.
         .manage(commands::delegation::DelegationState::default())
-        // Step 12 Stage 2 — singleton supervisor for the lazily
-        // spawned `opencode serve` child. `ensure_running()` is the
-        // entry point used by the OpenCode capability harvest; the server is
-        // not spawned until the first call. Normal GUI quit explicitly
-        // shuts this manager down in RunEvent::Exit; Drop is only a fallback.
         .manage(std::sync::Arc::new(
             crate::agent_provider::opencode::OpenCodeServerManager::new(),
         ))
-        // Step 12 Stage 9 — Codex capability cache. Holds the
-        // memoised `model/list` harvest so the picker doesn't
-        // re-spawn `codex app-server` on every render. Empty on app
-        // boot; populated on first `list_chat_provider_capabilities`
-        // call for the Codex provider.
         .manage(std::sync::Arc::new(
             crate::agent_provider::codex::capabilities::CodexCapabilityCache::new(),
         ))
-        // Cursor models and their parameterized options are discovered from
-        // the installed ACP server. No model catalogue is compiled into
-        // Codemux, so provider releases appear after a capability refresh.
         .manage(std::sync::Arc::new(
             crate::agent_provider::cursor::capabilities::CursorCapabilityCache::new(),
         ))
-        // Grok owns its live model/reasoning catalogue. Refreshing this ACP
-        // cache picks up CLI/model releases without a Codemux release.
         .manage(std::sync::Arc::new(
             crate::agent_provider::grok::capabilities::GrokCapabilityCache::new(),
         ))
-        // Antigravity lists the models a Google account may use only inside
-        // a signed-in ACP session; the cache holds the last discovery.
         .manage(std::sync::Arc::new(
             crate::agent_provider::antigravity::capabilities::AntigravityCapabilityCache::new(),
         ))
-        // ACP command catalogues arrive from a live session update, and from
-        // initialize metadata on agents that publish it there. The command IPC
-        // and every running ACP session share this cache so the composer sees
-        // the latest snapshot; entries are keyed per provider.
         .manage(std::sync::Arc::new(
             crate::agent_provider::acp::slash_commands::AcpSlashCommandCache::new(),
         ))
-        // Claude capability cache — populated lazily on the first
-        // `list_chat_provider_capabilities` call for Claude when
-        // `ANTHROPIC_API_KEY` is set (hybrid live harvest against
-        // `/v1/models`); otherwise the dispatcher serves the
-        // hand-maintained bundle without touching this cache.
         .manage(std::sync::Arc::new(
             crate::agent_provider::claude::capabilities::ClaudeCapabilityCache::new(),
         ))
-        // Claude slash-command cache — populated lazily (per cwd) the
-        // first time the chat composer's slash popup asks for the
-        // provider command list (`list_chat_slash_commands`). Data is
-        // harvested live from the deployed CLI via the sidecar's
-        // `list-commands` probe; nothing is hardcoded.
         .manage(std::sync::Arc::new(
             crate::agent_provider::claude::slash_commands::ClaudeSlashCommandCache::new(),
         ))
@@ -841,17 +734,9 @@ fn build_core_app<R: tauri::Runtime>(
             web_remote_channel_router.route(callback.0, index, body)
         })
         .plugin(tauri_plugin_opener::init())
-        // Persistent native logging: app log dir + stderr. Warn-level
-        // globally so dependency chatter stays out, which still
-        // captures the failures that used to vanish — e.g. rfd's
-        // "Failed to pick folder" when no dialog backend exists
-        // (issue #95). Users can read the file via `codemux logs`.
         .plugin(
             tauri_plugin_log::Builder::new()
                 .level(log::LevelFilter::Warn)
-                // Remote access's lifecycle (listener bound/retried, relay
-                // node id + home relay) is what a "why can't I connect"
-                // report needs, and it is a handful of lines per boot.
                 .level_for("codemux_lib::web_remote", log::LevelFilter::Info)
                 .targets([
                     tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Stderr),
@@ -891,11 +776,8 @@ fn build_core_app<R: tauri::Runtime>(
         // closure below still captures it too.
         .on_page_load(move |webview, payload| {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
-                // A new document is replacing the main page, so the old
-                // page's output subscribers are dead weight from here on.
                 if mode == AppMode::Gui && webview.label() == "main" {
                     webview_recovery::release_page_subscribers(webview.app_handle());
-                    // The old page's plugin chat listeners are gone too.
                     plugins::tap::set_enabled(false);
                     let app = webview.app_handle().clone();
                     let registry = app.state::<mcp::registry::McpRegistry>().inner().clone();
@@ -907,8 +789,6 @@ fn build_core_app<R: tauri::Runtime>(
             }
             webview_tuning::apply_to_webview(webview);
             if mode == AppMode::Gui && webview.label() == "main" {
-                // Bind registrations to this document, not to the time its
-                // queued IPC happens to reach the native command handler.
                 let epoch = webview.app_handle().state::<mcp::registry::McpRegistry>().plugin_page_epoch();
                 let _ = webview.eval(format!("window.__CODEMUX_PLUGIN_PAGE_EPOCH__ = {epoch}; window.dispatchEvent(new Event('codemux-plugin-page-ready'));"));
                 diagnostics::record_startup_milestone("startup.main-page-loaded");
@@ -918,13 +798,10 @@ fn build_core_app<R: tauri::Runtime>(
         .setup(move |app| {
             commands::chatgpt::install(app.handle());
             diagnostics::record_startup_milestone("startup.setup-enter");
-            // Terminal restoration can start before provider initialization.
             let resource_dir = app.handle().path().resource_dir().ok();
             if let Some(dir) = &resource_dir {
                 crate::bundled_sidecar::set_resource_dir(dir.clone());
             }
-            // Configuration and explicit connection probes remain available
-            // when chat is disabled. Constructing the aggregate starts no CLI.
             let acp = std::sync::Arc::new(agent_provider::custom_acp::GenericAcpProvider::new_with_mcp_registry(
                 std::sync::Arc::new(commands::custom_acp::AppAcpStore(app.handle().clone())),
                 Some(app.state::<mcp::registry::McpRegistry>().inner().clone()),
@@ -943,12 +820,9 @@ fn build_core_app<R: tauri::Runtime>(
                 }
             });
             app.manage(acp);
-            // Reap chat-image staging files leaked by a crash or an
-            // abandoned draft (best-effort, off the startup path).
             tauri::async_runtime::spawn(
                 commands::agent_chat::sweep_stale_staged_images(),
             );
-            // Finish copying reply images a quit cut short.
             commands::reply_images::resume_pending(app.handle());
 
             #[cfg(debug_assertions)]
@@ -974,11 +848,6 @@ fn build_core_app<R: tauri::Runtime>(
                     eprintln!("[auth] Could not finish legacy token migration: {error}");
                 }
 
-                // Establish the account-scoped settings owner before any
-                // backend startup consumer reads settings (scrollback limits,
-                // provider classification, etc.). The renderer's local
-                // bootstrap happens later and must not be the first owner
-                // initialization point.
                 let auth_state: tauri::State<'_, auth::AuthState> = app.handle().state();
                 loop {
                     let (generation, record) = auth_state.session_snapshot(|| auth::load_auth_record(&db));
@@ -1063,11 +932,6 @@ fn build_core_app<R: tauri::Runtime>(
                 state.replace_snapshot(stripped);
                 state.migrate_tabs_if_needed();
                 state.migrate_project_roots();
-                // Backfill repo-root `protected` for workspaces that
-                // predate the repo-unit-sync change. Runs off the boot
-                // thread because it spawns git subprocesses per
-                // workspace; new workspaces get it stamped at create
-                // time in `set_workspace_project_root`.
                 let protection_handle = handle.clone();
                 std::thread::spawn(move || {
                     let state: tauri::State<'_, state::AppStateStore> = protection_handle.state();
@@ -1076,8 +940,6 @@ fn build_core_app<R: tauri::Runtime>(
                 layout_loaded = true;
                 diagnostics::record_startup_milestone("startup.layout-restored");
             } else if mode == AppMode::Gui {
-                // First launch or recovery: show the splash screen instead
-                // of the CWD workspace created by default_app_state.
                 let state: tauri::State<'_, state::AppStateStore> = handle.state();
                 state.clear_workspaces();
             }
@@ -1099,16 +961,11 @@ fn build_core_app<R: tauri::Runtime>(
                 #[cfg(windows)]
                 state::restore_pending_layout_closes(&store, &pending_layout_closes).map_err(std::io::Error::other)?;
                 let db = handle.state::<database::DatabaseStore>();
-                // The close journal commits before the command updates the sync
-                // mirror. Replay explicit closes even if the layout already
-                // reflects them, before any journal retirement or sync tick.
                 for close in &pending_layout_closes {
                     if let Some(id) = close.closed_workspace_id() {
                         workspaces_sync::record_closed(&db, id).map_err(std::io::Error::other)?;
                     }
                 }
-                // Make archived chats available before commands can reuse or
-                // supersede an intent. Retirement follows the durable layout save.
                 db.settle_startup_chat_history(&pending_layout_closes, &store.snapshot()).map_err(std::io::Error::other)?;
                 #[cfg(unix)]
                 if let Err(error) = state::persist_terminal_replacements(&store, &db, &terminal_replacements) {
@@ -1116,10 +973,7 @@ fn build_core_app<R: tauri::Runtime>(
                 }
             }
             #[cfg(unix)]
-            // A missing pane can still own a shell or restart in the set-aside layout.
             if !recovery_pending && !daemon_shells.is_empty() {
-                // A shell can start before its new pane has reached disk.
-                // Retire these exact shells without hydrating a missing pane.
                 let orphaned = handle.state::<state::AppStateStore>().orphaned_daemon_shells(daemon_shells, &terminal_replacements);
                 if !orphaned.is_empty() {
                     let db = handle.state::<database::DatabaseStore>();
@@ -1149,24 +1003,12 @@ fn build_core_app<R: tauri::Runtime>(
                     }
                 }
             }
-            // Reconciliation checks canonical pane/workspace ownership. Starting
-            // it before layout restore can incorrectly hold a saved child result.
             delegation::coordinator::install(app.handle()).map_err(std::io::Error::other)?;
-            // Headless (`codemux serve`) deliberately keeps the CWD workspace
-            // `default_app_state()` creates. The clear above exists purely to
-            // show the GUI's splash screen, and there is no splash screen to
-            // show here — a daemon that emptied its state on first launch
-            // would hand the connecting browser an instance with no active
-            // workspace, so every workspace-scoped command (`create_terminal_session`
-            // first among them) would fail until someone opened a folder from
-            // the desktop app. Serving the current directory is both the
-            // useful default and what a fresh headless box has to offer.
 
             // Remove the MCP entries older builds wrote into workspace
             // folders and the home folder. Off the boot path; cheap to repeat.
             mcp_cleanup::schedule(&handle);
 
-            // Clean up orphan scrollback dirs and enforce disk limit
             {
                 let state: tauri::State<'_, state::AppStateStore> = handle.state();
                 let ws_ids: Vec<String> = state
@@ -1194,26 +1036,18 @@ fn build_core_app<R: tauri::Runtime>(
             // size, position, save, or float, so the whole block is skipped
             // there.
             if mode == AppMode::Gui {
-            // Configure existing windows before wheel input starts. Later
-            // windows and reloads receive the same policy from the page-load
-            // hook; the frontend owns glides with native animation disabled.
             webview_tuning::refresh_all(&handle);
 
-            // A dead or hung renderer leaves the window blank while the
-            // backend and agents keep running. Recover by reloading the page
-            // from the app process (see `webview_recovery.rs`).
             if let Some(window) = app.get_webview_window("main") {
                 webview_recovery::install(&window);
             }
 
-            // Restore window size from SQLite
             {
                 let db: tauri::State<'_, database::DatabaseStore> = handle.state();
                 let saved_w = db.get_ui_state("window_width").and_then(|v| v.parse::<f64>().ok());
                 let saved_h = db.get_ui_state("window_height").and_then(|v| v.parse::<f64>().ok());
 
                 if let (Some(w), Some(h), Some(window)) = (saved_w, saved_h, app.get_webview_window("main")) {
-                    // Reject nonsensical or tiled/maximized dimensions
                     let too_small = w < 200.0 || h < 200.0;
                     let fills_monitor = window.current_monitor().ok().flatten().map_or(false, |m| {
                         let sf = m.scale_factor();
@@ -1224,7 +1058,6 @@ fn build_core_app<R: tauri::Runtime>(
                     if !too_small && !fills_monitor {
                         let _ = window.set_size(tauri::LogicalSize::new(w, h));
                     }
-                    // else: keep tauri.conf.json default (1280×800)
                 }
 
                 // Restore position, but only if it falls within a visible monitor.
@@ -1254,7 +1087,6 @@ fn build_core_app<R: tauri::Runtime>(
                 }
             }
 
-            // Save window state and serialize terminal buffers on close
             {
                 let close_handle = handle.clone();
                 let close_in_progress = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1262,16 +1094,12 @@ fn build_core_app<R: tauri::Runtime>(
                     let cip = close_in_progress.clone();
                     window.on_window_event(move |event| {
                         if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                            // Prevent re-entry: if we already initiated the close sequence,
-                            // let the window close normally this time.
                             if cip.swap(true, std::sync::atomic::Ordering::AcqRel) {
                                 return;
                             }
 
-                            // Save window dimensions
                             save_window_state(&close_handle);
 
-                            // Check if session restore is enabled
                             let session_restore_enabled = {
                                 let cache = settings_sync::load_cache();
                                 cache
@@ -1280,14 +1108,11 @@ fn build_core_app<R: tauri::Runtime>(
                             };
 
                             if session_restore_enabled {
-                                // Prevent the window from closing immediately —
-                                // we need to ask the frontend to serialize terminal buffers.
                                 api.prevent_close();
 
                                 let async_handle = close_handle.clone();
                                 let async_cip = cip.clone();
                                 tauri::async_runtime::spawn(async move {
-                                    // Emit event for the frontend to serialize buffers
                                     let _ = async_handle.emit("serialize-terminal-buffers", ());
 
                                     // Wait for the frontend to signal completion, or
@@ -1359,12 +1184,9 @@ fn build_core_app<R: tauri::Runtime>(
                                         }
                                     }
 
-                                    // Refresh scrollback metadata for sessions that were
-                                    // never re-serialized by the frontend (inactive workspaces).
                                     let app_state: tauri::State<'_, state::AppStateStore> = async_handle.state();
                                     scrollback::refresh_stale_scrollback_metadata(&app_state);
 
-                                    // Flush layout state
                                     if let Err(error) = state::flush_persisted_state(&app_state) {
                                         eprintln!("[codemux::state] Failed to persist layout state on close: {error}");
                                     }
@@ -1372,17 +1194,13 @@ fn build_core_app<R: tauri::Runtime>(
                                         eprintln!("[codemux::selection] close flush failed: {error}");
                                     }
 
-                                    // Now actually close the window. The re-entry guard
-                                    // ensures this CloseRequested passes through.
                                     if let Some(w) = async_handle.get_webview_window("main") {
                                         let _ = w.destroy();
                                     }
 
-                                    // Reset flag in case destroy failed
                                     async_cip.store(false, std::sync::atomic::Ordering::Release);
                                 });
                             } else {
-                                // Session restore disabled — close immediately
                                 let app_state: tauri::State<'_, state::AppStateStore> = close_handle.state();
                                 scrollback::refresh_stale_scrollback_metadata(&app_state);
                                 if let Err(error) = state::flush_persisted_state(&app_state) {
@@ -1397,15 +1215,13 @@ fn build_core_app<R: tauri::Runtime>(
                 }
             }
 
-            } // end GUI-only display-coupled window wiring
+            }
 
             let observability: tauri::State<'_, observability::ObservabilityStore> = handle.state();
             observability.increment_metric("startup_count");
             observability.log("app", observability::LogLevel::Info, "Codemux startup".into(), vec![]);
             config::watch_theme_file(handle.clone());
 
-            // Hook server must be running BEFORE PTYs spawn so that restored
-            // sessions get the hook endpoint and its token in their environment.
             hooks::start_hook_server(app.handle().clone());
             // Register agent lifecycle hooks so the status dot tracks
             // working / needs-input / done. Claude Code always; Codex,
@@ -1417,8 +1233,6 @@ fn build_core_app<R: tauri::Runtime>(
             tauri::async_runtime::spawn(hooks::register_opencode_plugin());
             hooks::register_pi_extension();
 
-            // Before any terminal starts, so each one gets Claude Code's
-            // Codemux plugin (see `claude_plugin`).
             let _ = claude_plugin::local_plugin_dir();
 
             state::persist_pending_layout_closes(&handle, pending_layout_closes);
@@ -1443,9 +1257,6 @@ fn build_core_app<R: tauri::Runtime>(
                 if std::env::var_os("CODEMUX_DISABLE_PTY_DAEMON").is_none() {
                     tauri::async_runtime::spawn(async move {
                         match pty_daemon::ensure_daemon().await {
-                            // Workspace hydration is the sole owner of List.
-                            // Warmup only establishes/adopts the client so an
-                            // eight-pane restore still emits exactly one List.
                             Ok(_) => eprintln!("[codemux::pty_daemon] startup adoption ok"),
                             Err(error) => {
                                 eprintln!(
@@ -1458,9 +1269,6 @@ fn build_core_app<R: tauri::Runtime>(
                 }
             }
 
-            // Initialize the project index from the active workspace's CWD.
-            // If no workspace exists yet, the index stays empty and the watcher
-            // does not start — avoiding the old bug where $HOME was scanned.
             {
                 let app_state: tauri::State<'_, state::AppStateStore> = app.handle().state();
                 let index_store: tauri::State<'_, indexing::ProjectIndexStore> = app.handle().state();
@@ -1471,35 +1279,12 @@ fn build_core_app<R: tauri::Runtime>(
 
             control::spawn_control_server(app.handle().clone());
 
-            // Startup pass of the device upgrader. ~5s after app setup
-            // it walks every registered device, version-checks its
-            // codemux-remote against the one this build ships, and
-            // quietly upgrades any device that's behind. The inventory
-            // poller below repeats that whenever it sees an outdated
-            // device later (e.g. one that was offline now), so devices
-            // catch up with the desktop on their own. Never downgrades
-            // a newer device, never kills its terminals, never installs
-            // where codemux-remote isn't already present (that still
-            // takes the user's Connect / Set up again).
             #[cfg(unix)]
             crate::hosts_upgrade::spawn(app.handle().clone());
 
-            // Background host-inventory poller. Asymmetric companion
-            // to the upgrade loop: where the upgrade loop keeps the
-            // remote `codemux-remote` binary at the right version,
-            // this loop keeps the remote daemon's *workspace registry*
-            // visible to the user's account. Without it, a workspace
-            // an agent creates on a host (via the MCP `workspace_create`
-            // tool) never appears in any dev device's overview because
-            // no laptop ever pushed it. In the asymmetric publish model,
-            // codemux-remote hosts auto-publish, while codemux-app dev devices
-            // keep their existing explicit push/pull.
             #[cfg(unix)]
             crate::hosts_inventory::spawn(app.handle().clone());
 
-            // Pull the account's device list once at startup so a freshly
-            // signed-in computer sees devices added elsewhere without
-            // editing one first. No-op when signed out.
             crate::hosts_sync::spawn_startup_host_sync(app.handle().clone());
 
             // Resolve the bundled sidecar's Claude role and pin its path via
@@ -1531,20 +1316,6 @@ fn build_core_app<R: tauri::Runtime>(
                 );
             }
 
-            // Agent-chat provider registry initialisation.
-            //
-            // When `enable_agent_chat` is on, spawn concrete Claude /
-            // Codex provider adapters into the
-            // `commands::agent_chat::ProviderRegistry` managed state.
-            // Claude's adapter resolves its sidecar binary eagerly,
-            // which involves filesystem IO — run the whole block on a
-            // background task so startup is not blocked, and treat
-            // per-provider failures as recoverable (leave the slot
-            // empty; commands routing to it return
-            // `provider_not_configured`).
-            //
-            // When the flag is off this whole task is skipped so
-            // memory is not consumed.
             {
                 let observability: tauri::State<'_, observability::ObservabilityStore> =
                     app.handle().state();
@@ -1557,17 +1328,10 @@ fn build_core_app<R: tauri::Runtime>(
                             commands::agent_chat::ProviderRegistry,
                         > = registry_handle.state();
 
-                        // Every provider adapter receives the same process-wide
-                        // MCP registry. Provider config files are discovery
-                        // inputs, never provider-specific runtime dependencies.
                         let mcp_registry: tauri::State<'_, mcp::registry::McpRegistry> =
                             registry_handle.state();
                         let mcp_registry = mcp_registry.inner().clone();
 
-                        // Delegated tasks the last run left open become
-                        // Stopped, and their children's usage resumes are
-                        // cancelled — before the resume scheduler's first
-                        // tick below can restart any of them.
                         commands::delegation::drain_journal(&registry_handle);
                         mcp_registry.set_host_tools(std::sync::Arc::new(
                             mcp::registry::CompositeHostTools(vec![
@@ -1612,9 +1376,6 @@ fn build_core_app<R: tauri::Runtime>(
                             .set_codex(std::sync::Arc::new(codex) as _)
                             .await;
 
-                        // Cursor Agent speaks the official Agent Client
-                        // Protocol over stdio. Like Codex, its subprocess is
-                        // spawned lazily per chat session.
                         let acp_slash_commands: tauri::State<
                             '_,
                             std::sync::Arc<
@@ -1633,8 +1394,6 @@ fn build_core_app<R: tauri::Runtime>(
                             .set_cursor(std::sync::Arc::new(cursor) as _)
                             .await;
 
-                        // Grok Build also speaks ACP over stdio and is
-                        // spawned lazily per chat session.
                         let grok =
                             agent_provider::grok::GrokAgentProvider::new_with_slash_command_cache(
                                 agent_provider::grok::GrokProviderConfig {
@@ -1647,7 +1406,6 @@ fn build_core_app<R: tauri::Runtime>(
                             .set_grok(std::sync::Arc::new(grok) as _)
                             .await;
 
-                        // Google Antigravity (`agy acp`), spawned the same way.
                         let antigravity =
                             agent_provider::antigravity::AntigravityAgentProvider::new_with_slash_command_cache(
                                 agent_provider::antigravity::AntigravityProviderConfig {
@@ -1669,17 +1427,6 @@ fn build_core_app<R: tauri::Runtime>(
 
                         registry.set_acp(acp).await;
 
-                        // OpenCode provider — Step 12 Stage 8. Shares
-                        // the singleton OpenCodeServerManager held in
-                        // Tauri-managed state (registered as
-                        // `Arc<OpenCodeServerManager>` at lib.rs:155)
-                        // so a single `opencode serve` child backs
-                        // both the model-list discovery flow and the
-                        // chat runtime. The server is spawned lazily
-                        // on the first start_session call — a missing
-                        // `opencode` binary surfaces as
-                        // `NotInstalled` per session start, never as
-                        // a startup failure.
                         let opencode_manager: tauri::State<
                             '_,
                             std::sync::Arc<agent_provider::opencode::OpenCodeServerManager>,
@@ -1704,10 +1451,6 @@ fn build_core_app<R: tauri::Runtime>(
                         commands::agent_chat::spawn_event_bridge(registry_handle.clone())
                             .await;
                         agent_control::delivery::spawn(registry_handle.clone());
-                        // Detect silently-dead runs: a periodic sweep that
-                        // flags mid-turn threads gone quiet past the stall
-                        // threshold (issue #154). Advisory only — it never
-                        // kills a session.
                         commands::agent_chat::spawn_stall_watchdog(
                             registry_handle.clone(),
                         )
@@ -1719,24 +1462,15 @@ fn build_core_app<R: tauri::Runtime>(
                             registry_handle.clone(),
                         )
                         .await;
-                        // Chats the last run left mid-turn continue on their
-                        // own, after the delegation journal above stopped
-                        // the delegated ones.
                         commands::restart_resume::spawn_restart_resume(
                             registry_handle.clone(),
                         )
                         .await;
-                        // Delegation backstop: finalizes children whose turn
-                        // end was lost and retries due result deliveries.
                         commands::delegation::spawn_sweep(registry_handle.clone());
-                        // Pull-request watches: wake linked chats when CI
-                        // fails or someone else comments. Started after the
-                        // providers so a wake can always be dispatched.
                         pr_watch::spawn(registry_handle.clone());
                         plugins::platform_transport::start(registry_handle.clone());
                     });
                 } else {
-                    // Metadata/event recovery also works when provider execution is disabled.
                     plugins::platform_transport::start(app.handle().clone());
                 }
             }
@@ -1777,8 +1511,6 @@ fn build_core_app<R: tauri::Runtime>(
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(jobs::startup_jitter(std::time::Duration::from_secs(2))).await;
                 let mut tick: u64 = 0;
-                // Per-checkout fingerprints + forced-gather countdowns.
-                // Lives in this task only; nothing else needs it.
                 let mut sweep_gate = jobs::SweepGate::default();
                 loop {
                     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
@@ -1803,25 +1535,13 @@ fn build_core_app<R: tauri::Runtime>(
                         continue;
                     }
 
-                    // Phase 0 attribution: a periodic tick that overruns a
-                    // frame budget is a candidate explanation for a janky
-                    // interaction. Scheduling is untouched here — only the
-                    // measurement is new.
                     let tick_started = std::time::Instant::now();
                     let state: tauri::State<'_, state::AppStateStore> = git_handle.state();
-                    // Sorted so a workspace keeps the same stride bucket
-                    // across ticks — a shifting bucket could starve a row.
                     let mut all_workspaces: Vec<(String, String)> =
                         state.all_workspace_cwds().into_iter().collect();
                     all_workspaces.sort();
                     let active = state.active_workspace_cwd();
 
-                    // Refresh the workspaces due this tick, gathering once
-                    // per distinct checkout.
-                    //
-                    // Git metadata ships as a per-workspace delta — the steady
-                    // state of this loop has no reason to re-serialize the full
-                    // app state.
                     let mut gathered: std::collections::HashMap<
                         String,
                         commands::workspace::WorkspaceGitInfo,
@@ -1832,21 +1552,13 @@ fn build_core_app<R: tauri::Runtime>(
                         active.as_ref().map(|(id, _)| id.as_str()),
                         jobs::GIT_SWEEP_STRIDE,
                     );
-                    // Forget checkouts no workspace points at any more so
-                    // the gate cannot grow with every workspace ever opened.
                     {
                         let live: std::collections::HashSet<&str> =
                             all_workspaces.iter().map(|(_, cwd)| cwd.as_str()).collect();
                         sweep_gate.retain(|cwd| live.contains(cwd));
                     }
-                    // Gate by checkout, not by workspace id: when the active
-                    // workspace shares a directory with an earlier-sorted
-                    // row, the earlier row is the one that gathers.
                     let active_cwd = active.as_ref().map(|(_, cwd)| cwd.as_str());
                     for step in steps {
-                        // Held until the state write tells us whether the
-                        // gathered values actually moved; the gate uses that
-                        // to keep a busy repo on the short forced cadence.
                         let mut gate_outcome = None;
                         let info = if step.gather {
                             let plan = sweep_gate
@@ -1865,11 +1577,6 @@ fn build_core_app<R: tauri::Runtime>(
                                 )
                             })
                             .await;
-                            // A panicked gather knows nothing about the
-                            // checkout; the default it would fall back to says
-                            // "not a repo", which wipes the branch and the PR
-                            // pill. Leaving the last good values alone is the
-                            // honest outcome — the next tick retries.
                             let Ok(outcome) = gather else {
                                 eprintln!(
                                     "[codemux::job] git gather failed for {}, keeping last values",
@@ -1878,10 +1585,6 @@ fn build_core_app<R: tauri::Runtime>(
                                 continue;
                             };
                             let Some((_, info)) = &outcome.gathered else {
-                                // Fingerprint unchanged and no forced gather
-                                // due: zero forks for this checkout. Counted
-                                // (zero-duration sample) so the diagnostics
-                                // show the skip/gather ratio.
                                 diagnostics::record_perf_timing(
                                     "background.git-sweep.skipped",
                                     std::time::Duration::ZERO,
@@ -1979,11 +1682,6 @@ fn build_core_app<R: tauri::Runtime>(
                                     Ok((detected, issue))
                                 });
 
-                                // Soft budget: one polling period. Crossing it
-                                // is logged so a chronically slow provider is
-                                // visible in the diagnostics, but the task is
-                                // awaited to completion either way — it cannot
-                                // be cancelled, and its result is still wanted.
                                 let joined = match tokio::time::timeout(
                                     WORKSPACE_STATUS_SLOW_WARN_AFTER,
                                     &mut blocking,
@@ -2011,9 +1709,6 @@ fn build_core_app<R: tauri::Runtime>(
 
                                 let completed = job.complete(generation, || {
                                     let Ok(Ok((detected, issue))) = joined else {
-                                        // A failed/timed-out detector is not an
-                                        // authoritative `Unknown`: preserve the
-                                        // last-known provider and issue pills.
                                         return;
                                     };
                                     let state: tauri::State<'_, state::AppStateStore> =
@@ -2023,9 +1718,6 @@ fn build_core_app<R: tauri::Runtime>(
                                         git_provider::provider_kind_field(&detected),
                                     );
                                     if let Some(Ok(issue)) = issue {
-                                        // Only publish while the workspace still
-                                        // links this issue; a fetch that outlived
-                                        // an unlink must not re-link it.
                                         let still_linked = state
                                             .workspace_linked_issue_number(&workspace_id)
                                             == Some(issue.number);
@@ -2044,9 +1736,6 @@ fn build_core_app<R: tauri::Runtime>(
                                     }
                                 });
                                 if !completed {
-                                    // Only reached when this generation no longer
-                                    // owns the singleflight slot — the one case
-                                    // where a result really is discarded.
                                     diagnostics::record_perf_timing(
                                         "background.workspace-status.stale-result",
                                         std::time::Duration::ZERO,
@@ -2086,21 +1775,8 @@ fn build_core_app<R: tauri::Runtime>(
             // transient offline state, and rejected creds are routine and
             // shouldn't pollute the log on every tick.
 
-            // ── Automation scheduler ──
-            //
-            // Evaluates the automation schedule once a minute.
-            // `automations::scheduler::tick` records a run row for every
-            // due automation and advances its `next_run_at`; each
-            // freshly-fired run is emitted as an `automations://fire`
-            // event so the frontend executor can create the workspace
-            // and start the agent. This is the desktop's scheduler —
-            // remote hosts run the same `tick` via the
-            // `codemux-remote scheduler` subcommand.
             let scheduler_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                // Recover runs orphaned by a previous crash or quit
-                // before the first tick — a run stuck `running` would
-                // otherwise keep its automation `skipped_busy` forever.
                 {
                     let db: tauri::State<'_, database::DatabaseStore> =
                         scheduler_handle.state();
@@ -2114,40 +1790,24 @@ fn build_core_app<R: tauri::Runtime>(
                         );
                     }
                 }
-                // Pull the automation registry from the account once at
-                // startup so this device sees automations created
-                // elsewhere.
                 commands::automations::schedule_automations_sync(
                     scheduler_handle.clone(),
                 );
                 let mut ticker = tokio::time::interval(std::time::Duration::from_secs(
                     automations::scheduler::TICK_INTERVAL_SECS,
                 ));
-                // `interval`'s first tick is immediate — consume it so
-                // the first real evaluation happens one interval in,
-                // after the app has settled.
                 ticker.tick().await;
                 loop {
                     ticker.tick().await;
-                    // Pull registry changes from the user's other
-                    // devices on every tick so the local list stays
-                    // fresh; the in-progress guard collapses overlap.
                     commands::automations::schedule_automations_sync(
                         scheduler_handle.clone(),
                     );
-                    // Evaluate the schedule, then resolve each fired run
-                    // to its automation. Both are short, synchronous DB
-                    // touches scoped so the `State` borrow never crosses
-                    // an await.
                     let fired: Vec<(
                         database::AutomationRecord,
                         database::AutomationRunRecord,
                     )> = {
                         let db: tauri::State<'_, database::DatabaseStore> =
                             scheduler_handle.state();
-                        // `local_only = true`: the desktop runs only
-                        // automations targeting this machine; a
-                        // host-assigned automation is its host's job.
                         automations::scheduler::tick(&db, chrono::Utc::now(), true)
                             .into_iter()
                             .filter_map(|run| {
@@ -2157,7 +1817,6 @@ fn build_core_app<R: tauri::Runtime>(
                             .collect()
                     };
                     for (automation, run) in fired {
-                        // Surface the fire to any open window…
                         if let Err(error) =
                             scheduler_handle.emit("automations://fire", &run)
                         {
@@ -2165,8 +1824,6 @@ fn build_core_app<R: tauri::Runtime>(
                                 "[codemux::scheduler] failed to emit fire event: {error}"
                             );
                         }
-                        // …and execute it: create a worktree and run
-                        // the agent, recording the terminal status.
                         tauri::async_runtime::spawn(
                             automations::executor::execute_run(
                                 scheduler_handle.clone(),
@@ -2178,37 +1835,6 @@ fn build_core_app<R: tauri::Runtime>(
                 }
             });
 
-            // ── Agent-browser orphan sweep (issue #126) ──
-            //
-            // Reap-on-close (see `reap_agent_browser_sessions` in
-            // commands/workspace.rs) is the primary teardown mechanism: it
-            // fires the instant a workspace closes on either close path.
-            // This sweep is the backstop for any other route a workspace
-            // can disappear through (e.g. a future removal path that
-            // forgets to call the reap helper, or a state mutation this
-            // review missed) — without it, a single missed teardown site
-            // would leak a headless Chromium daemon for the rest of the
-            // app's lifetime, which is exactly the bug reported in #126.
-            //
-            // Safety properties:
-            //   - In-memory-keys-only: `manager.session_keys()` only ever
-            //     returns sessions THIS app instance spawned, so the sweep
-            //     can never touch a daemon owned by another codemux
-            //     instance (no `agent-browser session list` shell-out).
-            //   - `ws-*` filter: only workspace-scoped session names are
-            //     eligible for the sweep (`orphaned_ws_sessions`). User
-            //     browser-pane sessions (`browser-NNN`) and the `default`
-            //     session are never touched.
-            //   - Ordering: `tracked` is snapshotted from the manager
-            //     BEFORE `live` is computed from app state. A session
-            //     created concurrently with a sweep tick is therefore
-            //     guaranteed to show up in `live` (its workspace still
-            //     exists when we read state) even if it raced into
-            //     `tracked` — so a session can never be reaped moments
-            //     after it was created.
-            // Stale worktree sweep: offers (or, when opted in, performs)
-            // removal of merged / long-retired worktrees. See
-            // `worktree_cleanup` for the safety rules.
             worktree_cleanup::spawn_sweeper(app.handle().clone());
             commands::secret_requests::spawn_sweeper();
 
@@ -2218,17 +1844,12 @@ fn build_core_app<R: tauri::Runtime>(
                 let mut ticker = tokio::time::interval(std::time::Duration::from_secs(
                     SWEEP_INTERVAL_SECS,
                 ));
-                // Consume the immediate first tick — the sweep must not
-                // run at t=0, before startup reconcile (PID-file adoption,
-                // workspace hydration) has had room to settle.
                 ticker.tick().await;
                 loop {
                     ticker.tick().await;
 
                     let manager: tauri::State<'_, agent_browser::AgentBrowserManager> =
                         sweep_handle.state();
-                    // FIRST: snapshot tracked keys before computing the
-                    // live set — see the ordering note above.
                     let tracked = manager.session_keys().await;
 
                     let state: tauri::State<'_, state::AppStateStore> =
@@ -2264,8 +1885,6 @@ fn build_core_app<R: tauri::Runtime>(
                 loop {
                     tokio::time::sleep(std::time::Duration::from_secs(TICK_SECS)).await;
 
-                    // Same window-active gate as the 5s loop — no point
-                    // burning network when the sidebar isn't on screen.
                     let window_active = fetch_handle
                         .get_webview_window("main")
                         .map(|w| {
@@ -2279,12 +1898,7 @@ fn build_core_app<R: tauri::Runtime>(
                     }
 
                     let state: tauri::State<'_, state::AppStateStore> = fetch_handle.state();
-                    // Attach-in-place workspaces are filtered for the same
-                    // reason `all_workspace_cwds` filters them: their cwd is
-                    // a path on another device.
                     let entries = state.fetchable_workspace_checkouts();
-                    // One fetch per repository: linked worktrees share the
-                    // object store and remote refs of their project root.
                     let targets = jobs::dedupe_fetch_targets(&entries);
                     let tick_started = std::time::Instant::now();
                     let target_count = targets.len();
@@ -2303,10 +1917,6 @@ fn build_core_app<R: tauri::Runtime>(
                                 // it, or an unreachable network leaves a
                                 // `git fetch` per repo per tick running.
                                 .kill_on_drop(true);
-                            // An unreachable remote is stopped at the limit,
-                            // politely first so git drops its ref locks.
-                            // Result intentionally discarded — see comment
-                            // on the parent loop.
                             if let Ok(mut child) = fetch.spawn() {
                                 jobs::wait_or_stop(
                                     &mut child,
@@ -2318,9 +1928,6 @@ fn build_core_app<R: tauri::Runtime>(
                         })
                         .await;
 
-                    // The tick now drains its own queue, so ticks can't
-                    // overlap — but a queue that outlives its period means
-                    // fetches are the reason a repo's ahead/behind lags.
                     let tick_elapsed = tick_started.elapsed();
                     diagnostics::record_perf_timing("background.git-fetch", tick_elapsed);
                     let tick_secs = tick_elapsed.as_secs();
@@ -2333,25 +1940,6 @@ fn build_core_app<R: tauri::Runtime>(
                 }
             });
 
-            // Background PR polling for the sidebar PR-status icon. This 5-minute
-            // loop is the sole owner of branch-to-PR association and walks every
-            // workspace, so active and inactive rows share one cadence and one
-            // preserve/write/clear decision matrix.
-            //
-            // Provider classification and auth stay sequential. GitHub siblings
-            // then share bounded lightweight branch batches; other providers use
-            // their existing per-workspace lookup. Await each blocking owner so
-            // a slow tick cannot overlap the next one.
-            //
-            // Skips a workspace whose provider CLI is missing or logged
-            // out. The probe is per *instance* (product + host) rather
-            // than global: with more than one provider implemented, a
-            // logged-out GitHub would otherwise stall the GitLab
-            // workspaces too, and two self-hosted instances can have
-            // independent logins. It is memoised for the duration of a
-            // tick and re-probed on the next one, so a fresh login is
-            // picked up within a cycle without costing a fork+exec
-            // (~50ms) per workspace.
             let pr_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 const TICK_SECS: u64 = 300;
@@ -2361,8 +1949,6 @@ fn build_core_app<R: tauri::Runtime>(
                 tokio::time::sleep(jobs::startup_jitter(std::time::Duration::from_secs(3))).await;
 
                 loop {
-                    // Wake cheaply so restoring a hidden window can populate its
-                    // badges without waiting out the full polling interval.
                     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                     let window_active = pr_handle.get_webview_window("main")
                         .map(|window| window.is_visible().unwrap_or(false)
@@ -2375,19 +1961,12 @@ fn build_core_app<R: tauri::Runtime>(
                         continue;
                     }
                     let tick_started = std::time::Instant::now();
-                    // Auth verdicts for this tick, keyed by provider
-                    // instance. Populated lazily so a product no
-                    // workspace uses is never probed at all.
                     let mut auth_this_tick: std::collections::HashMap<String, bool> =
                         std::collections::HashMap::new();
 
                     let state: tauri::State<'_, state::AppStateStore> = pr_handle.state();
                     let workspaces = state.workspace_pr_poll_lookups();
 
-                    // `refreshed` counts workspaces this tick wrote to (the
-                    // log's unit of work); `changed` is the narrower
-                    // question the emit turns on — whether any of those
-                    // writes actually moved a pill.
                     let mut changed = false;
                     let mut refreshed = 0usize;
                     let mut skipped_unsupported = 0usize;
@@ -2414,8 +1993,6 @@ fn build_core_app<R: tauri::Runtime>(
                         .await;
                         let detected = match detected {
                             Ok(Ok(detected)) => detected,
-                            // Detection failure is not authoritative and must
-                            // not clear a last-known provider/PR pill.
                             Ok(Err(_)) | Err(_) => continue,
                         };
                         if !github::workspace_pr_poll_target_is_current(
@@ -2431,10 +2008,6 @@ fn build_core_app<R: tauri::Runtime>(
                             continue;
                         }
 
-                        // Auth gate, per provider instance, once per
-                        // tick. The host is part of the key because two
-                        // self-hosted instances of the same product are
-                        // two separate logins.
                         let auth_key = format!(
                             "{}|{}",
                             detected.kind.as_str(),
@@ -2445,10 +2018,6 @@ fn build_core_app<R: tauri::Runtime>(
                             None => {
                                 let probe = provider.clone();
                                 let auth_path = path.clone();
-                                // Cheap (~50ms fork+exec), but still a
-                                // subprocess: off the async thread like every
-                                // other shell-out here. Each provider's auth
-                                // helper owns its hard deadline.
                                 let queued_at = std::time::Instant::now();
                                 let status = tokio::task::spawn_blocking(move || {
                                     diagnostics::record_perf_timing(
@@ -2467,8 +2036,6 @@ fn build_core_app<R: tauri::Runtime>(
                                     Ok(github::GhStatus::Authenticated { .. })
                                 );
                                 auth_this_tick.insert(auth_key.clone(), authed);
-                                // Log transitions only — avoids spamming
-                                // while the user is offline.
                                 if last_status_authed.get(&auth_key) != Some(&authed) {
                                     eprintln!(
                                         "[codemux::pr-poll] {} auth status: {} (was: {:?})",
@@ -2513,18 +2080,6 @@ fn build_core_app<R: tauri::Runtime>(
                                         "[codemux::pr-poll] workspace PR lookup failed for {workspace_id}: {e}"
                                     );
                                 }
-                                // Shared matrix: match -> write, successful
-                                // empty -> authoritative clear, error (or
-                                // detached HEAD) -> retain the last known
-                                // value. Keeping that matrix in one helper makes
-                                // manual refreshes and this poller agree about
-                                // what a given lookup means.
-                                //
-                                // `changed` is still threaded through every
-                                // writing arm: this loop is change-gated and
-                                // emits at most one snapshot per pass, so an
-                                // update that does not set the flag is an
-                                // update the renderer never hears about.
                                 let outcome = github::workspace_prs_outcome(lookup);
                                 if !matches!(outcome, github::WorkspacePrsOutcome::Preserve) {
                                     refreshed += 1;
@@ -2539,9 +2094,6 @@ fn build_core_app<R: tauri::Runtime>(
                         }
                     }
 
-                    // GitHub siblings are resolved together after classification
-                    // and the per-instance auth gate. Other providers keep their
-                    // existing bounded per-workspace lookup.
                     if !github_targets.is_empty() {
                         let paths = github_targets
                             .iter()
@@ -2567,14 +2119,8 @@ fn build_core_app<R: tauri::Runtime>(
                     }
 
                     if changed {
-                        // Coalesced: PR poll runs on its own cadence; if
-                        // it lands within 16 ms of the git poll the two
-                        // emits collapse into one frontend render.
                         state::schedule_emit_app_state(&pr_handle);
                     }
-                    // Log only ticks that refreshed something. The steady state
-                    // is silent, so a line means a real event instead of a
-                    // heartbeat to scroll past.
                     if refreshed > 0 {
                         eprintln!(
                             "[codemux::pr-poll] tick — refreshed={refreshed} \
@@ -2592,7 +2138,6 @@ fn build_core_app<R: tauri::Runtime>(
                 }
             });
 
-            // Periodically scan for listening TCP ports and associate with workspaces
             let port_handle = app.handle().clone();
             let port_singleflight = std::sync::Arc::new(jobs::SingleflightJob::default());
             let port_scan_cache =
@@ -2603,22 +2148,6 @@ fn build_core_app<R: tauri::Runtime>(
                 loop {
                     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
 
-                    // Off-screen gate. Detected ports are read only by sidebar
-                    // surfaces (the ports popover, the workspace row pill), so
-                    // a scan of every `/proc/*/fd/` entry while nobody can see
-                    // the result buys nothing — the next tick repopulates
-                    // within 3 s of the window coming back.
-                    //
-                    // "Nobody can see the result" is the load-bearing part, and
-                    // the desktop window is not the only viewer. A paired
-                    // web-remote browser renders the same sidebar from the same
-                    // `detected_ports` domain, so gating on the desktop window
-                    // alone froze every remote client's port list the moment
-                    // the desktop was minimized — the exact situation where the
-                    // remote page is the one being used. Any live socket
-                    // therefore keeps the poll running. `try_state` because the
-                    // server is optional: no web-remote state managed (or none
-                    // ever started) reads as no remote viewers.
                     let window_active = port_handle
                         .get_webview_window("main")
                         .map(|w| {
@@ -2643,9 +2172,6 @@ fn build_core_app<R: tauri::Runtime>(
                     let workspace_cwds = app_state.all_workspace_cwds();
                     let workspace_paths = app_state.all_workspace_paths();
                     let Some(generation) = port_singleflight.request() else {
-                        // Coalesce this tick into the running scan. Invalidating
-                        // the only result here would starve publication whenever
-                        // a scan takes longer than the 3s polling period.
                         diagnostics::record_perf_timing(
                             "background.port-scan.overlap",
                             std::time::Duration::ZERO,
@@ -2695,8 +2221,6 @@ fn build_core_app<R: tauri::Runtime>(
                                 .collect();
                             let state: tauri::State<'_, state::AppStateStore> =
                                 result_handle.state();
-                            // The detected-port list is its own domain: nothing
-                            // else moves, so it ships as a change-gated delta.
                             if let Some(delta) =
                                 state.update_detected_ports_delta(port_snapshots)
                             {
@@ -2719,16 +2243,6 @@ fn build_core_app<R: tauri::Runtime>(
                 }
             });
 
-            // Revision heartbeat — the resync safety net.
-            //
-            // Background loops are change-gated, so an idle app emits nothing
-            // and the renderer's last snapshot could silently drift from the
-            // backend if a mutation path ever mutates and forgets to emit, or
-            // if an event is dropped in delivery. Once a minute we publish the
-            // bare revision counter (no snapshot build, no serialise of state)
-            // and let the renderer decide: it refetches only when it is
-            // actually behind. Jittered so it doesn't line up with the 3 s /
-            // 5 s / 60 s loops.
             let revision_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 loop {
@@ -2756,7 +2270,6 @@ fn build_core_app<R: tauri::Runtime>(
             // next tick re-tries.
             let sync_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                // Small initial delay so we don't fight startup IO.
                 tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                 loop {
                     let app_state: tauri::State<'_, state::AppStateStore> =
@@ -2782,10 +2295,6 @@ fn build_core_app<R: tauri::Runtime>(
                 }
             });
 
-            // Window lifecycle breadcrumbs: this lets us tell whether a second process
-            // actually reached window creation or if it exited early. GUI-only —
-            // it registers an on_window_event listener on the main window, which
-            // only exists in the desktop build.
             #[cfg(debug_assertions)]
             if mode == AppMode::Gui {
                 let pid = std::process::id();
@@ -2817,25 +2326,12 @@ fn build_core_app<R: tauri::Runtime>(
                 }
             }
 
-            // Dev/test-only: an automated harness can set
-            // `CODEMUX_DEV_OFFLINE_LOGIN=1` (paired with an unreachable
-            // `CODEMUX_API_URL`) to seed an offline dev login so the served
-            // app is usable without a real account. No-op in release builds
-            // and dormant without the env var.
             #[cfg(debug_assertions)]
             crate::auth::seed_dev_offline_login(&app.state::<crate::database::DatabaseStore>());
 
-            // Restore web remote-access: if the user left it enabled, this
-            // re-binds the server on boot (non-fatal if the port is taken).
             crate::web_remote::restore_on_boot(app.handle());
-            // The outside-assistant connector has its own loopback listener;
-            // bind it if it was left on (non-fatal if the port is taken).
             crate::mcp_connector::restore_on_boot(app.handle());
 
-            // Dev/test-only: an automated end-to-end harness can set
-            // `CODEMUX_WEB_REMOTE_E2E=1` to have the server come up and a
-            // pairing URL written to disk on boot. No-op in release builds
-            // (gated on `debug_assertions`) and dormant without the env var.
             #[cfg(debug_assertions)]
             crate::web_remote::e2e_autostart(app.handle());
 
@@ -3280,7 +2776,6 @@ fn build_core_app<R: tauri::Runtime>(
             scrollback::cache_terminal_scrollback,
             scrollback::uncache_terminal_scrollback,
             scrollback::flush_scrollback_cache,
-            // Web remote access.
             web_remote::web_remote_status,
             web_remote::web_remote_e2e_local_mode,
             web_remote::web_remote_enable,
@@ -3304,43 +2799,31 @@ fn build_core_app<R: tauri::Runtime>(
             environments::environment_stream_write,
             environments::environment_stream_close,
             web_remote::web_remote_retry,
-            // Which renderer this process ended up on, so the UI can drop
-            // composited-only effects when running CPU-rendered.
             webview_tuning::get_renderer_mode,
             webview_tuning::get_precise_wheel_available,
-            // "Reload interface" in the command palette: reloads only the
-            // main webview, like Ctrl+Alt+R and `codemux reload-ui`.
             webview_recovery::reload_interface,
             // Native window background, so a light palette doesn't launch
             // behind `tauri.conf.json`'s near-black default.
             set_window_background,
-            // VS Code Marketplace theme import (Settings → Theme).
             vscode_marketplace::vscode_marketplace_search,
             vscode_marketplace::vscode_marketplace_fetch_themes,
-            // A chat watches its pull request and wakes on CI failures,
-            // reviews and conflicts.
             commands::pr_watch::pr_watch_start,
             commands::pr_watch::pr_watch_stop,
             commands::pr_watch::pr_watch_status,
             commands::secret_requests::agent_secret_requests,
             commands::secret_requests::agent_secret_request_answer,
-            // Webhook-triggered automations and the private secret store.
             commands::automations_webhook_credentials,
             commands::automations_rotate_webhook_token,
             commands::automations_set_webhook_signature,
             commands::secrets_store,
             commands::secrets_delete,
-            // Per-turn git diffs for agent chat.
             commands::turn_diff::agent_chat_get_turn_diff,
-            // Fork a chat into a new, independent thread.
             commands::chat_fork::agent_chat_fork_check,
             commands::chat_fork::agent_chat_fork_thread,
             commands::chat_fork::agent_chat_fork_origin,
-            // Stale worktree cleanup (Settings → Archive, cleanup toast).
             worktree_cleanup::worktree_cleanup_scan,
             worktree_cleanup::worktree_cleanup_remove,
             worktree_cleanup::worktree_cleanup_set_auto,
-            // Several accounts per provider (Settings → Providers, composer).
             commands::provider_accounts_list,
             commands::provider_accounts_refresh,
             commands::provider_account_add,
@@ -3350,9 +2833,7 @@ fn build_core_app<R: tauri::Runtime>(
             commands::provider_account_open_sign_in,
             commands::provider_account_thread,
             commands::provider_account_switch_thread,
-            // Phone-app sessions registered for push through the relay.
             web_remote::native_push::web_remote_push_devices,
-            // Editable follow-up queue, saved across restarts.
             commands::agent_chat::agent_chat_delivery_attention,
             commands::agent_chat::agent_chat_acknowledge_delivery,
             commands::agent_chat::agent_chat_retry_delivery,
@@ -3361,63 +2842,12 @@ fn build_core_app<R: tauri::Runtime>(
             commands::queued_turns::agent_chat_move_queued_turn,
             commands::queued_turns::agent_chat_cancel_saved_queued_turn,
             commands::queued_turns::agent_chat_send_saved_queued_turn,
-            // Switch a chat to another provider in place.
             commands::provider_switch::agent_chat_switch_provider,
             commands::context_handoff::agent_chat_start_fresh_with_summary,
         ])
 }
 
-/// Boot the full Codemux command surface headless on `MockRuntime` with no
-/// display attached — the runtime backing the `codemux serve` daemon. Uses
-/// the same `build_core_app` wiring as the GUI `run()` path, so every one of
-/// the ~350 commands dispatches identically; only the display-coupled pieces
-/// (native dialog/updater/clipboard plugins, window restore, close handling,
-/// Hyprland float) are skipped via `AppMode::ServeHeadless`.
-///
-/// `Builder::<MockRuntime>::new()` is used rather than
-/// `tauri::test::mock_builder()` so production invoke semantics are kept: the
-/// app's own random invoke key is generated, not the test harness's fixed
-/// `INVOKE_KEY`. (`Builder::default()` is only implemented for `Builder<Wry>`
-/// when the `wry` feature is on — its generic `Default` impl is
-/// `#[cfg(not(feature = "wry"))]` — and `default()` merely delegates to
-/// `new()`, so `new()` is the identical, feature-independent constructor.)
-/// `web_remote::dispatch::dispatch_invoke` reads
-/// `app.invoke_key()` off this same app, so the WS dispatch path stays
-/// consistent.
-///
-/// After build we run the `setup` hook (see below), which also creates the
-/// in-memory "main" webview so `get_webview_window("main")` resolves — the
-/// web-remote dispatcher, the notification bridge, and the background polling
-/// loops all look it up. `MockRuntime::create_window` is a pure in-memory stub,
-/// so this succeeds with no windowing system present.
-///
-/// ## Why `run_iteration` is called here
-///
-/// `Builder::build()` does **not** run the `.setup(…)` closure. Tauri defers
-/// `setup` to the first `RuntimeRunEvent::Ready` its event loop delivers, i.e.
-/// it runs from `App::run` / `App::run_return` / `App::run_iteration` — never
-/// from `build()`. `codemux serve` deliberately never calls `app.run()` (it is
-/// a foreground process blocking on a signal, and `MockRuntime::run` is an
-/// infinite polling loop with no display to drive), so for as long as this
-/// function only called `build()`, **none** of the setup side effects ran:
-/// no control server (so `codemux remote pair`, `connect status`, and the
-/// GUI/serve mutual-exclusion guard all failed against a live `serve`), no
-/// `web_remote::restore_on_boot` (so the persisted port/scope/relay config was
-/// never hydrated — and the un-hydrated in-memory default was then persisted
-/// back over the user's settings row), no layout restore, no PTY/hook wiring,
-/// no background loops. The command surface still answered because managed
-/// state is registered at `Builder` time, which is why the gap stayed hidden.
-///
-/// `App::run_iteration` is the one public entry point that runs `setup`
-/// without taking ownership of the app and blocking forever: it calls
-/// `setup(self)` when it has not run yet, then delegates a single iteration to
-/// the runtime — and `MockRuntime::run_iteration` is a no-op, so this returns
-/// immediately. It is deprecated only for its "call me in a loop" usage (which
-/// busy-loops); a single call to run setup on a runtime we own is exactly what
-/// it still does correctly.
 pub fn build_headless_app() -> tauri::Result<tauri::App<tauri::test::MockRuntime>> {
-    // Preserve any unreadable layout before setup can publish fallback
-    // state or recover an import. Both can write a new layout.
     let layout = state::load_persisted_state_checked().map_err(std::io::Error::other)?;
     let mut app = build_core_app(
         tauri::Builder::<tauri::test::MockRuntime>::new(),

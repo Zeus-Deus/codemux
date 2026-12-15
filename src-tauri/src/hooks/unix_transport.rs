@@ -11,8 +11,6 @@ pub(super) struct Listener {
 }
 
 impl Listener {
-    /// Bind inside an active Tokio runtime. A short path under the system
-    /// temporary directory fits Unix socket limits even with a long home path.
     pub(super) fn bind() -> io::Result<Self> {
         let parent = Path::new("/tmp");
         let metadata = fs::metadata(parent)?;
