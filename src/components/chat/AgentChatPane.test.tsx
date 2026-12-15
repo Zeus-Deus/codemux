@@ -652,6 +652,7 @@ vi.mock("@/stores/agent-chat-store", () => {
 
 import { AgentChatPane } from "./AgentChatPane";
 import { useAgentChatEvents } from "@/hooks/use-agent-chat-events";
+import { useRemoteConnectionStore } from "@/remote/remote-connection-store";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TranscriptCacheProvider } from "./transcript-cache";
 import { TranscriptBindingContext } from "./transcript-cache-binding";
@@ -661,6 +662,7 @@ import {
   agentChatInterruptTurn,
   agentChatListMessages,
   agentChatListMessagesAfter,
+  agentChatThreadHeadId,
   agentChatTurnActive,
   agentChatListSessions,
   agentChatRespondToRequest,
@@ -1924,12 +1926,6 @@ describe("AgentChatPane subagent drill-in (viewMode swap)", () => {
 });
 
 describe("AgentChatPane hydrate-on-mount (cursor resume)", () => {
-  // Regression base: the user submits a turn, switches workspaces (the
-  // inactive workspace's pane tree unmounts entirely per
-  // workspace-main.tsx), the live event broadcaster drops events with no
-  // listener attached, and the user comes back to a chat that shows only
-  // the optimistic user message — even though the agent ran and the
-  // backend persisted the full transcript to SQLite.
   const userPayload = JSON.stringify({
     type: "user_message",
     thread_id: "thread-x",
@@ -1958,6 +1954,37 @@ describe("AgentChatPane hydrate-on-mount (cursor resume)", () => {
     vi.mocked(agentChatTurnActive).mockResolvedValue(false);
     hydrateThreadMock.mockClear();
     applyPayloadsTailMock.mockClear();
+  });
+
+  it("recovers a missed reply once when the same pane reconnects during a read", async () => {
+    const connection = useRemoteConnectionStore.getState();
+    const reads = vi.mocked(agentChatListMessagesAfter);
+    currentSliceOverrides["thread-x"] = { lastPersistedEventId: 11 };
+    currentMessages = [{ kind: "user_message", id: "m1" }];
+    const reply = [rows[1]];
+    let finishOldRead!: (value: typeof rows) => void;
+    reads.mockReturnValueOnce(new Promise<typeof rows>(resolve => { finishOldRead = resolve; }))
+      .mockResolvedValueOnce(reply);
+    vi.mocked(agentChatThreadHeadId).mockResolvedValueOnce(12).mockResolvedValueOnce(12);
+    connection.setConnected("desk");
+    const view = render(<AgentChatPane pane={pane} />);
+    try {
+      await waitFor(() => expect(reads).toHaveBeenCalledWith("thread-x", 11));
+      act(() => connection.setReconnecting("desk"));
+      expect(reads).toHaveBeenCalledTimes(1);
+      act(() => connection.setConnected("desk"));
+      await waitFor(() => expect(applyPayloadsTailMock).toHaveBeenCalledWith(
+        "thread-x", reply, { provider: "claude", runLive: false },
+      ));
+      await act(async () => { finishOldRead(reply); });
+      act(() => connection.setConnected("desk"));
+      expect(reads.mock.calls).toEqual([["thread-x", 11], ["thread-x", 11]]);
+      expect(applyPayloadsTailMock).toHaveBeenCalledTimes(1);
+      expect(hydrateThreadMock).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      useRemoteConnectionStore.setState(connection, true);
+    }
   });
 
   it.each([

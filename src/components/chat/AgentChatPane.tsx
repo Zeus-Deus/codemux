@@ -900,9 +900,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     })();
     return () => {
       cancelled = true;
-      // Release the attempt marker on teardown so StrictMode's
-      // mount→unmount→remount cycle re-seeds on the real mount instead
-      // of bailing on a stale marker (mirrors hydrateAttemptedRef).
       if (seedAttemptedRef.current === threadId) {
         seedAttemptedRef.current = null;
       }
@@ -998,7 +995,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     return registerMountedThread(threadId);
   }, [threadId]);
 
-  const hydrateAttemptedRef = useRef<string | null>(null);
   const [hydratedThreadId, setHydratedThreadId] = useState<string | null>(null);
   const hydrating =
     threadId != null &&
@@ -1007,8 +1003,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
   const views = useConversationViews(draft.length > 0 || transcriptMessages.length > 0);
   useEffect(() => {
     if (!threadId) return;
-    if (hydrateAttemptedRef.current === threadId) return;
-    hydrateAttemptedRef.current = threadId;
     let cancelled = false;
     void hydrateThreadByCursor(threadId, provider, () => cancelled).finally(() => {
       if (!cancelled) {
@@ -1023,9 +1017,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     });
     return () => {
       cancelled = true;
-      if (hydrateAttemptedRef.current === threadId) {
-        hydrateAttemptedRef.current = null;
-      }
     };
   }, [threadId, paneWorkspaceId, reconnectEpoch]);
 
