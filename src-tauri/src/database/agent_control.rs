@@ -1,4 +1,3 @@
-//! Durable control receipts and message/run correlations.
 use super::DatabaseStore;
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -68,9 +67,6 @@ impl DatabaseStore {
         Self::from_connection(super::open_connection(path).unwrap())
     }
 
-    /// Durable control-only queue evidence. It intentionally is NOT a
-    /// ProviderRuntimeEvent: replay cannot restore a queued bubble or callback.
-    /// Only IDs/dispositions are stored, never prompt text or tool payloads.
     fn control_record_queue_transition(&self, thread: &str, queued: &str, disposition: &str,
         turn: Option<&str>, steered: bool) -> Result<(), String> {
         let payload = serde_json::json!({"type":"native_queue_control","thread_id":thread,
@@ -86,8 +82,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// The RPC acknowledgement and event bridge race. Admission deduplicates,
-    /// while any actual disposition wins even if its event preceded the ACK.
     pub(crate) fn control_record_queue_admission(&self, thread: &str, queued: &str) -> Result<(), String> {
         self.control_record_queue_transition(thread,queued,"accepted",None,false)
     }
@@ -104,7 +98,6 @@ impl DatabaseStore {
         }
     }
 
-    /// Historical uncertainty is read-only evidence, never native queued_ids.
     pub(crate) fn control_unresolved_queued_ids(&self, thread: &str) -> Result<Vec<String>, String> {
         let conn = self.conn.lock().unwrap();
         let mut statement = conn.prepare(
@@ -152,10 +145,6 @@ impl DatabaseStore {
         event.map(|event|serde_json::from_str(&event).map_err(|e|e.to_string())).transpose()
     }
 
-    /// The first row of `thread` that names `turn` (its prompt's correlation,
-    /// a queue dispatch, the answer that started it, an item or its end), or
-    /// `None` when the thread never recorded that run. A run's first row
-    /// lands as it starts, so these order a thread's runs.
     pub(crate) fn control_turn_first_row(&self, thread: &str, turn: &str) -> Result<Option<i64>, String> {
         self.conn.lock().unwrap().query_row(
             "SELECT MIN(id) FROM agent_chat_messages WHERE thread_id=?1 AND json_valid(payload)
@@ -164,9 +153,6 @@ impl DatabaseStore {
         ).map_err(|e| e.to_string())
     }
 
-    /// The run's last top-level assistant message: the prose `thread_read`
-    /// shows. The filter is the search index's, so the id is always a
-    /// `thread_read` row. Subagent text, reasoning and blank text never count.
     pub fn control_turn_final_text(&self, thread: &str, turn: &str) -> Result<Option<(i64, String)>, String> {
         self.conn.lock().unwrap().query_row(
             "SELECT id, json_extract(payload,'$.item.text') FROM agent_chat_messages WHERE thread_id=?1
@@ -179,13 +165,8 @@ impl DatabaseStore {
         ).optional().map_err(|e| e.to_string())
     }
 
-    /// Append the unchanged visible envelope and its ID-only run correlation
-    /// atomically. A crash must not leave a late envelope without its identity.
-    /// Neither this journal nor historical IDs restore runtime authority.
     pub(crate) fn control_append_user_message(&self, thread: &str, payload: &str, turn: &str, steered: bool) -> Result<Option<i64>, String> {
         let mut conn = self.conn.lock().unwrap();
-        // Reserve the WAL writer before inspecting the transcript so an
-        // independent workspace close cannot invalidate the read snapshot.
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
         let identity: Value = serde_json::from_str(payload).map_err(|e|e.to_string())?;
@@ -219,8 +200,6 @@ impl DatabaseStore {
         Ok(Some(row))
     }
 
-    /// Order logical runs by their first durable evidence, not a late ACK.
-    /// Legacy uncorrelated user rows remain unknown; never guess their IDs.
     pub fn control_last_thread_run_event(&self, thread: &str) -> Result<Option<Value>, String> {
         let event: Option<String> = self.conn.lock().unwrap().query_row(
             "WITH evidence AS (
@@ -252,7 +231,6 @@ impl DatabaseStore {
         event.map(|event| serde_json::from_str(&event).map_err(|e|e.to_string())).transpose()
     }
 
-    /// Unlike resume pickers, discovery includes empty and cursorless threads.
     pub fn control_thread_ids(&self, workspace: &str, cursor: Option<&str>, limit: u32) -> Result<Vec<String>, String> {
         let conn = self.conn.lock().unwrap();
         let mut statement = conn.prepare(
@@ -295,9 +273,6 @@ impl DatabaseStore {
         epoch: &str, workspace_id: Option<&str>, thread_id: Option<&str>, sender: Option<(&str, u64)>,
     ) -> Result<Admission, String> {
         let mut conn = self.conn.lock().unwrap();
-        // An independent writer can commit during the receipt lookup. A
-        // deferred WAL read snapshot then cannot upgrade to a writer, even
-        // with a busy timeout. Reserve the writer before reading the key.
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
         let existing: Option<(String, String, String)> = tx.query_row(
@@ -361,10 +336,6 @@ impl DatabaseStore {
         ).optional().map_err(|e|e.to_string())
     }
 
-    /// Whether a launch admitted in this run of Codemux (`epoch`) is still
-    /// starting `thread`: its receipt stays accepted or running until the
-    /// thread's session is up and its first message admitted. One from before
-    /// a restart never finishes and starts nothing.
     pub(crate) fn control_thread_launch_open(&self, thread: &str, epoch: &str) -> Result<bool, String> {
         self.conn.lock().unwrap().query_row(
             "SELECT EXISTS(SELECT 1 FROM agent_control_operations
@@ -373,11 +344,6 @@ impl DatabaseStore {
         ).map_err(|e| e.to_string())
     }
 
-    /// The delivery of the message `operation`, a `thread_launch` of
-    /// `principal`, sent: the launch sends it under its request key as the
-    /// message ID. The receipt stays unlinked from it, because a delivery
-    /// rewrites a linked receipt's result, which would drop the launch's pane
-    /// and selection.
     pub(crate) fn control_launch_delivery(&self, principal: &str, operation: &str) -> Result<Option<super::message_delivery::DeliveryRecord>, String> {
         let message: Option<(String, String)> = self.conn.lock().unwrap().query_row(
             "SELECT thread_id, request_key FROM agent_control_operations
@@ -454,7 +420,6 @@ mod tests {
         rows
     }
 
-    // These are intentionally noncanonical TEXT specimens, not repairs of JSON.
     fn json5_journals() -> Vec<&'static str> {
         vec![
             r#"{"type":"native_user_control","user_message_id":2,"turn_id":"a","steered":false,}"#,
@@ -612,8 +577,6 @@ mod tests {
 
     #[test]
     fn history_json5_full_boundary_values_and_errors_preserve_original_query() {
-        // Explicit durable INTEGER keys include signed extremes; appending payload
-        // remains TEXT. Direct IDs only avoid AUTOINCREMENT overflow in this fixture.
         let keys = [
             i64::MIN,
             i64::MIN + 1,
@@ -694,7 +657,6 @@ mod tests {
                 let db = DatabaseStore::new_in_memory();
                 db.upsert_agent_chat_session("t", "w", None, "opencode")
                     .unwrap();
-                // Use canonical rows for every potentially selected public payload.
                 {
                     let conn = db.conn.lock().unwrap();
                     conn.execute(
@@ -729,7 +691,6 @@ mod tests {
                     );
                     cases += 1;
                 }
-                // Test the actual inherited malformed SQL error, not a relaxed read.
                 if key == 2 {
                     db.append_agent_chat_message("t", "malformed-json").unwrap();
                     json5_parity_state(&db, "t", &format!("malformed;token={token}"));
@@ -774,9 +735,6 @@ mod tests {
                 serde_json::json!({"case":"index_contract","from_version":version,"definition":definition,"raw_rows":rows}),
             );
         }
-        // The canonical-only index existed only in the unpublished first
-        // candidate. IF NOT EXISTS does not rebuild it: do not reuse that DB
-        // as a final runtime or claim this is a shipped schema migration.
         let db = json5_fixture(json5_journals()[0]);
         let conn = db.conn.lock().unwrap();
         conn.execute_batch("DROP INDEX idx_agent_chat_messages_user_control; CREATE INDEX idx_agent_chat_messages_user_control ON agent_chat_messages(thread_id,CAST(json_extract(payload,'$.user_message_id') AS NUMERIC)) WHERE json_valid(payload) AND json_extract(payload,'$.type')='native_user_control';").unwrap();
@@ -804,7 +762,7 @@ mod tests {
     #[test]
     fn history_json5_large_correlated_and_legacy_cost_plan_and_full_output_parity() {
         let turns = 1_200;
-        let budget = turns * 500; // Same 600000 VM-step contract; never increased.
+        let budget = turns * 500;
         for correlated in [true, false] {
             let db = DatabaseStore::new_in_memory();
             db.upsert_agent_chat_session("t", "w", None, "opencode")
@@ -828,8 +786,6 @@ mod tests {
                 }
                 for part in 0..3 {
                     let payload=serde_json::json!({"type":"item_completed","turn_id":turn,"item":{"kind":"assistant_text","text":format!("response {i} part {part}")}}).to_string();
-                    // Legacy corpus retains exactly 6000 rows, with nonselected
-                    // JSON5 assistant TEXT, not an invented legacy correlation.
                     let payload = if correlated {
                         payload
                     } else {
@@ -910,8 +866,6 @@ mod tests {
                 "accepted raw TEXT/parser errors payload={payload:?}"
             );
         }
-        // Native locked API probe only, not an inserted BLOB or a supported append
-        // path. jsonb inputs are outside append_agent_chat_message(&str)'s contract.
         let db = DatabaseStore::new_in_memory();
         let domain:(String,i64,i64)=db.conn.lock().unwrap().query_row(
             "SELECT typeof(jsonb('{\"id\":2}')),json_valid(jsonb('{\"id\":2}'),2),json_extract(jsonb('{\"id\":2}'),'$.id')",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
@@ -930,8 +884,6 @@ mod tests {
         db.append_agent_chat_message("t", r#"{"type":"user_message","text":"immediate"}"#)
             .unwrap();
         json5_parity_state(&db, "t", "legacy-user");
-        // Without a canonical completion, the selected JSON5 journal must
-        // retain the original serde_json decoding error, not be normalized.
         db.append_agent_chat_message(
             "t",
             r#"{type:'native_user_control',user_message_id:1,turn_id:'a',steered:false,}"#,
@@ -990,7 +942,6 @@ mod tests {
         json5_parity_state(&db, "foreign", "foreign-after-malformed");
     }
 
-    // Measure the statement executed by the real owner, not a simplified query.
     fn measured_last_run(
         db: &DatabaseStore,
         thread: &str,
@@ -1125,7 +1076,6 @@ mod tests {
 
     #[test]
     fn history_correlation_preserves_numeric_affinity_and_payload_admission() {
-        // INTEGER row-id affinity also admits numeric JSON strings and reals.
         for value in [
             serde_json::json!(2),
             serde_json::json!(2.0),
@@ -1166,7 +1116,6 @@ mod tests {
                 },
                 "numeric-affinity value={value}"
             );
-            // Invalid JSON was already admitted by the existing guarded FTS trigger.
             assert!(db
                 .append_agent_chat_message("t", "malformed-json")
                 .unwrap()
@@ -1312,7 +1261,6 @@ mod tests {
             .unwrap()
             .is_none());
         assert!(db.list_agent_chat_messages("t").is_empty());
-        // Guarded index creation must not change old malformed-row admission.
         db.upsert_agent_chat_session("t", "w", None, "opencode")
             .unwrap();
         assert!(db
@@ -1334,7 +1282,6 @@ mod tests {
                 original_error
             );
         }
-        // The existing async-question DELETE trigger also rejects invalid JSON.
         assert!(db
             .conn
             .lock()
@@ -1384,7 +1331,6 @@ mod tests {
         db.append_agent_chat_message("t",&complete("a")).unwrap();
         db.append_agent_chat_message("t",&complete("b")).unwrap();
         db.control_append_user_message("t",r#"{"type":"user_message","thread_id":"t","text":"visible c"}"#,"c",false).unwrap().unwrap();
-        // B's delayed ACK and actual deferred envelope arrive after C starts.
         db.control_record_queue_event(&ProviderRuntimeEvent::QueuedTurnDispatched {thread_id:ThreadId("t".into()),queued_id:"qb".into(),turn_id:TurnId("b".into()),text:"private b".into(),steered:false}).unwrap();
         db.control_append_user_message("t",r#"{"type":"user_message","thread_id":"t","text":"visible b"}"#,"b",false).unwrap().unwrap();
         assert_eq!(db.control_last_thread_run_event("t").unwrap().unwrap()["turn_id"],"c");
@@ -1542,7 +1488,6 @@ mod tests {
         assert_eq!(db.control_turn_final_text("t", "a").unwrap(), Some((last, "Final answer PONG".into())));
         assert_eq!(db.control_turn_final_text("t", "b").unwrap().unwrap().1, "A later run");
         assert_eq!(db.control_turn_final_text("other", "a").unwrap(), None);
-        // The id is the search row thread_read pages through.
         let indexed: i64 = db.conn.lock().unwrap().query_row(
             "SELECT rowid FROM agent_chat_search WHERE agent_chat_search MATCH 'PONG'", [], |row| row.get(0),
         ).unwrap();
@@ -1557,7 +1502,6 @@ mod tests {
         assert_eq!(db.control_turn_first_row("t", "a").unwrap(), None);
         let started = append(serde_json::json!({"type":"item_completed","thread_id":"t","turn_id":"a","item":{"kind":"assistant_text","text":"x"}}));
         append(serde_json::json!({"type":"turn_completed","thread_id":"t","turn_id":"a","status":{"kind":"success"}}));
-        // An answered question names the turn its answer started.
         let answered = append(serde_json::json!({"type":"question_resolved","thread_id":"t","question_id":"q",
             "resolution":{"status":"answered","submission_id":"s","answers":["yes"],"delivery":{"kind":"new_turn","turn_id":"b"}}}));
         append(serde_json::json!({"type":"item_completed","thread_id":"t","turn_id":"b","item":{"kind":"assistant_text","text":"y"}}));

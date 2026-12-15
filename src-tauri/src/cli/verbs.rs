@@ -1,7 +1,6 @@
 //! The registry tools and socket commands each verb uses, in one place, so a
 //! rename touches one line.
 
-// Registry tools, reached through the socket's `tool_call`.
 pub(crate) const WORKSPACE_CREATE: &str = "workspace_create";
 pub(crate) const WORKSPACE_LIST: &str = "workspace_list";
 pub(crate) const WORKSPACE_INFO: &str = "workspace_info";
@@ -19,7 +18,6 @@ pub(crate) const THREAD_INTERRUPT: &str = "thread_interrupt";
 pub(crate) const THREAD_STOP: &str = "thread_stop";
 pub(crate) const OPERATION_STATUS: &str = "operation_status";
 
-// Admin socket commands (not registry tools) behind `codemux connector`.
 pub(crate) const CONNECTOR_STATUS: &str = "agent_connector_status";
 pub(crate) const CONNECTOR_SET_CONFIG: &str = "agent_connector_set_config";
 pub(crate) const CONNECTOR_ISSUE: &str = "agent_connector_issue";

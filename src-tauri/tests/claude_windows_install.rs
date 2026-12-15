@@ -63,8 +63,6 @@ fn windows_native_install_worker() {
     if scenario == "before" {
         install();
     }
-    // This is the same initialization main() performs before creating any
-    // runtime/provider. It must reserve the directory even before installation.
     codemux_lib::execution::initialize_user_cli_path();
     if scenario == "after" {
         assert!(which::which("claude").is_err());

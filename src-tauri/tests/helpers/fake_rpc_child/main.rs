@@ -44,16 +44,12 @@ struct IncomingMessage {
     method: Option<String>,
     #[serde(default)]
     params: Value,
-    // Response shape (when the harness answers a server-initiated request)
     #[serde(default)]
     result: Value,
     #[serde(default)]
     error: Value,
 }
 
-/// Serialize `value` as one line of JSON on stdout. Uses the interpreter's
-/// built-in stdout lock so writes from background threads interleave
-/// safely.
 fn write_line(value: &Value) {
     let mut bytes = serde_json::to_vec(value).expect("serialize");
     bytes.push(b'\n');
@@ -63,8 +59,6 @@ fn write_line(value: &Value) {
     handle.flush().expect("flush");
 }
 
-/// Write raw bytes (used for the `malformed` fixture which emits a
-/// deliberately invalid line).
 fn write_raw(raw: &[u8]) {
     let stdout = std::io::stdout();
     let mut handle = stdout.lock();
@@ -76,9 +70,6 @@ fn main() {
     let stdin = std::io::stdin();
     let mut stdin = BufReader::new(stdin.lock());
 
-    // Track pending server-initiated requests awaiting a response from the
-    // harness. key = id (serialized as JSON), value = original source
-    // request id so we can reply back after receiving the response.
     let mut pending_server_replies: std::collections::HashMap<String, Value> =
         std::collections::HashMap::new();
 
@@ -101,9 +92,6 @@ fn main() {
             }
         };
 
-        // If this is a response to a server-initiated request we previously
-        // sent, match it up and reply to the originating caller with the
-        // response payload.
         if msg.method.is_none() {
             if let Some(id) = msg.id.as_ref() {
                 let key = serde_json::to_string(id).unwrap_or_default();
@@ -125,7 +113,6 @@ fn main() {
                     continue;
                 }
             }
-            // Otherwise it's a stray response — ignore.
             continue;
         }
 

@@ -43,11 +43,9 @@ pub struct RestartResumeRecord {
     pub thread_id: String,
     pub turn_id: String,
     pub epoch: String,
-    /// Open approval and question ids.
     pub waiting: Vec<String>,
     pub chain: i64,
     pub started_at_ms: i64,
-    /// Set when the app quit normally; `None` after a crash.
     pub quit_at_ms: Option<i64>,
 }
 
@@ -76,8 +74,6 @@ fn other_turn_recorded(conn: &Connection, thread_id: &str, ended: &str) -> Resul
 }
 
 impl DatabaseStore {
-    /// Remember the mode the thread's latest message named. A thread without
-    /// a session row has nothing to resume, so nothing is written.
     pub fn set_agent_chat_turn_mode(&self, thread_id: &str, mode: &str) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -91,7 +87,6 @@ impl DatabaseStore {
         .map_err(|e| format!("Failed to record turn mode: {e}"))
     }
 
-    /// The mode the thread's latest message named, if any was recorded.
     pub fn agent_chat_turn_mode(&self, thread_id: &str) -> Option<String> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
@@ -104,9 +99,6 @@ impl DatabaseStore {
         .flatten()
     }
 
-    /// Record that `turn_id` is running on a thread. The same turn reported
-    /// again keeps what it is waiting on. A thread without a session row
-    /// (a side chat) has nothing to resume, so nothing is written.
     pub fn mark_restart_turn_running(
         &self,
         thread_id: &str,
@@ -135,8 +127,6 @@ impl DatabaseStore {
         .map_err(|e| format!("Failed to record running turn: {e}"))
     }
 
-    /// The thread's turn settled or was stopped. Returns whether one was
-    /// recorded.
     pub fn clear_restart_turn(&self, thread_id: &str) -> Result<bool, String> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -147,10 +137,6 @@ impl DatabaseStore {
         .map_err(|e| format!("Failed to clear running turn: {e}"))
     }
 
-    /// Clear the thread's running turn now that `ended` finished. `false`,
-    /// clearing nothing, when another turn holds the row: a late end of an
-    /// older turn, which must leave the newer one resumable. An empty id on
-    /// either side can't be told apart, so it clears.
     pub fn end_restart_turn(&self, thread_id: &str, ended: &str) -> Result<bool, String> {
         let conn = self.conn.lock().unwrap();
         if other_turn_recorded(&conn, thread_id, ended)? {
@@ -165,14 +151,10 @@ impl DatabaseStore {
         Ok(true)
     }
 
-    /// Whether a turn other than `ended` holds the thread's row (see
-    /// [`end_restart_turn`](Self::end_restart_turn)).
     pub fn restart_turn_is_other(&self, thread_id: &str, ended: &str) -> Result<bool, String> {
         other_turn_recorded(&self.conn.lock().unwrap(), thread_id, ended)
     }
 
-    /// [`clear_restart_turn`](Self::clear_restart_turn), but only while the
-    /// recorded turn is still `turn_id`.
     pub fn clear_restart_turn_if(&self, thread_id: &str, turn_id: &str) -> Result<bool, String> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -183,8 +165,6 @@ impl DatabaseStore {
         .map_err(|e| format!("Failed to clear running turn: {e}"))
     }
 
-    /// Add (`open`) or remove an approval or question the running turn waits
-    /// on. No-op when the thread has no running turn recorded.
     pub fn set_restart_turn_waiting(
         &self,
         thread_id: &str,
@@ -223,8 +203,6 @@ impl DatabaseStore {
             .map_err(|e| format!("Failed to commit waiting update: {e}"))
     }
 
-    /// The user wrote to the thread: its running turn no longer follows
-    /// automatic resumes only.
     pub fn reset_restart_turn_chain(&self, thread_id: &str) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -235,7 +213,6 @@ impl DatabaseStore {
         .map_err(|e| format!("Failed to reset resume count: {e}"))
     }
 
-    /// Stamp this run's running turns as stopped by a normal quit.
     pub fn stamp_restart_turns_quit(&self, epoch: &str, now_ms: i64) -> Result<usize, String> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -309,7 +286,6 @@ mod tests {
         assert_eq!(db.get_restart_turn("t").unwrap().turn_id, "new");
         assert!(db.end_restart_turn("t", "new").unwrap());
         assert!(db.get_restart_turn("t").is_none());
-        // An id missing on either side can't be told apart, so it clears.
         db.mark_restart_turn_running("t", "", "e", 0, 1).unwrap();
         assert!(db.end_restart_turn("t", "old").unwrap());
         db.mark_restart_turn_running("t", "new", "e", 0, 1).unwrap();
@@ -324,19 +300,16 @@ mod tests {
         db.mark_restart_turn_running("t", "turn-1", "run-a", 0, 10).unwrap();
         db.set_restart_turn_waiting("t", "req-1", true).unwrap();
         db.set_restart_turn_waiting("t", "req-1", true).unwrap();
-        // The same turn reported again keeps its open requests.
         db.mark_restart_turn_running("t", "turn-1", "run-a", 0, 11).unwrap();
         assert_eq!(db.get_restart_turn("t").unwrap().waiting, ["req-1"]);
         db.set_restart_turn_waiting("t", "req-1", false).unwrap();
         assert!(db.get_restart_turn("t").unwrap().waiting.is_empty());
-        // A new turn starts with nothing open.
         db.set_restart_turn_waiting("t", "req-2", true).unwrap();
         db.mark_restart_turn_running("t", "turn-2", "run-a", 1, 12).unwrap();
         let row = db.get_restart_turn("t").unwrap();
         assert_eq!((row.turn_id.as_str(), row.chain, row.waiting.len()), ("turn-2", 1, 0));
         assert!(db.clear_restart_turn("t").unwrap());
         assert!(!db.clear_restart_turn("t").unwrap());
-        // Waiting on a thread with no running turn records nothing.
         db.set_restart_turn_waiting("t", "req-3", true).unwrap();
         assert!(db.get_restart_turn("t").is_none());
     }
@@ -348,10 +321,8 @@ mod tests {
         db.set_agent_chat_turn_mode("t", "plan").unwrap();
         db.set_agent_chat_turn_mode("t", "danger-full-access").unwrap();
         assert_eq!(db.agent_chat_turn_mode("t").as_deref(), Some("danger-full-access"));
-        // A side chat has no session row to resume.
         db.set_agent_chat_turn_mode("side-chat", "plan").unwrap();
         assert_eq!(db.agent_chat_turn_mode("side-chat"), None);
-        // Restarting on the same provider keeps it; another provider drops it.
         db.upsert_agent_chat_session("t", "w", None, "claude").unwrap();
         assert_eq!(db.agent_chat_turn_mode("t").as_deref(), Some("danger-full-access"));
         db.upsert_agent_chat_session("t", "w", None, "codex").unwrap();

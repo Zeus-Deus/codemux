@@ -18,17 +18,6 @@ pub fn get_presets(presets: State<'_, PresetStoreState>) -> Result<PresetStoreSn
     Ok(snapshot_from_store(&store))
 }
 
-/// Listing of presets with each entry's runtime-binary availability resolved
-/// for the current PATH. Used by the Phase 1.5 `get_presets` socket command
-/// and the `preset_list` MCP tool so a brain can pick a `preset_id` without
-/// blindly hoping the agent CLI is installed.
-///
-/// `commands_available` is `true` when every command in `preset.commands`
-/// (the `which`-lookup target, first whitespace-delimited token) resolves
-/// via `command_binary_exists` — which also checks
-/// `%USERPROFILE%\.local\bin` on Windows so AUR-installed agents are found.
-/// `kind` maps `PresetKind::Cli` → `"terminal"` and `PresetKind::ChatAgent`
-/// → `"chat"` to match the lowercase tag the brain's MCP schema describes.
 pub(crate) fn list_presets_with_availability(
     presets: &PresetStoreState,
 ) -> Vec<serde_json::Value> {
@@ -55,18 +44,10 @@ pub(crate) fn list_presets_with_availability(
         .collect()
 }
 
-/// Whether every binary a preset launches resolves, using the same check
-/// `apply_preset` runs before it opens a tab. A preset with no commands (a
-/// plain shell) has nothing to resolve.
 fn preset_commands_available(preset: &TerminalPreset) -> bool {
     preset.commands.is_empty() || preset.commands.iter().all(|c| command_binary_exists(c))
 }
 
-/// Install state of each CLI preset's agent binary, keyed by preset id.
-///
-/// The launcher marks presets that would fail with "<binary> is not
-/// installed" before the user picks one. Chat-agent presets are left out:
-/// their readiness comes from the provider health probe instead.
 fn cli_preset_availability(presets: &[TerminalPreset]) -> HashMap<String, bool> {
     presets
         .iter()
@@ -75,7 +56,6 @@ fn cli_preset_availability(presets: &[TerminalPreset]) -> HashMap<String, bool> 
         .collect()
 }
 
-/// Async so the PATH walk (one lookup per preset) stays off the main thread.
 #[tauri::command]
 pub async fn get_preset_availability(
     presets: State<'_, PresetStoreState>,
@@ -119,12 +99,7 @@ pub fn create_preset<R: tauri::Runtime>(
         is_builtin: false,
         auto_run_on_workspace: false,
         auto_run_on_new_tab: false,
-        // User-created presets default to CLI. If we later add UI
-        // for creating ChatAgent presets, plumb a `kind` arg through.
         kind: PresetKind::Cli,
-        // For structured "agent launcher" presets, the frontend passes
-        // the assembled `commands` *and* the source `launch_config` so the
-        // editor can round-trip the pickers. Raw presets pass `None`.
         launch_config,
     };
 
@@ -163,7 +138,6 @@ pub fn update_preset<R: tauri::Runtime>(
         .find(|p| p.id == id)
         .ok_or_else(|| format!("Preset not found: {id}"))?;
 
-    // All presets are fully editable (only delete is protected for builtins)
     if let Some(name) = name {
         preset.name = name;
     }
@@ -191,11 +165,6 @@ pub fn update_preset<R: tauri::Runtime>(
     if let Some(v) = auto_run_on_new_tab {
         preset.auto_run_on_new_tab = v;
     }
-    // Structured launch config follows a set/clear/leave-unchanged
-    // convention: `launch_config: Some(..)` sets it (structured save),
-    // `clear_launch_config: Some(true)` removes it (switching to a raw
-    // command preset), and passing neither leaves it untouched (so
-    // unrelated updates like the auto-run toggles don't wipe it).
     if let Some(cfg) = launch_config {
         preset.launch_config = Some(cfg);
     } else if clear_launch_config == Some(true) {
@@ -264,14 +233,6 @@ pub fn set_preset_pinned<R: tauri::Runtime>(
     Ok(())
 }
 
-/// Reorder a preset to a new position in the global preset list.
-///
-/// `target_index` is in the global Vec, not the pinned-only view. The
-/// frontend translates pinned-bar drag indices to global indices before
-/// invoking this (see `getTargetIndexForPinnedReorder` in
-/// `preset-bar.tsx`); the settings list passes the global index
-/// directly. Either way the server's job is the same: splice the
-/// preset to its new position and persist.
 #[tauri::command]
 pub fn reorder_presets<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -325,10 +286,6 @@ pub fn set_preset_bar_visible<R: tauri::Runtime>(
     Ok(())
 }
 
-/// A fresh multi-command preset can partly start before a later write fails
-/// or an earlier tab closes.
-/// Return the confirmed write count and tabs still present so callers can
-/// report partial delivery without linking to a closed tab.
 #[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
 pub struct PartialPresetLaunch {
     pub confirmed_tab_ids: Vec<String>,
@@ -352,7 +309,6 @@ pub fn apply_preset<R: tauri::Runtime>(
     fresh_terminal: Option<bool>,
     target_tab_id: Option<String>,
 ) -> Result<Option<PartialPresetLaunch>, String> {
-    // Look up the preset
     let store = presets.inner.lock().unwrap_or_else(|e| e.into_inner());
     let preset = store
         .presets
@@ -362,12 +318,6 @@ pub fn apply_preset<R: tauri::Runtime>(
         .clone();
     drop(store);
 
-    // ChatAgent presets are dispatched by the frontend via
-    // `agentChatCreatePane` + `agentChatStartSession` + `agentChatSendTurn`
-    // (see `src/lib/agent-chat/materialize.ts::materializeWithPreset`).
-    // Routing one through the terminal path would fall into the empty-
-    // commands Shell branch below and spawn a blank shell, so short-
-    // circuit here with an explicit error.
     if matches!(preset.kind, PresetKind::ChatAgent) {
         return Err(format!(
             "apply_preset cannot launch ChatAgent preset `{}`; dispatch via the agent-chat API instead.",
@@ -375,7 +325,6 @@ pub fn apply_preset<R: tauri::Runtime>(
         ));
     }
 
-    // Check that all command binaries exist before creating any tabs/splits.
     for cmd in &preset.commands {
         if !command_binary_exists(cmd) {
             let binary = cmd.split_whitespace().next().unwrap_or(cmd);
@@ -383,7 +332,6 @@ pub fn apply_preset<R: tauri::Runtime>(
         }
     }
 
-    // Determine effective launch mode
     let effective_mode = match override_mode.as_deref() {
         Some("new_tab") => "new_tab",
         Some("split_pane") => "split_pane",
@@ -441,14 +389,9 @@ pub fn apply_preset<R: tauri::Runtime>(
                         report_prompt_requires_manual_entry(&app, session_id, &preset.name)
                     },
                 );
-                // Later tabs may exist even when their write failed. Publish
-                // the confirmed tabs and the partial result together.
                 crate::state::emit_app_state(&app);
                 return result;
             } else {
-                // Ordinary current-terminal launches retain their existing
-                // active-pane behavior. A starting prompt is never part of
-                // the command passed to the PTY.
                 let (session_id, tab_id) =
                     current_terminal_target(&state, &workspace_id, target_tab_id.as_deref())?;
                 if initial_prompt.is_some() {
@@ -513,17 +456,13 @@ pub fn apply_preset<R: tauri::Runtime>(
             }
         }
         "split_pane" => {
-            // Create one split pane per command
             let active_pane = active_pane_for_workspace(&state, &workspace_id)
                 .ok_or_else(|| "No active pane in workspace".to_string())?;
 
             for (i, command) in commands.iter().enumerate() {
-                // For the first command, split the active pane; for subsequent ones,
-                // use the most recently created pane
                 let target_pane = if i == 0 {
                     active_pane.clone()
                 } else {
-                    // Get the current active pane (which is the last split we created)
                     active_pane_for_workspace(&state, &workspace_id)
                         .unwrap_or_else(|| active_pane.clone())
                 };
@@ -555,7 +494,6 @@ pub fn apply_preset<R: tauri::Runtime>(
             }
         }
         "existing_panes" => {
-            // Write commands to all existing terminal sessions without creating new panes
             let snapshot = state.snapshot();
             let ws = snapshot
                 .workspaces
@@ -585,12 +523,10 @@ pub fn apply_preset<R: tauri::Runtime>(
             }
         }
         _ => {
-            // "new_tab" — create one tab per command
             for command in &commands {
                 let (tab_id, session_id) =
                     state.create_tab(&workspace_id, crate::state::TabKind::Terminal)?;
 
-                // Name the tab after the preset and set its icon
                 let _ = state.rename_tab(&workspace_id, &tab_id, preset.name.clone());
                 let _ = state.set_tab_icon(&workspace_id, &tab_id, preset.icon.clone());
 
@@ -632,11 +568,6 @@ fn render_preset_command_for_session(
     crate::agent_context::inject_agent_context(command, workspace_id, &shell)
 }
 
-/// Open a terminal tab in `workspace_id` that runs `provider`'s login
-/// command, so a signed-out agent can be fixed without leaving Codemux.
-///
-/// The command comes from a fixed per-provider table rather than from the
-/// caller: this only ever starts an interactive sign-in.
 #[tauri::command]
 pub fn open_provider_login_terminal<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -663,11 +594,6 @@ pub fn open_provider_login_terminal<R: tauri::Runtime>(
     Ok(())
 }
 
-/// Open a terminal tab in `workspace_id` with `provider`'s install command
-/// typed at the prompt but not run: installing changes the machine, so the
-/// user reads the command and presses Enter themselves.
-///
-/// Like sign-in, the command comes from a fixed per-provider table.
 #[tauri::command]
 pub fn open_provider_install_terminal<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -694,8 +620,6 @@ pub fn open_provider_install_terminal<R: tauri::Runtime>(
     Ok(())
 }
 
-/// Resolve the terminal session and tab together. An explicit tab uses that
-/// tab's first terminal session, regardless of subsequent selection changes.
 fn current_terminal_target(
     state: &AppStateStore,
     workspace_id: &str,
@@ -732,7 +656,6 @@ fn current_terminal_target(
         return Ok((session_id, tab_id.to_string()));
     }
 
-    // Preserve the active-surface behavior for ordinary preset launches.
     let surface = workspace
         .surfaces
         .iter()
@@ -754,7 +677,6 @@ fn set_preset_tab_metadata(
     state.set_tab_icon(workspace_id, tab_id, icon.clone())
 }
 
-/// A previously confirmed tab can close while a later terminal is starting.
 fn surviving_confirmed_tab_ids(
     state: &AppStateStore,
     workspace_id: &str,
@@ -785,8 +707,6 @@ fn surviving_confirmed_tab_ids(
         .collect()
 }
 
-/// Reuse the caller's exact tab for the first command and open one tab per
-/// remaining command. A confirmed write precedes metadata and success.
 #[allow(clippy::too_many_arguments)]
 fn launch_fresh_terminal_preset(
     state: &AppStateStore,
@@ -864,7 +784,6 @@ fn launch_fresh_terminal_preset(
     Ok(None)
 }
 
-/// Get the active pane ID for a specific workspace.
 fn active_pane_for_workspace(state: &AppStateStore, workspace_id: &str) -> Option<String> {
     let snapshot = state.snapshot();
     let workspace = snapshot
@@ -929,9 +848,6 @@ fn write_command_to_pty(
     terminal::write_pty_input_sync(sessions, session_id, &payload)
 }
 
-/// A fresh current tab needs the same writer and shell readiness checks as
-/// a tab created by `apply_preset` itself. Wait for the PTY acknowledgement
-/// before the caller reports that its agent opened.
 fn write_current_terminal_command(
     sessions: &Arc<std::sync::Mutex<std::collections::HashMap<String, terminal::SessionRuntime>>>,
     session_id: &str,
@@ -945,11 +861,6 @@ fn write_current_terminal_command(
     }
 }
 
-/// Concatenate `command` + the PTY command terminator into a single
-/// byte buffer suitable for one `write_all` call.
-///
-/// Keep the command and Enter atomic at the PTY. Combining them also avoids
-/// a second daemon round trip because writes wait for acknowledgement.
 fn build_pty_command_payload(command: &str) -> Vec<u8> {
     build_pty_payload(command, PTY_COMMAND_TERMINATOR)
 }
@@ -961,14 +872,6 @@ fn build_pty_payload(command: &str, terminator: &[u8]) -> Vec<u8> {
     payload
 }
 
-/// Write a command to a newly-spawned PTY after the shell is ready.
-///
-/// Phase 1: Polls for `writer.is_some()` (every 50ms, up to 15s).
-/// Phase 2: Detects shell readiness via quiet-after-output heuristic — waits
-///          until PTY output has arrived and then gone quiet for `settle_ms`.
-///
-/// Callers are low-frequency (preset application, workspace creation),
-/// so thread-per-command is acceptable.
 pub(crate) fn write_command_when_ready(
     sessions: Arc<std::sync::Mutex<std::collections::HashMap<String, terminal::SessionRuntime>>>,
     session_id: String,
@@ -982,7 +885,6 @@ pub(crate) fn write_command_when_ready(
     });
 }
 
-/// Synchronous core of `write_command_when_ready`. Blocks the calling thread.
 fn wait_and_write_command(
     sessions: &Arc<std::sync::Mutex<std::collections::HashMap<String, terminal::SessionRuntime>>>,
     session_id: &str,
@@ -992,7 +894,6 @@ fn wait_and_write_command(
     wait_and_write(sessions, session_id, command, settle_ms, PTY_COMMAND_TERMINATOR)
 }
 
-/// Tell the user a prompt cannot be delivered safely through this terminal.
 pub(crate) fn report_prompt_requires_manual_entry<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     session_id: &str,
@@ -1013,7 +914,6 @@ pub(crate) fn report_prompt_requires_manual_entry<R: tauri::Runtime>(
         )
         .is_err()
     {
-        // The session may have closed while the agent started.
         let _ = state.add_notification(
             None,
             None,
@@ -1024,8 +924,6 @@ pub(crate) fn report_prompt_requires_manual_entry<R: tauri::Runtime>(
     crate::state::emit_app_state(app);
 }
 
-/// `wait_and_write_command` with the byte(s) written after the command as a
-/// parameter: an empty `terminator` leaves the command typed but not run.
 fn wait_and_write(
     sessions: &Arc<std::sync::Mutex<std::collections::HashMap<String, terminal::SessionRuntime>>>,
     session_id: &str,
@@ -1117,14 +1015,6 @@ fn wait_and_write(
         return Err(format!("No command to write to PTY session {session_id}"));
     }
 
-    // Phase 2: wait for shell output to arrive and then go quiet.
-    //
-    // Independent 5s budget — does NOT share with Phase 1's writer
-    // timeout. A slow daemon spawn that ate most of a shared budget
-    // used to leave this phase with no time to detect quiet,
-    // forcing the writer to fire while the shell was still painting
-    // its prompt. Splitting the budgets means each phase gets its
-    // documented headroom regardless of the other's wall-clock.
     let quiet_phase_timeout = std::time::Duration::from_secs(5);
     let quiet_phase_start = std::time::Instant::now();
     let quiet_threshold = std::time::Duration::from_millis(settle_ms);
@@ -1140,7 +1030,6 @@ fn wait_and_write(
 
     let mut snapshot_len = initial_len;
     let mut last_growth = std::time::Instant::now();
-    // If output already arrived during Phase 1, start quiet timer immediately.
     let mut saw_output = initial_len > 0;
     let mut detection_method = "timeout_fallback";
 
@@ -1262,8 +1151,6 @@ fn find_in_windows_user_local_bin(binary: &str) -> Option<std::path::PathBuf> {
         return None;
     }
 
-    // If the binary already has an extension, honor it and bail on mismatch —
-    // don't try to "improve" the user's explicit request.
     if std::path::Path::new(binary).extension().is_some() {
         let candidate = local_bin.join(binary);
         if candidate.is_file() {
@@ -1272,7 +1159,6 @@ fn find_in_windows_user_local_bin(binary: &str) -> Option<std::path::PathBuf> {
         return None;
     }
 
-    // Extensionless name — try each known executable extension.
     for ext in &["exe", "cmd", "bat", "ps1", ""] {
         let candidate = if ext.is_empty() {
             local_bin.join(binary)
@@ -1297,14 +1183,12 @@ mod tests {
         Arc::new(std::sync::Mutex::new(HashMap::new()))
     }
 
-    /// Helper: create a session with a mock writer (a Vec<u8> sink).
     fn insert_session_with_writer(
         sessions: &Arc<std::sync::Mutex<HashMap<String, SessionRuntime>>>,
         session_id: &str,
     ) {
         let mut guard = sessions.lock().unwrap();
         let mut runtime = SessionRuntime::new(session_id);
-        // Use a Vec<u8> as a mock writer (implements Write)
         let mock_writer: Box<dyn Write + Send> = Box::new(Vec::<u8>::new());
         runtime.writer = Some(mock_writer);
         guard.insert(session_id.to_string(), runtime);
@@ -1368,12 +1252,6 @@ mod tests {
         }
     }
 
-    /// `Write` impl that records every individual `write` call as a
-    /// separate byte vec. Lets tests assert how many syscalls happened
-    /// and what bytes each one carried — important for the daemon-
-    /// backed path where each `write` becomes its own async task and
-    /// the payload from a single `write` is what travels as one
-    /// network RPC.
     struct RecordingWriter {
         calls: std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
     }
@@ -1427,13 +1305,6 @@ mod tests {
 
     #[test]
     fn write_command_to_pty_uses_single_write_call() {
-        // Regression test for the "preset launches sometimes, sometimes
-        // shows command typed but not executed" Linux bug. The fix
-        // routes the command + terminator through one buffer so the
-        // daemon-backed writer's per-call spawn dispatches a single
-        // RPC, preserving byte order at the daemon's master fd. If
-        // someone later "refactors" this back to two write_all calls,
-        // this test breaks loudly.
         let sessions = make_sessions();
         let calls: std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>> =
             std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -1494,7 +1365,6 @@ mod tests {
         insert_session_with_writer(&sessions, "sess");
 
         let sessions_clone = sessions.clone();
-        // Simulate shell startup output from a background thread
         let producer = std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(50));
             let mut guard = sessions_clone.lock().unwrap();
@@ -1503,13 +1373,11 @@ mod tests {
         });
 
         let start = std::time::Instant::now();
-        // Call synchronous core directly with short settle time
         wait_and_write_command(&sessions, "sess", "test-cmd", 80).unwrap();
         let elapsed = start.elapsed();
 
         producer.join().unwrap();
 
-        // Should have detected quiet and fired, not hit the 5s timeout
         assert!(
             elapsed < std::time::Duration::from_secs(2),
             "should detect quiet quickly, took {elapsed:?}"
@@ -1518,10 +1386,6 @@ mod tests {
 
     #[test]
     fn test_hard_timeout() {
-        // Writer is present, so Phase 1 passes immediately. No output
-        // ever arrives, so Phase 2 must run its quiet-detection budget
-        // to completion. That budget is independent of Phase 1's
-        // writer-poll budget — Phase 2 alone should take ~5s here.
         let sessions = make_sessions();
         insert_session_with_writer(&sessions, "sess");
 
@@ -1543,13 +1407,6 @@ mod tests {
 
     #[test]
     fn test_writer_not_found_timeout() {
-        // No writer ever appears — Phase 1 must wait its full
-        // writer-ready budget (15s) before bailing. Phase 2 is never
-        // reached. This test takes ~15s; the long wait is what gives
-        // a real daemon-backed Linux spawn (cold pty_daemon, remote
-        // SSH tunnel) enough room to land the writer before
-        // apply_preset gives up. See `wait_and_write_command` Phase 1
-        // comment for the regression history.
         let sessions = make_sessions();
         {
             let mut guard = sessions.lock().unwrap();
@@ -1576,19 +1433,7 @@ mod tests {
 
     #[test]
     fn test_slow_writer_then_quiet_detected() {
-        // Regression test for the Linux preset-launch intermittence
-        // ("sometimes the preset launches, sometimes it doesn't").
-        // Simulates the daemon-backed spawn race: apply_preset spawns
-        // this poll thread immediately, but the writer doesn't land
-        // until well after the OLD 5s shared budget would have
-        // expired. With split per-phase budgets, Phase 1's 15s window
-        // covers the slow spawn, then Phase 2 detects shell quiet and
-        // the command actually gets written. Pre-fix this would hit
-        // the shared 5s wall, return without writing, and the preset
-        // would silently fail to launch.
         let sessions = make_sessions();
-        // Insert the runtime stub the apply_preset path would see
-        // *before* the daemon spawn lands the writer.
         {
             let mut guard = sessions.lock().unwrap();
             guard.insert(
@@ -1598,10 +1443,6 @@ mod tests {
         }
 
         let sessions_for_producer = sessions.clone();
-        // Producer thread: after 7 seconds (well past the old 5s
-        // shared budget) install the writer + a bit of pending output
-        // (shell prompt) so Phase 2 can detect quiet and complete the
-        // write.
         let producer = std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_secs(7));
             let mut guard = sessions_for_producer.lock().unwrap();
@@ -1612,13 +1453,10 @@ mod tests {
         });
 
         let start = std::time::Instant::now();
-        // settle_ms = 80 so Phase 2's quiet detection fires quickly.
         wait_and_write_command(&sessions, "slow-spawn", "echo hi", 80).unwrap();
         let elapsed = start.elapsed();
         producer.join().unwrap();
 
-        // Must have waited for the writer (≥7s) but not the full
-        // 20s upper bound (Phase 1 15s + Phase 2 5s).
         assert!(
             elapsed >= std::time::Duration::from_secs(7),
             "should have waited for the slow writer to land, took {elapsed:?}"
@@ -1630,8 +1468,6 @@ mod tests {
              window. Took {elapsed:?}"
         );
 
-        // The write must have actually happened — that's the user-
-        // visible thing the regression broke.
         let guard = sessions.lock().unwrap();
         let runtime = guard.get("slow-spawn").unwrap();
         let writer = runtime.writer.as_ref().unwrap();
@@ -1667,8 +1503,6 @@ mod tests {
             runtime.pending_output.push_back(b"$ ".to_vec());
         });
 
-        // The caller created this tab but supplied no starting prompt.
-        // Returning success must mean the preset command reached its writer.
         let result = write_current_terminal_command(&sessions, "fresh", "agent --flag", true);
         producer.join().unwrap();
 
@@ -2209,32 +2043,13 @@ mod tests {
         );
     }
 
-    // ── command_binary_exists Windows fallback tests ────────────────
-    //
-    // These tests drive the `find_in_windows_user_local_bin` helper
-    // directly by temporarily pointing `USERPROFILE` at a tempdir we
-    // control, then populating `{tempdir}\.local\bin` with fake
-    // binaries. Setting an env var inside a test is normally a parallel-
-    // execution hazard, but since these tests use `#[serial_test::serial]`-
-    // style serialization via a shared `Mutex` we construct below,
-    // they're safe to run alongside the rest of the suite.
-    //
-    // On non-Windows the fallback is cfg-gated out, so the tests live
-    // inside `#[cfg(windows)]` blocks — they compile only on Windows.
-
     #[cfg(windows)]
     mod windows_fallback {
         use super::super::*;
         use std::sync::Mutex;
 
-        /// Serialize env-var mutations across tests in this module.
-        /// We're changing USERPROFILE, which is a global env var, so
-        /// concurrent tests could clobber each other without this lock.
         static USERPROFILE_LOCK: Mutex<()> = Mutex::new(());
 
-        /// RAII guard: sets USERPROFILE to `value` and restores the
-        /// previous value on drop. Panics are caught by the Mutex
-        /// poison handling in the next test — the drop still runs.
         struct UserProfileGuard {
             previous: Option<std::ffi::OsString>,
         }
@@ -2256,10 +2071,6 @@ mod tests {
             }
         }
 
-        /// Build a tempdir that looks like `{tempdir}\.local\bin` with
-        /// the given binary filenames created as empty files. Returns
-        /// the tempdir path so the caller can pass it to
-        /// `UserProfileGuard::set`.
         fn stage_local_bin(binaries: &[&str]) -> tempfile::TempDir {
             let tempdir = tempfile::tempdir().expect("failed to create tempdir");
             let local_bin = tempdir.path().join(".local").join("bin");
@@ -2303,7 +2114,6 @@ mod tests {
 
             let result = find_in_windows_user_local_bin("claude");
             assert!(result.is_some());
-            // Extension priority: exe > cmd > bat > ps1 > (extensionless)
             assert!(
                 result.unwrap().to_string_lossy().ends_with("claude.exe"),
                 "exe should win when both exe and cmd are present",
@@ -2327,7 +2137,6 @@ mod tests {
         fn returns_none_when_local_bin_missing() {
             let _lock = USERPROFILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let tempdir = tempfile::tempdir().expect("tempdir");
-            // NO .local\bin directory created.
             let _guard = UserProfileGuard::set(tempdir.path());
 
             let result = find_in_windows_user_local_bin("claude");
@@ -2336,9 +2145,6 @@ mod tests {
 
         #[test]
         fn honors_explicit_extension() {
-            // If the caller asks for `claude.exe`, we try exactly that
-            // and do NOT permute extensions — respecting the explicit
-            // request.
             let _lock = USERPROFILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let tempdir = stage_local_bin(&["claude.cmd"]);
             let _guard = UserProfileGuard::set(tempdir.path());
@@ -2352,32 +2158,16 @@ mod tests {
 
         #[test]
         fn command_binary_exists_integrates_with_fallback() {
-            // End-to-end: command_binary_exists must return true when
-            // the binary is only reachable via the %USERPROFILE%\.local\bin
-            // fallback (not on the process PATH).
             let _lock = USERPROFILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let tempdir = stage_local_bin(&["codemux-test-stub.exe"]);
             let _guard = UserProfileGuard::set(tempdir.path());
 
-            // The stub name is unlikely to exist on any real PATH, so
-            // the only way command_binary_exists returns true is via
-            // the fallback.
             assert!(
                 command_binary_exists("codemux-test-stub --flag"),
                 "command_binary_exists should find the stub via the .local\\bin fallback",
             );
         }
     }
-
-    // ──────────────────────────────────────────────────────────────────
-    // Phase 1.5: list_presets_with_availability
-    //
-    // Backs the `get_presets` socket command (and the `preset_list` MCP
-    // tool). The brain relies on `commands_available` to filter out
-    // presets whose CLI isn't installed on the host before calling
-    // `preset_apply` or `worktree_create`. These tests pin the shape
-    // and the PATH-resolution semantics.
-    // ──────────────────────────────────────────────────────────────────
 
     fn make_preset(id: &str, command: &str, kind: PresetKind) -> TerminalPreset {
         TerminalPreset {
@@ -2414,23 +2204,17 @@ mod tests {
 
     #[test]
     fn list_presets_reports_kind_default_and_availability() {
-        // A name that's almost certainly not on any PATH, so the brain can
-        // detect uninstalled agent CLIs even on dev machines.
         let bogus = "codemux-phase-1-5-binary-that-does-not-exist-anywhere";
         let store = store_with(
             vec![
-                // `git` is required on PATH for every supported platform.
                 make_preset("p-cli", "git status", PresetKind::Cli),
                 make_preset("p-chat", "true", PresetKind::ChatAgent),
                 make_preset("p-missing", &format!("{bogus} --flag"), PresetKind::Cli),
-                // Shell presets have no commands, so nothing to validate.
                 make_preset("p-shell-empty", "", PresetKind::Cli),
             ],
             Some("p-chat"),
         );
         let entries = list_presets_with_availability(&store);
-        // The MCP schema for `preset_list` advertises these exact keys.
-        // If any are renamed, the brain's filter logic breaks silently.
         for key in &[
             "preset_id",
             "name",
@@ -2442,8 +2226,6 @@ mod tests {
             assert!(entries[0].get(*key).is_some(), "missing key: {key} in {:?}", entries[0]);
         }
         let entry = |id: &str| entries.iter().find(|e| e["preset_id"] == id).unwrap();
-        // PresetKind::Cli surfaces as "terminal" and ChatAgent as "chat",
-        // matching the brain's schema-described enum.
         assert_eq!(entry("p-cli")["kind"], "terminal");
         assert_eq!(entry("p-chat")["kind"], "chat");
         assert_eq!(entry("p-cli")["is_default"], false);

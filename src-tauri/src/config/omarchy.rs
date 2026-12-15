@@ -15,7 +15,6 @@ pub struct OmarchyTheme {
     pub surfaces: OmarchySurfaces,
 }
 
-/// Omarchy's shell shades. Absent keys let the frontend derive a fallback.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct OmarchySurfaces {
     pub dark_background: Option<String>,
@@ -48,7 +47,6 @@ fn small_text(path: &Path, limit: u64) -> Option<String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        // Reject special files without blocking the app on a FIFO open.
         options.custom_flags(libc::O_NONBLOCK);
     }
     let file = options.open(path).ok()?;
@@ -61,8 +59,6 @@ fn small_text(path: &Path, limit: u64) -> Option<String> {
 }
 
 pub fn read_theme(paths: &[PathBuf]) -> Option<OmarchyTheme> {
-    // A present but temporarily incomplete current palette must not select an
-    // unrelated legacy palette during Omarchy's directory replacement.
     let path = paths.iter().find(|path| {
         path.parent()
             .and_then(Path::parent)
@@ -105,7 +101,6 @@ pub fn parse_theme(contents: &str, name: &str) -> Result<OmarchyTheme, String> {
             .map(str::to_owned)
             .ok_or_else(|| format!("Missing Omarchy color: {}", keys[0]))
     };
-    // Cosmetic shades: an unusable value falls back instead of rejecting the palette.
     let optional = |key: &str| values.get(key).and_then(toml::Value::as_str).and_then(hex);
     let surfaces = OmarchySurfaces {
         dark_background: optional("dark_background"),
@@ -209,9 +204,6 @@ pub fn parse_theme(contents: &str, name: &str) -> Result<OmarchyTheme, String> {
     })
 }
 
-/** Watches stable current directories, never the replaceable colors inode.
- * Returning the handle binds lifetime to the app (and lets tests stop cleanly).
- */
 pub fn watch(
     paths: Vec<PathBuf>,
     mut publish: impl FnMut(OmarchyTheme) + Send + 'static,
@@ -234,7 +226,6 @@ pub fn watch(
             watched += 1;
         }
     }
-    // Non-Omarchy installations don't keep an idle worker or watch the home.
     if watched == 0 {
         return Ok(watcher);
     }

@@ -282,7 +282,6 @@ mod tests {
 
     #[test]
     fn exit_codes_are_stable() {
-        // Scripts and the outside-agent guide branch on these numbers.
         let codes: Vec<i32> = [Exit::Done, Exit::Failed, Exit::NeedsInput, Exit::TimedOut, Exit::Usage]
             .into_iter()
             .map(Exit::code)
@@ -345,7 +344,6 @@ mod tests {
     fn call_envelopes_carry_the_result_or_the_error() {
         let listed = CallEnvelope::of("workspace_list", Ok(json!({"workspaces": []})));
         assert_eq!(listed.exit(), Exit::Done);
-        // Printed in field order, so `ok` is always the first key a reader sees.
         let mut printed = Vec::new();
         write_json(&mut printed, &listed).unwrap();
         assert_eq!(
@@ -367,7 +365,6 @@ mod tests {
             })
         );
 
-        // A tool that returns null still reports a result, not a missing one.
         assert_eq!(
             serde_json::to_value(CallEnvelope::of("thread_stop", Ok(Value::Null))).unwrap(),
             json!({"ok": true, "tool": "thread_stop", "result": null})
@@ -392,8 +389,6 @@ mod tests {
         let (envelope, exit) = CallEnvelope::settled("thread_stop", Ok(json!({"operation_id": "op", "state": "succeeded"})));
         assert_eq!((envelope.ok, exit), (true, Exit::Done));
 
-        // A run's state is not a receipt's: thread_status succeeds whatever
-        // state the run is in.
         for state in ["running", "needs_input", "done", "failed"] {
             let status = json!({"thread_id": "th", "phase": "completed", "state": state, "failure": null});
             assert!(!is_receipt(&status) && succeeded(&status), "{state}");
@@ -401,7 +396,6 @@ mod tests {
             assert_eq!((envelope.ok, exit, envelope.error), (true, Exit::Done, None), "{state}");
         }
 
-        // A settle deadline keeps the receipt it stopped at and exits 3.
         let receipt = json!({"operation_id": "op", "state": "running"});
         let late = CliError::new(Exit::TimedOut, "timed_out", "still running").with_last(receipt.clone());
         let (envelope, exit) = CallEnvelope::settled("thread_launch", Err(late));

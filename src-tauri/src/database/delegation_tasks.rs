@@ -1,5 +1,3 @@
-//! Canonical task identity, immutable results, and completion ownership.
-//! No session FK: task lineage/results must survive closing or deleting a pane.
 use super::{message_delivery, DatabaseStore};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -8,8 +6,6 @@ use serde_json::Value;
 fn same_admission_payload(saved: &str, requested: &Value) -> bool {
     let Ok(mut saved) = serde_json::from_str::<Value>(saved) else { return false; };
     let mut requested = requested.clone();
-    // Waiting changes only the receipt, never the admitted work. Strip these
-    // controls on both sides so pre-upgrade payloads remain retryable.
     for value in [&mut saved, &mut requested] {
         if let Some(object) = value.as_object_mut() {
             object.remove("mode");
@@ -17,7 +13,6 @@ fn same_admission_payload(saved: &str, requested: &Value) -> bool {
             if object.get("isolation").and_then(Value::as_str) == Some("shared") {
                 object.remove("isolation");
             }
-            // Older admissions omitted these optional fields entirely.
             for key in ["permission_mode", "target"] {
                 if object.get(key).is_some_and(Value::is_null) {
                     object.remove(key);
@@ -153,7 +148,6 @@ pub struct TaskRecord {
     pub work_state: WorkState,
     pub progress: Option<String>,
     pub result: Option<PublishedResult>,
-    /// Parent Stop generation captured before admission; absent on legacy rows.
     #[serde(default)]
     pub admission_generation: Option<u64>,
     pub cancellation_generation: u64,
@@ -265,8 +259,6 @@ pub(crate) struct RootContext {
     pub hop: u32,
     pub causation_id: String,
 }
-/// The initial task message spends the task's existing reservation. It must
-/// preserve the child's lineage context rather than treating it as a new send.
 pub(super) fn admitted_task_start(
     tx: &Connection,
     sender: &str,
@@ -299,8 +291,6 @@ pub(super) fn admit_agent_message(tx: &Connection, sender: &str, target: &str, i
     let fingerprint = format!("{:x}", Sha256::digest(payload["input"]["text"].as_str().unwrap_or_default().as_bytes()));
     let inserted = tx.execute("INSERT OR IGNORE INTO agent_message_causation(id,sender,target,root_id,hop,causation_id,fingerprint) VALUES (?1,?2,?3,?4,?5,?6,?7)",params![id,sender,target,context.root_id,context.hop+1,context.causation_id,fingerprint]).map_err(|e|e.to_string())?;
     if inserted == 0 { return Err("duplicate_causation: identical agent message already admitted for this cause".into()); }
-    // Messages carry causation separately. They never replace a recipient's
-    // human work root or reserve a new-work admission.
     Ok(())
 }
 fn root_context(conn: &Connection, thread: &str) -> Result<RootContext, String> {
@@ -338,8 +328,6 @@ fn refresh_waiting(conn: &Connection, parent: &str) -> Result<(), String> {
     Ok(())
 }
 fn active_work(conn: &Connection, root: &str, yielding: Option<&str>) -> Result<Vec<String>, String> {
-    // Both halves are root-indexed. Message follow-ups have no new-work
-    // reservation and therefore do not consume execution slots.
     let mut statement = conn.prepare("SELECT task_id FROM agent_delegation_tasks t
         WHERE json_extract(record,'$.budget_root_id')=?1
         AND task_id IN (SELECT id FROM agent_orchestration_admissions WHERE root_id=?1 AND kind='task')
@@ -368,8 +356,6 @@ pub(super) fn admit_launch(conn: &Connection, sender: &str, target: &str, id: &s
     conn.execute("INSERT INTO agent_orchestration_launches(id,thread_id,root_id) VALUES (?1,?2,?3)",params![id,target,context.root_id]).map_err(|e|e.to_string())?;
     conn.execute("INSERT INTO agent_orchestration_context(thread_id,root_id,depth,hop,causation_id) VALUES (?1,?2,?3,0,?4)",params![target,context.root_id,context.depth+1,id]).map(drop).map_err(|e|e.to_string())
 }
-/// A direct-owner follow-up has a fresh result identity in the existing child.
-/// This is part of the message transaction, so retries cannot create tasks twice.
 pub(super) fn admit_followup(
     tx: &Connection,
     parent: &str,
@@ -471,8 +457,6 @@ impl DatabaseStore {
     pub(crate) fn delegation_waiting_on_children(&self, parent: &str) -> bool {
         waiting_on_children(&self.conn.lock().unwrap(),parent).unwrap_or(false)
     }
-    /// PR1 result memberships used child IDs. Reuse their acceptance evidence
-    /// when importing an old open-task row into the canonical task table.
     pub(crate) fn legacy_delegation_delivery(
         &self,
         parent: &str,
@@ -483,9 +467,6 @@ impl DatabaseStore {
             .transpose()
             .map(Option::flatten)
     }
-    /// Old suppression did not distinguish human activity from Stop. Prefer
-    /// retaining a result when a saved interruption followed its completion;
-    /// generation-only evidence is conservatively treated as Stop too.
     pub(crate) fn legacy_parent_stop_after(&self, thread: &str, finished: &str) -> Result<bool, String> {
         self.conn.lock().unwrap().query_row("SELECT EXISTS(SELECT 1 FROM agent_chat_messages
             WHERE thread_id=?1 AND datetime(created_at)>=datetime(?2)
@@ -521,8 +502,6 @@ impl DatabaseStore {
         }
         Ok(())
     }
-    /// A retry can wait for an async-admitted task. Concurrent waiters share
-    /// the earliest deadline; observation never extends an existing lease.
     pub(crate) fn arm_delegation_wait(&self, id: &str, until: i64) -> Result<i64, String> {
         let conn = self.conn.lock().unwrap();
         let mut task = read(&conn, id)?.ok_or("Unknown task")?;
@@ -612,7 +591,6 @@ impl DatabaseStore {
             })
             .transpose()
     }
-    /// Receipt, launch intent, resolved configuration and child identity are atomic.
     pub fn admit_delegation_task(
         &self,
         task: &TaskRecord,
@@ -671,8 +649,6 @@ impl DatabaseStore {
                     .and_then(|options| options.get("fast_mode"))
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                // Stored as a session-config write would: the tier, else the
-                // legacy flag, and the flag always derived from the tier.
                 let tier = options
                     .and_then(|options| options.get("service_tier"))
                     .and_then(Value::as_str)
@@ -745,7 +721,6 @@ impl DatabaseStore {
         ).map(drop).map_err(|error| error.to_string())
     }
 
-    /// The result and its durable delivery membership commit before any UI event.
     pub fn publish_delegation_result(
         &self,
         id: &str,
@@ -825,7 +800,6 @@ impl DatabaseStore {
         }
         tx.commit().map_err(|e| e.to_string())
     }
-    /// Only a complete terminal result read by its direct owner consumes a wake.
     pub fn dispose_delegation_task(&self, parent: &str, id: &str) -> Result<(), String> {
         self.dispose_task_result(parent, id, "disposed_by_stop")
     }
@@ -871,8 +845,6 @@ impl DatabaseStore {
         tx.commit().map_err(|e| e.to_string())?;
         Ok(task)
     }
-    /// Iterative ownership traversal includes worktree placement and terminal
-    /// tasks with later child runs. Independent top-level chats are untouched.
     pub fn stop_delegation_tree(&self, parent: &str) -> Result<Vec<TaskRecord>, String> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction().map_err(|e| e.to_string())?;
@@ -920,9 +892,6 @@ impl DatabaseStore {
                     stopped.push(task);
                 }
             }
-            // The root's ordinary Stop hook already advanced its generation.
-            // Descendants use the same writer in this transaction, before any
-            // provider interrupt can race a new human send.
             if thread != parent { message_delivery::stop_in_transaction(&tx, &thread)?; }
             tx.execute("UPDATE pr_watches SET status='ended',generation=generation+1,stop_reason='disposed_by_stop',updated_at_ms=CAST(unixepoch('subsec')*1000 AS INTEGER) WHERE thread_id=?1 AND status='active'",[&thread]).map_err(|e|e.to_string())?;
         }
@@ -979,7 +948,6 @@ mod tests {
     fn review600_legacy_permission_mode_retry_preserves_identity() {
         let db = DatabaseStore::new_in_memory();
         let task = TaskRecord::new("legacy-task".into(), "parent".into(), Some("child".into()), "codex".into(), "Review".into(), "Review the saved task".into(), 1);
-        // Exact pre-permission-mode payload shape, including the old wait controls.
         let old = serde_json::json!({"provider":"codex","title":"Review","task":"Review the saved task","model":null,"effort":null,"role":null,"mode":"async","wait_ms":20000});
         db.admit_delegation_task(&task, Some("upgrade-key"), &old).unwrap();
         let mut retry = old.clone();
@@ -1000,7 +968,6 @@ mod tests {
     fn legacy_admission_without_a_target_retries_as_the_same_task() {
         let db = DatabaseStore::new_in_memory();
         let task = TaskRecord::new("legacy-target".into(), "parent".into(), Some("child".into()), "codex".into(), "Review".into(), "Review the saved task".into(), 1);
-        // Payload shape saved before typed provider targets existed.
         let old = serde_json::json!({"provider":"codex","title":"Review","task":"Review the saved task","model":null,"effort":null,"role":null,"mode":"async","wait_ms":20000,"permission_mode":null});
         db.admit_delegation_task(&task, Some("target-key"), &old).unwrap();
         let mut retry = old.clone();

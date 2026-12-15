@@ -99,7 +99,6 @@ fn watching_survives_repeated_directory_replacement_and_invalid_intermediate_dat
         assert_eq!(seen.colors.accent, accent);
     }
     fs::write(&path, "incomplete = true").unwrap();
-    // A valid later write is the receipt; no fallback may appear before it.
     fs::write(&path, DARK.replace("#7aa2f7", "#11aabb")).unwrap();
     assert_eq!(
         rx.recv_timeout(Duration::from_secs(5))

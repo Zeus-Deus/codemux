@@ -1,5 +1,6 @@
 //! Desktop/local-controller commands. These never establish a CodeMux cloud session.
 //! The web-remote allowlist deliberately denies both metadata and mutations.
+
 use crate::agent_provider::codex::chatgpt::{owner, ChatGptStatus};
 use tauri::{Emitter, Manager, Runtime};
 
@@ -58,7 +59,6 @@ pub async fn get_chatgpt_status() -> Result<ChatGptStatus, String> {
 pub async fn start_chatgpt_login(profile_id: Option<String>) -> Result<ChatGptStatus, String> {
     let owner = owner();
     let launch = owner.begin(profile_id).await?;
-    // Deliberately do not include the opener's diagnostic: it may contain the URL/hint.
     if tauri_plugin_opener::open_url(&launch.url, None::<&str>).is_err() {
         if let Some(id) = launch.status.attempt_id.as_deref() {
             let _ = owner.cancel(id).await;

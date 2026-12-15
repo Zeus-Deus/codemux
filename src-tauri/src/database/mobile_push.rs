@@ -1,10 +1,3 @@
-//! Phone-app push registrations (`crate::web_remote::native_push`).
-//!
-//! One row per paired remote session that runs the native Codemux app. The
-//! row holds the relay handle the phone obtained for itself (`device_id` and
-//! the `send_key` capability), never the APNs/FCM token: only the relay knows
-//! that. Revoking the session ends delivery; the sender also drops rows whose
-//! session is gone.
 use super::*;
 
 pub(super) fn create_schema(conn: &Connection) -> Result<(), String> {
@@ -33,7 +26,6 @@ pub struct MobilePushDevice {
     pub send_key: String,
     pub platform: String,
     pub label: Option<String>,
-    /// JSON object of category → enabled, owned by `native_push`.
     pub categories: String,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
@@ -57,9 +49,6 @@ const COLUMNS: &str =
     "session_id, relay_url, device_id, send_key, platform, label, categories, created_at_ms, updated_at_ms";
 
 impl DatabaseStore {
-    /// Insert or replace this session's registration. A relay handle belongs
-    /// to one phone, so another session holding the same handle (the phone
-    /// re-paired) is dropped rather than notified twice.
     pub fn upsert_mobile_push_device(&self, device: &MobilePushDevice) -> Result<(), String> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn
@@ -146,9 +135,6 @@ impl DatabaseStore {
         .map_err(|e| format!("Failed to delete mobile push device: {e}"))
     }
 
-    /// Forget a handle the relay reported gone, whichever session holds it.
-    /// Matching the key too means a phone that re-registered in the
-    /// meantime keeps its fresh row.
     pub fn delete_mobile_push_handle(
         &self,
         relay_url: &str,
@@ -191,7 +177,6 @@ mod tests {
         let row = db.mobile_push_device("s1").unwrap().unwrap();
         assert_eq!((row.created_at_ms, row.updated_at_ms, row.send_key.as_str()), (10, 20, "k2"));
 
-        // The phone re-paired: its handle moves to the new session.
         db.upsert_mobile_push_device(&device("s2", "d1", "k2", 30)).unwrap();
         let all = db.mobile_push_devices().unwrap();
         assert_eq!(all.len(), 1);

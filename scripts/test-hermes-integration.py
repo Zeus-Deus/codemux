@@ -20,7 +20,7 @@ class Model(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args): pass
     def handle(self):
         try: super().handle()
-        except (BrokenPipeError, ConnectionResetError): pass  # expected stream cancellation
+        except (BrokenPipeError, ConnectionResetError): pass
     def do_GET(self):
         self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers()
         self.wfile.write(json.dumps({"data": [{"id": "fixture-coder"}, {"id": "fixture-research"}]}).encode())
@@ -30,9 +30,6 @@ class Model(http.server.BaseHTTPRequestHandler):
         messages = body.get("messages", [])
         index = max((i for i,m in enumerate(messages) if m.get("role") == "user"), default=-1)
         prompt = str(messages[index].get("content", "")) if index >= 0 else ""
-        # Official Hermes carries the interrupted prompt into the next turn.
-        # Interpret the latest user guidance as our fixture command; recorded requests
-        # retain the untouched native messages.
         prompt = prompt.rsplit("\n\nUser correction/guidance after interrupt: ", 1)[-1]
         after = [m for m in messages[index+1:] if m.get("role") == "tool"]
         call = None
@@ -86,7 +83,6 @@ print("Isolated evidence:",root,flush=True)
 subprocess.run([str(binary), "--profile", "coder", "acp", "--check"], env={**env, "HERMES_HOME":str(root)}, check=True)
 
 if args.serve:
-    # Reuse exactly the same fixture for the native GUI/IPC acceptance run.
     for name, sub in [("XDG_CONFIG_HOME","config"),("XDG_DATA_HOME","data"),("XDG_CACHE_HOME","cache"),("XDG_STATE_HOME","state"),("XDG_RUNTIME_DIR","run")]:
         directory=root/sub; directory.mkdir(mode=0o700,exist_ok=True); env[name]=str(directory)
     for name in ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS"):

@@ -54,8 +54,6 @@ impl DatabaseStore {
             .unwrap_or(false)
     }
 
-    /// Record the failure before publishing it. The retry's independent message
-    /// identity links it to the existing journal at the native write boundary.
     pub(crate) fn record_context_handoff(
         &self,
         thread: &str,
@@ -135,8 +133,6 @@ impl DatabaseStore {
         ).optional().map_err(|error| error.to_string())
     }
 
-    /// The native receipt can be committed before the visible envelope.
-    /// Recover that exact prompt if a crash interrupted its transcript write.
     pub(crate) fn unwritten_context_prompt(
         &self,
         thread: &str,
@@ -178,7 +174,6 @@ impl DatabaseStore {
             .map_err(|error| error.to_string())
     }
 
-    /// The new native session identity, seed and divider must survive together.
     pub(crate) fn prepare_context_handoff(
         &self,
         thread: &str,
@@ -224,8 +219,6 @@ impl DatabaseStore {
                 [nonce],
             ).map_err(|error| error.to_string())?;
         } else {
-            // An explicit recovery can win the lifecycle lock ahead of the
-            // automatic task. The next send belongs to the user in that case.
             tx.execute(
                 "UPDATE agent_chat_context_handoffs SET phase='finished'
                  WHERE thread_id=?1 AND failed_turn=json_extract(?2,'$.failed_turn') AND phase='pending'",
@@ -236,8 +229,6 @@ impl DatabaseStore {
         Ok(row_id)
     }
 
-    /// Startup may claim a recovered delivery only while the journal proves
-    /// it never crossed the provider write boundary.
     pub(crate) fn claim_recovered_context_retry(
         &self,
         retry: &str,

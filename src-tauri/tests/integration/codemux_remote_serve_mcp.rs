@@ -45,14 +45,9 @@ fn binary_path() -> PathBuf {
     PathBuf::from("target/debug/codemux-remote")
 }
 
-/// Spawn `codemux-remote serve` with an isolated state dir and a
-/// random ephemeral port. Returns the running child + the state dir
-/// + the manifest contents (once they appear).
 struct ServeFixture {
     child: Child,
     state_dir: TempDir,
-    /// Isolated `HOME` for the daemon: worktrees and legacy registration
-    /// cleanup must never reach the developer's own files.
     home: TempDir,
     endpoint: String,
     secret: String,
@@ -63,16 +58,10 @@ impl ServeFixture {
         Self::start_with_home(TempDir::new().expect("home tempdir"))
     }
 
-    /// Start the daemon with a `HOME` the caller seeded first (agent
-    /// configs, an app layout). Its config dir is `<home>/.config`, so the
-    /// developer's own Codemux app never decides who owns the `codemux`
-    /// MCP name here.
     fn start_with_home(home: TempDir) -> Self {
         Self::start_in(private_tempdir(), home)
     }
 
-    /// Start the daemon on an existing state dir and `HOME`, as a restart
-    /// does. Every start picks a new port and secret.
     fn start_in(state_dir: TempDir, home: TempDir) -> Self {
         let bin = binary_path();
         assert!(
@@ -81,9 +70,6 @@ impl ServeFixture {
              run `cargo build --bin codemux-remote` first",
             bin
         );
-        // Spawn the daemon. Inherit stderr so test failures surface
-        // the daemon's own diagnostics. Redirect stdout to /dev/null
-        // because we don't care about it (the daemon logs to stderr).
         let mut cmd = Command::new(&bin);
         cmd.arg("serve")
             .arg("--state-dir")
@@ -94,9 +80,6 @@ impl ServeFixture {
             .stderr(Stdio::inherit());
         let child = cmd.spawn().expect("spawn codemux-remote serve");
 
-        // Wait for this daemon's manifest to appear (the daemon writes
-        // it *after* bind succeeds; a restart may find the last one's).
-        // Up to 10s.
         let manifest_path = state_dir.path().join("manifest.json");
         let deadline = Instant::now() + Duration::from_secs(10);
         let manifest: Value = loop {
@@ -121,7 +104,6 @@ impl ServeFixture {
             .expect("manifest.secret")
             .to_string();
 
-        // Confirm health probe before declaring readiness.
         let client = reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(2))
             .build()
@@ -146,8 +128,6 @@ impl ServeFixture {
         self.terminate();
     }
 
-    /// Stop the daemon but keep its state dir and `HOME` for
-    /// [`ServeFixture::start_in`].
     fn stop_and_keep_dirs(mut self) -> (TempDir, TempDir) {
         self.terminate();
         (self.state_dir, self.home)
@@ -159,7 +139,6 @@ impl ServeFixture {
         unsafe {
             libc::kill(pid, libc::SIGTERM);
         }
-        // Wait up to 5s for the child to exit.
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             match self.child.try_wait() {
@@ -217,14 +196,12 @@ fn http_health_tools_list_and_workspace_create_then_list() {
     let fx = ServeFixture::start();
     let client = reqwest::blocking::Client::new();
 
-    // Health works without auth.
     let resp = client
         .get(format!("{}/health", fx.endpoint))
         .send()
         .unwrap();
     assert_eq!(resp.status(), 200);
 
-    // Authed: tools/list returns a non-empty catalog.
     let resp = client
         .get(format!("{}/tools/list", fx.endpoint))
         .bearer_auth(&fx.secret)
@@ -252,7 +229,6 @@ fn http_health_tools_list_and_workspace_create_then_list() {
     }
 
 
-    // workspace_create
     let resp = client
         .post(format!("{}/tools/call", fx.endpoint))
         .bearer_auth(&fx.secret)
@@ -276,7 +252,6 @@ fn http_health_tools_list_and_workspace_create_then_list() {
     assert_eq!(body["data"]["workspace"]["name"], json!("demo"));
     assert_eq!(body["data"]["workspace"]["branch"], json!("feat/x"));
 
-    // workspace_list contains it
     let resp = client
         .post(format!("{}/tools/call", fx.endpoint))
         .bearer_auth(&fx.secret)
@@ -287,8 +262,6 @@ fn http_health_tools_list_and_workspace_create_then_list() {
     let workspaces = body["data"]["workspaces"].as_array().unwrap();
     assert!(workspaces.iter().any(|w| w["id"] == json!(id)));
 
-    // A body without `arguments` is a call with none. A tool that takes
-    // none still refuses a key it doesn't know.
     let resp = client
         .post(format!("{}/tools/call", fx.endpoint))
         .bearer_auth(&fx.secret)
@@ -309,7 +282,6 @@ fn http_health_tools_list_and_workspace_create_then_list() {
     fx.stop();
 }
 
-/// Run `git -C <dir> <args>`, asserting success; returns trimmed stdout.
 fn git(dir: &std::path::Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .arg("-C")
@@ -325,23 +297,10 @@ fn git(dir: &std::path::Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-/// Headless worktree provisioning parity (issue #78), end-to-end
-/// through the real daemon over HTTP:
-///
-/// 1. A bare "origin" + a local clone whose `origin/main` is one
-///    commit stale (a publisher clone pushed after the local clone).
-/// 2. `worktree_create` against the local clone must land the new
-///    branch on the FRESH origin tip (fetch-before-branch), not the
-///    stale local ref.
-/// 3. The gitignored `.env` must be copied into the worktree before
-///    the tool returns.
-/// 4. The repository's setup script waits for an explicit command
-///    on the host, then runs with the advertised workspace environment.
 #[test]
 fn http_worktree_create_provisions_like_desktop() {
     let work = TempDir::new().expect("work tempdir");
 
-    // Seed repo with provisioning config committed.
     let seed = work.path().join("seed");
     std::fs::create_dir_all(&seed).unwrap();
     git(&seed, &["init", "--initial-branch=main"]);
@@ -358,7 +317,6 @@ fn http_worktree_create_provisions_like_desktop() {
     git(&seed, &["add", "."]);
     git(&seed, &["commit", "-m", "init"]);
 
-    // Bare origin + local clone + publisher that makes local stale.
     let bare = work.path().join("origin.git");
     git(work.path(), &["clone", "--bare", seed.to_str().unwrap(), bare.to_str().unwrap()]);
     let local = work.path().join("local");
@@ -376,11 +334,8 @@ fn http_worktree_create_provisions_like_desktop() {
     let stale = git(&local, &["rev-parse", "refs/remotes/origin/main"]);
     assert_ne!(stale, remote_tip, "precondition: local origin/main must be stale");
 
-    // The gitignored .env exists only in the local clone's root —
-    // exactly the untracked artifact the includes step must carry over.
     std::fs::write(local.join(".env"), "SECRET=remote-host").unwrap();
 
-    // The fixture isolates HOME, so the worktree lands in its tempdir.
     let fx = ServeFixture::start();
     let client = reqwest::blocking::Client::new();
 
@@ -410,14 +365,12 @@ fn http_worktree_create_provisions_like_desktop() {
         wt.display()
     );
 
-    // (2) Fetch-before-branch: new branch starts at the fresh tip.
     assert_eq!(
         git(&wt, &["rev-parse", "HEAD"]),
         remote_tip,
         "daemon-created branch must start at the freshly-fetched origin/main"
     );
 
-    // (3) Includes copied synchronously.
     assert_eq!(
         std::fs::read_to_string(wt.join(".env")).unwrap(),
         "SECRET=remote-host"
@@ -428,7 +381,6 @@ fn http_worktree_create_provisions_like_desktop() {
         .iter()
         .any(|v| v == ".env"));
 
-    // (4) The daemon reports setup without running it automatically.
     assert_eq!(setup["setup_commands"], json!(1));
     assert_eq!(setup["setup_running"], json!(false));
     assert_eq!(setup["setup_requires_explicit_run"], json!(true));
@@ -466,9 +418,6 @@ fn http_worktree_create_provisions_like_desktop() {
     fx.stop();
 }
 
-/// Where the `codemux` MCP name belongs to another program (here the
-/// Codemux app's `codemux mcp`), the daemon leaves both agent configs
-/// byte-identical.
 #[test]
 fn serve_keeps_a_foreign_codemux_mcp_entry() {
     let home = TempDir::new().unwrap();
@@ -480,7 +429,6 @@ fn serve_keeps_a_foreign_codemux_mcp_entry() {
     std::fs::create_dir_all(vexis.parent().unwrap()).unwrap();
     std::fs::write(&vexis, vexis_before).unwrap();
 
-    // Healthy means serve is past legacy cleanup: it runs before the router.
     let fx = ServeFixture::start_with_home(home);
 
     assert_eq!(std::fs::read_to_string(&claude).unwrap(), claude_before);
@@ -488,8 +436,6 @@ fn serve_keeps_a_foreign_codemux_mcp_entry() {
     fx.stop();
 }
 
-/// On a remote-only host, the daemon leaves existing agent configs alone
-/// and never adds a registration or creates a config file.
 #[test]
 fn serve_keeps_remote_only_agent_configs_unchanged() {
     let home = TempDir::new().unwrap();
@@ -514,7 +460,6 @@ fn serve_keeps_remote_only_agent_configs_unchanged() {
     assert_eq!(std::fs::read(&vexis).unwrap(), vexis_before);
     fx.stop();
 
-    // A config with no entry stays byte-identical too.
     let home = TempDir::new().unwrap();
     let claude = home.path().join(".claude.json");
     std::fs::write(&claude, r#"{"theme":"dark"}"#).unwrap();
@@ -529,9 +474,6 @@ fn serve_keeps_remote_only_agent_configs_unchanged() {
     fx.stop();
 }
 
-/// Once the Codemux app has saved its layout under this user's config dir,
-/// `codemux` is the app's name: the daemon withdraws the entry it wrote and
-/// keeps the user's other servers.
 #[test]
 fn serve_withdraws_its_entry_where_the_app_has_run() {
     let home = TempDir::new().unwrap();
@@ -558,16 +500,11 @@ fn serve_withdraws_its_entry_where_the_app_has_run() {
     fx.stop();
 }
 
-/// Drive `codemux-remote mcp` over stdio: initialize → tools/list →
-/// tools/call workspace_create → tools/call workspace_list. This is
-/// the actual code path a CLI agent (Claude Code, Codex) takes.
 #[test]
 fn mcp_stdio_roundtrip() {
     let fx = ServeFixture::start();
     let bin = binary_path();
 
-    // Stash a copy of the secret + state_dir before we move the
-    // fixture for stop() later.
     let state_dir_path = fx.state_dir.path().to_path_buf();
 
     let mut mcp = Command::new(&bin)
@@ -584,7 +521,6 @@ fn mcp_stdio_roundtrip() {
     let stdout = mcp.stdout.take().expect("mcp stdout");
     let mut reader = BufReader::new(stdout);
 
-    // 1) initialize
     send(&mut stdin, &json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -610,13 +546,11 @@ fn mcp_stdio_roundtrip() {
         "{resp}"
     );
 
-    // initialized notification (no response expected)
     send(&mut stdin, &json!({
         "jsonrpc": "2.0",
         "method": "notifications/initialized"
     }));
 
-    // 2) tools/list
     send(&mut stdin, &json!({
         "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}
     }));
@@ -631,7 +565,6 @@ fn mcp_stdio_roundtrip() {
     assert!(names.contains(&"workspace_create"));
     assert!(names.contains(&"workspace_list"));
 
-    // 3) tools/call workspace_create
     send(&mut stdin, &json!({
         "jsonrpc": "2.0",
         "id": 3,
@@ -650,7 +583,6 @@ fn mcp_stdio_roundtrip() {
     let text = resp["result"]["content"][0]["text"].as_str().unwrap();
     assert!(text.contains("via-mcp"), "expected name in response text: {text}");
 
-    // 4) tools/call workspace_list — confirm it's there.
     send(&mut stdin, &json!({
         "jsonrpc": "2.0",
         "id": 4,
@@ -665,8 +597,6 @@ fn mcp_stdio_roundtrip() {
         "workspace_list missing the workspace we just created: {list_text}"
     );
 
-    // 5) The workspace is named `workspace_id`, and vexis-agent's `id`
-    //    still works; desktop-only arguments are refused.
     let created: Value = serde_json::from_str(text).unwrap();
     let id = created["workspace"]["id"].as_str().unwrap();
     for (n, arguments) in [json!({ "workspace_id": id }), json!({ "id": id })]
@@ -697,16 +627,12 @@ fn mcp_stdio_roundtrip() {
     );
     assert!(tool_text(&result).contains("delete_worktree"), "{result}");
 
-    // 6) Close stdin → MCP server exits cleanly on EOF.
     drop(stdin);
     let _ = mcp.wait();
 
     fx.stop();
 }
 
-/// Without a daemon, `codemux-remote mcp` still starts, lists its tools,
-/// and answers a call with a tool error the model can read, instead of
-/// exiting before the client's `initialize`.
 #[test]
 fn mcp_without_a_daemon_still_answers_and_says_so() {
     let bin = binary_path();
@@ -759,9 +685,6 @@ fn mcp_without_a_daemon_still_answers_and_says_so() {
     assert!(tool_text(result).contains("isn't running"), "{result}");
 }
 
-/// A host upgrade restarts `serve` with a new port and secret under the
-/// agents already running `codemux-remote mcp`. Their bridges must find
-/// the new daemon without being restarted themselves.
 #[test]
 fn mcp_follows_the_daemon_across_restarts() {
     let fx = ServeFixture::start();
@@ -790,7 +713,6 @@ fn mcp_follows_the_daemon_across_restarts() {
         json!({}),
     ));
 
-    // Down: a call says so, as a tool error.
     let secret = fx.secret.clone();
     let (state_dir, home) = fx.stop_and_keep_dirs();
     let result = call_tool(&mut stdin, &mut reader, 2, "workspace_list", json!({}));
@@ -800,7 +722,6 @@ fn mcp_follows_the_daemon_across_restarts() {
         "{result}"
     );
 
-    // Back up with a new secret: the next call reaches it.
     let fx = ServeFixture::start_in(state_dir, home);
     assert_ne!(fx.secret, secret);
     let second = started_at(&call_tool(
@@ -812,7 +733,6 @@ fn mcp_follows_the_daemon_across_restarts() {
     ));
     assert_ne!(second, first);
 
-    // Restarted between two calls, with nothing in between.
     let (state_dir, home) = fx.stop_and_keep_dirs();
     let fx = ServeFixture::start_in(state_dir, home);
     let third = started_at(&call_tool(
@@ -890,8 +810,6 @@ fn unsafe_state_manifest_cannot_block_start_or_signal_a_process() {
     let target_alive = target.try_wait().unwrap().is_none();
     let unsafe_mode = std::fs::metadata(&state).unwrap().permissions().mode() & 0o777;
 
-    // A private directory can still contain a final symlink left by a
-    // legacy writer. It must not supply the PID for `serve stop` either.
     std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
     let outside = temp.path().join("outside-manifest.json");
     std::fs::write(
@@ -936,7 +854,6 @@ fn unsafe_state_manifest_cannot_block_start_or_signal_a_process() {
 fn second_serve_refuses_when_first_is_running() {
     let fx = ServeFixture::start();
     let bin = binary_path();
-    // Try to start a second instance against the same state-dir.
     let out = Command::new(&bin)
         .arg("serve")
         .arg("--state-dir")
@@ -964,7 +881,6 @@ fn workspace_register_subcommand_registers_in_daemon() {
     let fx = ServeFixture::start();
     let bin = binary_path();
 
-    // First check the registry is empty.
     let client = reqwest::blocking::Client::new();
     let listed = client
         .post(format!("{}/tools/call", fx.endpoint))
@@ -980,8 +896,6 @@ fn workspace_register_subcommand_registers_in_daemon() {
         "fresh daemon should have no workspaces"
     );
 
-    // Run `codemux-remote workspace register …` exactly as the push
-    // flow does over SSH.
     let out = Command::new(&bin)
         .arg("workspace")
         .arg("register")
@@ -1005,7 +919,6 @@ fn workspace_register_subcommand_registers_in_daemon() {
     assert_eq!(printed["branch"], json!("feat/x"));
     assert_eq!(printed["path"], json!("/tmp/from-push"));
 
-    // Confirm via HTTP.
     let listed = client
         .post(format!("{}/tools/call", fx.endpoint))
         .bearer_auth(&fx.secret)
@@ -1025,11 +938,6 @@ fn workspace_register_subcommand_registers_in_daemon() {
     fx.stop();
 }
 
-/// `workspace register` waits for the daemon to come up if it's
-/// briefly absent, then fails with a clear message if it never does.
-/// This is the "systemctl --user enable --now codemux-remote just
-/// returned, but the daemon hasn't bound its port yet" case the push
-/// flow hits in the wild.
 #[test]
 fn workspace_register_fails_clean_without_daemon() {
     let bin = binary_path();
@@ -1056,8 +964,6 @@ fn workspace_register_fails_clean_without_daemon() {
     );
 }
 
-/// terminal_spawn → terminal_write → terminal_read end-to-end. The
-/// MCP agent's killer use case: drive a shell on the remote.
 #[test]
 fn terminal_spawn_write_read_via_http() {
     let fx = ServeFixture::start();
@@ -1076,7 +982,6 @@ fn terminal_spawn_write_read_via_http() {
     assert_eq!(body["ok"], json!(true), "terminal_spawn failed: {body}");
     let tid = body["data"]["terminal"]["id"].as_str().unwrap().to_string();
 
-    // Write a marker the shell will echo back.
     let resp = client
         .post(format!("{}/tools/call", fx.endpoint))
         .bearer_auth(&fx.secret)
@@ -1091,7 +996,6 @@ fn terminal_spawn_write_read_via_http() {
         .unwrap();
     assert_eq!(resp.status(), 200);
 
-    // Poll terminal_read until the marker appears (or fail after 2s).
     let deadline = Instant::now() + Duration::from_secs(2);
     let mut found = false;
     while Instant::now() < deadline {
@@ -1114,7 +1018,6 @@ fn terminal_spawn_write_read_via_http() {
     }
     assert!(found, "PTY marker never echoed back");
 
-    // Close.
     let _ = client
         .post(format!("{}/tools/call", fx.endpoint))
         .bearer_auth(&fx.secret)
@@ -1127,15 +1030,12 @@ fn terminal_spawn_write_read_via_http() {
     fx.stop();
 }
 
-// ─── stdio helpers for the MCP test ──────────────────────────────
-
 fn send<W: Write>(w: &mut W, value: &Value) {
     let line = serde_json::to_string(value).unwrap();
     writeln!(w, "{line}").unwrap();
     w.flush().unwrap();
 }
 
-/// One `tools/call` over stdio; returns its `result`.
 fn call_tool<W: Write, R: BufRead>(
     w: &mut W,
     r: &mut R,

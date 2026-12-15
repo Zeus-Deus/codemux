@@ -1,7 +1,3 @@
-//! Keep Tauri's normal command decoding and response types. Its generated
-//! async wrappers schedule command bodies through the invoke resolver, so
-//! wrap that resolver to enforce admission when the scheduled work starts.
-
 pub use tauri_core::*;
 
 #[doc(hidden)]
@@ -23,7 +19,6 @@ pub mod ipc {
 
     pub use tauri_core::ipc::*;
 
-    /// Set only by the server when constructing a synthetic IPC request.
     pub const REMOTE_ADMISSION_HEADER: &str = "x-codemux-remote-admission";
     const REVOKED: &str = "web-remote: connection is no longer authorized";
 
@@ -33,9 +28,6 @@ pub mod ipc {
         static REMOTE_ADMISSION: RefCell<Option<Admission>> = const { RefCell::new(None) };
     }
 
-    /// Attach authority to a synchronous call to Tauri's `on_message`.
-    /// The generated handler moves a clone into its resolver before queuing
-    /// the async future, so the check travels with exactly that invocation.
     pub fn with_remote_admission<T>(
         check: impl Fn() -> bool + Send + Sync + 'static,
         invoke: impl FnOnce() -> T,

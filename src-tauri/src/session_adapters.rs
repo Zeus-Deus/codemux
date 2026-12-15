@@ -1,12 +1,3 @@
-//! Session adapter system for tool-specific resume behavior.
-//!
-//! Adapters are defined in `~/.config/codemux/session-adapters.toml`. Each adapter
-//! describes how to detect a CLI tool, what metadata to capture from its output,
-//! and how to construct a resume command from captured metadata.
-//!
-//! The core restore logic never hardcodes tool-specific knowledge — everything
-//! goes through adapters.
-
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -14,41 +5,29 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-// ── Config Types ───────────────────────────────────────────────
-
-/// A single capture pattern that extracts metadata from terminal output.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CapturePattern {
     pub key: String,
     pub pattern: String,
 }
 
-/// A session adapter definition loaded from TOML config.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AdapterConfig {
-    /// Regex matched against the original spawn command.
     pub detect_pattern: String,
-    /// Patterns to capture from terminal output during the session.
     #[serde(default)]
     pub capture: Vec<CapturePattern>,
-    /// Args to append to the preset command for resume. Uses `{key}` placeholders.
     #[serde(default)]
     pub resume_args: Option<String>,
-    /// Button label shown in the restored pane.
     #[serde(default)]
     pub resume_label: Option<String>,
-    /// Optional shell command to validate resume is possible. Uses `{key}` placeholders.
     #[serde(default)]
     pub validate: Option<String>,
-    /// Fallback args when `resume_args` has unresolved `{key}` placeholders (missing captures).
     #[serde(default)]
     pub fallback_resume_args: Option<String>,
 }
 
-/// Bump this when the default adapter config changes so stale files get updated.
 const ADAPTERS_CONFIG_VERSION: u32 = 4;
 
-/// Top-level TOML structure.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct AdaptersFile {
     #[serde(default)]
@@ -57,9 +36,6 @@ pub struct AdaptersFile {
     pub adapters: HashMap<String, AdapterConfig>,
 }
 
-// ── Runtime Types ──────────────────────────────────────────────
-
-/// Runtime state for an active output scanner on a terminal session.
 #[derive(Debug, Clone)]
 pub struct OutputScanner {
     pub adapter_id: String,
@@ -76,7 +52,6 @@ pub struct CompiledCapture {
     pub regex: Regex,
 }
 
-/// Result from adapter matching + validation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AdapterMatch {
     pub adapter_id: String,
@@ -86,21 +61,14 @@ pub struct AdapterMatch {
     pub captures: HashMap<String, String>,
 }
 
-/// Shared state for all active scanners, keyed by session_id.
 #[derive(Default, Clone)]
 pub struct AdapterState {
     scanners: Arc<Mutex<HashMap<String, OutputScanner>>>,
     pub config: Arc<Mutex<AdaptersFile>>,
 }
 
-// ── Constants ──────────────────────────────────────────────────
-
-/// Stop scanning after this many lines of output.
 const MAX_SCAN_LINES: usize = 200;
-/// Stop scanning after this many seconds.
 const MAX_SCAN_SECONDS: u64 = 60;
-
-// ── Config Loading ─────────────────────────────────────────────
 
 fn config_path() -> PathBuf {
     let config_dir = dirs::config_dir()
@@ -108,7 +76,6 @@ fn config_path() -> PathBuf {
     config_dir.join(crate::APP_DIR_NAME).join("session-adapters.toml")
 }
 
-/// Default adapter config shipped with Codemux.
 fn default_config() -> AdaptersFile {
     let mut adapters = HashMap::new();
 
@@ -116,13 +83,10 @@ fn default_config() -> AdaptersFile {
         "claude-code".into(),
         AdapterConfig {
             detect_pattern: "claude".into(),
-            // Session ID captured via hooks (stdin JSON), not output scanning.
             capture: vec![],
             resume_args: Some("--resume {claude_session_id}".into()),
             resume_label: Some("Resume Claude Code session".into()),
             validate: None,
-            // When no session ID was captured (hooks didn't fire, jq missing, etc.),
-            // fall back to --continue which resumes the most recent session in the CWD.
             fallback_resume_args: Some("--continue".into()),
         },
     );
@@ -131,13 +95,6 @@ fn default_config() -> AdaptersFile {
         "opencode".into(),
         AdapterConfig {
             detect_pattern: "opencode".into(),
-            // OpenCode's session id isn't scraped from terminal output; it's
-            // determined from its SQLite DB at push/pull time and stashed in
-            // the pane's adapter captures (see ssh::opencode_db_sync). On a
-            // local app restart there's no captured id, so the fallback
-            // `--continue` resumes the most-recent session for the cwd —
-            // import always sets a session's directory to its cwd, so this
-            // is the right one. Mirrors the Claude adapter's shape.
             capture: vec![],
             resume_args: Some("--session {opencode_session_id}".into()),
             resume_label: Some("Resume OpenCode session".into()),
@@ -152,9 +109,6 @@ fn default_config() -> AdaptersFile {
     }
 }
 
-/// Load adapters from disk. If the file doesn't exist, create it with defaults.
-/// If the config_version is older than the current, re-apply defaults for builtin
-/// adapters (user-added adapters are preserved).
 pub fn load_adapters() -> AdaptersFile {
     let path = config_path();
 
@@ -170,9 +124,6 @@ pub fn load_adapters() -> AdaptersFile {
                 let defaults = default_config();
                 let mut changed = false;
 
-                // If config version is older, re-apply builtin adapter defaults.
-                // This handles cases where the default adapter config changed
-                // (e.g., claude-code switching from --resume to --continue).
                 if user_config.config_version < ADAPTERS_CONFIG_VERSION {
                     eprintln!(
                         "[codemux::session_adapters] Upgrading config from v{} to v{}",
@@ -184,7 +135,6 @@ pub fn load_adapters() -> AdaptersFile {
                     user_config.config_version = ADAPTERS_CONFIG_VERSION;
                     changed = true;
                 } else {
-                    // Just add new defaults that the user hasn't overridden
                     for (id, adapter) in defaults.adapters {
                         if !user_config.adapters.contains_key(&id) {
                             user_config.adapters.insert(id, adapter);
@@ -232,8 +182,6 @@ fn write_config(config: &AdaptersFile) -> Result<(), String> {
     Ok(())
 }
 
-// ── AdapterState Implementation ────────────────────────────────
-
 impl AdapterState {
     pub fn new() -> Self {
         let config = load_adapters();
@@ -243,8 +191,6 @@ impl AdapterState {
         }
     }
 
-    /// Try to match a command against loaded adapters and start a scanner.
-    /// Returns the adapter ID if matched, None otherwise.
     pub fn start_scanner(&self, session_id: &str, command: &str) -> Option<String> {
         let config = self.config.lock().unwrap();
 
@@ -256,7 +202,6 @@ impl AdapterState {
                 continue;
             }
 
-            // Compile capture patterns
             let patterns: Vec<CompiledCapture> = adapter
                 .capture
                 .iter()
@@ -288,7 +233,6 @@ impl AdapterState {
         None
     }
 
-    /// Find the first adapter whose detect_pattern matches a command string.
     pub fn match_adapter_id_for_command(&self, command: &str) -> Option<String> {
         let config = self.config.lock().unwrap();
 
@@ -304,8 +248,6 @@ impl AdapterState {
         None
     }
 
-    /// Feed a line of terminal output to the scanner for the given session.
-    /// Returns true if the scanner captured something new.
     pub fn scan_line(&self, session_id: &str, line: &str) -> bool {
         let mut scanners = self.scanners.lock().unwrap();
         let Some(scanner) = scanners.get_mut(session_id) else {
@@ -318,7 +260,6 @@ impl AdapterState {
 
         scanner.lines_scanned += 1;
 
-        // Check time and line limits
         if scanner.lines_scanned > MAX_SCAN_LINES
             || scanner.started_at.elapsed().as_secs() > MAX_SCAN_SECONDS
         {
@@ -330,7 +271,7 @@ impl AdapterState {
 
         for pattern in &scanner.patterns {
             if scanner.captures.contains_key(&pattern.key) {
-                continue; // Already captured
+                continue;
             }
             if let Some(caps) = pattern.regex.captures(line) {
                 if let Some(m) = caps.get(1) {
@@ -342,7 +283,6 @@ impl AdapterState {
             }
         }
 
-        // Check if all patterns are captured
         if scanner
             .patterns
             .iter()
@@ -354,7 +294,6 @@ impl AdapterState {
         captured_new
     }
 
-    /// Get the current captures for a session's scanner.
     pub fn get_captures(&self, session_id: &str) -> Option<(String, HashMap<String, String>)> {
         let scanners = self.scanners.lock().unwrap();
         scanners
@@ -362,9 +301,6 @@ impl AdapterState {
             .map(|s| (s.adapter_id.clone(), s.captures.clone()))
     }
 
-    /// Get adapter match info for a restored pane, using saved metadata.
-    /// If `resume_args` has unresolved `{key}` placeholders after substitution,
-    /// falls back to `fallback_resume_args`.
     pub fn get_adapter_match(
         &self,
         adapter_id: &str,
@@ -375,7 +311,6 @@ impl AdapterState {
 
         let resume_args = adapter.resume_args.as_ref().map(|t| {
             let resolved = substitute_placeholders(t, captures);
-            // If resolved string still contains {placeholders}, use fallback
             if has_unresolved_placeholders(&resolved) {
                 adapter
                     .fallback_resume_args
@@ -400,13 +335,6 @@ impl AdapterState {
     }
 }
 
-/// Whether a captured value may be placed in a command line.
-///
-/// Captures come from outside the app — the loopback hook endpoint, terminal
-/// output, saved pane metadata — and a resume command is typed into the
-/// pane's shell. Only a plain token (an id, a path-like name) is ever
-/// needed, so anything a shell would interpret, or that would read as an
-/// option, is not a capture.
 pub(crate) fn is_safe_capture(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 256
@@ -416,10 +344,6 @@ pub(crate) fn is_safe_capture(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"_-.:@/+=,".contains(&b))
 }
 
-/// Replace `{key}` placeholders in a template with captured values.
-///
-/// A value that is not [`is_safe_capture`] is skipped, which leaves its
-/// placeholder unresolved — the same as never having captured it.
 fn substitute_placeholders(template: &str, captures: &HashMap<String, String>) -> String {
     let mut result = template.to_string();
     for (key, value) in captures {
@@ -430,7 +354,6 @@ fn substitute_placeholders(template: &str, captures: &HashMap<String, String>) -
     result
 }
 
-/// Check if a string still contains unresolved `{key}` placeholders.
 fn has_unresolved_placeholders(s: &str) -> bool {
     let bytes = s.as_bytes();
     let mut i = 0;
@@ -438,7 +361,6 @@ fn has_unresolved_placeholders(s: &str) -> bool {
         if bytes[i] == b'{' {
             if let Some(end) = bytes[i..].iter().position(|&b| b == b'}') {
                 let inner = &s[i + 1..i + end];
-                // Must be a valid identifier (alphanumeric + underscore)
                 if !inner.is_empty() && inner.chars().all(|c| c.is_alphanumeric() || c == '_') {
                     return true;
                 }
@@ -453,10 +375,6 @@ fn has_unresolved_placeholders(s: &str) -> bool {
     false
 }
 
-// ── Tauri Commands ─────────────────────────────────────────────
-
-// ── Tests ──────────────────────────────────────────────────────
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -470,9 +388,6 @@ mod tests {
         assert_eq!(claude.resume_args.as_deref(), Some("--resume {claude_session_id}"));
         assert_eq!(claude.fallback_resume_args.as_deref(), Some("--continue"));
 
-        // Issue #16: OpenCode panes resume by session id (synced from the
-        // SQLite DB at push/pull), with `--continue` as the local-restart
-        // fallback when no id was captured.
         let oc = config.adapters.get("opencode").expect("opencode adapter present");
         assert_eq!(oc.detect_pattern, "opencode");
         assert_eq!(oc.resume_args.as_deref(), Some("--session {opencode_session_id}"));
@@ -498,7 +413,6 @@ mod tests {
         "#;
         // Should not fail — unknown fields are ignored by serde default
         let result: Result<AdaptersFile, _> = toml::from_str(toml_str);
-        // toml with deny_unknown_fields would fail, but we don't use that
         assert!(result.is_ok());
     }
 
@@ -512,7 +426,6 @@ mod tests {
         assert!(state.start_scanner("sess-2", "vim foo.rs").is_none());
         let matched = state.start_scanner("sess-1", "claude --dangerously-skip-permissions");
         assert_eq!(matched, Some("claude-code".into()));
-        // Claude captures nothing, so its scanner completes immediately.
         let (adapter_id, captures) = state.get_captures("sess-1").unwrap();
         assert_eq!(adapter_id, "claude-code");
         assert!(captures.is_empty());
@@ -520,7 +433,6 @@ mod tests {
 
     #[test]
     fn scanner_captures_from_output() {
-        // Use a custom adapter with capture patterns to test the scanning mechanism.
         let mut adapters = HashMap::new();
         adapters.insert(
             "my-agent".into(),
@@ -566,7 +478,6 @@ mod tests {
             state.scan_line("sess-1", &format!("line {i}"));
         }
 
-        // Scanner should be complete even without capturing
         let scanners = state.scanners.lock().unwrap();
         assert!(scanners["sess-1"].complete);
     }
@@ -616,28 +527,22 @@ mod tests {
             config: Arc::new(Mutex::new(default_config())),
         };
 
-        // No captures → fallback_resume_args used (--continue)
         let m = state
             .get_adapter_match("claude-code", &HashMap::new())
             .unwrap();
         assert_eq!(m.adapter_id, "claude-code");
         assert_eq!(m.resume_args.as_deref(), Some("--continue"));
 
-        // With captures → exact --resume {id}
         let mut caps = HashMap::new();
         caps.insert("claude_session_id".into(), "abc-123".into());
         let m = state.get_adapter_match("claude-code", &caps).unwrap();
         assert_eq!(m.resume_args.as_deref(), Some("--resume abc-123"));
 
-        // Unknown adapter
         assert!(state.get_adapter_match("unknown", &HashMap::new()).is_none());
     }
 
     #[test]
     fn two_adapters_match_first_wins() {
-        // When two adapters both match, the first one found is used.
-        // HashMap iteration order is non-deterministic, so both are valid.
-        // The key assertion: exactly one scanner is created, not two.
         let mut adapters = HashMap::new();
         adapters.insert(
             "tool-a".into(),
@@ -668,8 +573,7 @@ mod tests {
         };
 
         let matched = state.start_scanner("sess-1", "mytool --flag");
-        assert!(matched.is_some()); // one of them matched
-        // Exactly one scanner was created
+        assert!(matched.is_some());
         assert_eq!(state.scanners.lock().unwrap().len(), 1);
     }
 
@@ -680,11 +584,9 @@ mod tests {
             config: Arc::new(Mutex::new(default_config())),
         };
 
-        // Plain shell — should not match any adapter
         let matched = state.start_scanner("sess-1", "bash");
         assert!(matched.is_none());
 
-        // scan_line should be a no-op (no scanner registered)
         assert!(!state.scan_line("sess-1", "some output"));
         assert!(state.get_captures("sess-1").is_none());
     }
@@ -695,7 +597,7 @@ mod tests {
         adapters.insert(
             "broken".into(),
             AdapterConfig {
-                detect_pattern: "([unclosed".into(), // invalid regex
+                detect_pattern: "([unclosed".into(),
                 capture: vec![],
                 resume_args: None,
                 resume_label: None,
@@ -720,7 +622,6 @@ mod tests {
             config: Arc::new(Mutex::new(AdaptersFile { config_version: 0, adapters })),
         };
 
-        // The broken adapter is skipped; the working one matches
         let matched = state.start_scanner("sess-1", "mytool");
         assert_eq!(matched, Some("working".into()));
     }
@@ -735,11 +636,11 @@ mod tests {
                 capture: vec![
                     CapturePattern {
                         key: "bad".into(),
-                        pattern: "([unclosed".into(), // invalid
+                        pattern: "([unclosed".into(),
                     },
                     CapturePattern {
                         key: "good".into(),
-                        pattern: r"ID: (\w+)".into(), // valid
+                        pattern: r"ID: (\w+)".into(),
                     },
                 ],
                 resume_args: Some("--id {good}".into()),
@@ -755,7 +656,6 @@ mod tests {
         };
 
         state.start_scanner("sess-1", "test");
-        // Only the valid pattern should be compiled
         let scanners = state.scanners.lock().unwrap();
         assert_eq!(scanners["sess-1"].patterns.len(), 1);
         assert_eq!(scanners["sess-1"].patterns[0].key, "good");
@@ -767,9 +667,9 @@ mod tests {
         assert!(has_unresolved_placeholders("--a {foo} --b {bar}"));
         assert!(!has_unresolved_placeholders("--resume abc-123"));
         assert!(!has_unresolved_placeholders("--continue"));
-        assert!(!has_unresolved_placeholders("")); // empty
-        assert!(!has_unresolved_placeholders("{}")); // empty braces
-        assert!(!has_unresolved_placeholders("{ spaces }")); // not an identifier
+        assert!(!has_unresolved_placeholders(""));
+        assert!(!has_unresolved_placeholders("{}"));
+        assert!(!has_unresolved_placeholders("{ spaces }"));
     }
 
     #[test]
@@ -795,11 +695,9 @@ mod tests {
             })),
         };
 
-        // No captures → fallback
         let m = state.get_adapter_match("tool", &HashMap::new()).unwrap();
         assert_eq!(m.resume_args.as_deref(), Some("--continue"));
 
-        // With capture → primary
         let mut caps = HashMap::new();
         caps.insert("sid".into(), "xyz".into());
         let m = state.get_adapter_match("tool", &caps).unwrap();
@@ -811,17 +709,13 @@ mod tests {
         use crate::state::AppStateStore;
         let store = AppStateStore::default();
 
-        // Create a terminal session
         let sid = store.create_terminal_session().unwrap();
 
-        // Store a capture on it
         store.set_terminal_adapter_capture(&sid.0, "claude_session_id", "uuid-aaa");
 
-        // Read it back
         let caps = store.get_terminal_adapter_captures(&sid.0);
         assert_eq!(caps.get("claude_session_id").unwrap(), "uuid-aaa");
 
-        // Different session has empty captures
         let sid2 = store.create_terminal_session().unwrap();
         let caps2 = store.get_terminal_adapter_captures(&sid2.0);
         assert!(caps2.is_empty());

@@ -170,7 +170,6 @@ pub(super) fn publish_finished<R: Runtime>(app: &AppHandle<R>, child: &str) -> R
     Ok(())
 }
 
-/// A missing parent binding must never prevent retaining a terminal result.
 fn persist_result<R: Runtime>(
     app: &AppHandle<R>,
     record: &TaskRecord,
@@ -214,8 +213,6 @@ fn persist_result<R: Runtime>(
     Ok(())
 }
 
-/// Setup can fail before a provider session exists. Keep the admitted task
-/// inspectable and publish its outcome through the same result outbox.
 pub(crate) fn preparation_failed<R: Runtime>(app: &AppHandle<R>, id: &str, error: &str) {
     let db = app.state::<DatabaseStore>();
     let publish = || -> Result<(), String> {
@@ -413,8 +410,6 @@ pub(super) fn task_answer_tool() -> McpTool {
     }
 }
 
-/// A durable task mutation admitted under the caller's authority. Live effects
-/// must run only after that authority guard has been released.
 #[must_use = "finish the admitted task call after releasing caller authority"]
 pub(crate) struct LocalTaskCall {
     value: Value,
@@ -492,8 +487,6 @@ pub(super) fn current_child_provider(
         .or_else(|| parse_provider(&task.provider))
 }
 
-/// Run identity survives Running's live-only event through the task and
-/// restart ledgers. Terminal replay must belong to that current run.
 fn event_child_run(event: &ProviderRuntimeEvent) -> Option<&str> {
     match event {
         ProviderRuntimeEvent::ItemCompleted { turn_id, .. }
@@ -523,7 +516,6 @@ pub(super) fn placement_for_child(db: &DatabaseStore, child: &str) -> Placement 
 pub(super) fn recover_tasks<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     let db = app.state::<DatabaseStore>();
     let state = app.state::<DelegationState>();
-    // Legacy open rows are imported once, without erasing their evidence.
     for row in db.list_delegated_open_tasks()? {
         if db
             .delegation_task_for_child(&row.child_thread_id)?
@@ -596,9 +588,6 @@ pub(super) fn recover_tasks<R: Runtime>(app: &AppHandle<R>) -> Result<(), String
             };
             task.finished_at_ms = record.completed_at;
         } else if record.preparation_state == "admitted" && record.original_child_run_id.is_none() {
-            // There is no provider dispatch intent to reconcile. Make the
-            // same-key receipt explicit, without waking the parent for work
-            // that never began.
             task.phase = Phase::Stopped(StopReason::AppClosed);
             task.finished_at_ms = None;
             db.update_delegation_task(&record.task_id, |r| {
@@ -634,7 +623,6 @@ pub(super) fn recover_tasks<R: Runtime>(app: &AppHandle<R>) -> Result<(), String
             }
             db.update_delegation_task(&record.task_id, |r| {
                 r.latest_terminal_run_id = if completed_current_run { current_run.clone() } else { latest_terminal_run.clone() };
-                // Provider callbacks belong to the previous process.
                 r.pending_callbacks.clear();
                 if !durable_question {
                     r.pending_request = None;
@@ -643,8 +631,6 @@ pub(super) fn recover_tasks<R: Runtime>(app: &AppHandle<R>) -> Result<(), String
             let waiting = task.awaits_user() || db.has_open_async_question(child);
             if completed_current_run && task.last_status.is_some() && !waiting && !resume_armed(&db, child) {
                 if record.preparation_state == "legacy_import" && record.delivery_id.is_none() {
-                    // A retained legacy terminal row cannot prove whether its
-                    // old in-memory report reached the parent before a crash.
                     db.update_delegation_task(&record.task_id, |t| {
                         t.completion_delivery = "held_unknown".into()
                     })?;
@@ -652,9 +638,6 @@ pub(super) fn recover_tasks<R: Runtime>(app: &AppHandle<R>) -> Result<(), String
                 task.phase = task.outcome();
                 task.finished_at_ms = Some(now_ms());
             } else {
-                // Existing restoration policy owns eligible native continuations.
-                // The task remains live while it restores; expired callback IDs
-                // never become fresh permission approvals.
                 let resumable = (!waiting || durable_question)
                     && matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
                     && db
@@ -685,8 +668,6 @@ pub(super) fn recover_tasks<R: Runtime>(app: &AppHandle<R>) -> Result<(), String
         state.lock().tasks.insert(child.clone(), task.clone());
         if task.phase.is_terminal() {
             publish_finished(app, child)?;
-            // Publication and follow-up state live in separate stores. Repair
-            // either crash window, including an already committed result.
             if task.placement.is_suggestion() {
                 super::super::follow_ups::on_task_finished(app, child, outcome_id(&task.phase));
             }
@@ -861,7 +842,6 @@ mod tests {
         let retained = db.delegation_task(&record.task_id).unwrap().unwrap();
         assert!(retained.result.is_none());
         assert_eq!(retained.completion_delivery, "pending");
-        // Completion must still use the worktree hook (outcome is persisted synchronously).
         app.state::<DelegationState>().finish(app.handle(), "child", Phase::Completed("Follow-up done".into()));
         assert_eq!(db.get_follow_up_task("child").unwrap().outcome, "completed");
     }
@@ -899,7 +879,6 @@ mod tests {
                 .unwrap(),
             )
             .unwrap();
-            // Running is live-only; the restart ledger is its durable witness.
             db.mark_restart_turn_running("child", "resumed", "old-epoch", 1, 2)
                 .unwrap();
             recover_tasks(app.handle()).unwrap();

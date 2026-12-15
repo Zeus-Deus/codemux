@@ -13,8 +13,6 @@ pub fn db_set_setting(
     value: String,
 ) -> Result<(), String> {
     db.set_setting(&key, &value)?;
-    // Live Claude chats re-list their tools, so the delegation toggle
-    // reaches them without a restart.
     if key == crate::commands::delegation::DELEGATION_SETTING_KEY {
         mcp.notify_host_tools_changed();
     }
@@ -76,7 +74,6 @@ const MAX_PROJECT_SCRIPTS_REVIEWS: usize = 64;
 
 #[derive(Default)]
 pub struct ProjectScriptsReviews {
-    // Each editor releases its selection when it closes or switches project.
     pending: std::sync::Mutex<HashMap<String, SelectedProject>>,
 }
 
@@ -182,7 +179,6 @@ pub fn set_project_scripts(
     } else if reviewed == Some(true) {
         Err(REVIEWED_PROJECT_CHANGED.into())
     } else {
-        // Onboarding saves explicitly without opening the Settings form.
         db.set_project_scripts(&path, &scripts)
     }
 }
@@ -244,8 +240,6 @@ mod tests {
         db.set_project_scripts(path, &edited).unwrap();
         assert_eq!(db.get_project_scripts(path), Some(edited.clone()));
 
-        // Keep the original directory alive while testing a fresh inode
-        // at exactly the same canonical pathname.
         fs::rename(&root, dir.path().join("previous-project")).unwrap();
         fs::create_dir(&root).unwrap();
         assert!(db.get_project_scripts(path).is_none());

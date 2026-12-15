@@ -1,4 +1,3 @@
-//! Bounded native GitHub API transport. Credentials are supplied by its owner.
 use reqwest::header::HeaderMap;
 use reqwest::{Method, Url};
 use std::time::Duration;

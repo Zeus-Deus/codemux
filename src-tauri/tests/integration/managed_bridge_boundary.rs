@@ -1,4 +1,3 @@
-//! Token-free sidecar admission, captured callbacks and process-group teardown.
 #![cfg(target_os = "linux")]
 
 use async_trait::async_trait;

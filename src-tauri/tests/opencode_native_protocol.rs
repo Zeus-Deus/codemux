@@ -98,8 +98,6 @@ async fn real_opencode_models_approvals_tools_interrupt_and_resume() {
     let mut config = OpenCodeClientConfig::new(handle.base_url.clone());
     config.api = handle.api;
     config.server_password = Some(handle.server_password.clone());
-    // A cold real CLI can spend more than the UI's five-second budget
-    // loading its catalog on a busy runner. Keep acceptance bounded.
     config.request_timeout = Duration::from_secs(20);
     let client = OpenCodeClient::new(config).unwrap();
     let providers = client.list_models().await.unwrap();
@@ -224,8 +222,6 @@ async fn real_opencode_models_approvals_tools_interrupt_and_resume() {
             .map(|message| message["id"].as_str().unwrap().to_string())
             .collect();
         assert!(!previous_idles.is_empty());
-        // Native idempotent admission still wakes an idle session. Its empty
-        // busy period must not become a second Codemux turn for this User.
         http.post(format!("{session_url}/prompt"))
             .basic_auth("opencode", Some(&handle.server_password))
             .json(&json!({
@@ -331,9 +327,6 @@ async fn real_opencode_models_approvals_tools_interrupt_and_resume() {
     );
     assert_single_completion(&mut stream, &held.turn_id).await;
 
-    // Native detach acknowledges pending admission and preserves history, so
-    // finish its server-side fence before reaping the owned process. Legacy
-    // detach deletes live history; reap first to keep its resume fixture.
     if expected == OpenCodeApi::V2 {
         provider.stop_session(thread.clone()).await.unwrap();
         manager.stop().await;

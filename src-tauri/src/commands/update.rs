@@ -32,8 +32,6 @@ fn detect_package_format() -> String {
     .to_string()
 }
 
-/// Pure decision behind [`get_package_format`]. The pacman probe spawns a
-/// process, so it only runs when nothing cheaper has already answered.
 fn classify_package_format(
     is_windows: bool,
     is_appimage: bool,
@@ -77,8 +75,6 @@ mod tests {
 
     #[test]
     fn package_format_is_a_known_value() {
-        // Whatever platform CI runs this on, the value must be one the
-        // frontend's `canAutoUpdateFormat` knows how to interpret.
         let fmt = detect_package_format();
         assert!(
             matches!(fmt.as_str(), "appimage" | "nsis" | "pacman" | "other"),

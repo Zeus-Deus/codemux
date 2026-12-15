@@ -1,4 +1,3 @@
-// Prevents additional console window on Windows in release, DO NOT REMOVE!!
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::env;
@@ -10,9 +9,6 @@ mod vblank_fallback;
 
 #[cfg(all(target_os = "windows", not(debug_assertions)))]
 fn hide_console_for_release_build() {
-    // Raw FFI to kernel32 + user32 — kept inline to avoid pulling in winapi/
-    // windows-sys as an explicit dep (both are already in the transitive tree
-    // but we don't depend on them directly).
     use std::ffi::c_void;
     type HWND = *mut c_void;
     type BOOL = i32;
@@ -23,8 +19,6 @@ fn hide_console_for_release_build() {
         fn ShowWindow(hwnd: HWND, ncmdshow: i32) -> BOOL;
     }
     unsafe {
-        // AllocConsole returns FALSE if the process already has a console;
-        // either way we just need a console *handle* to hide.
         let _ = AllocConsole();
         let hwnd = GetConsoleWindow();
         if !hwnd.is_null() {
@@ -60,8 +54,6 @@ mod native_signal_log {
     }
 
     pub fn install() {
-        // The startup breadcrumbs' file, which exists only where a
-        // `.codemux` folder already does.
         let Some(path) = codemux_lib::diagnostics::native_startup_log_path() else {
             return;
         };
@@ -79,16 +71,13 @@ mod native_signal_log {
 }
 
 fn main() {
-    // Before anything can start a thread or a child (see the function).
     codemux_lib::bundled_sidecar::scrub_inherited_role();
     codemux_lib::execution::initialize_user_cli_path();
-    // Generate unique startup ID to track multiple instances
     let startup_id = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
 
-    // Make the startup ID available to code that runs after tauri setup.
     env::set_var("CODEMUX_STARTUP_ID", startup_id.to_string());
 
     let pid = std::process::id();
@@ -112,7 +101,6 @@ fn main() {
         socket_existed
     ));
 
-    // Debug: Log startup info to help diagnose duplicate spawns
     #[cfg(debug_assertions)]
     {
         codemux_lib::diagnostics::stderr_line(&format!(
@@ -161,8 +149,6 @@ fn main() {
                 startup_id,
                 exit.code()
             ));
-            // `process::exit` skips buffered writers, so flush what the
-            // command printed before handing scripts a non-zero status.
             let _ = std::io::stdout().flush();
             let _ = std::io::stderr().flush();
             if exit.code() != 0 {

@@ -50,15 +50,8 @@ pub struct NativePerformanceDiagnostics {
     pub timings: Vec<PerfTimingSummary>,
 }
 
-/// Add a sanitized native timing sample to a bounded in-memory ring.
-///
-/// Names are `&'static str` by construction: a caller cannot accidentally
-/// retain a workspace id, path, session id, hostname, or command payload.
 pub fn record_perf_timing(name: &'static str, elapsed: Duration) {
     let elapsed_ms = elapsed.as_secs_f64() * 1_000.0;
-    // Saturating increment: a full ring drops its oldest entry for each new
-    // one, so its length pins at the capacity. `Relaxed` is enough — the
-    // count is a standalone statistic, ordered against nothing.
     let _ = PERF_SAMPLE_COUNT.try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
         (count < PERF_RING_CAPACITY).then_some(count + 1)
     });
@@ -126,9 +119,6 @@ pub fn get_performance_diagnostics() -> NativePerformanceDiagnostics {
     performance_diagnostics_snapshot()
 }
 
-/// The project-local startup log of this process's working directory (see
-/// [`native_startup_log_path_in`]). Debug builds only; `main.rs`'s signal log
-/// writes to the same file.
 #[cfg(debug_assertions)]
 pub fn native_startup_log_path() -> Option<PathBuf> {
     native_startup_log_path_in(&env::current_dir().ok()?)
@@ -197,7 +187,6 @@ pub fn native_startup_breadcrumb(line: &str) {
     }
 }
 
-/// Writes a line to stderr without panicking if the stream is closed.
 pub fn stderr_line(line: &str) {
     let mut stderr = std::io::stderr().lock();
     let _ = writeln!(stderr, "{}", line);
@@ -212,15 +201,12 @@ mod tests {
     #[test]
     fn the_startup_log_goes_only_into_an_existing_codemux_folder() {
         let root = tempfile::tempdir().unwrap();
-        // A project folder (an agent's worktree, a JavaScript project) gets no
-        // log and no new `.codemux/`.
         let project = root.path().join("project");
         std::fs::create_dir_all(&project).unwrap();
         std::fs::write(project.join("package.json"), "{}").unwrap();
         assert_eq!(native_startup_log_path_in(&project), None);
         assert!(!project.join(".codemux").exists());
 
-        // A checkout that has one logs into it, also from its `src-tauri/`.
         let checkout = root.path().join("checkout");
         std::fs::create_dir_all(checkout.join(".codemux")).unwrap();
         std::fs::create_dir_all(checkout.join("src-tauri")).unwrap();

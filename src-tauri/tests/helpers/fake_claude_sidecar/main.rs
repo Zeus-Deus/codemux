@@ -65,7 +65,6 @@ struct ScriptEntry {
     params: Value,
 }
 
-/// Prompt uuids received via `steer-turn`, for `$steered` substitution.
 static STEERED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn substitute_steered(mut params: Value) -> Value {
@@ -77,11 +76,6 @@ fn substitute_steered(mut params: Value) -> Value {
     params
 }
 
-/// Append the raw params of a received RPC to the capture file named by
-/// `FAKE_CLAUDE_SIDECAR_CAPTURE`, one JSON object per line. Lets a test
-/// assert on exactly what the adapter sent (e.g. that an auto-resume
-/// `start-session` carried the persisted `resume` cursor and model).
-/// A no-op when the env var is unset.
 fn capture_params(method: &str, params: &Value) {
     let Ok(path) = std::env::var("FAKE_CLAUDE_SIDECAR_CAPTURE") else {
         return;
@@ -89,7 +83,6 @@ fn capture_params(method: &str, params: &Value) {
     let record = json!({ "method": method, "params": params });
     let mut line = serde_json::to_string(&record).expect("serialize capture");
     line.push('\n');
-    // Best-effort append; a capture failure must not perturb the RPC path.
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -99,8 +92,6 @@ fn capture_params(method: &str, params: &Value) {
     }
 }
 
-/// Serialize and write one framed JSON line. Uses the stdout lock so
-/// writes from script threads interleave safely with the main loop.
 fn write_line(value: &Value) {
     let mut bytes = serde_json::to_vec(value).expect("serialize");
     bytes.push(b'\n');
@@ -120,8 +111,6 @@ fn load_script() -> Vec<ScriptEntry> {
     }
 }
 
-/// Spawn script entries matching `method` on a background thread so
-/// the main loop stays responsive to further RPCs / shutdown.
 fn fire_script_entries_for(method: &str, script: &[ScriptEntry]) {
     let matches: Vec<ScriptEntry> = script
         .iter()
@@ -151,7 +140,6 @@ fn fire_script_entries_for(method: &str, script: &[ScriptEntry]) {
                         "method": entry.method,
                         "params": params,
                     }));
-                    // Lets a test prove a late line really was written.
                     if let Ok(path) = std::env::var("FAKE_CLAUDE_EMITTED_MARKER") {
                         let mut f = std::fs::OpenOptions::new()
                             .create(true)
@@ -175,15 +163,12 @@ fn fire_script_entries_for(method: &str, script: &[ScriptEntry]) {
             }
         }
     });
-    // Let a scripted final result reach stdout before an immediate exit.
     if std::env::var("FAKE_CLAUDE_SIDECAR_EXIT_AFTER").as_deref() == Ok(method) {
         worker.join().unwrap();
     }
 }
 
 fn main() {
-    // Also serves as a native executable fixture for Windows install probes.
-    // The sidecar's normal no-argument JSON-RPC behavior is unchanged.
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args == ["--version"] {
         println!("9.9.9 (Claude Code)");
@@ -199,9 +184,6 @@ fn main() {
     let stdin = std::io::stdin();
     let mut stdin = BufReader::new(stdin.lock());
 
-    // Per-thread map so `respond-to-request` / `stop-session` can
-    // check whether a given thread id is known and fabricate
-    // plausible responses.
     let sessions: Arc<Mutex<HashMap<String, ()>>> = Arc::new(Mutex::new(HashMap::new()));
 
     let mut line = String::new();
@@ -209,8 +191,6 @@ fn main() {
         line.clear();
         let n = stdin.read_line(&mut line).expect("read_line");
         if n == 0 {
-            // Regression fixture: keep emitting scripted output for a while
-            // after the host closed stdin, like an SDK still mid-run.
             if let Some(ms) = std::env::var("FAKE_CLAUDE_LINGER_AFTER_EOF_MS")
                 .ok()
                 .and_then(|s| s.parse::<u64>().ok())
@@ -231,8 +211,6 @@ fn main() {
             }
         };
         if msg.method.is_none() {
-            // Capture the actual response frame so tests can prove callback
-            // cancellation answers the sidecar instead of abandoning its RPC.
             if let Ok(response) = serde_json::from_str::<Value>(trimmed) {
                 capture_params("server-response", &response);
             }
@@ -285,8 +263,6 @@ fn main() {
             }
             "send-turn" => {
                 capture_params(method, &msg.params);
-                // Regression fixture: SDK callbacks/results may precede the
-                // send-turn acknowledgement, just as in the real sidecar.
                 let early_delay = std::env::var("FAKE_CLAUDE_SEND_ACK_DELAY_MS")
                     .ok()
                     .and_then(|s| s.parse::<u64>().ok());
@@ -315,8 +291,6 @@ fn main() {
             }
             "compact-idle" => {
                 capture_params(method, &msg.params);
-                // Regression fixture: the whole compaction can finish before
-                // its acknowledgement reaches the host.
                 if let Some(delay) = std::env::var("FAKE_CLAUDE_COMPACT_ACK_DELAY_MS")
                     .ok()
                     .and_then(|s| s.parse::<u64>().ok())
@@ -372,8 +346,6 @@ fn main() {
                 }
             }
             "interrupt" if std::env::var("FAKE_CLAUDE_INTERRUPT_ERROR").is_ok() => {
-                // The interrupt fails with the variable's text. Scripted
-                // entries still fire: the sidecar may act on it anyway.
                 capture_params(method, &msg.params);
                 fire_script_entries_for(method, &script);
                 if let Some(delay) = std::env::var("FAKE_CLAUDE_INTERRUPT_DELAY_MS")
@@ -413,7 +385,6 @@ fn main() {
                     .get("requestId")
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
-                // Reject known-bad ids; pass the rest through as OK.
                 if request_id == "unknown-request" {
                     if let Some(id) = id {
                         write_line(&json!({
@@ -477,9 +448,6 @@ fn main() {
                 fire_script_entries_for(method, &script);
             }
             "probe-installed" => {
-                // Used by the auth.rs integration tests. The claude
-                // binary path is passed in params; we just echo
-                // plausible values.
                 let binary = msg
                     .params
                     .get("binaryPath")

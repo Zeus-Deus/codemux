@@ -26,8 +26,6 @@ pub(super) struct ProjectSettingsDir(File);
 
 impl ProjectSettingsDir {
     pub(super) fn open(root: &Path) -> io::Result<Self> {
-        // The user-selected root may itself be a link. Resolve it once,
-        // then open every descendant relative to a directory handle.
         let root = OpenOptions::new()
             .access_mode(FILE_GENERIC_READ | FILE_TRAVERSE)
             .share_mode(SHARE_ALL)
@@ -97,8 +95,6 @@ impl ProjectSettingsDir {
             staged.set_permissions(permissions)?;
             staged.sync_all()?;
 
-            // Disallow writes or deletion while comparing bytes. The checked
-            // handle must close before the filesystem can replace its name.
             let current = self.open_regular_file(name, FILE_SHARE_READ)?;
             let mut bytes = Vec::new();
             current
@@ -116,7 +112,6 @@ impl ProjectSettingsDir {
     }
 }
 
-/// All callers provide a fixed child name or an exclusive staging basename.
 fn open_relative(
     parent: &File,
     name: &str,
@@ -170,8 +165,6 @@ fn open_relative(
 
 fn rename_in_place(file: &File, name: &str) -> io::Result<()> {
     super::validate_project_settings_name(name)?;
-    // A bare name and a null RootDirectory keep the renamed file in the
-    // directory where its live handle was created. No pathname is reopened.
     let wide: Vec<u16> = name.encode_utf16().collect();
     let name_bytes = wide.len() * size_of::<u16>();
     let size = size_of::<FILE_RENAME_INFORMATION>() + name_bytes;

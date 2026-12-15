@@ -1,18 +1,3 @@
-//! The follow-up queue, saved so it survives an app restart.
-//!
-//! Provider queues live in memory. This table mirrors them from the event
-//! stream (see `commands::queued_turns`): a row appears when a turn is
-//! queued and goes when it dispatches or is cancelled, with edits and moves
-//! applied in between. Each row records the `epoch` (one id per app run)
-//! that queued it. A row from an earlier run is *saved*: no provider holds
-//! it any more, and it waits for the user to send, edit, move or remove
-//! it. Nothing sends a saved row on its own.
-//!
-//! A row carries what a send needs to replay it through the normal send
-//! path: the user's `text`, the framed `prompt` the composer sent (before
-//! skills are rendered), the selected skills, per-turn overrides, the
-//! already-finalized image files and the client nonce. The nonce is the
-//! turn's identity across a resend: a saved turn sent again keeps it.
 use super::*;
 
 pub(super) fn create_schema(conn: &Connection) -> Result<(), String> {
@@ -44,11 +29,6 @@ pub(super) fn create_schema(conn: &Connection) -> Result<(), String> {
     .map_err(|e| format!("Failed to create queued turn schema: {e}"))
 }
 
-/// Hand a merged-away thread's saved queue to the thread its transcript
-/// moved to, before the cascade would drop it. `filter` selects the source
-/// rows and must bind the survivor's thread id as `?2`, as in
-/// [`super::turn_diffs::move_to_thread`]. Images stay where they are until
-/// the caller moves them (`commands::queued_turns::adopt_moved_images`).
 pub(super) fn move_to_thread(
     conn: &Connection,
     filter: &str,
@@ -62,7 +42,6 @@ pub(super) fn move_to_thread(
     .map_err(|e| format!("Failed to migrate queued turns: {e}"))
 }
 
-/// An image attached to a queued turn, already in the thread's image dir.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueuedTurnImage {
     pub path: String,
@@ -75,10 +54,7 @@ pub struct QueuedTurnRecord {
     pub thread_id: String,
     pub queued_id: String,
     pub position: i64,
-    /// What the user typed and sees.
     pub text: String,
-    /// The framed prompt the composer sent, before skills are rendered;
-    /// `None` means `text`.
     pub prompt: Option<String>,
     pub skill_ids: Vec<String>,
     pub skill_text: Option<String>,
@@ -148,26 +124,14 @@ fn insert(conn: &Connection, row: &QueuedTurnRecord) -> Result<bool, String> {
 }
 
 impl DatabaseStore {
-    /// Save a newly queued turn behind the thread's queue; `position` is
-    /// ignored. A row with the same nonce is the same message queued again
-    /// (a saved turn resent behind a running one), so it is replaced. A
-    /// thread without a session row has nothing to resume, so it saves
-    /// nothing. Returns whether a row was written.
     pub fn insert_queued_turn(&self, row: &QueuedTurnRecord) -> Result<bool, String> {
         self.replace_queued_turn(None, row)
     }
 
-    /// Mirror an admission, reconciling its intent if ACK settlement already
-    /// saved the live row. Keep the saved identity, attribution and replay data.
     pub(crate) fn admit_queued_turn(&self, row: &QueuedTurnRecord) -> Result<bool, String> {
         self.save_queued_turn(None, row, true)
     }
 
-    /// [`insert_queued_turn`](Self::insert_queued_turn) that also removes
-    /// `replaces`, in one transaction, so the message is always saved under
-    /// one id or the other. When `row` has already been dispatched or
-    /// cancelled (its disposition is journaled before the queue mirror runs),
-    /// it is not saved: the later disposition wins over this settlement.
     pub fn replace_queued_turn(
         &self,
         replaces: Option<&str>,
@@ -251,13 +215,10 @@ impl DatabaseStore {
         Ok(written)
     }
 
-    /// Put back a row taken by [`take_queued_turn`](Self::take_queued_turn),
-    /// at its old position.
     pub fn restore_queued_turn(&self, row: &QueuedTurnRecord) -> Result<bool, String> {
         insert(&self.conn.lock().unwrap(), row)
     }
 
-    /// A thread's saved queue, in dispatch order.
     pub fn list_queued_turns(&self, thread_id: &str) -> Vec<QueuedTurnRecord> {
         let conn = self.conn.lock().unwrap();
         let Ok(mut statement) = conn.prepare(&format!(
@@ -285,7 +246,6 @@ impl DatabaseStore {
         .ok()
     }
 
-    /// Remove and return a row, so only one caller can send it.
     pub fn take_queued_turn(
         &self,
         thread_id: &str,
@@ -306,8 +266,6 @@ impl DatabaseStore {
         Ok(row)
     }
 
-    /// Whether acceptance evidence confirms this logical message was sent.
-    /// Legacy envelopes predate the ledger and retain their historical meaning.
     pub fn queued_turn_was_sent(&self, thread_id: &str, client_nonce: &str) -> bool {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
@@ -341,8 +299,6 @@ impl DatabaseStore {
             params![thread_id, queued_id, text, prompt],
         ).map_err(|e|format!("Failed to edit queued turn: {e}"))?;
         if changed>0 {
-            // Keep immutable admission evidence and the current editable queue
-            // input separately. A definite-no-send retry must use the edit.
             tx.execute("UPDATE agent_message_deliveries SET dispatch_payload=json_set(COALESCE(dispatch_payload,payload),'$.input.text',COALESCE(?4,?3),'$.input.display_text',?3)
                 WHERE id=(SELECT json_extract(provenance,'$.delivery_id') FROM agent_chat_queued_turns WHERE thread_id=?1 AND queued_id=?2) AND attempted=0 AND state IN ('pending','preparing','queued')",
                 params![thread_id,queued_id,text,prompt]).map_err(|e|e.to_string())?;
@@ -351,7 +307,6 @@ impl DatabaseStore {
         Ok(changed>0)
     }
 
-    /// Point a row's images at their new files.
     pub fn set_queued_turn_images(
         &self,
         thread_id: &str,
@@ -368,7 +323,6 @@ impl DatabaseStore {
         .map_err(|e| format!("Failed to move queued turn images: {e}"))
     }
 
-    /// Every saved queue row, for repairs that span threads.
     pub fn all_queued_turns(&self) -> Vec<QueuedTurnRecord> {
         let conn = self.conn.lock().unwrap();
         let Ok(mut statement) = conn.prepare(&format!(
@@ -382,8 +336,6 @@ impl DatabaseStore {
             .unwrap_or_default()
     }
 
-    /// Put `queued_ids` in this order. They swap the positions they already
-    /// hold, so rows not listed keep theirs.
     pub fn reorder_queued_turns(&self, thread_id: &str, queued_ids: &[String]) -> Result<(), String> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn
@@ -463,7 +415,6 @@ mod tests {
         for id in ["a", "b", "c"] {
             assert!(db.insert_queued_turn(&row("t", id, "e1")).unwrap());
         }
-        // Re-inserting an id is a no-op; an unknown thread saves nothing.
         assert!(!db.insert_queued_turn(&row("t", "a", "e1")).unwrap());
         assert!(!db.insert_queued_turn(&row("missing", "z", "e1")).unwrap());
         assert_eq!(ids(&db, "t"), ["a", "b", "c"]);
@@ -489,16 +440,13 @@ mod tests {
         assert!(!db.delete_queued_turn("t", "c").unwrap());
         assert_eq!(ids(&db, "t"), ["b", "a"]);
 
-        // The same message queued again under a new id replaces its row.
         let resent = QueuedTurnRecord { queued_id: "b2".into(), ..row("t", "b", "e2") };
         assert!(db.insert_queued_turn(&resent).unwrap());
         assert_eq!(ids(&db, "t"), ["a", "b2"]);
         assert_eq!(db.get_queued_turn("t","b2").unwrap().provenance,row("t","b","e1").provenance);
-        // A resend replaces the saved row it came from, whatever its nonce.
         let moved = QueuedTurnRecord { queued_id: "a2".into(), client_nonce: None, ..row("t", "a", "e2") };
         assert!(db.replace_queued_turn(Some("a"), &moved).unwrap());
         assert_eq!(ids(&db, "t"), ["b2", "a2"]);
-        // The bridge mirroring it afterwards changes nothing.
         assert!(!db.insert_queued_turn(&moved).unwrap());
         assert_eq!(ids(&db, "t"), ["b2", "a2"]);
     }
@@ -508,7 +456,6 @@ mod tests {
         let db = init_test_database();
         db.upsert_agent_chat_session("t", "w", None, "claude").unwrap();
         db.insert_queued_turn(&row("t", "saved", "e1")).unwrap();
-        // The resend's queued copy was cancelled before its send returned.
         let cancelled = crate::agent_provider::ProviderRuntimeEvent::QueuedTurnCancelled {
             thread_id: crate::agent_provider::ThreadId("t".into()),
             queued_id: "live".into(),

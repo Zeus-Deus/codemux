@@ -1,14 +1,3 @@
-//! Integration tests for the `codemux-remote` slim binary.
-//!
-//! We spawn the actual built binary (not the in-process server) so the
-//! tests catch issues with the CLI dispatch, the version reporting,
-//! and the same-as-in-app daemon behavior when invoked through the
-//! binary's entry point. This is what the SSH bootstrap will do on
-//! the remote host, so the same code path needs to work end-to-end.
-//!
-//! Unix-only: the daemon path is Unix-only, and the binary's CLI
-//! reports that with a non-zero exit on other platforms.
-
 #![cfg(unix)]
 
 use codemux_lib::pty_daemon::client::PtyDaemonClient;
@@ -18,14 +7,7 @@ use std::time::Duration;
 use tempfile::TempDir;
 use tokio::time::{sleep, timeout};
 
-/// Locate the just-built `codemux-remote` binary. Skips the test if
-/// the binary hasn't been built yet — running `cargo test --bin` will
-/// build the target first.
 fn binary_path() -> PathBuf {
-    // CARGO_BIN_EXE_<name> is set by Cargo when running `cargo test`
-    // and points at the freshly-built binary for that test invocation.
-    // Falls back to the workspace target/ in case the env var is
-    // missing (some IDEs run tests differently).
     if let Ok(path) = std::env::var("CARGO_BIN_EXE_codemux-remote") {
         return PathBuf::from(path);
     }
@@ -41,9 +23,6 @@ fn version_subcommand_prints_json() {
              run `cargo build --bin codemux-remote` first",
             bin
         );
-        // Don't fail — the binary may not be built in some test
-        // contexts. The integration test for the daemon path covers
-        // the runtime behavior; this test is about the CLI shape.
         return;
     }
     let output = Command::new(&bin)
@@ -56,9 +35,6 @@ fn version_subcommand_prints_json() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8(output.stdout).expect("utf-8 stdout");
-    // Shape contract: clients parse this with serde_json, so the
-    // exact field names matter. If you rename one you break SSH
-    // bootstrap.
     let parsed: serde_json::Value =
         serde_json::from_str(stdout.trim()).expect("valid JSON");
     assert_eq!(parsed["name"], "codemux-remote");
@@ -82,10 +58,6 @@ fn no_subcommand_defaults_to_version() {
     assert_eq!(parsed["name"], "codemux-remote");
 }
 
-/// The headline test: spawning the binary in `pty-daemon` mode and
-/// then dialing it from the in-app `PtyDaemonClient` must work end-
-/// to-end. This is exactly the call shape the SSH bootstrap will use
-/// once the tunnel is wired.
 #[tokio::test(flavor = "multi_thread")]
 async fn daemon_subcommand_accepts_client_connections() {
     let bin = binary_path();
@@ -95,8 +67,6 @@ async fn daemon_subcommand_accepts_client_connections() {
     let tmp = TempDir::new().unwrap();
     let socket = tmp.path().join("ptyd.sock");
 
-    // Manifest dir override so the binary doesn't try to write into
-    // the user's real `~/.local/share/codemux/`.
     let mut child = Command::new(&bin)
         .arg("pty-daemon")
         .arg("--socket")
@@ -110,8 +80,6 @@ async fn daemon_subcommand_accepts_client_connections() {
         .spawn()
         .expect("spawn codemux-remote pty-daemon");
 
-    // Wait for the socket to appear (binary races against us). 5
-    // seconds is generous — the daemon binds in ms in practice.
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while std::time::Instant::now() < deadline {
         if Path::new(&socket).exists() {
@@ -123,7 +91,6 @@ async fn daemon_subcommand_accepts_client_connections() {
         Path::new(&socket).exists(),
         "binary did not create socket within 5s"
     );
-    // Tiny extra beat so listener.accept() is ready.
     sleep(Duration::from_millis(100)).await;
 
     let client = PtyDaemonClient::connect(&socket)
@@ -136,8 +103,6 @@ async fn daemon_subcommand_accepts_client_connections() {
     assert!(!version.is_empty());
     assert_eq!(proto, codemux_lib::pty_daemon::PROTOCOL_VERSION);
 
-    // Spawn a child + reap it — exercises the full path the SSH
-    // bootstrap-and-push flow will use in 2d.
     let session_id = "remote-binary-test".to_string();
     let spawn_pid = client
         .spawn(
@@ -153,7 +118,6 @@ async fn daemon_subcommand_accepts_client_connections() {
         .expect("spawn /usr/bin/true via the binary's daemon");
     assert!(spawn_pid > 0);
 
-    // Give the waiter thread a moment to reap.
     sleep(Duration::from_millis(500)).await;
     let list = client.list().await.expect("list");
     assert!(
@@ -161,7 +125,6 @@ async fn daemon_subcommand_accepts_client_connections() {
         "child should be reaped and the session evicted from the daemon's list"
     );
 
-    // Clean shutdown so we don't leak the child process.
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -187,7 +150,6 @@ async fn desktop_daemon_checks_the_build_and_preserves_local_shells() {
     };
     let limit = Duration::from_secs(5);
 
-    // A stale helper must exit before the server unlinks a socket.
     std::fs::write(&socket, b"sentinel").unwrap();
     let status = timeout(limit, start("incompatible").wait())
         .await
@@ -295,7 +257,6 @@ fn workspace_list_subcommand_prints_inventory_json() {
     let tmp = TempDir::new().unwrap();
     let state_dir = tmp.path().join("state");
 
-    // 1. Empty state-dir → empty workspaces array but valid envelope.
     let empty = Command::new(&bin)
         .args([
             "workspace",
@@ -321,9 +282,6 @@ fn workspace_list_subcommand_prints_inventory_json() {
         "fresh state dir must return an empty workspaces array"
     );
 
-    // 2. Seed the registry by opening WorkspaceStore directly and
-    // creating one workspace, then re-run the CLI and assert the
-    // round-trip.
     {
         use codemux_lib::remote::{config, workspace::WorkspaceStore};
         let store = WorkspaceStore::open(

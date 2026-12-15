@@ -171,7 +171,6 @@ pub(crate) fn transport_error(error: &str) -> CliError {
     }
     let coded = split_code(error);
     if coded.code != code::UNCODED {
-        // `server_too_old` and other refusals the client side raises itself.
         return coded.into();
     }
     CliError::failed(code::NO_REPLY, format!("{error}. The request may have run; retry it with the same --request-id."))
@@ -404,9 +403,7 @@ mod tests {
     #[test]
     fn socket_errors_keep_their_code() {
         assert_eq!(refusal(Some("permission_denied: Not yours")), ErrorBody::new("permission_denied", "Not yours"));
-        // A code from a newer server is kept as sent.
         assert_eq!(refusal(Some("brand_new_code: later")), ErrorBody::new("brand_new_code", "later"));
-        // Text without a code prefix still gets one.
         assert_eq!(refusal(Some("missing field `label`")), ErrorBody::new(code::UNCODED, "missing field `label`"));
         assert_eq!(refusal(Some("Turn the connector on first: codemux connector enable")).code, code::UNCODED);
         assert_eq!(refusal(None).code, code::UNCODED);
@@ -453,10 +450,8 @@ mod tests {
         let settled = settle(&door, json!({"operation_id": "op", "state": "accepted"}), deadline).await.unwrap();
         assert_eq!(settled["state"], "succeeded");
         assert!(door.script().finished());
-        // Every poll asked for the same operation.
         assert!(door.script().calls().iter().all(|(_, args)| args == &json!({"operation_id": "op"})));
 
-        // Not a receipt: passes through without a call.
         let plain = Door::fake(vec![]);
         assert_eq!(settle(&plain, json!({"workspaces": []}), deadline).await.unwrap(), json!({"workspaces": []}));
     }

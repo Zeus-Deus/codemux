@@ -1,9 +1,5 @@
 //! Claims on checkouts by work that app state no longer shows: a closing
 //! workspace until its chats confirm they stopped, and each chat's stop.
-//! Every deletion of a checkout's files consults them, explicit ones and
-//! worktree cleanup alike, so a checkout never looks unused while an agent
-//! may still run in it. A claim whose stop failed stays until restart, which
-//! ends every session Codemux started.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -18,15 +14,11 @@ type Outcome = Option<Result<(), String>>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Key {
-    /// A closing workspace.
     Close(u64),
-    /// A chat's stop, by thread id.
     Stop(String),
 }
 
 struct Claim {
-    /// The workspace a chat's session was recorded under. `None` for a
-    /// closing workspace, or when unknown.
     workspace_id: Option<String>,
     paths: Vec<PathBuf>,
     result: watch::Receiver<Outcome>,
@@ -44,7 +36,6 @@ fn claims() -> MutexGuard<'static, HashMap<Key, Claim>> {
     CLAIMS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Outcomes of stops, for [`wait_for`].
 #[derive(Clone, Default)]
 pub struct Stops(Vec<watch::Receiver<Outcome>>);
 
@@ -54,7 +45,6 @@ impl Stops {
     }
 }
 
-/// Wait for `stops` to finish. Errs when any of them failed.
 pub(crate) async fn wait_for(stops: Stops) -> Result<(), String> {
     let mut first_error = None;
     for mut result in stops.0 {
@@ -78,7 +68,6 @@ pub(crate) struct CloseClaim {
     done: watch::Sender<Outcome>,
 }
 
-/// A remote-only workspace claims no folder here: its paths are its host's.
 pub(crate) fn claim_checkout(ws: &WorkspaceSnapshot) -> CloseClaim {
     let mut paths = Vec::new();
     if !ws.is_remote_only() {
@@ -97,7 +86,6 @@ fn claim_paths(paths: Vec<PathBuf>) -> CloseClaim {
 }
 
 impl CloseClaim {
-    /// The workspace's chats stopped.
     pub(crate) fn stopped(&self) {
         self.done.send_if_modified(|outcome| {
             let unset = outcome.is_none();
@@ -108,12 +96,10 @@ impl CloseClaim {
         });
     }
 
-    /// A chat did not stop: the folders stay claimed until restart.
     pub(crate) fn failed(self, error: String) {
         self.done.send_replace(Some(Err(error)));
     }
 
-    /// The workspace never left app state, so nothing ran unclaimed.
     pub(crate) fn release(self) {
         self.stopped();
     }
@@ -136,14 +122,8 @@ impl Drop for CloseClaim {
     }
 }
 
-/// Stops about to start, each claimed in its session's folder. Settle each
-/// with [`StopBatch::settle`]; one still unsettled when the batch drops
-/// failed.
 pub(crate) struct StopBatch(HashMap<String, watch::Sender<Outcome>>);
 
-/// Claim the stops of `sessions` (thread id, recorded workspace id and
-/// folder), replacing an earlier claim of the same thread. Register before
-/// the stop starts, so a deletion that begins right after still finds it.
 pub(crate) fn begin_stops(sessions: Vec<(String, Option<String>, Option<String>)>) -> (StopBatch, Stops) {
     let mut batch = HashMap::new();
     let mut stops = Stops::default();
@@ -168,7 +148,6 @@ impl StopBatch {
         let Some(claim) = claims.get(&key).filter(|claim| claim.result.same_channel(&done.subscribe())) else {
             return;
         };
-        // A failure nothing can match to a checkout cannot keep one.
         if stopped || (claim.paths.is_empty() && claim.workspace_id.is_none()) {
             claims.remove(&key);
         }
@@ -184,9 +163,6 @@ impl Drop for StopBatch {
     }
 }
 
-/// Stops of sessions recorded under `workspace_id`, in flight or failed,
-/// and stops in flight of sessions whose workspace is unknown. Take this
-/// as soon as the workspace is closed.
 pub(crate) fn stops_of_workspace(workspace_id: &str) -> Stops {
     Stops(
         claims()
@@ -201,8 +177,6 @@ pub(crate) fn stops_of_workspace(workspace_id: &str) -> Stops {
     )
 }
 
-/// The stop of `thread_id` still in flight, if any, for a close that must not
-/// settle while an earlier close's stop can still run.
 pub(crate) fn pending_stop_of(thread_id: &str) -> Stops {
     Stops(
         claims()
@@ -214,8 +188,6 @@ pub(crate) fn pending_stop_of(thread_id: &str) -> Stops {
     )
 }
 
-/// Claims on folders inside `root`, except the deleting workspace's own,
-/// for a deletion to wait on before its final check.
 pub(crate) fn claims_in(root: &Path, own: Option<&CloseClaim>) -> Stops {
     Stops(
         claims()
@@ -233,8 +205,6 @@ fn is_own(key: &Key, own: Option<&CloseClaim>) -> bool {
 const UNCONFIRMED: &str = "An agent that worked in this checkout did not confirm it stopped, so its \
                            files stay until Codemux restarts. No files were deleted.";
 
-/// Refuses deleting the files at `root` while an agent that worked inside
-/// them never confirmed it stopped.
 pub(crate) fn refuse_failed_in(root: &Path) -> Result<(), String> {
     let failed = claims()
         .values()
@@ -245,8 +215,6 @@ pub(crate) fn refuse_failed_in(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// [`refuse_failed_in`], and also while something inside `root`, other
-/// than the deleting workspace's own claim, is still stopping.
 pub(crate) fn refuse_in(root: &Path, own: Option<&CloseClaim>) -> Result<(), String> {
     refuse_failed_in(root)?;
     let stopping = claims()
@@ -260,7 +228,6 @@ pub(crate) fn refuse_in(root: &Path, own: Option<&CloseClaim>) -> Result<(), Str
     Ok(())
 }
 
-/// Whether anything claims a folder inside `root`, settled or not.
 pub(crate) fn held_in(root: &Path) -> bool {
     claims().values().any(|claim| claim.within(root))
 }
@@ -269,8 +236,6 @@ pub(crate) fn held_in(root: &Path) -> bool {
 pub(crate) mod test_support {
     use super::*;
 
-    /// Claim a stop of `thread_id` in `workspace_id` with no folder, settled
-    /// through the returned sender.
     pub(crate) fn claim_stop(thread_id: &str, workspace_id: &str) -> watch::Sender<Outcome> {
         let (done, result) = watch::channel(None);
         let claim = Claim { workspace_id: Some(workspace_id.into()), paths: Vec::new(), result };
@@ -309,8 +274,6 @@ mod tests {
         assert!(!held_in(&never_detached), "a close that removed nothing keeps nothing");
     }
 
-    /// A close that unwinds after its workspace left app state, before its
-    /// chats confirmed they stopped: they may still run.
     #[tokio::test]
     async fn a_close_claim_dropped_unsettled_by_a_panic_keeps_its_folders() {
         let dir = tempfile::tempdir().unwrap();
@@ -377,8 +340,6 @@ mod tests {
         wait_for(stops).await.unwrap();
         assert!(!held_in(dir.path()));
 
-        // Dropped unsettled: it failed, but with no folder or workspace
-        // nothing could match it, so it is not kept.
         let (batch, stops) = begin_stops(vec![("claims-test-unknown".into(), None, None)]);
         drop(batch);
         assert!(wait_for(stops).await.is_err());

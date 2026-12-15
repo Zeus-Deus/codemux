@@ -1,6 +1,3 @@
-//! Bound the time spent syncing linked rows and keep each signed-in pass
-//! tied to the session it started with.
-
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
@@ -72,13 +69,8 @@ pub(crate) fn combine(pull: Result<(), String>, push: Result<(), String>) -> Res
     }
 }
 
-/// The session a sync run works for, and when it must stop starting
-/// requests.
 #[derive(Clone, Copy)]
 pub(crate) struct SyncGuard<'a> {
-    /// The signed-in session at a generation, or `None` for runs with no
-    /// session to follow: tests, and the host-side scheduler, which runs in
-    /// its own process with a fixed token.
     session: Option<(&'a AuthState, u64)>,
     deadline: Option<Instant>,
 }
@@ -98,7 +90,6 @@ impl<'a> SyncGuard<'a> {
         }
     }
 
-    /// Stop starting requests once `budget` from now has passed.
     pub(crate) fn within(self, budget: Duration) -> Self {
         Self {
             deadline: Some(Instant::now() + budget),
@@ -106,10 +97,6 @@ impl<'a> SyncGuard<'a> {
         }
     }
 
-    /// Run `commit` only while the run's session is still current. Local
-    /// writes made from the account's answers, and the read of what to
-    /// upload with its token, go through here. An answer already received
-    /// is applied even past the deadline: it is real.
     pub(crate) fn commit<T>(&self, commit: impl FnOnce() -> T) -> Result<T, String> {
         match self.session {
             Some((auth, generation)) => auth
@@ -119,14 +106,11 @@ impl<'a> SyncGuard<'a> {
         }
     }
 
-    /// Whether the pass is past its deadline and should start nothing new.
     pub(crate) fn expired(&self) -> bool {
         self.deadline
             .is_some_and(|deadline| Instant::now() >= deadline)
     }
 
-    /// Checked before each request: a replaced session's token sends
-    /// nothing more, and a pass past its deadline starts nothing new.
     pub(crate) fn ensure_current(&self) -> Result<(), String> {
         if self.expired() {
             return Err("sync ran out of time; the rest waits for the next pass".to_string());
@@ -135,13 +119,9 @@ impl<'a> SyncGuard<'a> {
     }
 }
 
-/// When each row became eligible or was last sent, so a pass can try first
-/// the rows that have waited longest.
 pub(crate) type Attempts =
     std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<i64, Instant>>>;
 
-/// Sort oldest first, counting from admission for new work and from the last
-/// attempt for retries. Entries for rows no longer waiting are dropped.
 pub(crate) fn order_by_last_attempt<T>(attempts: &Attempts, rows: &mut [T], id: impl Fn(&T) -> i64) {
     let mut attempts = attempts
         .lock()
@@ -155,7 +135,6 @@ pub(crate) fn order_by_last_attempt<T>(attempts: &Attempts, rows: &mut [T], id: 
     rows.sort_by_key(|row| (attempts[&id(row)], id(row)));
 }
 
-/// Record that the row `id` is being sent now.
 pub(crate) fn record_attempt(attempts: &Attempts, id: i64) {
     attempts
         .lock()

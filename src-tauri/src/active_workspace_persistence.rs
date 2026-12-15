@@ -23,7 +23,6 @@ struct PersistQueue {
     latest_state_revision: u64,
     pending: Option<PersistRequest>,
     worker_running: bool,
-    /// Latest accepted selection, retained independently of worker retry state.
     latest_desired: Option<String>,
     latest_requested: Option<String>,
     last_persisted: Option<String>,
@@ -31,7 +30,6 @@ struct PersistQueue {
 }
 
 impl PersistQueue {
-    /// Returns true when the caller must start the one worker.
     fn enqueue(&mut self, workspace_id: &str, state_revision: u64) -> bool {
         // Snapshot serialization and event delivery can finish out of order.
         // Reject an older snapshot even when it reaches this queue after a
@@ -49,19 +47,12 @@ impl PersistQueue {
         }
         self.latest_state_revision = state_revision;
         self.latest_desired = Some(workspace_id.to_owned());
-        // Deduplicate only when the selection is genuinely covered: queued
-        // or in flight with a live worker, or already durable with nothing
-        // queued. After a worker abort neither holds for the request the
-        // dead worker had taken, so a duplicate emit re-enqueues it instead
-        // of assuming a dead worker will finish the write.
         let queued_or_in_flight = self.latest_requested.as_deref() == Some(workspace_id)
             && (self.worker_running || self.pending.is_some());
         let already_durable = !self.worker_running
             && self.pending.is_none()
             && self.last_persisted.as_deref() == Some(workspace_id);
         if queued_or_in_flight || already_durable {
-            // A request that survived a worker abort still needs draining:
-            // restart the worker without re-enqueueing.
             if !self.worker_running && self.pending.is_some() {
                 self.worker_running = true;
                 return true;
@@ -95,8 +86,6 @@ impl PersistQueue {
         }
     }
 
-    /// Returns true when this failure is still authoritative and has not
-    /// already been surfaced. Obsolete generations never toast.
     fn complete(&mut self, request: &PersistRequest, succeeded: bool) -> bool {
         if succeeded {
             self.last_persisted = Some(request.workspace_id.clone());
@@ -118,7 +107,6 @@ impl PersistQueue {
         if self.pending.is_none()
             && self.latest_requested.as_deref() == Some(request.workspace_id.as_str())
         {
-            // A failed value must be retryable on the next state emit.
             self.latest_requested = succeeded.then(|| request.workspace_id.clone());
         }
         report_failure
@@ -133,14 +121,6 @@ impl PersistQueue {
         self.latest_desired = Some(workspace_id.to_owned());
     }
 
-    /// Called when a worker thread exits without draining the queue (a
-    /// panic, or any early bail-out). Only clears the running flag: a
-    /// selection enqueued while the worker was unwinding survives untouched,
-    /// so the next state emit starts a fresh worker that drains it and
-    /// `flush_latest` still sees the `latest_desired`/`last_persisted`
-    /// gap. The request the dead worker had already taken was never marked
-    /// persisted either, so a duplicate emit re-enqueues it (see `enqueue`)
-    /// and a shutdown flush re-persists it.
     fn reset_after_worker_abort(&mut self) {
         self.worker_running = false;
     }
@@ -187,30 +167,17 @@ fn lock_writer() -> MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// See [`lock_writer`]. For `QUEUE` the guarded section is a short pure
-/// method on `PersistQueue`; the worst a mid-method panic can leave behind
-/// is one extra or one skipped write, which the generation ordering and
-/// the failed-write retry path already tolerate.
 fn lock_queue() -> MutexGuard<'static, PersistQueue> {
     QUEUE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Clears the worker bookkeeping even when the worker thread unwinds.
-/// Without this, a panic anywhere in the loop would leave `worker_running`
-/// set and every future `enqueue` would decline to start a worker until
-/// the process restarts.
 struct WorkerExitGuard {
     armed: bool,
 }
 
 impl WorkerExitGuard {
-    /// The normal exit path clears `worker_running` inside `take()` while
-    /// holding the queue lock — atomically with observing an empty queue —
-    /// and a replacement worker may already be running by the time this
-    /// thread finishes unwinding its stack. The guard must therefore be
-    /// disarmed on that path and only fire on abnormal exits.
     fn disarm(&mut self) {
         self.armed = false;
     }
@@ -228,9 +195,6 @@ pub fn seed_persisted(workspace_id: &str) {
     lock_queue().seed_persisted(workspace_id);
 }
 
-/// Apply the authoritative selection record to a restored layout body. A
-/// stale id is ignored because close/archive may have removed its workspace
-/// after the last successful selection commit.
 pub fn apply_restored_selection(
     snapshot: &mut crate::state::AppStateSnapshot,
     persisted_workspace_id: Option<&str>,
@@ -278,18 +242,11 @@ pub fn schedule<R: tauri::Runtime>(
             let request = match lock_queue().take() {
                 Some(request) => request,
                 None => {
-                    // `take()` already cleared `worker_running` under the
-                    // queue lock; see `WorkerExitGuard::disarm`.
                     exit_guard.disarm();
                     return;
                 }
             };
             let started = std::time::Instant::now();
-            // `try_state` instead of the panicking `state`: during early
-            // startup or teardown the store may not be managed yet, and a
-            // panic here would poison the write lock and strand the worker
-            // bookkeeping. An unmanaged store is just a failed write, which
-            // the next state emit retries.
             let result = match app.try_state::<crate::database::DatabaseStore>() {
                 Some(db) => db.set_ui_state("active_workspace", &request.workspace_id),
                 None => Err("database store not initialized".to_string()),
@@ -314,12 +271,10 @@ pub fn schedule<R: tauri::Runtime>(
     });
 }
 
-/// Synchronously drain the latest selection while keeping the queue open.
 pub fn flush_latest<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(), String> {
     flush_selection(app, PersistQueue::take_latest_for_flush)
 }
 
-/// Close and synchronously drain the queue before releasing layout ownership.
 pub(crate) fn finish_persistence<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
 ) -> Result<(), String> {
@@ -513,7 +468,6 @@ mod tests {
         let mut queue = PersistQueue::default();
         assert!(queue.enqueue("workspace-b", 2));
 
-        // Snapshot A began first but finished serializing after snapshot B.
         assert!(!queue.enqueue("workspace-a", 1));
 
         let request = queue.take().unwrap();
@@ -529,12 +483,9 @@ mod tests {
         assert!(queue.enqueue("a", 1));
         let _in_flight = queue.take().unwrap();
 
-        // The worker died mid-write (this is what WorkerExitGuard runs).
         queue.reset_after_worker_abort();
         assert!(!queue.worker_running);
 
-        // The interrupted selection is not "already in flight": the next
-        // state emit re-enqueues it and starts a fresh worker.
         assert!(queue.enqueue("a", 2));
         let retry = queue.take().unwrap();
         assert_eq!(retry.workspace_id, "a");
@@ -543,10 +494,6 @@ mod tests {
         assert_eq!(queue.last_persisted.as_deref(), Some("a"));
     }
 
-    /// A selection scheduled while the panicked worker was still unwinding
-    /// (so `worker_running` declined to start a replacement) must survive
-    /// the abort cleanup: the next emit — even a duplicate that would
-    /// normally coalesce to a no-op — starts a fresh worker that drains it.
     #[test]
     fn selection_enqueued_during_worker_unwind_survives_the_abort() {
         let mut queue = PersistQueue::default();
@@ -564,9 +511,6 @@ mod tests {
         assert_eq!(queue.last_persisted.as_deref(), Some("b"));
     }
 
-    /// `flush_latest` also recovers what an aborted worker left behind:
-    /// both a selection that arrived during the unwind and the request the
-    /// dead worker had taken but never persisted.
     #[test]
     fn flush_persists_selections_stranded_by_a_worker_abort() {
         let mut queue = PersistQueue::default();
@@ -597,8 +541,6 @@ mod tests {
     /// `flush_latest` keeps working too.
     #[test]
     fn persistence_survives_a_poisoned_write_lock_and_a_leaked_worker_flag() {
-        // Poison WRITE_LOCK exactly the way a worker panicking mid-write
-        // would.
         let _ = std::thread::spawn(|| {
             let _guard = WRITE_LOCK.lock().unwrap();
             panic!("simulated worker panic while holding the write lock");
@@ -606,16 +548,12 @@ mod tests {
         .join();
         assert!(WRITE_LOCK.lock().is_err(), "lock should really be poisoned");
 
-        // Simulate the stranded bookkeeping of the dead worker, then the
-        // exit-guard cleanup that now runs on unwind.
         lock_queue().worker_running = true;
         lock_queue().reset_after_worker_abort();
 
         let app = tauri::test::mock_app();
         app.manage(crate::database::DatabaseStore::new_in_memory());
 
-        // High revision so this test cannot race an unrelated user of the
-        // global queue.
         schedule(app.handle(), "workspace-after-panic", u64::MAX);
 
         let db = app.state::<crate::database::DatabaseStore>();

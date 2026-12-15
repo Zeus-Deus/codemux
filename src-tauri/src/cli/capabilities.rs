@@ -168,7 +168,6 @@ fn arg_info(arg: &Arg) -> ArgInfo {
         },
         default: (!flag).then(|| arg.get_default_values().iter().map(|value| value.to_string_lossy().into_owned()).collect::<Vec<_>>().join(","))
             .filter(|default| !default.is_empty()),
-        // `capabilities` sets it for the root caller flags, the only ones with an env default.
         env: None,
         help: arg.get_help().map(|help| help.to_string()),
     }
@@ -222,7 +221,6 @@ mod tests {
         assert!(start.usage.starts_with("codemux thread start "), "{}", start.usage);
         let mode = start.args.iter().find(|arg| arg.long.as_deref() == Some("permission-mode")).unwrap();
         assert_eq!(mode.value_names, ["MODE"]);
-        // The caller flags sit on the root once.
         let client = caps.global_args.iter().find(|arg| arg.long.as_deref() == Some("client")).unwrap();
         assert_eq!(client.env.as_deref(), Some("CODEMUX_CLIENT"));
         let access = caps.global_args.iter().find(|arg| arg.long.as_deref() == Some("access")).unwrap();

@@ -1,6 +1,3 @@
-//! Durable app-owned delegation. Memory tracks live provider activity;
-//! SQLite owns task identity, immutable results and completion delivery.
-
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -29,27 +26,19 @@ use super::agent_chat::{
 };
 use super::usage_resume::{self, now_ms, queued_turn};
 
-/// Settings key for the off switch. Absent or anything but `"false"` means
-/// enabled — the tool only acts when the user asks for another agent.
 pub const DELEGATION_SETTING_KEY: &str = "agents.cross_provider_delegation";
-/// Agent-facing header. Presentation uses structured notification metadata.
 pub const DELEGATION_RESULTS_PREFIX: &str = "[Codemux: delegated task results]";
-/// Marks a parent's card row as a delegated task (`delegate:<child thread>`).
 pub const DELEGATED_ROW_PREFIX: &str = "delegate:";
 const TOOL_NAME: &str = "delegate_task";
 
 const MIN_TASK_CHARS: usize = 20;
 const MAX_TITLE_CHARS: usize = 60;
 const START_TIMEOUT: Duration = Duration::from_secs(120);
-/// Lets a provider finish its own bookkeeping after `TurnCompleted` before
-/// the idle check reads it.
 const SETTLE_DELAY: Duration = Duration::from_secs(1);
 const SWEEP_INTERVAL: Duration = Duration::from_secs(30);
 const SWEEP_IDLE_PASSES: u8 = 2;
 const CARD_RESULT_CHARS: usize = 4_000;
 const REASON_CHARS: usize = 200;
-/// Agents that can take a task, in the order the tool lists them. Hermes
-/// needs a profile binding and has no tool path, so it is left out.
 pub(super) const CANDIDATES: [ProviderKind; 6] = [
     ProviderKind::Claude,
     ProviderKind::Codex,
@@ -59,9 +48,7 @@ pub(super) const CANDIDATES: [ProviderKind; 6] = [
     ProviderKind::Antigravity,
 ];
 
-/// Agent-only instructions; display text contains the supplied brief.
 const CHILD_FOOTER: &str = "\n\n---\nFrom Codemux: another coding agent handed you this task and will read your final message. Work independently. Ask a question if truly blocked; it reaches the coordinator. Otherwise choose a safe option and explain it. End with a short report: what you changed (files), how you checked it, and anything left undone.";
-/// The footer for a started suggested task, which runs on its own branch.
 pub(crate) const WORKTREE_CHILD_FOOTER: &str = "\n\n---\nFrom Codemux: this task came from another chat, which will read your final message. You are in your own git worktree on a new branch made from that chat's latest commit (its uncommitted edits are not here). Work independently. Ask a question if truly blocked; it reaches the coordinator. Otherwise choose a safe option and explain it. When done, COMMIT all of your work on this branch (do not push, do not switch branches) so it can be merged back; leave nothing uncommitted. End with a short report: what you changed (files), the commit(s), how you checked it, and anything left undone.";
 
 const TOOL_DESCRIPTION: &str = "Delegate a self-contained task to another installed coding agent in a background chat on this device. Each child gets its own background workspace. Use isolation=worktree for a new branch at your current Git commit; uncommitted edits are not carried over. The default isolation=shared uses your working directory. The child sees only the brief. Results arrive independently through durable automatic delivery. Use client_request_id for retries: the same key and unchanged task arguments return the same task and child; async/wait controls may change on a retry. mode defaults to async; wait waits at most 20 seconds without cancelling on timeout. Use task_status, task_cancel or task_answer with task_id; child_thread_id is a different identity. Read a complete terminal result with task_status to acknowledge its automatic delivery. Chat links use codemux-chat://v1/<threadId>. For another independent review round, delegate again with a fresh key and complete brief. End your turn after async delegation; do not poll. If the brief asks you to report to a coordinator, use thread_send to that chat.";
@@ -81,16 +68,10 @@ pub async fn delegation_local_context<R: Runtime>(
 }
 use durable::*;
 
-// ── State ────────────────────────────────────────────────────────────
-
-/// How a thread was stopped, from the hook that saw it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopKind {
-    /// Stop button (`agent_chat_interrupt_turn`).
     Stop,
-    /// Pane, tab or workspace closed, or the pane rebound to a new thread.
     Close,
-    /// Session restarted in place (`agent_chat_stop_session`).
     Restart,
 }
 
@@ -99,7 +80,6 @@ enum StopReason {
     User,
     AgentCancellation,
     TabClosed,
-    /// A worktree task's workspace was closed or archived.
     WorkspaceClosed,
     Parent,
     AppClosed,
@@ -125,8 +105,6 @@ impl StopReason {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Phase {
     Starting,
-    /// The child accepted the delegated turn. Nothing finalizes a task
-    /// before this, however long its start takes.
     Running,
     Completed(String),
     Failed(String),
@@ -139,23 +117,16 @@ impl Phase {
     }
 }
 
-/// Where a task's child chat runs.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) enum Placement {
-    /// `delegate_task`: its own background workspace nested under the
-    /// parent's, in the same folder. It closes when the chat that
-    /// delegated it closes.
     #[default]
     Shared,
-    /// An isolated delegated or suggested task on its own git branch.
     Worktree(WorktreePlacement),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct WorktreePlacement {
     pub branch: String,
-    /// `<suggest_tasks tool call id>#<index>`: the card row this task
-    /// fills, sent as the row's `parent_item_id`.
     pub suggestion: Option<String>,
 }
 
@@ -168,7 +139,6 @@ impl Placement {
         matches!(self, Self::Worktree(placement) if placement.suggestion.is_some())
     }
 
-    /// Where the user goes to watch the child, for activity lines.
     fn place(&self) -> &'static str {
         "its workspace"
     }
@@ -184,7 +154,6 @@ pub(crate) struct Task {
     parent: String,
     provider: ProviderKind,
     title: String,
-    /// The task text as the parent wrote it, without the child footer.
     brief: String,
     model: Option<String>,
     effort: Option<String>,
@@ -192,18 +161,14 @@ pub(crate) struct Task {
     started_at_ms: i64,
     finished_at_ms: Option<i64>,
     phase: Phase,
-    /// Nothing left to post: included in a results message, or dropped.
     last_text: Option<String>,
-    /// Persisted row of `last_text`, for a `conversation_read` cursor.
     last_text_row: Option<i64>,
-    /// Status of the child's latest finished turn; `None` while one runs.
     last_status: Option<TurnStatus>,
     open_requests: HashSet<String>,
     asking: bool,
     paused_until: Option<i64>,
     usage_reset_ms: Option<i64>,
     idle_passes: u8,
-    /// Activity line last emitted, so cards go out on change only.
     activity: String,
     placement: Placement,
 }
@@ -245,7 +210,6 @@ impl Task {
         }
     }
 
-    /// A started suggested task: no caps, its own workspace and branch.
     pub(crate) fn in_worktree(mut self, placement: WorktreePlacement) -> Self {
         self.placement = Placement::Worktree(placement);
         self
@@ -262,7 +226,6 @@ impl Task {
         self
     }
 
-    /// Recompute the activity line; true when it moved, so the card is stale.
     fn refresh_activity(&mut self) -> bool {
         let activity = activity_line(self);
         let changed = activity != self.activity;
@@ -270,8 +233,6 @@ impl Task {
         changed
     }
 
-    /// Apply one of the child's events. Returns whether the child may just
-    /// have gone idle (worth an idle check), and a failure that ends the task.
     fn observe(
         &mut self,
         event: &ProviderRuntimeEvent,
@@ -291,9 +252,6 @@ impl Task {
             }
             ProviderRuntimeEvent::TurnCompleted { status, .. } => {
                 self.last_status = Some(status.clone());
-                // A finished turn waits on no approval or input request.
-                // Codex never reports a request as resolved, so this is
-                // where its requests close if the answer was not seen.
                 if !matches!(status, TurnStatus::Success) {
                     self.open_requests.clear();
                 }
@@ -310,10 +268,6 @@ impl Task {
                 status: SessionStatus::Closed | SessionStatus::Error { .. },
                 ..
             } => {
-                // Stop, close and restarts end the task before their session
-                // closes, so a session ending here is the child dying. A turn
-                // it never finished, or a question it can no longer take an
-                // answer to, is a failure, not a wait on the user.
                 let waiting = self.awaits_user();
                 self.open_requests.clear();
                 if waiting || self.last_status.is_none() {
@@ -357,13 +311,9 @@ impl Task {
             }
             _ => {}
         }
-        // Only a dispatched task can finish.
         (settle && self.phase == Phase::Running, failure)
     }
 
-    /// Whether the child is waiting on the user: an open question or
-    /// approval, unless its turn already failed (a question left open by a
-    /// failed or dead child will never be answered into this task).
     fn awaits_user(&self) -> bool {
         crate::agent_control::outcome::awaits_user(
             self.turn_failed(),
@@ -377,7 +327,6 @@ impl Task {
             .is_some_and(|status| !matches!(status, TurnStatus::Success))
     }
 
-    /// How the task ends if its child is idle now (`finalize_outcome`).
     fn outcome(&self) -> Phase {
         finalize_outcome(
             self.last_status.as_ref(),
@@ -391,22 +340,16 @@ impl Task {
 struct ParentState {
     round: u64,
     started_this_round: u32,
-    /// Every task this parent delegated in this run, oldest first, kept
-    /// after the tasks are forgotten: a new tab goes after their tabs, so
-    /// the tab bar reads in the order the tasks were started.
     children: Vec<String>,
 }
 
 #[derive(Debug, Default)]
 struct Inner {
-    /// Keyed by child thread id.
     tasks: HashMap<String, Task>,
     wait_leases: HashMap<String, usize>,
     parents: HashMap<String, ParentState>,
 }
 
-/// Every delegated task of this process, behind one mutex. Managed in the
-/// builder so hooks on hot paths can `try_state` it and return at once.
 #[derive(Debug, Default)]
 pub struct DelegationState {
     inner: Mutex<Inner>,
@@ -432,16 +375,12 @@ impl DelegationState {
         self.task_matches(thread_id, |task| !task.phase.is_terminal())
     }
 
-    /// Reserved and not yet sent its task. A parent Stop or Close ends that
-    /// (`on_thread_stopped`), after which nothing may launch the task.
     fn is_starting(&self, child: &str) -> bool {
         self.task_matches(child, |task| {
             task.phase == Phase::Starting && !task.stopping
         })
     }
 
-    /// Apply `change` to `child`'s live task, then re-emit its card if the
-    /// activity line moved. `None` when the child has no live task.
     fn update<R: Runtime, T>(
         &self,
         app: &AppHandle<R>,
@@ -474,11 +413,7 @@ impl DelegationState {
         Some((out, changed))
     }
 
-    /// Emit the current card for `child` on its parent, through
-    /// `forward_event` so it is persisted and hydrated like any subagent row.
     pub(super) fn emit_card<R: Runtime>(&self, app: &AppHandle<R>, child: &str) {
-        // Snapshot only after taking the publication lock. A concurrent
-        // dismissal can update the child while a card waits on the parent.
         let gate = super::agent_chat::native_thread_gate(app, child);
         let _delivery = gate.task_card_delivery.lock().unwrap();
         let card = self
@@ -501,10 +436,6 @@ impl DelegationState {
         }
     }
 
-    /// Move a task to a terminal phase (check-and-set: a terminal task stays
-    /// as it is), persist its result, emit its card and cancel any usage
-    /// resume armed on the child, so nothing restarts it later. Returns the
-    /// parent when this call made the change.
     fn finish<R: Runtime>(&self, app: &AppHandle<R>, child: &str, phase: Phase) -> Option<String> {
         let (parent, worktree_outcome) = {
             let mut inner = self.lock();
@@ -531,7 +462,6 @@ impl DelegationState {
     }
 }
 
-/// The stored outcome of a finished task.
 fn outcome_id(phase: &Phase) -> &'static str {
     match phase {
         Phase::Completed(_) => "completed",
@@ -541,15 +471,10 @@ fn outcome_id(phase: &Phase) -> &'static str {
     }
 }
 
-/// Whether a card row is a delegated task rather than a native subagent.
 pub fn is_delegated_row(subagent_id: &str) -> bool {
     subagent_id.starts_with(DELEGATED_ROW_PREFIX)
 }
 
-/// Whether `thread_id` is a delegated child whose own "complete"/"failure"
-/// pushes are noise: it is running, or its report is on the way to the
-/// parent, which will notify in turn. A stopped task's tab is the user's
-/// again, so it is never muted.
 pub fn is_delegated_child<R: Runtime>(app: &AppHandle<R>, thread_id: &str) -> bool {
     if let Some(db) = app.try_state::<DatabaseStore>() {
         if let Ok(Some(task)) = db.delegation_task_for_child(thread_id) {
@@ -564,8 +489,6 @@ pub fn is_delegated_child<R: Runtime>(app: &AppHandle<R>, thread_id: &str) -> bo
         state.task_matches(thread_id, |task| !matches!(task.phase, Phase::Stopped(_)))
     })
 }
-
-// ── Pure rules ───────────────────────────────────────────────────────
 
 pub(crate) fn provider_id(provider: ProviderKind) -> &'static str {
     match provider {
@@ -600,7 +523,6 @@ pub(crate) fn parse_provider(id: &str) -> Option<ProviderKind> {
         .find(|kind| provider_id(*kind) == id.trim().to_ascii_lowercase())
 }
 
-/// Installed provider families; native policy checks qualify each invocation.
 pub(super) fn offered_agents(is_installed: impl Fn(ProviderKind) -> bool) -> Vec<ProviderKind> {
     CANDIDATES
         .into_iter()
@@ -608,15 +530,11 @@ pub(super) fn offered_agents(is_installed: impl Fn(ProviderKind) -> bool) -> Vec
         .collect()
 }
 
-/// Hermes profiles and custom ACP agents run as configured instances rather
-/// than a CLI on PATH; a `target` reaches them even with no CLI installed.
 fn profile_instances_configured(db: &DatabaseStore) -> bool {
     db.acp_agents().is_ok_and(|agents| agents.iter().any(|agent| agent.enabled))
         || crate::agent_control::selection::profiles(db).is_ok_and(|profiles| !profiles.is_empty())
 }
 
-/// The child's start input, from an explicit allowlist: nothing is copied
-/// from the parent's session.
 fn child_input(
     child_thread_id: &str,
     cwd: PathBuf,
@@ -641,12 +559,10 @@ fn child_input(
         workspace_id: None,
         extra: Value::Null,
         recorded_usage_baseline: None,
-        // Filled by `agent_chat_start_session` from the workspace.
         remote: None,
     }
 }
 
-/// `text` cut to `max_chars` characters, ending in `marker` when it was cut.
 pub(super) fn excerpt(text: &str, max_chars: usize, marker: &str) -> String {
     let mut chars = text.chars();
     let head: String = chars.by_ref().take(max_chars).collect();
@@ -657,7 +573,6 @@ pub(super) fn excerpt(text: &str, max_chars: usize, marker: &str) -> String {
     }
 }
 
-/// One line, at most [`REASON_CHARS`] characters.
 fn one_line(text: &str) -> String {
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
     excerpt(&flat, REASON_CHARS, "…")
@@ -679,10 +594,6 @@ fn usage_limit_reason(resets_at_ms: Option<i64>) -> String {
     }
 }
 
-/// How a child's finished run maps onto the task. `None` means Codemux
-/// never saw the turn end (only the sweep calls it that way), which fails
-/// closed: a report Codemux cannot vouch for is not a success. The rules are
-/// `agent_control::outcome`'s, shared with thread waits; this only words them.
 fn finalize_outcome(
     status: Option<&TurnStatus>,
     last_text: Option<&str>,
@@ -729,8 +640,6 @@ fn activity_line(task: &Task) -> String {
     }
 }
 
-/// The parent's card for one task. Always the full field set: the
-/// frontend merges snapshots, and a partial one would read as unknown.
 fn snapshot(child_thread_id: &str, task: &Task) -> SubagentSnapshot {
     let (status, result_text) = match &task.phase {
         Phase::Starting => (SubagentStatus::Pending, None),
@@ -772,8 +681,6 @@ fn snapshot(child_thread_id: &str, task: &Task) -> SubagentSnapshot {
 
 fn delegate_tool(agents: &[ProviderKind]) -> McpTool {
     let mut provider = json!({"type": "string", "description": "Agent that runs the task."});
-    // With only configured instances (Hermes, custom ACP) a `target` names
-    // the agent; an empty enum would admit no value at all.
     if !agents.is_empty() {
         provider["enum"] = json!(agents.iter().map(|kind| provider_id(*kind)).collect::<Vec<_>>());
     }
@@ -820,13 +727,10 @@ fn delegate_tool(agents: &[ProviderKind]) -> McpTool {
     }
 }
 
-// ── The host tool ────────────────────────────────────────────────────
-
 pub(crate) fn setting_on(db: &DatabaseStore) -> bool {
     db.get_setting(DELEGATION_SETTING_KEY).as_deref() != Some("false")
 }
 
-/// Serves `delegate_task` and `suggest_tasks` to Claude and Codex chats.
 pub struct DelegationHost<R: Runtime> {
     app: AppHandle<R>,
     is_installed: fn(ProviderKind) -> bool,
@@ -839,8 +743,6 @@ impl<R: Runtime> DelegationHost<R> {
         })
     }
 
-    /// Like [`new`](Self::new), with the "is this agent's CLI on PATH"
-    /// probe replaced — tests run on machines without the CLIs.
     pub fn with_install_check(app: AppHandle<R>, is_installed: fn(ProviderKind) -> bool) -> Self {
         Self { app, is_installed }
     }
@@ -868,8 +770,6 @@ impl<R: Runtime> DelegationHost<R> {
     }
 }
 
-/// Serves both host tools: `delegate_task` (this file) and `suggest_tasks`
-/// (`follow_ups`). The registry installs a single host.
 impl<R: Runtime> HostTools for DelegationHost<R> {
     fn tools_for(&self, caller: &HostCaller) -> Vec<McpTool> {
         let mut tools = self.delegate_tools();
@@ -903,8 +803,6 @@ impl<R: Runtime> HostTools for DelegationHost<R> {
             let validation = async {
                 let mut input: DelegateArgs = serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
                 if let Some(target) = input.target.as_mut() {
-                    // A top-level model or effort selects within the target,
-                    // so admission, retries and the child all see one choice.
                     merge_into_target(target, input.model.as_deref(), input.effort.as_deref())?;
                     arguments["target"] = json!(target);
                 }
@@ -1029,7 +927,6 @@ impl<R: Runtime> HostTools for DelegationHost<R> {
                             if let Some(control)=&caller.control {
                                 if let Err(error)=crate::agent_control::service::authorize(&self.app,control){return Some(mcp_result(Err(error.to_string())));}
                             }
-                            // Register before reading to avoid losing a completion.
                             let notified = task_changes().notified();
                             tokio::pin!(notified);
                             notified.as_mut().enable();
@@ -1145,8 +1042,6 @@ enum Isolation {
     Worktree,
 }
 
-/// Fold a top-level `model`/`effort` into a delegate `target`, refusing a
-/// value that disagrees with the target's own.
 fn merge_into_target(
     target: &mut crate::agent_control::selection::ProviderSelection,
     model: Option<&str>,
@@ -1185,7 +1080,6 @@ fn non_empty(value: Option<String>) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-/// The task a `delegate_task` call asks for; `Err` is the refusal.
 fn requested_task(
     parent: &str,
     arguments: &Value,
@@ -1233,9 +1127,6 @@ fn requested_task(
     Ok(task)
 }
 
-/// Validate, record and launch one delegated task. Fast and synchronous:
-/// memory, database rows and app state only — the provider start runs in
-/// the spawned starter. `Err` is the one-sentence refusal the model sees.
 fn delegate<R: Runtime>(
     app: &AppHandle<R>,
     caller: &HostCaller,
@@ -1308,8 +1199,6 @@ fn delegate_with_call<R: Runtime>(
         ));
     }
 
-    // The child gets its own workspace, nested under the one the parent's
-    // pane is in right now, in the parent's folder.
     let workspace = app_state
         .agent_chat_pane_id_for_thread(parent)
         .and_then(|pane| app_state.workspace_id_for_pane(&pane))
@@ -1337,9 +1226,7 @@ fn delegate_with_call<R: Runtime>(
     } else {
         None
     };
-    // Named before admission so the durable record points at it.
     let child_workspace = AppStateStore::reserve_workspace_id();
-    // Serialize capacity reservation and durable admission for concurrent calls.
     let (record, siblings) = state.admit(caller.control.as_ref(), |inner| {
         if let Some(key) = &args.client_request_id {
             if let Some(prior) = db.delegation_retry(parent, key, &payload)? {
@@ -1495,8 +1382,6 @@ fn open_delegated_child<R: Runtime>(
 ) -> Result<PaneId, String> {
     let input = child_start_input(record, child, PathBuf::from(&record.cwd), provider);
     let db = app.state::<DatabaseStore>();
-    // Save the admitted mode before a renderer or the guarded starter can
-    // open the chat. The guard checks this binding and configuration.
     db.upsert_agent_chat_session(child, &record.workspace_id, Some(&record.cwd), &record.provider)?;
     db.update_agent_chat_session_config(child, &AgentChatSessionConfig {
         model: Some(input.model),
@@ -1530,9 +1415,6 @@ pub(crate) fn resume_followup<R:Runtime>(app:&AppHandle<R>,delivery:&str){
 }
 
 impl DelegationState {
-    /// Track a started suggested task. The user started it, so none of the
-    /// delegation caps apply, and it joins the parent's current round so its
-    /// report shares the round's results message.
     pub(crate) fn reserve_worktree(&self, child: &str, mut task: Task) {
         let mut inner = self.lock();
         let parent = inner.parents.entry(task.parent.clone()).or_default();
@@ -1542,7 +1424,6 @@ impl DelegationState {
     }
 }
 
-/// Turn a command error (often a serialized provider error) into words.
 pub(super) fn readable_error(raw: &str) -> String {
     let Ok(Value::Object(map)) = serde_json::from_str::<Value>(raw) else {
         return raw.to_string();
@@ -1560,8 +1441,6 @@ pub(super) fn readable_error(raw: &str) -> String {
     }
 }
 
-/// Select OpenCode's plan agent for a child that has no session yet. The
-/// adapter remembers it for the session the child starts next.
 async fn select_opencode_plan<R: Runtime>(app: &AppHandle<R>, child: &str) -> Result<(), String> {
     let opencode = app
         .state::<super::agent_chat::ProviderRegistry>()
@@ -1592,9 +1471,6 @@ fn child_start_input(
     input
 }
 
-/// Start the child's session and send it the task. Holds the child's
-/// activity lock throughout, so a Stop that lands meanwhile interrupts the
-/// child only after the task text is in.
 pub(crate) async fn run_starter<R: Runtime>(
     app: AppHandle<R>,
     child: String,
@@ -1603,7 +1479,6 @@ pub(crate) async fn run_starter<R: Runtime>(
 ) {
     let lock = usage_resume::activity_lock(&child);
     let _guard = lock.lock_owned().await;
-    // Managed: `delegate`, the only spawner, required it.
     let state = app.state::<DelegationState>();
     let Some(task) = state
         .lock()
@@ -1630,8 +1505,6 @@ pub(crate) async fn run_starter<R: Runtime>(
         }
     }
     let input = child_start_input(&record, &child, cwd, provider);
-    // OpenCode starts in its default agent whatever the launch mode says, so
-    // a Plan child selects the plan agent before its session and task start.
     if provider == ProviderKind::OpenCode && record.permission_mode.as_deref() == Some("plan") {
         if let Err(error) = select_opencode_plan(&app, &child).await {
             state.finish(&app, &child, Phase::Failed(error));
@@ -1688,7 +1561,6 @@ pub(crate) async fn run_starter<R: Runtime>(
         Err(_) => Some("It could not start: it did not start within 2 minutes".to_string()),
     };
     if let Some(reason) = failure {
-        // The task fails and the child's tab shows why.
         let reason = one_line(&reason);
         let parent = state.finish(&app, &child, Phase::Failed(reason.clone()));
         forward_event(
@@ -1715,10 +1587,6 @@ pub(crate) async fn run_starter<R: Runtime>(
     }
 }
 
-// ── Hooks ────────────────────────────────────────────────────────────
-
-/// Work that can publish another transcript event. Run this after releasing
-/// the observed thread's delivery lock.
 pub(super) enum ObservationEffect {
     RefreshCard(String),
     DeliverResults(String),
@@ -1748,15 +1616,12 @@ impl ObservationEffect {
     }
 }
 
-/// Apply durable event state before giving the pane its row. The caller can
-/// then publish cards and schedule follow-up work outside the delivery lock.
 pub(super) fn observe<R: Runtime>(
     app: &AppHandle<R>,
     event: &ProviderRuntimeEvent,
     persisted_id: Option<i64>,
 ) -> Vec<ObservationEffect> {
     let mut effects = Vec::new();
-    // The token stream says nothing delegation cares about.
     if super::queued_turns::exiting() || matches!(event, ProviderRuntimeEvent::ContentDelta { .. })
     {
         return effects;
@@ -1962,8 +1827,6 @@ pub(super) fn observe<R: Runtime>(
     effects
 }
 
-/// A user message on `thread_id` starts a new round for it: a fresh
-/// 6-task budget and another chance for reports that failed to post.
 pub(crate) fn on_user_turn<R: Runtime>(app: &AppHandle<R>, thread_id: &str) {
     let Some(state) = app.try_state::<DelegationState>() else {
         return;
@@ -1995,9 +1858,6 @@ fn clear_callback(task: &mut TaskRecord, id: &str) {
     }
 }
 
-/// The user answered a request in a child's tab. Codex never reports that
-/// as `RequestResolved`, so without this its card would keep asking for an
-/// answer until the turn ends.
 pub(crate) fn on_request_answered<R: Runtime>(
     app: &AppHandle<R>,
     thread_id: &str,
@@ -2018,8 +1878,6 @@ pub(crate) fn on_request_answered<R: Runtime>(
     }
 }
 
-/// Persist recursive Stop disposition before waiting on providers.
-/// Session restart and process exit preserve task ownership and delivery.
 pub fn on_thread_stopped<R: Runtime>(app: &AppHandle<R>, thread_id: &str, kind: StopKind) {
     if kind == StopKind::Restart || super::queued_turns::exiting() {
         return;
@@ -2106,8 +1964,6 @@ pub fn on_thread_stopped<R: Runtime>(app: &AppHandle<R>, thread_id: &str, kind: 
     }
 }
 
-/// A chat left its pane: tab close, New Chat, or its workspace closed.
-/// Returns the stops of the delegated chats that closed with it.
 pub(crate) fn on_thread_closed<R: Runtime>(app: &AppHandle<R>, thread: &str) -> crate::checkout_claims::Stops {
     if super::queued_turns::exiting() {
         return Default::default();
@@ -2115,18 +1971,13 @@ pub(crate) fn on_thread_closed<R: Runtime>(app: &AppHandle<R>, thread: &str) -> 
     close_tasks(app, thread)
 }
 
-/// Closing a parent retains independent worktree work. Only its direct
-/// shared children follow the old tab lifecycle: they stop, and their own
-/// workspaces close (closing theirs in turn). Ordinary Stop keeps them.
 fn close_tasks<R: Runtime>(app: &AppHandle<R>, thread: &str) -> crate::checkout_claims::Stops {
-    // SSH tasks follow the parent's existing New Chat / pane rebind lifecycle.
     if let Err(error) = crate::delegation::app::user_activity(app, thread, true) {
         log::warn!("Could not cancel closed chat's SSH tasks: {error}");
     }
     if let Some(state) = app.try_state::<DelegationState>() {
         stop_closed_tasks(app, &state, thread);
     }
-    // From the durable records, so children from before a restart close too.
     let mut stops = crate::checkout_claims::Stops::default();
     if let (Some(app_state), Some(db)) = (app.try_state::<AppStateStore>(), app.try_state::<DatabaseStore>()) {
         let children = super::workspace::delegated_child_workspaces(&app_state.snapshot(), &db, &[thread.to_string()]);
@@ -2159,8 +2010,6 @@ fn stop_closed_tasks<R: Runtime>(app: &AppHandle<R>, state: &DelegationState, th
     }
 }
 
-// ── Settling, delivery, sweep ────────────────────────────────────────
-
 fn spawn_settle<R: Runtime>(app: &AppHandle<R>, child: &str) {
     let app = app.clone();
     let child = child.to_string();
@@ -2186,20 +2035,13 @@ fn resume_armed(db: &DatabaseStore, thread_id: &str) -> bool {
         .is_some_and(|row| row.resume_at_ms.is_some())
 }
 
-/// Whether the child still has something going: a turn, its own subagents,
-/// a question or approval waiting on the user, an armed usage resume, or a
-/// send still on its way to the provider.
 async fn child_busy<R: Runtime>(
     app: &AppHandle<R>,
     state: &DelegationState,
     provider: ProviderKind,
     child: &str,
 ) -> bool {
-    // Senders hold the activity lock until the provider has the turn, and
-    // "Resume now" disarms its resume before it dispatches.
     let dispatching = usage_resume::activity_lock(child).try_lock().is_err();
-    // An armed usage resume still counts after a failed (rate-limited) turn;
-    // an open question does not.
     let turn_failed = state.task_matches(child, Task::turn_failed);
     dispatching
         || app.try_state::<DatabaseStore>().is_some_and(|db| db.delegation_tasks(Some(child)).is_ok_and(|tasks|tasks.iter().any(|task|!task.status.terminal() || matches!(task.completion_delivery.as_str(),"pending"|"preparing"|"queued"|"submitting"))))
@@ -2211,7 +2053,6 @@ async fn child_busy<R: Runtime>(
         || usage_resume::thread_busy(app, provider, &ThreadId(child.to_string())).await
 }
 
-/// Finalize a dispatched child that is idle after a finished turn.
 pub async fn settle<R: Runtime>(app: &AppHandle<R>, child: &str) {
     let Some(state) = app.try_state::<DelegationState>() else {
         return;
@@ -2251,7 +2092,6 @@ pub async fn settle<R: Runtime>(app: &AppHandle<R>, child: &str) {
     }
 }
 
-/// Delivery is owned by the committed task-result outbox, never by a round.
 pub async fn deliver<R: Runtime>(app: &AppHandle<R>, parent: &str) {
     let Some(state) = app.try_state::<DelegationState>() else {
         return;
@@ -2278,8 +2118,6 @@ pub async fn deliver<R: Runtime>(app: &AppHandle<R>, parent: &str) {
     }
 }
 
-/// Bounded repair for lost provider terminal events and uncommitted result
-/// publication. Missing panes never imply cancellation.
 pub async fn sweep_pass<R: Runtime>(app: &AppHandle<R>) {
     let Some(state) = app.try_state::<DelegationState>() else {
         return;
@@ -2321,12 +2159,10 @@ pub async fn sweep_pass<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// Start the single sweep loop. Called once from app setup.
 pub fn spawn_sweep<R: Runtime>(app: AppHandle<R>) {
     tauri::async_runtime::spawn(async move {
         let mut interval = tokio::time::interval(SWEEP_INTERVAL);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // The first tick completes at once; there is nothing to sweep yet.
         interval.tick().await;
         loop {
             interval.tick().await;
@@ -2335,8 +2171,6 @@ pub fn spawn_sweep<R: Runtime>(app: AppHandle<R>) {
     });
 }
 
-/// Reconcile durable tasks before the provider/usage-resume workers start.
-/// Retained terminal results keep their original outbox ownership.
 pub fn drain_journal<R: Runtime>(app: &AppHandle<R>) {
     if let Err(error) = recover_tasks(app) {
         log::error!("Task recovery failed: {error}");
@@ -2452,8 +2286,6 @@ mod tests {
         let parent = native_thread_gate(handle, "parent");
         let timeout = Duration::from_secs(5);
         std::thread::scope(|scope| {
-            // The child can deliver the question, but its subsequent card
-            // update cannot finish while the parent delivery gate is held.
             let blocked_card = parent.transcript_delivery.lock().unwrap();
             let ask = scope.spawn(|| {
                 forward_event(handle, ProviderRuntimeEvent::QuestionsAsked {
@@ -2544,8 +2376,6 @@ mod tests {
                 })
             }));
             started_rx.recv().unwrap();
-            // Cancellation owns authority and must be able to take live state.
-            // Probe instead of blocking so an inverted order fails without hanging CI.
             let until = Instant::now() + Duration::from_millis(150);
             while Instant::now() < until {
                 if state.inner.try_lock().is_err() { return Ok(false); }
@@ -2667,7 +2497,6 @@ mod tests {
             finalize_outcome(Some(&TurnStatus::MaxBudget), Some("x"), None),
             Phase::Failed(_)
         ));
-        // No TurnCompleted seen: failed, quoting the last captured text.
         match finalize_outcome(None, Some("Halfway through the parser"), None) {
             Phase::Failed(reason) => assert!(reason.contains("Halfway through the parser")),
             other => panic!("expected a failure, got {other:?}"),
@@ -2770,7 +2599,6 @@ mod all_provider_opaque_selector_tests {
         merge_into_target(&mut target, Some("gpt-5"), Some("high")).unwrap();
         assert_eq!(target.model.as_deref(), Some("gpt-5"));
         assert_eq!(target.options["effort"], json!("high"));
-        // Agreeing values are fine; disagreeing ones are refused, not dropped.
         merge_into_target(&mut target, Some("gpt-5"), Some("high")).unwrap();
         assert!(merge_into_target(&mut target, Some("gpt-4"), None).is_err());
         assert!(merge_into_target(&mut target, None, Some("low")).is_err());

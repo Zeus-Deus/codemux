@@ -34,7 +34,6 @@ with tempfile.TemporaryDirectory(prefix='codemux-native-precision-') as temporar
     temporary = Path(temporary)
     source = temporary / 'probe.rs'
     executable = temporary / 'probe'
-    # Read production code for every run; no copied implementation is committed.
     source.write_text(module.read_text() + '\n' + (HERE / 'native_precision_probe_main.rs').read_text())
     subprocess.run(command + [str(source), '-o', str(executable)], check=True)
     env = os.environ.copy()

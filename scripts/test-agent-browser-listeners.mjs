@@ -81,7 +81,6 @@ await writeFile(policyPath, '{"confirm":["screenshot"]}');
 const children = [];
 const daemonPids = [];
 
-// Run one managed CLI command and collect its combined output.
 function runCli(args, env) {
   return new Promise((done, reject) => {
     const child = spawn(binary, args, {
@@ -97,7 +96,6 @@ function runCli(args, env) {
   });
 }
 
-// Linux native start ticks, as Codemux records them (field 22 of /proc stat).
 async function linuxStartTicks(pid) {
   const stat = await readFile(`/proc/${pid}/stat`, 'utf8');
   return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
@@ -189,7 +187,6 @@ try {
   const denied = await daemonCommand({ id: 'decision-4', action: 'deny', confirmationId });
   assert.equal(denied.data.denied, true);
 
-  // The managed CLI must send command bytes only to the daemon Codemux names.
   if (process.platform !== 'win32') {
     const session = 'peer-a';
     const token = randomBytes(32).toString('hex');
@@ -218,7 +215,6 @@ try {
       assert.equal(JSON.parse(verified.output).success, true, verified.output);
     }
 
-    // Swap the socket path to an impostor after the daemon was verified.
     const socketPath = join(directory, `${session}.sock`);
     const movedPath = join(directory, `${session}.moved`);
     await rename(socketPath, movedPath);

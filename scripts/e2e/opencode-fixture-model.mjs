@@ -22,8 +22,6 @@ export async function startFixtureModel(directory) {
     requests.push({ model: body.model, text, toolNames: (body.tools ?? []).map(tool => tool.function?.name) });
     const writeResult = messages.some(message => message.role === 'tool');
     const tool = body.tools?.find(tool => tool.function?.name === 'write');
-    // OpenCode's automatic title request can quote the user's edit marker
-    // without supplying tools. Only the actual coding request emits a call.
     const shouldWrite = text?.includes('OC_FIXTURE_EDIT') && !writeResult && !!tool;
     const hold = text?.includes('OC_FIXTURE_HOLD');
     let message;

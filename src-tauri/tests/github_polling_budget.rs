@@ -1,7 +1,3 @@
-//! Exercise the real GitHub read paths without contacting GitHub.
-//!
-//! One test in its own integration binary keeps PATH setup isolated from
-//! other tests. Worker threads start only after that setup is complete.
 #![cfg(target_os = "linux")]
 
 use codemux_lib::{github, github_budget};
@@ -56,8 +52,6 @@ impl FakeGh {
             .map(|key| (key, std::env::var_os(key)))
             .collect(),
         );
-        // No ambient selection override may route synthetic credentials to
-        // a real API host. Keep profile/config discovery private as well.
         for (key, _) in &restore.0 {
             if *key != "PATH" {
                 std::env::remove_var(key);
@@ -202,8 +196,6 @@ exit 99
             ],
         );
         fs::write(repo.join(".fake-gh-mode"), mode).unwrap();
-        // Fixture hosts stand in for enterprise hosts signed in with gh; an
-        // unconfigured remote host is never queried.
         let hosts = self.root.path().join("gh").join("hosts.yml");
         let mut known = fs::read_to_string(&hosts).unwrap_or_default();
         if !known.lines().any(|line| line == format!("{host}:")) {
@@ -268,8 +260,6 @@ fn git(repo: &Path, args: &[&str]) {
 fn github_polling_budget_coalesces_reads_and_pauses_every_surface() {
     let fake = FakeGh::new();
 
-    // Authentication polling must remain local. Repeated probes reuse a
-    // token/config read rather than validating remotely with auth status.
     for _ in 0..2 {
         match github::check_gh_status() {
             github::GhStatus::Authenticated { username } => assert_eq!(username, "mock-user"),
@@ -279,8 +269,6 @@ fn github_polling_budget_coalesces_reads_and_pauses_every_surface() {
     assert_eq!(fake.command_count("auth token "), 1);
     assert_eq!(fake.command_count("config get "), 1);
 
-    // Duplicate sidebar/workspace readers must share one real CLI request,
-    // including when their first calls arrive concurrently.
     let shared = fake.repo("shared", "github-shared.example.test", "healthy");
     let barrier = Arc::new(Barrier::new(8));
     std::thread::scope(|scope| {
@@ -316,7 +304,6 @@ fn github_polling_budget_coalesces_reads_and_pauses_every_surface() {
         "concurrent cold callers must share a quota probe"
     );
 
-    // A successful mutation discards the read cache immediately.
     fs::write(shared.join(".fake-gh-title"), "after").unwrap();
     github::close_pull_request(&shared, 42).unwrap();
     assert_eq!(
@@ -353,8 +340,6 @@ fn github_polling_budget_coalesces_reads_and_pauses_every_surface() {
         );
     }
 
-    // A refusal in the backend must stop other backend read paths, even
-    // though those surfaces have separate frontend query observers.
     let refused = fake.repo("refused", "github-paused.example.test", "refused");
     let sibling = fake.repo("paused-sibling", "github-paused.example.test", "healthy");
     assert!(github::list_prs_overview(&refused).is_err());
@@ -383,7 +368,6 @@ fn github_polling_budget_coalesces_reads_and_pauses_every_surface() {
         "manual refresh must preserve host cooldown"
     );
 
-    // Explicit writes may succeed while passive reads remain paused.
     github::close_pull_request(&refused, 42).unwrap();
     assert!(github::list_prs_overview(&refused).is_err());
     assert_eq!(
@@ -392,8 +376,6 @@ fn github_polling_budget_coalesces_reads_and_pauses_every_surface() {
         "successful writes must not clear a host cooldown"
     );
 
-    // The cooldown is scoped to its host; pending checks on another host
-    // still return useful JSON even when gh exits nonzero for their state.
     let independent = fake.repo("independent", "github-independent.example.test", "healthy");
     assert_eq!(github::list_prs_overview(&independent).unwrap().len(), 1);
     let checks = github::get_pr_checks(&independent, Some(42)).unwrap();
@@ -402,8 +384,6 @@ fn github_polling_budget_coalesces_reads_and_pauses_every_surface() {
     assert_eq!(checks[0].conclusion.as_deref(), Some("pending"));
     assert_eq!(fake.count(&independent, "pr checks "), 1);
 
-    // Manual refresh invalidates one repository, including cached data
-    // shared with another checkout, without evicting its neighbor's rows.
     let refresh = fake.repo("refresh", "github-refresh.example.test", "healthy");
     let same_repo = fake.repo("refresh-sibling", "github-refresh.example.test", "healthy");
     let other_repo = fake.repo("refresh-other", "github-refresh.example.test", "healthy");
@@ -460,8 +440,6 @@ fn github_polling_budget_coalesces_reads_and_pauses_every_surface() {
         "manual refresh must preserve retry backoff for failed reads"
     );
 
-    // A complete REST pagination combines bounded pages, and every page
-    // remains cached when another observer requests the same comments.
     let paginated = fake.repo("paginated", "github-pages.example.test", "healthy");
     let comments = github::get_pr_inline_comments(&paginated, 42).unwrap();
     assert_eq!(comments.len(), 101);
@@ -498,10 +476,8 @@ fn github_polling_budget_coalesces_reads_and_pauses_every_surface() {
         "next GraphQL page must be stopped before spawning gh"
     );
 
-    // Page deadlines share one operation budget. The second fake process
-    // replaces itself with sleep so killing gh also closes its pipes.
     let slow_pages = fake.repo("slow-pages", "github-slow-pages.example.test", "healthy");
-    github::list_prs_overview(&slow_pages).unwrap(); // warm local auth and quota
+    github::list_prs_overview(&slow_pages).unwrap();
     fs::write(slow_pages.join(".fake-gh-mode"), "slow-pages").unwrap();
     let started = Instant::now();
     let error = github_budget::run(

@@ -35,10 +35,6 @@ pub struct PullRequestInfo {
     pub checks_passing: Option<bool>,
     #[serde(alias = "updatedAt", default)]
     pub updated_at: Option<String>,
-    /// When the pull request was opened. One string field, added for the
-    /// timeline's synthesized "opened" row — the commit *count* that row
-    /// also shows is deliberately not fetched here, because `commits` is
-    /// an array and this struct is refreshed every 2.5s.
     #[serde(alias = "createdAt", default)]
     pub created_at: Option<String>,
     /// Head commit SHA reported by GitHub. Kept as useful PR metadata, but
@@ -55,62 +51,36 @@ pub struct PullRequestInfo {
     /// `{"login": …}` object, so `parse_pr_json` flattens it by hand.
     #[serde(default)]
     pub head_repository_owner: Option<String>,
-    /// Stage 5 — populated by `get_pull_request` only; list paths
-    /// leave it `None` so a list query stays cheap. Body is truncated
-    /// to 50 KB at a char boundary, mirroring the issue path.
     #[serde(default)]
     pub body: Option<String>,
-    /// Stage 5 — first `MAX_ISSUE_COMMENTS` PR conversation comments
-    /// (review threads ship via the existing `get_pr_review_comments`
-    /// path). Reusing `IssueComment` because the gh JSON shape is
-    /// identical: `{author: {login}, body, createdAt}`.
     #[serde(default)]
     pub comments: Vec<IssueComment>,
-    /// Total comment count on the PR — equal to `comments.len()`
-    /// when under the cap, greater when truncated.
     #[serde(default, rename = "totalComments")]
     pub total_comments: u32,
     /// Author login. Useful for chip tooltips + injection header.
     #[serde(default)]
     pub author: Option<String>,
-    /// gh's `mergeStateStatus`: CLEAN / BLOCKED / DIRTY / BEHIND /
-    /// UNSTABLE / HAS_HOOKS / UNKNOWN. `mergeable` alone cannot tell
-    /// "conflicts with base" from "a required check is still running",
-    /// and the action bar has to name the blocking reason in words.
     #[serde(alias = "mergeStateStatus", default)]
     pub merge_state_status: Option<String>,
-    /// File count for the meta row ("8 files").
     #[serde(alias = "changedFiles", default)]
     pub changed_files: Option<u32>,
-    /// Login that merged it — the merged-elsewhere drift notice names
-    /// a person, not an event.
     #[serde(alias = "mergedBy", default)]
     pub merged_by: Option<String>,
     #[serde(alias = "mergedAt", default)]
     pub merged_at: Option<String>,
-    /// Logins with a review *requested* but not yet given. Drives the
-    /// "Nobody is reviewing this yet" vs. pending-chips branch.
     #[serde(alias = "reviewRequests", default)]
     pub review_requests: Vec<String>,
-    /// One entry per reviewer who has actually submitted a verdict.
     #[serde(alias = "latestReviews", default)]
     pub latest_reviews: Vec<PrReviewSummary>,
 }
 
-/// A reviewer's most recent verdict, flattened from gh's
-/// `latestReviews[].author.login` + `.state`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PrReviewSummary {
     pub author: String,
-    /// APPROVED / CHANGES_REQUESTED / COMMENTED / PENDING / DISMISSED.
     pub state: String,
 }
 
 impl PullRequestInfo {
-    /// State string that feeds the workspace `pr_state` field (and the
-    /// sidebar PR-status icon). Collapses `is_draft: true` into a "DRAFT"
-    /// label so the sidebar can pick the muted draft icon without needing
-    /// a separate `is_draft` column on the workspace.
     pub fn display_state(&self) -> String {
         if self.is_draft {
             "DRAFT".to_string()
@@ -120,7 +90,6 @@ impl PullRequestInfo {
     }
 }
 
-/// True for terminal PR states.
 pub fn is_historical_pr_state(state: &str) -> bool {
     matches!(state, "CLOSED" | "MERGED")
 }
@@ -140,20 +109,12 @@ pub struct IncomingPrItem {
     pub deletions: Option<u32>,
     #[serde(alias = "reviewDecision", default)]
     pub review_decision: Option<String>,
-    /// Summarized from statusCheckRollup: "success", "failure", "pending", or None
     pub checks_status: Option<String>,
     #[serde(alias = "updatedAt", default)]
     pub updated_at: Option<String>,
     pub url: String,
 }
 
-/// One row of the Pull Requests page.
-///
-/// Deliberately not `IncomingPrItem` with fields bolted on: the incoming
-/// list answers "what is aimed at my branch", this answers "what wants
-/// something from me", and the two differ in exactly the fields that
-/// cost money to fetch. Keeping them apart means the cheap call stays
-/// cheap.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PrOverviewItem {
     pub number: u32,
@@ -161,12 +122,8 @@ pub struct PrOverviewItem {
     pub author: String,
     pub head_branch: Option<String>,
     pub is_draft: bool,
-    /// Line counts, when the host served them cheaply. `None` means "not
-    /// measured yet", and the row draws nothing rather than a zero.
     pub additions: Option<u32>,
     pub deletions: Option<u32>,
-    /// APPROVED / CHANGES_REQUESTED / REVIEW_REQUIRED, when the product
-    /// has such a verdict. GitLab has no request-changes concept.
     pub review_decision: Option<String>,
     /// The rollup reduced host-side to one of `passing` / `failing` /
     /// `pending` / `none`. The raw per-check array is 50 rows × N checks
@@ -179,45 +136,23 @@ pub struct PrOverviewItem {
     /// badge, the toast, the "ready to merge" label) must all decline to
     /// judge until it becomes a word.
     pub checks: Option<String>,
-    /// Logins this pull request is waiting on, so the page can group by
-    /// "needs your review" without a second search query.
     pub review_requested_from: Vec<String>,
     pub updated_at: Option<String>,
     pub url: String,
 }
 
-/// The second half of a row, fetched separately because it is the half
-/// that costs seconds.
-///
-/// `statusCheckRollup` makes GitHub compute an aggregate CI state per
-/// pull request server-side, and `additions`/`deletions` make it compute
-/// a diff stat per pull request; both are per-row work on top of a list
-/// that is otherwise a single indexed read. Splitting them out is what
-/// lets the listing paint while they are still being computed.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PrOverviewStats {
     pub number: u32,
-    /// `passing` / `failing` / `pending` / `none`.
     pub checks: String,
     pub additions: Option<u32>,
     pub deletions: Option<u32>,
 }
 
-/// The overview for one repository root, plus who is asking.
-///
-/// `viewer` rides along with the rows rather than being resolved
-/// separately by the caller because the grouping is meaningless without
-/// it: a page that can't tell your PRs from everyone else's is just an
-/// unsorted list.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PrsOverview {
-    /// Signed-in account for this checkout's host, when the CLI names
-    /// one. `None` ⇒ the page can still list, but cannot group.
     pub viewer: Option<String>,
     pub items: Vec<PrOverviewItem>,
-    /// The checkout has no remote, so there was nothing to ask. An answer
-    /// rather than a failure: the page counts it apart from repositories
-    /// it could not reach.
     #[serde(default)]
     pub local_only: bool,
 }
@@ -262,8 +197,6 @@ pub struct InlineReviewComment {
     pub body: String,
     pub path: String,
     pub line: Option<u32>,
-    /// Which column `line` counts in: `"LEFT"` for a comment on a deleted
-    /// line, `"RIGHT"` otherwise. Absent when the host does not say.
     #[serde(default)]
     pub side: Option<String>,
     pub created_at: String,
@@ -279,89 +212,37 @@ pub struct InlineReviewComment {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PrThreadComment {
     pub id: String,
-    /// The same comment's REST id, when the host has one.
-    ///
-    /// Two jobs, both load-bearing: it is the key the UI dedupes on (an
-    /// inline comment already shown inside a thread must not be drawn a
-    /// second time by the flat comment list), and on GitHub it is the
-    /// resource the reply endpoint addresses.
     pub database_id: Option<u64>,
     pub author: String,
     pub body: String,
     pub created_at: String,
 }
 
-/// A conversation anchored to a diff — the unit a reviewer replies to
-/// and resolves.
-///
-/// REST's `pulls/{n}/comments` carries none of this: it is a flat list of
-/// comments with no thread identity and no resolution state, which is why
-/// the GitHub implementation of this one type goes through GraphQL while
-/// everything else on the adapter stays on `gh`'s REST surface.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PrReviewThread {
-    /// The id the reply and resolve calls address.
     pub id: String,
     pub is_resolved: bool,
-    /// The lines this thread was written against are no longer in the
-    /// diff. Labelled, never hidden — an outdated objection is still an
-    /// objection.
     pub is_outdated: bool,
-    /// Whether this host can resolve *this* thread.
-    ///
-    /// Not a per-host constant: GitLab only resolves discussions anchored
-    /// to a diff, and a plain merge-request comment there has no
-    /// resolution state at all. Rendering a Resolve button on one would
-    /// be a control that answers a click with a 400.
     pub is_resolvable: bool,
     pub path: Option<String>,
     pub line: Option<u32>,
-    /// Which column `line` counts in: `"LEFT"` (the old file) or
-    /// `"RIGHT"` (the new one). A thread on a deleted line is numbered in
-    /// the old file, and drawing it at that number on the new side would
-    /// pin it to a line nobody commented on.
     #[serde(default)]
     pub side: Option<String>,
-    /// First line of a multi-line thread. What a suggestion on the
-    /// thread replaces runs from here to `line`.
     #[serde(default)]
     pub start_line: Option<u32>,
-    /// Which column `start_line` counts in. GitHub lets a range start on
-    /// the other side from where it ends, and then the two numbers are in
-    /// different files — no single run of lines to replace.
     #[serde(default)]
     pub start_side: Option<String>,
     pub comments: Vec<PrThreadComment>,
 }
 
-// ── PR timeline ──
-//
-// The host's own history of a pull request, mapped to the handful of
-// shapes the timeline rail actually draws. Two rules govern this model:
-//
-// 1. Every variant here is one the UI can render *specifically* — there
-//    is no variant that exists only to be turned back into a string.
-// 2. Anything else becomes [`PrTimelineEventKind::Other`] carrying a
-//    human label, and is drawn as a plain one-liner. A host that grows a
-//    new event type must never make an entry vanish (the reviewer would
-//    be reading an incomplete history without being told) and must never
-//    make the deserializer fail (which would blank the whole tab).
-
-/// What happened, in the vocabulary the rail draws.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PrTimelineEventKind {
-    /// Synthesized from the PR itself: the API's stream has no "opened".
     Opened { commits: Option<u32> },
     Commented { body: String },
     Reviewed {
-        /// APPROVED / CHANGES_REQUESTED / COMMENTED.
         verdict: String,
         body: String,
-        /// `path:line` of the review's first inline note, when the
-        /// payload already carried one. Never fetched for: one extra
-        /// request per review to decorate a card is not a trade the
-        /// 30s poll can afford.
         anchor: Option<String>,
     },
     Committed { sha: String, message: String },
@@ -371,27 +252,18 @@ pub enum PrTimelineEventKind {
     Reopened,
     ReviewRequested { reviewer: Option<String> },
     Renamed { from: String, to: String },
-    /// Anything the host has that this build does not draw specifically.
     Other { label: String },
 }
 
-/// One row of the host's history.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PrTimelineEvent {
-    /// Stable within one payload — the React key, so a poll that returns
-    /// the same event twice updates a row instead of duplicating it.
     pub id: String,
     pub actor: Option<String>,
-    /// ISO-8601. `None` sorts to the top rather than being dropped.
     pub created_at: Option<String>,
     #[serde(flatten)]
     pub kind: PrTimelineEventKind,
 }
 
-/// Turn a raw event type into the label a one-liner shows.
-///
-/// `head_ref_deleted` → "head ref deleted". Underscores become spaces
-/// because a raw API token in a sentence reads like a leaked internal.
 fn humanize_event(raw: &str) -> String {
     raw.replace('_', " ")
 }
@@ -413,19 +285,12 @@ fn parse_paginated_array(json: &str) -> Vec<serde_json::Value> {
     out
 }
 
-/// Map one raw GitHub timeline row.
-///
-/// Public within the crate so the mapping can be tested against recorded
-/// payloads without a `gh` on PATH — the parsing is the part that breaks,
-/// not the subprocess call around it.
 pub(crate) fn map_github_timeline_event(
     raw: &serde_json::Value,
     index: usize,
 ) -> Option<PrTimelineEvent> {
     let event = raw["event"].as_str().unwrap_or("");
 
-    // `commented` rows carry the author under `user`; the rest under
-    // `actor`. A commit row has neither and names its author inline.
     let actor = raw["actor"]["login"]
         .as_str()
         .or_else(|| raw["user"]["login"].as_str())
@@ -440,8 +305,6 @@ pub(crate) fn map_github_timeline_event(
         .or_else(|| raw["committer"]["date"].as_str())
         .map(|s| s.to_string());
 
-    // Ids are per-resource and a commit row has a `sha` instead, so the
-    // index is folded in: two events can share neither.
     let id = raw["id"]
         .as_u64()
         .map(|n| n.to_string())
@@ -453,7 +316,6 @@ pub(crate) fn map_github_timeline_event(
     let kind = match event {
         "commented" => {
             let body = raw["body"].as_str().unwrap_or("").trim().to_string();
-            // A comment with no text is a deletion artefact, not history.
             if body.is_empty() {
                 return None;
             }
@@ -495,9 +357,6 @@ pub(crate) fn map_github_timeline_event(
             from: raw["rename"]["from"].as_str().unwrap_or("").to_string(),
             to: raw["rename"]["to"].as_str().unwrap_or("").to_string(),
         },
-        // Includes the empty string: a row with no `event` at all is
-        // still a row, and saying "unknown event" is more honest than
-        // dropping it.
         other => PrTimelineEventKind::Other {
             label: humanize_event(if other.is_empty() { "unknown event" } else { other }),
         },
@@ -511,7 +370,6 @@ pub(crate) fn map_github_timeline_event(
     })
 }
 
-/// Map a whole raw GitHub timeline payload.
 pub(crate) fn map_github_timeline(rows: &[serde_json::Value]) -> Vec<PrTimelineEvent> {
     rows.iter()
         .enumerate()
@@ -519,15 +377,6 @@ pub(crate) fn map_github_timeline(rows: &[serde_json::Value]) -> Vec<PrTimelineE
         .collect()
 }
 
-/// The host's history of one pull request.
-///
-/// `GET /repos/{owner}/{repo}/issues/{n}/timeline` with a plain Accept
-/// header — the preview header this endpoint once needed is long retired,
-/// and sending it now is a way to get a 415 from GitHub Enterprise.
-///
-/// The stream has no "opened" event, so the caller synthesizes one from
-/// the pull request it already holds; doing it here would cost a second
-/// request for data every caller already has.
 pub fn get_pr_timeline(repo_path: &Path, pr_number: u32) -> Result<Vec<PrTimelineEvent>, String> {
     let nwo = get_repo_nwo(repo_path)?;
     let endpoint = format!("repos/{nwo}/issues/{pr_number}/timeline");
@@ -603,7 +452,6 @@ fn gh_config_dir() -> Option<PathBuf> {
     dirs::home_dir().map(|home| home.join(".config").join("gh"))
 }
 
-/// Hosts the user signed in to with `gh auth login` (keys of `hosts.yml`).
 fn gh_signed_in_hosts() -> Vec<String> {
     gh_config_dir()
         .and_then(|dir| std::fs::read_to_string(dir.join("hosts.yml")).ok())
@@ -623,12 +471,6 @@ fn parse_gh_hosts_yml(text: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Whether a GitHub credential may be used for `host`. A remote URL is
-/// repository content, so a host only qualifies by exact match against
-/// github.com (or one of GitHub's own service hosts), a `*.ghe.com` tenancy, or a host the user configured
-/// (`GH_HOST`, `gh auth login`, or a GitHub mapping in Settings → Source
-/// Control). gh hands `GH_ENTERPRISE_TOKEN` to *any* other host, so a
-/// hostname that merely contains "github" must never qualify.
 pub(crate) fn gh_host_is_trusted(host: &str) -> bool {
     gh_host_trusted_in(
         host,
@@ -661,7 +503,6 @@ fn gh_host_trusted_in(
     if signed_in_hosts().iter().any(|known| *known == host) {
         return true;
     }
-    // Settings keys are bare hostnames: the user's port is dropped there.
     let bare = match host.rsplit_once(':') {
         Some((name, port)) if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => name,
         _ => host.as_str(),
@@ -683,9 +524,6 @@ fn local_gh_auth(host: &str) -> LocalGhAuth {
     }
     let cache = GH_LOCAL_AUTH.get_or_init(Mutex::default);
     let fingerprint = auth_fingerprint(host);
-    // Serialize local keyring reads too: a page fan-out should not open one
-    // secret-service round trip per repository. Tokens stay in this bounded
-    // in-memory cache only; never log or persist them.
     let mut cache = cache.lock().unwrap_or_else(|error| error.into_inner());
     if let Some((fetched_at, previous, auth)) = cache.get(host) {
         if *previous == fingerprint && fetched_at.elapsed() < CLI_AVAILABILITY_TTL {
@@ -722,7 +560,6 @@ fn local_gh_auth(host: &str) -> LocalGhAuth {
     auth
 }
 
-/// Credential identity is a process-local hash; it never contains the token.
 pub(crate) fn gh_credential_identity(host: &str) -> Option<u64> {
     local_gh_auth(host).identity
 }
@@ -731,9 +568,6 @@ pub(crate) fn gh_api_token(host: &str) -> Option<Arc<str>> {
     local_gh_auth(host).token
 }
 
-/// `gh auth status` validates credentials remotely. Token availability and the
-/// configured login are local checks, so polling auth cannot spend API quota or
-/// turn a temporary API cooldown into a spurious logged-out state.
 pub fn check_gh_status() -> GhStatus {
     let host = std::env::var("GH_HOST").unwrap_or_else(|_| "github.com".to_owned());
     check_gh_status_for_host(&host)
@@ -753,9 +587,6 @@ pub(crate) fn check_gh_status_for_path(repo_path: &Path) -> GhStatus {
     }
 }
 
-/// Extract USERNAME from a `gh auth status` stream, wherever gh chose
-/// to print it. Only lines that describe a login are considered, so a
-/// hypothetical "account" in an error message can't produce a viewer.
 #[cfg(test)]
 fn parse_auth_status_username(stream: &str) -> Option<String> {
     stream
@@ -779,7 +610,6 @@ fn run_gh_json(repo_path: &Path, args: &[&str]) -> Result<serde_json::Value, Str
     serde_json::from_str(&output).map_err(|e| format!("Failed to parse gh JSON: {e}"))
 }
 
-/// Returns None on non-zero exit (e.g. "no PR for this branch") instead of Err.
 fn run_gh_optional(repo_path: &Path, args: &[&str]) -> Option<String> {
     run_gh(repo_path, args).ok()
 }
@@ -799,8 +629,6 @@ pub fn gh_available() -> bool {
         })
         .unwrap_or(false)
 }
-
-// ── GitHub Issues ──
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum IssueState {
@@ -846,21 +674,14 @@ pub struct GitHubIssue {
     pub url: String,
     #[serde(default)]
     pub body: Option<String>,
-    /// Stage 4 — populated by `get_github_issue` (detail fetch only;
-    /// `list_github_issues` leaves it empty). Capped at the first
-    /// `MAX_ISSUE_COMMENTS` items.
     #[serde(default)]
     pub comments: Vec<IssueComment>,
-    /// Total comment count on the issue. Equal to `comments.len()` when
-    /// the issue has fewer than `MAX_ISSUE_COMMENTS` comments; greater
-    /// when truncated.
     #[serde(default, rename = "totalComments")]
     pub total_comments: u32,
     #[serde(default, rename = "updatedAt")]
     pub updated_at: Option<String>,
 }
 
-/// Cached display data for a workspace's linked issue.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LinkedIssue {
     pub number: u64,
@@ -870,21 +691,10 @@ pub struct LinkedIssue {
     pub labels: Vec<String>,
 }
 
-pub const MAX_ISSUE_BODY_BYTES: usize = 50 * 1024; // 50 KB
+pub const MAX_ISSUE_BODY_BYTES: usize = 50 * 1024;
 const ISSUE_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
-/// Stage 4 — cap the comment list shipped to the agent so a long
-/// thread can't blow out the prompt. The full count is preserved in
-/// `total_comments` so the agent can still see "20 of 250 shown".
 pub const MAX_ISSUE_COMMENTS: usize = 20;
 
-/// Run `gh` with a timeout. Returns Err if the process doesn't finish in time.
-/// Map a finished `gh` invocation onto the `Result` callers branch on.
-///
-/// Split out of `run_gh_timed` because the branch-PR pollers key their
-/// preserve-vs-clear decision on exactly this mapping: a non-zero exit must
-/// surface as `Err`, never as a successful-but-empty `Ok` (which they treat as
-/// authoritative and act on by clearing). Being process-free, it is unit
-/// testable without a live `gh`.
 #[cfg(test)]
 fn gh_exit_result(
     command: &str,
@@ -982,7 +792,6 @@ pub fn get_github_issue(repo_path: &Path, number: u64) -> Result<GitHubIssue, St
 
     let mut issue = parse_issue_json(&v);
 
-    // Populate body (truncated to 50KB)
     if let Some(body) = v["body"].as_str() {
         let truncated = if body.len() > MAX_ISSUE_BODY_BYTES {
             let mut end = MAX_ISSUE_BODY_BYTES;
@@ -1007,9 +816,6 @@ pub fn get_github_issue(repo_path: &Path, number: u64) -> Result<GitHubIssue, St
     Ok(issue)
 }
 
-/// Extract `IssueComment` entries from `gh`'s `--json comments` output.
-/// Returns (truncated comments slice, total count). Pure function so
-/// tests can hit it directly.
 fn parse_issue_comments(v: &serde_json::Value) -> (Vec<IssueComment>, u32) {
     let Some(arr) = v.as_array() else {
         return (Vec::new(), 0);
@@ -1060,8 +866,6 @@ fn parse_issue_json(v: &serde_json::Value) -> GitHubIssue {
     }
 }
 
-/// Generate a branch name suggestion from an issue.
-/// Format: `{number}-{kebab-title}` (max ~60 chars for the title portion).
 pub fn suggest_branch_name(number: u64, title: &str) -> String {
     let slug: String = title
         .to_lowercase()
@@ -1069,7 +873,6 @@ pub fn suggest_branch_name(number: u64, title: &str) -> String {
         .map(|c| if c.is_alphanumeric() { c } else { '-' })
         .collect();
 
-    // Collapse multiple hyphens and trim
     let mut collapsed = String::new();
     let mut prev_hyphen = false;
     for c in slug.chars() {
@@ -1084,21 +887,15 @@ pub fn suggest_branch_name(number: u64, title: &str) -> String {
         }
     }
 
-    // Trim trailing hyphens
     let trimmed = collapsed.trim_end_matches('-');
 
-    // Truncate title portion to ~60 chars, break at word boundary
     let max_title_len = 60;
     let title_slug = if trimmed.len() > max_title_len {
-        // Back off to a char boundary so a multibyte slug (CJK, accented,
-        // Cyrillic — all kept by is_alphanumeric above) never panics on the
-        // byte-index slice. Mirrors the body-truncation sites elsewhere here.
         let mut end = max_title_len;
         while end > 0 && !trimmed.is_char_boundary(end) {
             end -= 1;
         }
         let truncated = &trimmed[..end];
-        // Find last hyphen to break at word boundary
         if let Some(pos) = truncated.rfind('-') {
             &truncated[..pos]
         } else {
@@ -1111,10 +908,6 @@ pub fn suggest_branch_name(number: u64, title: &str) -> String {
     format!("feature/{number}-{title_slug}")
 }
 
-/// Fetch a single PR by number with body + first 20 conversation
-/// comments — Stage 5 detail path. Mirrors `get_github_issue`'s
-/// shape so the chat composer can reuse the same loading-then-resolve
-/// chip lifecycle. Body truncates at 50 KB on a char boundary.
 pub fn get_pull_request(repo_path: &Path, number: u32) -> Result<PullRequestInfo, String> {
     if !gh_available() {
         return Err("gh CLI is not installed".into());
@@ -1162,34 +955,14 @@ pub fn get_pull_request(repo_path: &Path, number: u32) -> Result<PullRequestInfo
     Ok(pr)
 }
 
-/// Cap on the diff size we fetch in full mode. Anything bigger gets
-/// truncated to a head-anchored prefix with a "[diff truncated at
-/// 100KB]" trailer; the agent can still read the full diff via the
-/// suggested gh command. Chosen large enough that small/medium PRs
-/// always come through whole, small enough that a 5MB monorepo
-/// migration doesn't blow out the prompt.
 pub const MAX_PR_DIFF_BYTES: usize = 100 * 1024;
 
-/// Fetch the diff for a PR — `--name-only` by default (cheap, fits
-/// in a single chip preview), full unified diff when `full=true`.
-/// Truncates the full-diff variant at `MAX_PR_DIFF_BYTES` on a char
-/// boundary so the prompt stays bounded.
 pub fn get_pr_diff(repo_path: &Path, number: u32, full: bool) -> Result<String, String> {
     get_pr_diff_capped(repo_path, number, full, MAX_PR_DIFF_BYTES)
 }
 
-/// Cap for the diff the Code tab renders.
-///
-/// A prompt has to stay small; a review surface has to be *complete*.
-/// Truncating here would mean a reviewer scrolls to the end of what
-/// looks like the diff and never learns there was more — and every note
-/// they write below the cut would anchor against lines the host doesn't
-/// agree exist. 4MB clears any pull request a person is going to read
-/// line by line, and the per-file size threshold in the UI is what keeps
-/// the rendering cheap.
 pub const MAX_PR_REVIEW_DIFF_BYTES: usize = 4 * 1024 * 1024;
 
-/// The whole patch, for reviewing rather than summarising.
 pub fn get_pr_review_diff(repo_path: &Path, number: u32) -> Result<String, String> {
     get_pr_diff_capped_inner(repo_path, number, true, MAX_PR_REVIEW_DIFF_BYTES, true)
 }
@@ -1278,10 +1051,6 @@ fn format_pr_diff_preview(output: String, full: bool, max_bytes: usize, number: 
     if !full || output.len() <= max_bytes {
         return output;
     }
-    // Full diff exceeded the cap — truncate at a char boundary and
-    // signpost what was cut so the agent doesn't silently miss
-    // hunks. The trailing pointer mirrors `get_github_issue`'s
-    // truncation marker.
     let mut end = max_bytes;
     while end > 0 && !output.is_char_boundary(end) {
         end -= 1;
@@ -1300,9 +1069,6 @@ fn run_git_optional(repo_path: &Path, args: &[&str]) -> Option<String> {
     crate::git_provider::detect::run_git(repo_path, args)
 }
 
-/// Parse a GitHub remote into `(owner, repository)`. The normalized identity
-/// is used only to tell an origin branch from a fork branch; all other hosts
-/// deliberately fall back to the unqualified branch selector.
 fn parse_github_remote(remote_url: &str) -> Option<(String, String)> {
     let remote_url = remote_url.trim();
     let path = if let Some(path) = remote_url.strip_prefix("git@github.com:") {
@@ -1359,11 +1125,6 @@ fn branch_head_owner_filter(
     }
 }
 
-/// Does this PR's head repository belong to the owner the branch expects?
-/// With no expected owner every PR qualifies. With one, a PR that failed to
-/// report its head repository owner cannot be confirmed as the fork's and
-/// is rejected — the alternative would be attaching an upstream PR to a
-/// fork workspace that merely shares a branch name.
 fn pr_matches_expected_owner(pr: &PullRequestInfo, expected_owner: Option<&str>) -> bool {
     let Some(expected) = expected_owner else {
         return true;
@@ -1399,19 +1160,6 @@ fn is_newer_pr(candidate: &PullRequestInfo, current: &PullRequestInfo) -> bool {
         .is_gt()
 }
 
-/// Choose the PR that represents a branch today. An open/draft PR always wins
-/// over historical work when a branch name has been reused; otherwise the most
-/// recently updated PR wins. Historical PRs are suppressed only on the
-/// repository default branch, where they usually describe reverse-merge
-/// history rather than the workspace's work item.
-///
-/// `expected_owner` scopes the match to one head-repository owner for
-/// fork-tracking branches — see `branch_head_owner_filter`.
-///
-/// Candidates are ordered newest-first (highest PR number) before selection so
-/// the outcome never depends on the order gh happened to return, and so a
-/// heavily-reused branch name whose history was truncated by `--limit` still
-/// resolves deterministically to the newest PR it did see.
 fn select_branch_pr(
     pull_requests: impl IntoIterator<Item = PullRequestInfo>,
     branch: &str,
@@ -1468,13 +1216,10 @@ pub fn get_branch_pr(repo_path: &Path) -> Result<Option<PullRequestInfo>, String
     Ok(resolve_branch_pr(repo_path)?.pr)
 }
 
-// Sidebar discovery is branch-scoped and intentionally omits detail fields.
 #[cfg(test)]
 #[path = "github_discovery_tests.rs"]
 mod discovery_tests;
 
-// Sidebar discovery is branch-scoped, never a truncated repository-wide list.
-// Each request is bounded to 16 connections of at most 100 lightweight rows.
 const DISCOVERY_BRANCHES_PER_QUERY: usize = 16;
 const DISCOVERY_ROWS_PER_BRANCH: usize = 100;
 const DISCOVERY_GRAPHQL_FIELDS: &str = "number url state title headRefName baseRefName isDraft updatedAt createdAt headRefOid headRepositoryOwner { login }";
@@ -1489,7 +1234,6 @@ struct DiscoveryScope {
 
 impl DiscoveryScope {
     fn resolve(repo_path: &Path) -> Result<Self, String> {
-        // Use the quota owner's host selection, including GH_HOST / GH_REPO.
         let host = crate::github_budget::host_for_path(repo_path)?;
         let selector = std::env::var("GH_REPO")
             .ok()
@@ -1563,8 +1307,6 @@ impl DiscoveryScope {
     }
 }
 
-/// A poll snapshot may outlive a checkout move, deletion or remote attachment.
-/// Read back the same id AND effective checkout path before publishing badges.
 pub(crate) fn workspace_pr_poll_target_is_current(
     targets: &[(String, String)],
     workspace_id: &str,
@@ -1659,16 +1401,12 @@ fn query_discovery(
     if branches.is_empty() || branches.len() > DISCOVERY_BRANCHES_PER_QUERY {
         return Err("Invalid GitHub discovery batch size".into());
     }
-    // An account switch while local git was scanned must not mix two users'
-    // answers. The shared quota owner still admits and meters every request.
     if gh_credential_identity(&scope.host) != scope.account {
         return Err("GitHub account changed during workspace discovery".into());
     }
     let query = format!("query={}", discovery_query(scope, branches, open_only));
     let owner = format!("owner={}", scope.owner);
     let name = format!("name={}", scope.repository);
-    // Flat first:100 connections with no nested connections: conservatively
-    // one point per branch plus overhead, not the generic nested-read cap.
     let output = crate::github_budget::run_bounded_graphql(
         repo_path,
         &[
@@ -1692,8 +1430,6 @@ fn query_discovery(
     parse_discovery_response(&output, branches)
 }
 
-/// The request planner is shared by strong and side-branch discovery. Sibling
-/// paths share a selected host/repository/account, not merely an origin URL.
 fn discover_grouped(
     requests: &[(PathBuf, DiscoveryScope, Vec<String>)],
     open_only: bool,
@@ -1828,8 +1564,6 @@ impl WorkspaceDiscovery {
     }
 }
 
-/// Positional results retain the caller's workspace/path identity. A partial or
-/// failed branch connection is Err for affected workspaces, never a clear.
 pub fn get_workspace_prs_batch(paths: &[PathBuf]) -> Vec<Result<Vec<SourcedPr>, String>> {
     get_workspace_prs_batch_with(
         paths
@@ -1910,13 +1644,6 @@ fn get_workspace_prs_batch_with(
     results
 }
 
-/// The current branch's PR plus the branch context that produced it.
-///
-/// The context is not decoration: the side-branch fallback needs to know
-/// which branch already answered "no PR" (to exclude it from the candidate
-/// list) and whether that branch is the repository default (where no fallback
-/// may run at all), and re-deriving either would mean re-running local git
-/// commands the primary lookup already ran.
 struct BranchPrLookup {
     branch: String,
     default_branch: Option<String>,
@@ -1954,8 +1681,6 @@ fn resolve_branch_pr(repo_path: &Path) -> Result<BranchPrLookup, String> {
     })
 }
 
-/// Drop derived caches after a successful remote mutation. The coordinator
-/// clears raw responses separately; neither action releases an account pause.
 pub(crate) fn invalidate_github_reads() {
     if let Some(cache) = SIDE_BRANCH_PR_CACHE.get() {
         cache
@@ -1965,20 +1690,10 @@ pub(crate) fn invalidate_github_reads() {
     }
 }
 
-/// How many HEAD reflog entries the side-branch fallback reads.
-///
-/// The window is bounded by entry count rather than wall-clock age on
-/// purpose: reflog timestamps are rewritten by `git gc` and absent from a
-/// fresh clone, while "the last handful of things this worktree checked out"
-/// is exactly the question the fallback wants answered.
 const REFLOG_SCAN_ENTRIES: usize = 50;
 
-/// How many distinct recently-checked-out branches the fallback considers.
 const REFLOG_CANDIDATE_LIMIT: usize = 5;
 
-/// Reuse a successful single-workspace side-branch result for one minute.
-/// The poll batch uses its own shared branch connections; this memo only
-/// avoids repeated local reflog reads on the single-PR consumer path.
 const FALLBACK_PR_LIST_TTL: Duration = Duration::from_secs(60);
 
 /// Memoized fallback outcome, keyed by `(worktree path, current branch)`.
@@ -1996,17 +1711,6 @@ type SideBranchPrCache =
     Mutex<HashMap<(PathBuf, String, DiscoveryScope), (Instant, Option<PullRequestInfo>)>>;
 static SIDE_BRANCH_PR_CACHE: OnceLock<SideBranchPrCache> = OnceLock::new();
 
-/// TTL memoization over a `Mutex<HashMap>`: `compute` runs only when no
-/// entry younger than `ttl` exists for `key`.
-///
-/// Errors are never cached — a dropped network or an expired `gh` token
-/// must be retried on the next call, not pinned for a minute. Expired
-/// entries are swept on write, so the map is bounded by the repos actually
-/// polled in one TTL window.
-///
-/// The lock is released while `compute` runs, so two racing callers may
-/// both compute; the outcome is identical either way and holding a global
-/// mutex across a subprocess would be worse.
 fn memoize_ok<K, V, E>(
     cache: &Mutex<HashMap<K, (Instant, V)>>,
     key: K,
@@ -2089,7 +1793,6 @@ fn parse_recent_checkout_branches(
     candidates
 }
 
-/// Complete branch-scoped open PR connections for the side-branch fallback.
 fn fallback_pr_list(
     repo_path: &Path,
     branches: &[String],
@@ -2142,9 +1845,6 @@ fn get_side_branch_pr(
     })
 }
 
-/// The uncached body of [`get_side_branch_pr`] — every local git probe the
-/// fallback makes lives here, so the memo above is the only thing standing
-/// between it and the 5s sweep.
 fn resolve_side_branch_pr(
     repo_path: &Path,
     lookup: &BranchPrLookup,
@@ -2221,9 +1921,6 @@ fn select_first_candidate_pr(
             // `git config` reads behind it — is never reached.
             return None;
         }
-        // `is_default_branch` is irrelevant now that only open/draft rows
-        // reach here — it exists to suppress historical PRs — so the
-        // cheaper `false` is passed rather than re-deriving the default.
         select_branch_pr(
             matching,
             candidate,
@@ -2233,37 +1930,20 @@ fn select_first_candidate_pr(
     })
 }
 
-/// Upper bound on worktree-owned branches considered in one sweep. A stack
-/// deep enough to exceed this is past the point where a sidebar pill is the
-/// right surface for it anyway.
 const WORKTREE_BRANCH_LIMIT: usize = 32;
 
-/// Why a PR belongs to a workspace — which decides what may be concluded
-/// from it.
-///
-/// Carried to the frontend on every stored PR so the lifecycle rules there
-/// read the provenance directly, instead of inferring it from how many PRs
-/// happen to be in the set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PrSource {
-    /// The checked-out branch's own PR. Branch identity owns the badge.
     Branch,
-    /// A PR on a branch reachable from this worktree's HEAD and not yet in the
-    /// upstream default branch — this checkout's own work, typically one layer
-    /// of a stack. As strong as `Branch`.
     Worktree,
-    /// The recently-checked-out fallback: a PR opened from a branch this
-    /// worktree visited and left. Worth a badge, never worth a conclusion.
     SideBranch,
 }
 
-/// A PR together with how it was attributed to the workspace.
 #[derive(Debug, Clone)]
 pub struct SourcedPr {
     pub pr: PullRequestInfo,
     pub source: PrSource,
-    /// Checkout whose HEAD established worktree ownership.
     pub checkout_branch: Option<String>,
 }
 
@@ -2325,11 +2005,6 @@ fn worktree_owned_branches(repo_path: &Path, default_branch: &str) -> Vec<String
         .collect()
 }
 
-/// Every `branch.<name>.remote` and `remote.<name>.url` in one read.
-///
-/// Fork disambiguation needs both per branch, and asking git key by key cost
-/// three processes per stack branch per poll. The whole answer is a handful
-/// of lines, so it is read once and looked up in memory.
 #[derive(Debug, Default)]
 struct RemoteConfig {
     branch_remote: HashMap<String, String>,
@@ -2338,8 +2013,6 @@ struct RemoteConfig {
 
 impl RemoteConfig {
     fn read(repo_path: &Path) -> Self {
-        // `--get-regexp` exits non-zero when nothing matches; an empty config
-        // is the correct reading of that, not an error.
         let text = crate::git_provider::detect::run_git_allow_empty(
             repo_path,
             &[
@@ -2352,8 +2025,6 @@ impl RemoteConfig {
         Self::parse(&text)
     }
 
-    /// Branch names keep their dots and slashes (`branch.ui-pass/01.remote`),
-    /// so the name is everything between the fixed prefix and suffix.
     fn parse(text: &str) -> Self {
         let mut config = Self::default();
         for line in text.lines() {
@@ -2376,7 +2047,6 @@ impl RemoteConfig {
         config
     }
 
-    /// Same answer as [`resolve_branch_head_owner`], from memory.
     fn head_owner(&self, branch: &str) -> Option<String> {
         let tracking_url = self
             .branch_remote
@@ -2390,27 +2060,6 @@ impl RemoteConfig {
     }
 }
 
-/// Every PR this workspace owns, primary first, each tagged with why.
-///
-/// A workspace produces a set, not a single PR: an agent handed a multi-part
-/// plan routinely lands a branch and a PR per concern. [`get_workspace_pr`]
-/// answers "which one PR best describes this workspace"; this answers "what
-/// has this workspace actually opened", which is what the sidebar needs in
-/// order to say *nine PRs, four merged* instead of naming one of them.
-///
-/// Worktree-owned discovery is skipped on the repository default branch, for
-/// the same reason the side-branch fallback is: a checkout of `main` is not a
-/// unit of work, and branches reachable from it but not yet pushed are
-/// ordinary local history rather than anything it opened.
-///
-/// Sibling workspaces are grouped by the selected host/repository/account.
-/// Current and worktree-owned branches share bounded alias queries; only a
-/// complete strong empty answer admits a second, open-only side-branch batch.
-/// Detail hydration is intentionally left to the PR-detail read owner.
-///
-/// Error contract matches [`get_workspace_pr`] exactly: `Err` means the
-/// lookup could not answer and the stored set must be preserved, while an
-/// empty vector is the authoritative "this workspace has no PRs".
 pub fn get_workspace_prs(repo_path: &Path) -> Result<Vec<SourcedPr>, String> {
     get_workspace_prs_batch(&[repo_path.to_owned()])
         .pop()
@@ -2443,8 +2092,6 @@ fn get_workspace_prs_with(
     };
 
     if !owned.is_empty() {
-        // A partial set could hide an open stack layer and wrongly settle
-        // the workspace. Preserve the complete stored set on lookup errors.
         let rows = list(repo_path)?;
         let all: Vec<PullRequestInfo> = rows.iter().map(parse_pr_json).collect();
         let with_rows: Vec<(&String, Vec<PullRequestInfo>)> = owned
@@ -2459,8 +2106,6 @@ fn get_workspace_prs_with(
             })
             .filter(|(_, matching)| !matching.is_empty())
             .collect();
-        // Read only once something needs disambiguating — the usual owned
-        // branch has no PR and should cost no config read at all.
         if !with_rows.is_empty() {
             let config = RemoteConfig::read(repo_path);
             for (branch, matching) in with_rows {
@@ -2478,8 +2123,6 @@ fn get_workspace_prs_with(
         }
     }
 
-    // Only when nothing at all was found does the weaker recently-checked-out
-    // fallback run, on the same terms as `get_workspace_pr`.
     if prs.is_empty() && !lookup.is_default_branch() {
         if let Some(pr) = get_side_branch_pr(repo_path, &lookup).unwrap_or(None) {
             prs.push(SourcedPr {
@@ -2494,10 +2137,6 @@ fn get_workspace_prs_with(
     Ok(prs)
 }
 
-/// Move the PR that should own the badge to the front of the set.
-///
-/// The current branch's PR wins outright; otherwise the first open one does.
-/// Order is otherwise preserved, so the rest of the stack stays bottom-up.
 fn promote_primary_pr(prs: &mut [SourcedPr]) {
     let primary = prs
         .iter()
@@ -2511,10 +2150,6 @@ fn promote_primary_pr(prs: &mut [SourcedPr]) {
     }
 }
 
-/// What a workspace-wide PR lookup should do to the stored set. The three
-/// arms are load-bearing: an unanswerable lookup must never be mistaken for
-/// an authoritative empty set, or a dropped network / expired `gh` token
-/// would wipe every badge in the sidebar.
 #[derive(Debug, Clone)]
 pub enum WorkspacePrsOutcome {
     Write(Vec<SourcedPr>),
@@ -2522,7 +2157,6 @@ pub enum WorkspacePrsOutcome {
     Preserve,
 }
 
-/// Single decision point shared by the poller and `refresh_workspace_pr`.
 pub fn workspace_prs_outcome(lookup: Result<Vec<SourcedPr>, String>) -> WorkspacePrsOutcome {
     match lookup {
         Ok(prs) if prs.is_empty() => WorkspacePrsOutcome::Clear,
@@ -2573,8 +2207,6 @@ pub fn create_pull_request(
         args.push("--draft");
     }
 
-    // `gh pr create` has no `--json`; on success it prints the new pull
-    // request's URL, so read that back and ask for the fields by URL.
     let output = run_gh(repo_path, &args)?;
     let url = created_pr_url(&output)
         .ok_or_else(|| format!("gh did not report the new pull request's URL: {}", output.trim()))?;
@@ -2585,8 +2217,6 @@ pub fn create_pull_request(
     Ok(parse_pr_json(&v))
 }
 
-/// The pull request URL in `gh pr create`'s output: the last line that is
-/// a URL, since gh may print notices before it.
 fn created_pr_url(output: &str) -> Option<&str> {
     output
         .lines()
@@ -2661,34 +2291,11 @@ pub fn list_incoming_prs(
     Ok(arr.iter().map(parse_incoming_pr_json).collect())
 }
 
-/// The fields the listing asks for. Named rather than inlined so the
-/// split is one assertable string instead of a habit — a test can hold
-/// the expensive fields out of it, which is the only thing standing
-/// between this and someone adding "just one more field" back.
 pub const OVERVIEW_FAST_FIELDS: &str =
     "number,title,author,headRefName,isDraft,updatedAt,reviewDecision,url,reviewRequests";
 
-/// The fields the stats call asks for — everything the listing refused.
 pub const OVERVIEW_STATS_FIELDS: &str = "number,statusCheckRollup,additions,deletions";
 
-/// Every open pull request in this repository — the fast half.
-///
-/// The fields here are the ones GitHub can serve straight off the pull
-/// request record: who, what, which branch, and who it is waiting on.
-/// Grouping rides along deliberately (`reviewRequests` + `author`), so
-/// "Needs your review" is correct in the first paint rather than after a
-/// second round trip — triage is the entire reason the page exists.
-///
-/// What is *not* here is `statusCheckRollup`, `additions` and
-/// `deletions`. Each of those is per-row work the host does on demand —
-/// an aggregate CI state computed across every check run, and a diff
-/// stat computed against the merge base — and together they dominate the
-/// call: measured across a dozen repositories the split listing returned
-/// in ~4.0s against ~7.1s for the combined one. The same reasoning
-/// already applied to `list_incoming_prs` above; this is that trade
-/// made for the page, with the difference that here the missing half is
-/// fetched immediately afterwards by `list_prs_overview_stats` and
-/// merged in, rather than dropped.
 pub fn list_prs_overview(repo_path: &Path) -> Result<Vec<PrOverviewItem>, String> {
     let output = run_gh_timed(
         repo_path,
@@ -2750,15 +2357,11 @@ pub fn list_prs_overview_stats(repo_path: &Path) -> Result<Vec<PrOverviewStats>,
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GhRateLimit {
     pub graphql_remaining: i64,
-    /// Unix seconds. Zero means the host did not say.
     pub graphql_reset: i64,
     pub core_remaining: i64,
     pub core_reset: i64,
 }
 
-/// Short on purpose: this call exists to end a stall, so waiting a long
-/// time for it defeats the point. A timeout here just leaves the caller
-/// with its own default back-off.
 const RATE_LIMIT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// `repo_path` is only a working directory for `gh`. `gh api` does not
@@ -2771,12 +2374,6 @@ pub fn rate_limit(repo_path: &Path) -> Result<GhRateLimit, String> {
     parse_rate_limit(&output)
 }
 
-/// Split out from the shell-out so the shape can be tested without one.
-///
-/// A missing `resources` object is an error rather than a zeroed answer:
-/// the caller's fallback is a fixed back-off, which is a better thing to
-/// do with a reply we cannot read than to invent "exhausted, refills at
-/// the epoch" from it.
 fn parse_rate_limit(output: &str) -> Result<GhRateLimit, String> {
     let v: serde_json::Value =
         serde_json::from_str(output).map_err(|e| format!("Failed to parse gh JSON: {e}"))?;
@@ -2784,10 +2381,6 @@ fn parse_rate_limit(output: &str) -> Result<GhRateLimit, String> {
         .get("resources")
         .filter(|r| r.is_object())
         .ok_or_else(|| "Expected a resources object from gh api rate_limit".to_string())?;
-    // A bucket the host did not report reads as exhausted-with-no-reset,
-    // which the caller turns into its minimum back-off. Guessing a
-    // generous "plenty remaining" would keep it hammering a host that
-    // has already said no.
     let bucket = |name: &str| -> (i64, i64) {
         let b = &resources[name];
         (
@@ -2805,9 +2398,6 @@ fn parse_rate_limit(output: &str) -> Result<GhRateLimit, String> {
     })
 }
 
-/// `passing` / `failing` / `pending` / `none` — the four states a row
-/// can be drawn in, decided here so both products answer in the same
-/// vocabulary and the frontend never sees a raw check array.
 pub fn rollup_state(v: &serde_json::Value) -> String {
     match summarize_checks_status(v).as_deref() {
         Some("failure") => "failing".to_string(),
@@ -2824,7 +2414,6 @@ fn parse_overview_pr_json(v: &serde_json::Value) -> PrOverviewItem {
         author: v["author"]["login"].as_str().unwrap_or("").to_string(),
         head_branch: v["headRefName"].as_str().map(|s| s.to_string()),
         is_draft: v["isDraft"].as_bool().unwrap_or(false),
-        // The stats call fills these; the fast listing never asks.
         additions: None,
         deletions: None,
         review_decision: v["reviewDecision"]
@@ -2847,17 +2436,6 @@ fn parse_overview_stats_json(v: &serde_json::Value) -> PrOverviewStats {
     }
 }
 
-/// Merge a PR. Both the Review panel's merge sheet and the Changes
-/// panel toolbar go through here.
-///
-/// `delete_branch` used to be unconditional, which made the one
-/// irreversible action in the app also silently destroy the branch the
-/// user might still be standing in. The merge sheet asks now, so the
-/// answer has to be able to be "no".
-///
-/// `commit_title` / `commit_body` map to `--subject` / `--body`. gh
-/// rejects both on `--rebase` (there is no merge commit to title), so
-/// they are only passed for squash and merge commits.
 pub fn merge_pull_request(
     repo_path: &Path,
     pr_number: u32,
@@ -2872,8 +2450,6 @@ pub fn merge_pull_request(
     Ok(())
 }
 
-/// The flag assembly on its own, so the rebase rule can be tested
-/// without a repository or a `gh` on PATH.
 fn merge_args(
     pr_number: u32,
     method: &str,
@@ -2937,8 +2513,6 @@ pub fn set_pull_request_ready(
     Ok(())
 }
 
-/// Edit title and/or body. A `None` field is left untouched — passing
-/// an empty `--body` would erase a description the user never opened.
 pub fn update_pull_request(
     repo_path: &Path,
     pr_number: u32,
@@ -2986,25 +2560,14 @@ pub fn request_pull_request_review(
     Ok(())
 }
 
-/// How many trailing log lines a failing check's excerpt keeps.
 const CHECK_LOG_EXCERPT_LINES: usize = 40;
 
-/// Best-effort tail of a failing check's log.
-///
-/// Deliberately forgiving: the excerpt is a nicety on the failing-check
-/// card, so every way this can come up empty (no matching run, a check
-/// that isn't a GitHub Actions job, `gh run view` refusing) returns
-/// `Ok("")` and the card renders without it. Only a hard CLI failure is
-/// an `Err`, and even that the UI treats as "no excerpt".
 pub fn get_check_log_excerpt(
     repo_path: &Path,
     pr_number: u32,
     check_name: &str,
 ) -> Result<String, String> {
     let number_str = pr_number.to_string();
-    // Resolve the PR's head sha, then the failing workflow run on it.
-    // `gh run list` is branch/commit scoped, so this avoids fetching a
-    // run from an unrelated branch that happens to share a job name.
     let Some(sha) = run_gh_optional(
         repo_path,
         &[
@@ -3036,10 +2599,6 @@ pub fn get_check_log_excerpt(
         return Ok(String::new());
     };
 
-    // A commit can fail several workflows at once, and the excerpt is
-    // shown under *one* named check. Handing back the first failing run
-    // regardless of name puts one workflow's log under another's card,
-    // which reads as a fact and is not one.
     let Some(run_id) = pick_failing_run(&runs, check_name) else {
         return Ok(String::new());
     };
@@ -3051,36 +2610,12 @@ pub fn get_check_log_excerpt(
     Ok(tail_check_log(&log, check_name))
 }
 
-/// Tail of one GitHub Actions job's failed-step log, addressed by job id.
-///
-/// A check's name is its job's name, not its workflow's, so resolving the run
-/// from the name (as [`get_check_log_excerpt`] does) misses ordinary
-/// `CI` / `test` pairs. Callers that have the job id from a check's details
-/// URL use this instead.
-/// `repo` is a `HOST/OWNER/REPO` selector, so the job is looked up in that
-/// repository whatever the checkout's remotes currently point at.
 pub fn get_job_log_excerpt(repo_path: &Path, repo: &str, job_id: u64) -> Result<String, String> {
     let job = job_id.to_string();
     let log = run_gh(repo_path, &["run", "view", "--job", &job, "--repo", repo, "--log-failed"])?;
     Ok(tail_check_log(&log, ""))
 }
 
-/// Pick the failing run whose workflow name goes with `check_name`.
-///
-/// Rows arrive newest first as `databaseId\tname`. The names are related
-/// but not equal — a check is a job inside a workflow, so GitHub renders
-/// them as `CI / test (ubuntu)` against a workflow called `CI` — so the
-/// same prefix convention [`tail_check_log`] uses decides it, in either
-/// direction. No match is `None`: an unrelated run's log is worse than
-/// no log.
-///
-/// The *best* match wins, not the first one seen. Workflow names share
-/// prefixes all the time — `CI` and `CI-lint` in one repository is
-/// ordinary — and taking the first row meant a check called
-/// `CI-lint / job` was answered with `CI`'s log whenever `CI` happened to
-/// be newer. An exact name beats a prefix, and among prefixes the longest
-/// workflow name wins, because that is the most specific claim any row is
-/// making about this check.
 fn pick_failing_run(rows: &str, check_name: &str) -> Option<String> {
     let needle = check_name.trim();
     if needle.is_empty() {
@@ -3096,16 +2631,11 @@ fn pick_failing_run(rows: &str, check_name: &str) -> Option<String> {
             let score = match_quality(name, needle)?;
             Some((score, id.to_string()))
         })
-        // `max_by_key` keeps the *last* maximum; rows arrive newest
-        // first, so the reversed index keeps the newest of an equally
-        // good set — the behaviour the first-match version had.
         .enumerate()
         .max_by_key(|(index, (score, _))| (*score, std::cmp::Reverse(*index)))
         .map(|(_, (_, id))| id)
 }
 
-/// How well a workflow name answers for a check name, or `None` when it
-/// does not answer for it at all. Higher is better.
 fn match_quality(run_name: &str, check_name: &str) -> Option<(u8, usize)> {
     let run = run_name.trim().to_ascii_lowercase();
     let check = check_name.trim().to_ascii_lowercase();
@@ -3113,18 +2643,11 @@ fn match_quality(run_name: &str, check_name: &str) -> Option<(u8, usize)> {
         return Some((2, run.len()));
     }
     if check.starts_with(&run) || run.starts_with(&check) {
-        // The longer workflow name is the more specific claim.
         return Some((1, run.len()));
     }
     None
 }
 
-/// Trim a `gh run view --log-failed` dump to the interesting tail.
-///
-/// The dump prefixes every line with `job\tstep\ttimestamp `. Lines for
-/// the named job are preferred; when the name doesn't match anything
-/// (job names and check names diverge on matrix builds) the whole log's
-/// tail is used rather than returning nothing.
 fn tail_check_log(log: &str, check_name: &str) -> String {
     let needle = check_name.trim();
     let matching: Vec<&str> = if needle.is_empty() {
@@ -3146,15 +2669,11 @@ fn tail_check_log(log: &str, check_name: &str) -> String {
         .join("\n")
 }
 
-/// Drop the `job\tstep\t2026-01-01T00:00:00.000Z ` prefix gh puts on
-/// every log line, leaving the message the user actually wants to read.
 fn strip_log_prefix(line: &str) -> &str {
     let rest = match line.rsplit_once('\t') {
         Some((_, rest)) => rest,
         None => line,
     };
-    // The timestamp is the first whitespace-delimited token of what's
-    // left; it is only a prefix when it parses as one.
     match rest.split_once(' ') {
         Some((first, tail)) if first.len() >= 20 && first.contains('T') && first.ends_with('Z') => {
             tail
@@ -3163,10 +2682,6 @@ fn strip_log_prefix(line: &str) -> &str {
     }
 }
 
-/// Checks for a pull request. `number = None` means "whatever PR the
-/// checked-out branch has", which is the panel's case; the Pull Requests
-/// page passes a number because the PR being read is very often not the
-/// one this checkout is standing on.
 pub fn get_pr_checks(repo_path: &Path, number: Option<u32>) -> Result<Vec<CheckInfo>, String> {
     // `gh pr checks --json` only accepts a specific field set:
     // bucket / completedAt / description / event / link / name /
@@ -3221,8 +2736,6 @@ pub fn get_pr_checks(repo_path: &Path, number: Option<u32>) -> Result<Vec<CheckI
         .collect())
 }
 
-/// Conversation-level reviews. `number = None` reads the current
-/// branch's PR; the Pull Requests page passes the selected one.
 pub fn get_pr_review_comments(
     repo_path: &Path,
     number: Option<u32>,
@@ -3264,7 +2777,6 @@ pub fn get_pr_review_comments(
         .collect())
 }
 
-/// Get "owner/repo" string for API calls.
 fn get_repo_nwo(repo_path: &Path) -> Result<String, String> {
     run_gh(repo_path, &["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"])
 }
@@ -3279,10 +2791,6 @@ pub fn get_pr_inline_comments(
     parse_inline_comments(&json_str)
 }
 
-/// Inline comments of `host`'s `owner/repo` pull request, past the shared
-/// read cache: the caller has just seen a new review and must not be
-/// answered from a list cached before it existed. The repository is
-/// explicit so a checkout whose remotes changed cannot redirect the read.
 pub fn get_pr_inline_comments_fresh(
     repo_path: &Path,
     host: &str,
@@ -3290,7 +2798,6 @@ pub fn get_pr_inline_comments_fresh(
     pr_number: u32,
 ) -> Result<Vec<InlineReviewComment>, String> {
     let endpoint = format!("repos/{nwo}/pulls/{pr_number}/comments");
-    // The paginator expects the endpoint right after `api`.
     let args = ["api", endpoint.as_str(), "--hostname", host, "--paginate"];
     let json_str = crate::github_budget::run_fresh(repo_path, &args, Duration::from_secs(15))?;
     parse_inline_comments(&json_str)
@@ -3312,7 +2819,6 @@ fn parse_inline_comments(json_str: &str) -> Result<Vec<InlineReviewComment>, Str
         .collect())
 }
 
-/// One entry of REST's `pulls/{n}/comments`.
 fn parse_inline_comment(c: &serde_json::Value) -> InlineReviewComment {
     InlineReviewComment {
         id: c["id"].as_u64().unwrap_or(0),
@@ -3327,26 +2833,8 @@ fn parse_inline_comment(c: &serde_json::Value) -> InlineReviewComment {
     }
 }
 
-// ── Review threads ──
-//
-// Three calls, and the first of them is the reason the other two exist.
-//
-// `GET /pulls/{n}/comments` — what `get_pr_inline_comments` above reads —
-// returns comments, not conversations: no thread id, no resolution state,
-// no "this no longer matches a line". Grouping it by `pull_request_review_id`
-// (which is what this surface used to do) reconstructs *who said it in one
-// sitting*, not *what is still open*, and those are different questions.
-// Only GraphQL's `reviewThreads` answers the second, so that is where the
-// thread list comes from.
-
-/// The comment selection both thread queries read, named once so the
-/// follow-up page and the first page cannot drift apart.
 const THREAD_COMMENT_NODES: &str = "nodes{id databaseId author{login} body createdAt}";
 
-/// How many long threads will be re-fetched in full. A pull request with
-/// more than this many hundred-comment threads is not a review surface
-/// any more, and the cap keeps a pathological one from firing a request
-/// storm at the host.
 const MAX_THREAD_COMMENT_REFETCHES: usize = 20;
 
 /// The thread query, written for `gh api graphql --paginate`.
@@ -3374,9 +2862,6 @@ comments(first:100){{pageInfo{{hasNextPage endCursor}}{THREAD_COMMENT_NODES}}}}}
     )
 }
 
-/// Every comment on one thread, for the threads the first query could
-/// not finish. `--paginate` follows this connection because it is the
-/// only one in the document.
 fn thread_comments_query() -> String {
     format!(
         "\
@@ -3387,8 +2872,6 @@ pageInfo{{hasNextPage endCursor}}{THREAD_COMMENT_NODES}}}}}}}}}"
     )
 }
 
-/// Conversation threads on a pull request's diff, with their resolution
-/// state.
 pub fn get_pr_review_threads(
     repo_path: &Path,
     pr_number: u32,
@@ -3398,10 +2881,6 @@ pub fn get_pr_review_threads(
         .split_once('/')
         .ok_or_else(|| format!("Unexpected repository name: {nwo}"))?;
 
-    // Deliberately `run_gh`, not `run_gh_optional`: a failed thread fetch
-    // has to reach the caller as an error so the surface keeps the
-    // threads it already has and says how old they are. An empty list
-    // means "no threads", and it may only ever mean that.
     let json = run_gh(
         repo_path,
         &[
@@ -3412,7 +2891,6 @@ pub fn get_pr_review_threads(
             &format!("owner={owner}"),
             "-f",
             &format!("name={name}"),
-            // Typed, so `number` arrives as the Int! the query declares.
             "-F",
             &format!("number={pr_number}"),
             "-f",
@@ -3422,9 +2900,6 @@ pub fn get_pr_review_threads(
 
     let mut threads = parse_review_threads(&json);
 
-    // A thread longer than one page came back cut off. Best effort from
-    // here: a thread that keeps only its first page is still readable,
-    // so a failed follow-up costs that thread's tail, not the tab.
     for thread_id in truncated_thread_ids(&json)
         .into_iter()
         .take(MAX_THREAD_COMMENT_REFETCHES)
@@ -3447,9 +2922,6 @@ pub fn get_pr_review_threads(
             continue;
         };
         let comments = parse_thread_comments(&page);
-        // Only ever a superset. A follow-up that came back shorter than
-        // what is already on screen is a bad answer, not a shorter
-        // thread.
         if comments.len() > thread.comments.len() {
             thread.comments = comments;
         }
@@ -3458,7 +2930,6 @@ pub fn get_pr_review_threads(
     Ok(threads)
 }
 
-/// Ids of the threads whose comment connection reported another page.
 pub(crate) fn truncated_thread_ids(json: &str) -> Vec<String> {
     let mut out = Vec::new();
     for page in parse_paginated_array(json) {
@@ -3480,8 +2951,6 @@ pub(crate) fn truncated_thread_ids(json: &str) -> Vec<String> {
     out
 }
 
-/// One comment node, mapped. Shared so the first page and the follow-up
-/// pages cannot disagree about what a comment is.
 fn parse_thread_comment(c: &serde_json::Value) -> PrThreadComment {
     PrThreadComment {
         id: c["id"].as_str().unwrap_or_default().to_string(),
@@ -3492,8 +2961,6 @@ fn parse_thread_comment(c: &serde_json::Value) -> PrThreadComment {
     }
 }
 
-/// Every comment in a `thread_comments_query` response, pagination and
-/// all.
 pub(crate) fn parse_thread_comments(json: &str) -> Vec<PrThreadComment> {
     let mut out = Vec::new();
     for page in parse_paginated_array(json) {
@@ -3541,9 +3008,6 @@ pub(crate) fn parse_review_threads(json: &str) -> Vec<PrReviewThread> {
                 })
                 .unwrap_or_default();
 
-            // A thread with nothing readable in it is not a thread. It
-            // would render as an empty card with a Resolve button, which
-            // is the worst of both.
             if comments.is_empty() {
                 continue;
             }
@@ -3552,7 +3016,6 @@ pub(crate) fn parse_review_threads(json: &str) -> Vec<PrReviewThread> {
                 id,
                 is_resolved: node["isResolved"].as_bool().unwrap_or(false),
                 is_outdated: node["isOutdated"].as_bool().unwrap_or(false),
-                // Every GitHub review thread can be resolved.
                 is_resolvable: true,
                 path: node["path"].as_str().map(|s| s.to_string()),
                 line: node["line"].as_u64().map(|n| n as u32),
@@ -3567,18 +3030,6 @@ pub(crate) fn parse_review_threads(json: &str) -> Vec<PrReviewThread> {
     out
 }
 
-/// Post a reply into an existing thread.
-///
-/// REST, not the `addPullRequestReviewThreadReply` mutation, for one
-/// reason: this endpoint's semantics are unambiguous — the reply is
-/// created, published, and attributed to the caller, full stop. The
-/// mutation's `pullRequestReviewId` input is optional in the schema but
-/// its behaviour when omitted (does the reply publish, or does it sit in
-/// a pending review only the author can see?) is not something this build
-/// can verify against a live host, and a reply that silently lands in a
-/// draft review is exactly the failure this surface is supposed to make
-/// impossible. The thread payload already carries the comment's REST id,
-/// so the certain route costs nothing.
 pub fn reply_to_pr_thread(
     repo_path: &Path,
     pr_number: u32,
@@ -3630,12 +3081,6 @@ pub fn set_pr_thread_resolved(
     Ok(())
 }
 
-// NOTE: As of 2026-04-26 the Review tab UI no longer exposes review
-// submission — the composer was removed in the visual-match PR
-// (`feature/review-tab-visual-match`) in favour of a quieter resting
-// layout. This command is retained intact in case the UI is restored
-// later (e.g. command palette action, modal, or context menu). Don't
-// delete without confirming with the maintainer.
 pub fn submit_pr_review(
     repo_path: &Path,
     pr_number: u32,
@@ -3657,23 +3102,12 @@ pub fn submit_pr_review(
     Ok(())
 }
 
-/// One pending line note, in the coordinates GitHub's modern review API
-/// speaks: a file, a side, and a line number on that side.
-///
-/// Not the legacy `position` (an offset into the patch text): position
-/// is only meaningful against one exact diff, so a comment written a
-/// second before a push lands somewhere arbitrary. `line` + `side` are
-/// content coordinates and the host re-resolves them itself.
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct PrDraftComment {
-    /// Path of the file the note is on.
     pub file: String,
     pub body: String,
-    /// `LEFT` (a deleted line) or `RIGHT` (added or context).
     pub side: String,
-    /// Last line of the selection.
     pub line: u32,
-    /// First line of a multi-line selection; absent for one line.
     #[serde(default)]
     pub start_line: Option<u32>,
 }
@@ -3688,8 +3122,6 @@ impl PrDraftComment {
         });
         if let Some(start) = self.start_line {
             v["start_line"] = serde_json::json!(start);
-            // A range can't straddle sides, so the start side is always
-            // the end side; sending it makes that explicit to the API.
             v["start_side"] = serde_json::json!(self.side);
         }
         v
@@ -3705,13 +3137,6 @@ fn run_gh_stdin(repo_path: &Path, args: &[&str], stdin: &str) -> Result<String, 
     crate::github_budget::run_stdin(repo_path, args, stdin, Duration::from_secs(15))
 }
 
-/// Post one inline comment immediately, outside any review.
-///
-/// `commit_id` must be the head the diff on screen was rendered from. A
-/// stale one does not fail: GitHub accepts it and pins the comment to
-/// the superseded commit, where it shows as outdated and nobody reads
-/// it. The caller re-anchors before calling this, and that is the only
-/// reason it is safe.
 pub fn add_pr_inline_comment(
     repo_path: &Path,
     pr_number: u32,
@@ -3740,14 +3165,6 @@ fn review_event(event: &str) -> &'static str {
     }
 }
 
-/// Submit a review and all of its line notes as one request.
-///
-/// One request because the alternative — a review plus N comment posts
-/// — can half-succeed, and a half-sent review is visible to the author
-/// while the reviewer still thinks it's a draft. GitHub makes this
-/// all-or-nothing: a single unresolvable line 422s the whole call and
-/// nothing is created. The caller validates every anchor locally first
-/// so that 422 is a bug, not a workflow.
 pub fn submit_pr_review_with_comments(
     repo_path: &Path,
     pr_number: u32,
@@ -3757,8 +3174,6 @@ pub fn submit_pr_review_with_comments(
     commit_id: &str,
 ) -> Result<(), String> {
     if comments.is_empty() {
-        // No line notes: the plain `gh pr review` path stays exactly as
-        // it was, including its handling of an empty body.
         return submit_pr_review(repo_path, pr_number, event, body);
     }
 
@@ -3787,16 +3202,6 @@ pub fn submit_pr_review_with_comments(
     Ok(())
 }
 
-/// Whether a review 422 means "an anchor went stale between the local
-/// check and the send".
-///
-/// GitHub does not have one sentence for this. The modern
-/// `line`/`start_line` API rejects a line that has moved with
-/// `pull_request_review_thread.line must be part of the diff` and a range
-/// that no longer sits in one hunk with `… must be part of the same
-/// hunk`; the legacy `position` API said `Line could not be resolved`.
-/// All three are the same event to the reviewer, and the message they
-/// need is the same: re-anchor.
 fn is_stale_anchor_error(error: &str) -> bool {
     error.contains("Line could not be resolved")
         || error.contains("must be part of the diff")
@@ -3824,19 +3229,16 @@ fn parse_pr_json(v: &serde_json::Value) -> PullRequestInfo {
         additions: v["additions"].as_u64().map(|n| n as u32),
         deletions: v["deletions"].as_u64().map(|n| n as u32),
         review_decision: v["reviewDecision"].as_str().map(|s| s.to_string()),
-        checks_passing: None, // populated separately via get_pr_checks
+        checks_passing: None,
         updated_at: v["updatedAt"].as_str().map(|s| s.to_string()),
         head_ref_oid: v["headRefOid"]
             .as_str()
             .map(|s| s.to_string())
             .filter(|s| !s.is_empty()),
-        // gh nests this as `{"id": …, "login": …}`; only the login is useful.
         head_repository_owner: v["headRepositoryOwner"]["login"]
             .as_str()
             .map(|s| s.to_string())
             .filter(|s| !s.is_empty()),
-        // Detail-only fields. List paths leave these None / empty so
-        // the cheap query stays cheap.
         body: v["body"]
             .as_str()
             .map(truncate_pr_body)
@@ -3857,7 +3259,6 @@ fn parse_pr_json(v: &serde_json::Value) -> PullRequestInfo {
     }
 }
 
-/// Truncate a PR body at [`MAX_ISSUE_BODY_BYTES`] on a char boundary.
 fn truncate_pr_body(body: &str) -> String {
     if body.len() <= MAX_ISSUE_BODY_BYTES {
         return body.to_string();
@@ -3869,8 +3270,6 @@ fn truncate_pr_body(body: &str) -> String {
     format!("{}\n\n[Description truncated]", &body[..end])
 }
 
-/// `reviewRequests` is a list of requested reviewers; a team request has
-/// `name` where a user request has `login`. Both are worth naming.
 fn parse_review_requests(v: &serde_json::Value) -> Vec<String> {
     v.as_array()
         .map(|arr| {
@@ -4051,9 +3450,6 @@ mod tests {
         assert!(parse_gh_hosts_yml("").is_empty());
     }
 
-    /// End to end with a stub `gh` that records every call and would answer
-    /// any host with a token, the way gh does when `GH_ENTERPRISE_TOKEN` is
-    /// set: a remote on an unconfigured host must never reach it.
     #[cfg(unix)]
     #[test]
     fn enterprise_env_token_never_reaches_an_unconfigured_remote_host() {
@@ -4151,7 +3547,6 @@ mod tests {
             calls()
         );
 
-        // GitHub's own service hosts resolve to github.com before the gate.
         for (name, url) in [
             ("ssh443", "ssh://git@ssh.github.com:443/o/r.git"),
             ("www", "https://www.github.com/o/r.git"),
@@ -4164,7 +3559,6 @@ mod tests {
             );
         }
 
-        // A host the user signed in to with gh keeps working.
         let corp = repo_with_origin("corp", "https://ghe.corp.example/o/r.git");
         assert_eq!(
             crate::github_budget::host_for_path(&corp).unwrap(),
@@ -4232,9 +3626,6 @@ mod tests {
 
     #[test]
     fn test_parse_pr_info_reads_optional_head_ref_oid_and_author() {
-        // The remote SHA is metadata only; older gh output may omit it, so
-        // branch association must not depend on it. A ghost/deleted author
-        // arrives as an empty login and must read as no author.
         let pr = |extra: serde_json::Value| {
             let mut json = serde_json::json!({"number": 1, "url": "https://example", "state": "OPEN", "title": "T"});
             json.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
@@ -4285,8 +3676,6 @@ mod tests {
         }
     }
 
-    /// `branch_pr` plus a head-repository owner, for the fork-disambiguation
-    /// cases. `None` models a row where gh reported no owner at all.
     fn branch_pr_owned_by(
         number: u32,
         state: &str,
@@ -4318,7 +3707,6 @@ mod tests {
     #[test]
     fn test_branch_head_owner_filter_names_only_a_parseable_fork_owner() {
         let upstream = Some("https://github.com/upstream/repo.git");
-        // Same repo (case-insensitively): every PR gh returns is ours.
         assert_eq!(
             branch_head_owner_filter(Some("git@github.com:owner/repo.git"), Some("https://github.com/OWNER/repo.git")),
             None
@@ -4327,17 +3715,12 @@ mod tests {
             branch_head_owner_filter(Some("git@github.com:contributor/repo.git"), upstream),
             Some("contributor".to_string())
         );
-        // A non-GitHub or missing remote yields no filter rather than one
-        // that would reject everything.
         assert_eq!(branch_head_owner_filter(Some("git@gitlab.com:contributor/repo.git"), upstream), None);
         assert_eq!(branch_head_owner_filter(None, upstream), None);
     }
 
     #[test]
     fn test_select_branch_pr_keeps_only_the_fork_owners_pr() {
-        // Both PRs share the branch name; only the fork's is this
-        // workspace's. gh cannot express this server-side (`--head
-        // owner:branch` matches nothing), so the filter runs here.
         let upstream = branch_pr_owned_by(
             10,
             "OPEN",
@@ -4352,8 +3735,6 @@ mod tests {
             "2026-08-01T10:00:00Z",
             Some("Contributor"),
         );
-        // Owner comparison is case-insensitive: git remotes are normalised to
-        // lowercase, gh reports GitHub's canonical casing.
         assert_eq!(
             select_branch_pr(
                 [upstream, fork],
@@ -4368,15 +3749,12 @@ mod tests {
 
     #[test]
     fn test_select_branch_pr_rejects_prs_with_no_owner_when_a_fork_is_expected() {
-        // An unconfirmable row must not be attached to a fork workspace.
         let unknown = branch_pr_owned_by(11, "OPEN", "feature/popup", "2026-08-02T10:00:00Z", None);
         assert!(select_branch_pr([unknown], "feature/popup", Some("contributor"), false).is_none());
     }
 
     #[test]
     fn test_select_branch_pr_ignores_owner_when_no_fork_is_expected() {
-        // Same-repo branches must keep matching even though the list query
-        // now carries owner data.
         let pr = branch_pr_owned_by(12, "OPEN", "feature/popup", "2026-08-02T10:00:00Z", None);
         assert_eq!(
             select_branch_pr([pr], "feature/popup", None, false).map(|pr| pr.number),
@@ -4386,9 +3764,6 @@ mod tests {
 
     #[test]
     fn test_select_branch_pr_keeps_merged_pr_when_remote_sha_advanced() {
-        // Regression: review commits can advance GitHub's PR head beyond the
-        // still-open local worktree. Selection is intentionally independent
-        // of the local SHA, so the MERGED state still reaches the sidebar.
         let merged = branch_pr(
             231,
             "MERGED",
@@ -4437,10 +3812,6 @@ mod tests {
 
     #[test]
     fn test_select_branch_pr_is_independent_of_input_order() {
-        // Candidates are sorted newest-first before selection, so whatever
-        // order gh returns cannot change the answer — including when two
-        // historical PRs share an `updatedAt` and only the number separates
-        // them.
         let a = branch_pr(60, "MERGED", "feature/reused", "2026-08-01T10:00:00Z", None);
         let b = branch_pr(61, "MERGED", "feature/reused", "2026-08-01T10:00:00Z", None);
         let c = branch_pr(59, "MERGED", "feature/reused", "2026-08-01T10:00:00Z", None);
@@ -4456,16 +3827,6 @@ mod tests {
         assert_eq!(descending, Some(61));
     }
 
-    // ── Side-branch badge fallback ──────────────────────────────
-    //
-    // The case these cover: an agent working in a workspace branches off,
-    // commits, pushes, opens a PR, then checks the worktree back. Strict
-    // current-branch association sees no PR, but the workspace visibly
-    // produced one. The fallback finds it from the worktree's own HEAD
-    // reflog — as a *badge* only. Whether that association may also settle
-    // the workspace is decided downstream, from the PR's head branch.
-
-    /// Real `git reflog` HEAD output shape for exactly that sequence.
     const SIDE_BRANCH_REFLOG: &str = "\
 7c1a2b3 HEAD@{0}: checkout: moving from appimage-child-env-hygiene to fix-ui-borders
 9d4e5f6 HEAD@{1}: commit: chore: sanitize child env
@@ -4475,10 +3836,6 @@ mod tests {
 
     #[test]
     fn test_reflog_candidates_find_the_side_branch_the_worktree_returned_from() {
-        // The current branch already answered "no PR" authoritatively, and
-        // the default branch's PR history is reverse-merge noise rather than
-        // this checkout's work — the same reason `select_branch_pr`
-        // suppresses historical PRs there. Both are excluded.
         let candidates =
             parse_recent_checkout_branches(SIDE_BRANCH_REFLOG, "fix-ui-borders", Some("main"), 5);
         assert_eq!(candidates, vec!["appimage-child-env-hygiene".to_string()]);
@@ -4518,10 +3875,6 @@ bbb2222 HEAD@{1}: checkout: moving from side-branch to 9d4e5f6a7b8c9d0e1f2a3b4c5
 
     #[test]
     fn test_reflog_candidates_ignore_non_checkout_records_and_respect_the_cap() {
-        // Commits, resets, rebases and merges all live in the same reflog
-        // and carry no branch identity. Only `checkout: moving from X to Y`
-        // is parsed, and the candidate list stays small so a long reflog
-        // can't turn into a long scan.
         let reflog = "\
 aaa1111 HEAD@{0}: commit: some work
 bbb2222 HEAD@{1}: reset: moving to HEAD~1
@@ -4537,15 +3890,12 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
             candidates,
             vec!["f".to_string(), "e".to_string(), "d".to_string()]
         );
-        // A worktree never switched away from has nothing to fall back to,
-        // so the fallback never reaches `gh` at all.
         let reflog = "aaa1111 HEAD@{0}: commit (initial): first";
         assert!(parse_recent_checkout_branches(reflog, "current", Some("main"), 5).is_empty());
     }
 
     #[test]
     fn test_fallback_takes_the_most_recently_checked_out_branch_with_an_open_pr() {
-        // Recency decides between candidates that both qualify.
         let prs = vec![
             branch_pr(70, "OPEN", "older", "2026-08-05T10:00:00Z", None),
             branch_pr(71, "OPEN", "newer", "2026-08-04T10:00:00Z", None),
@@ -4594,10 +3944,6 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
 
     #[test]
     fn test_fallback_resolves_the_owner_only_for_candidates_that_have_a_pr() {
-        // Owner resolution costs `git config` reads, and the common case is
-        // a handful of recently-visited branches with no open PR at all.
-        // Resolving eagerly inside the scan spent those subprocesses on
-        // every 5s active-workspace tick for nothing.
         let prs = vec![branch_pr(73, "OPEN", "has-pr", "2026-08-05T10:00:00Z", None)];
         let asked = std::cell::RefCell::new(Vec::new());
         let selected = select_first_candidate_pr(
@@ -4619,9 +3965,6 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
 
     #[test]
     fn test_memoize_ok_reuses_a_fresh_entry_and_never_caches_an_error() {
-        // The seam that keeps the fallback off the 5s sweep: within the TTL
-        // a repeat lookup must not re-run the closure (which is where every
-        // `git`/`gh` subprocess lives).
         let cache: Mutex<HashMap<String, (Instant, u32)>> = Mutex::new(HashMap::new());
         let calls = std::cell::Cell::new(0u32);
         let ttl = Duration::from_secs(60);
@@ -4635,18 +3978,13 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
         assert_eq!(memoize_ok(&cache, "k".to_string(), ttl, &mut compute), Ok(1));
         assert_eq!(calls.get(), 1, "one compute per key per TTL window");
 
-        // A different key is a different question — here, another worktree
-        // or the same worktree on a new branch — and is answered at once.
         assert_eq!(memoize_ok(&cache, "other".to_string(), ttl, &mut compute), Ok(2));
 
-        // A zero TTL expires immediately, so the entry is not reused.
         assert_eq!(
             memoize_ok(&cache, "k".to_string(), Duration::ZERO, &mut compute),
             Ok(3)
         );
 
-        // Errors are transient (dropped network, expired token) and must be
-        // retried rather than pinned for a minute.
         let failing = |_: ()| -> Result<u32, String> { Err("gh failed".to_string()) };
         assert!(memoize_ok(&cache, "err".to_string(), ttl, || failing(())).is_err());
         assert_eq!(memoize_ok(&cache, "err".to_string(), ttl, &mut compute), Ok(4));
@@ -4654,8 +3992,6 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
 
     #[test]
     fn test_fallback_applies_the_open_over_history_policy_within_one_candidate() {
-        // A reused branch name resolves to its open PR, not the merged one
-        // that happens to be more recently updated.
         let prs = vec![
             branch_pr(80, "MERGED", "reused", "2026-08-05T10:00:00Z", None),
             branch_pr(81, "OPEN", "reused", "2026-08-01T10:00:00Z", None),
@@ -4690,9 +4026,6 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
 
     #[test]
     fn test_default_branch_checkout_is_recognised_so_the_fallback_can_refuse_it() {
-        // A repo-root workspace sitting on the default branch checks out
-        // every branch in the repo over time; "recently checked out" there
-        // means ordinary branch hopping, not this checkout's own work.
         let on_default = BranchPrLookup {
             branch: "main".to_string(),
             default_branch: Some("main".to_string()),
@@ -4710,9 +4043,6 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
 
     #[test]
     fn test_a_fallback_association_carries_its_own_head_branch() {
-        // This is what lets settlement tell the two association kinds
-        // apart: the badge is stored with the PR's head branch, which for a
-        // side-branch association is not the workspace's checked-out branch.
         let prs = vec![branch_pr(
             250,
             "OPEN",
@@ -4729,9 +4059,6 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
 
     #[test]
     fn test_gh_exit_result_maps_a_non_zero_exit_to_err() {
-        // Load-bearing: the pollers preserve a stored PR badge on `Err` and
-        // clear it on a successful empty list. A failed `gh` must never look
-        // like an empty success.
         let failed = gh_exit_result(
             "pr",
             false,
@@ -4747,8 +4074,6 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
 
     #[test]
     fn test_pr_detail_serialization_round_trip() {
-        // The Stage 5 detail fields must serialize with the
-        // camelCase shape the TS layer expects (`totalComments`).
         let pr = PullRequestInfo {
             number: 42,
             url: "https://github.com/u/r/pull/42".into(),
@@ -4847,12 +4172,9 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
         assert_eq!(comment.author, "reviewer1");
         assert_eq!(comment.path, "src/main.rs");
         assert_eq!(comment.line, Some(42));
-        // A comment on a deleted line counts in the old file.
         assert_eq!(comment.side.as_deref(), Some("LEFT"));
         assert_eq!(comment.pull_request_review_id, Some(200));
     }
-
-    // ── Issue tests ──
 
     #[test]
     fn test_parse_issue_json() {
@@ -4897,7 +4219,6 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
         for (number, title, expected) in [
             (92, "Backend endpoints voor prospectielijst", "feature/92-backend-endpoints-voor-prospectielijst"),
             (5, "Fix: login page (500 error) & redirect", "feature/5-fix-login-page-500-error-redirect"),
-            // Unicode alphanumerics are preserved by is_alphanumeric().
             (10, "Über die Straße gehen", "feature/10-über-die-straße-gehen"),
             (1, "fix---multiple   spaces...and!!!dots", "feature/1-fix-multiple-spaces-and-dots"),
         ] {
@@ -4907,9 +4228,6 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
 
     #[test]
     fn test_suggest_branch_name_long_multibyte_title_does_not_panic() {
-        // 'a' (1 byte) + 20×'技' (3 bytes) = 61-byte slug with no hyphens, so
-        // the truncation runs and byte 60 lands mid-character. Slicing there
-        // by raw byte index would panic; the cut must back off to a boundary.
         let title = format!("a{}", "技".repeat(20));
         let name = suggest_branch_name(1, &title);
         assert!(name.starts_with("feature/1-a"), "got: {name}");
@@ -4921,10 +4239,8 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
         let long_title = "This is a very long issue title that should be truncated to keep the branch name reasonable and not exceed filesystem limits";
         let result = suggest_branch_name(123, long_title);
         assert!(result.starts_with("feature/123-"));
-        // Title portion should be at most ~60 chars
         let title_part = result.strip_prefix("feature/123-").unwrap();
         assert!(title_part.len() <= 60, "Title portion too long: {}", title_part);
-        // Should break at word boundary
         assert!(!result.ends_with('-'));
     }
 
@@ -4945,23 +4261,20 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
 
     #[test]
     fn test_issue_state_serde_json_format() {
-        // Verify that IssueState serializes as simple strings matching the TypeScript type
         let open = serde_json::to_string(&IssueState::Open).unwrap();
         assert_eq!(open, "\"Open\"");
         let closed = serde_json::to_string(&IssueState::Closed).unwrap();
         assert_eq!(closed, "\"Closed\"");
-        // And deserializes back
         let parsed: IssueState = serde_json::from_str("\"Open\"").unwrap();
         assert_eq!(parsed, IssueState::Open);
     }
 
     #[test]
     fn test_linked_issue_defaults_for_missing_fields() {
-        // Simulate deserializing persisted data that has no linked_issue field
         let json = r#"{"number": 1, "title": "T", "state": "Open"}"#;
         let linked: LinkedIssue = serde_json::from_str(json).unwrap();
         assert_eq!(linked.number, 1);
-        assert!(linked.labels.is_empty()); // default empty vec
+        assert!(linked.labels.is_empty());
     }
 
     #[test]
@@ -4997,10 +4310,8 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
             created_at: "2026-01-01T00:00:00Z".into(),
         };
         let json = serde_json::to_string(&comment).unwrap();
-        // Must be camelCase to match the TS type.
         assert!(json.contains("\"createdAt\""));
         assert!(!json.contains("\"created_at\""));
-        // And round-trips back.
         let parsed: IssueComment = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, comment);
     }
@@ -5071,10 +4382,6 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
         }
     }
 
-    // ── Timeline mapping ──
-
-    /// A recorded slice of `GET /issues/{n}/timeline`, including an event
-    /// type this build has never heard of.
     fn timeline_fixture() -> Vec<serde_json::Value> {
         serde_json::from_str(
             r#"[
@@ -5111,8 +4418,6 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
             matches!(kinds[1], PrTimelineEventKind::Reviewed { verdict, .. } if verdict == "CHANGES_REQUESTED"),
             "the verdict is upper-cased so the UI has one vocabulary"
         );
-        // Only the subject line: a commit body in a rail entry pushes
-        // everything after it off the screen.
         assert!(
             matches!(kinds[2], PrTimelineEventKind::Committed { sha, message }
                 if sha == "a1f9c2e5d" && message == "fix: address review"),
@@ -5123,8 +4428,6 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
         assert!(matches!(kinds[6], PrTimelineEventKind::Merged { .. }));
     }
 
-    /// The rule that keeps the tab honest as GitHub grows event types:
-    /// never dropped, never a parse failure, always a readable label.
     #[test]
     fn an_unknown_event_survives_as_a_labelled_one_liner() {
         let events = map_github_timeline(&timeline_fixture());
@@ -5139,8 +4442,6 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
         assert_eq!(unknown.actor.as_deref(), Some("Zeus-Deus"));
     }
 
-    /// The force-push row is what ties the timeline to re-anchoring, so
-    /// it gets its own assertion rather than riding on the sweep above.
     #[test]
     fn the_force_push_event_is_present_and_carries_its_sha() {
         let events = map_github_timeline(&timeline_fixture());
@@ -5164,8 +4465,6 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
 
     #[test]
     fn event_ids_are_unique_even_when_the_host_reuses_one() {
-        // Two rows sharing an id would collapse into one React key and
-        // one of them would silently stop rendering.
         let rows: Vec<serde_json::Value> = serde_json::from_str(
             r#"[{"event":"closed","id":7},{"event":"reopened","id":7}]"#,
         )
@@ -5175,24 +4474,16 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
         assert_ne!(events[0].id, events[1].id);
     }
 
-    /// `--paginate` concatenates one array per page; a naive parse would
-    /// keep page one and drop the rest.
     #[test]
     fn paginated_pages_are_flattened_rather_than_truncated() {
         let joined = r#"[{"event":"closed","id":1}][{"event":"reopened","id":2}]"#;
         assert_eq!(parse_paginated_array(joined).len(), 2);
     }
 
-    // gh moved `auth status` output from stderr to stdout across major
-    // versions; the viewer login must parse from either stream, and a
-    // missing login must yield None rather than an empty-string viewer
-    // (an empty viewer silently files every PR under Watching).
     #[test]
     fn auth_status_username_parses_modern_and_legacy_shapes_only() {
         for (output, expected) in [
-            // Modern stdout shape.
             ("github.com\n  \u{2713} Logged in to github.com account Zeus-Deus (keyring)\n  - Active account: true\n", Some("Zeus-Deus")),
-            // Legacy stderr shape.
             ("Logged in to github.com account octocat (oauth_token)\n", Some("octocat")),
             ("error: account suspended, contact support\n", None),
             ("", None),
@@ -5200,13 +4491,6 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
             assert_eq!(parse_auth_status_username(output).as_deref(), expected, "{output:?}");
         }
     }
-
-    // ── The fast/slow split ──────────────────────────────────────────
-    //
-    // The listing's whole value is what it does *not* ask for, and that
-    // is invisible at the call site — it looks like a comma-separated
-    // string either way. These tests are the thing that notices when a
-    // field quietly moves back across the line.
 
     #[test]
     fn overview_listing_and_stats_split_the_fields() {
@@ -5218,8 +4502,6 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
             assert!(OVERVIEW_STATS_FIELDS.contains(field), "the stats call must ask for {field}");
         }
         assert!(OVERVIEW_STATS_FIELDS.contains("number"));
-        // Triage is the reason the page exists, so "Needs your review" has to
-        // be right in the first paint: author and reviewers ride the fast call.
         for field in ["number", "title", "author", "reviewRequests", "url"] {
             assert!(OVERVIEW_FAST_FIELDS.contains(field), "the listing must carry {field}");
         }
@@ -5243,8 +4525,6 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
         assert_eq!(item.number, 285);
         assert_eq!(item.author, "juliusm");
         assert_eq!(item.review_requested_from, vec!["mock-dev".to_string()]);
-        // None, not "none": nobody has asked yet, which is a different
-        // claim from "this pull request runs no checks".
         assert_eq!(item.checks, None);
         assert_eq!(item.additions, None);
         assert_eq!(item.deletions, None);
@@ -5292,7 +4572,6 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
         assert_eq!(stats[0].deletions, Some(3));
         assert_eq!(stats[1].checks, "pending");
         assert_eq!(stats[2].checks, "passing");
-        // An empty rollup is a host that answered: no checks configured.
         assert_eq!(stats[3].checks, "none");
         assert_eq!(stats[3].additions, None);
     }
@@ -5304,8 +4583,6 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
         assert_eq!(stats.checks, "none");
         assert_eq!(stats.additions, None);
     }
-
-    // ── Review threads ──
 
     /// One page of the GraphQL payload, shaped exactly as
     /// `gh api graphql` returns it (a `data` envelope per page).
@@ -5341,19 +4618,13 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
         assert_eq!(thread.id, "PRRT_kwDOA");
         assert!(!thread.is_resolved);
         assert!(!thread.is_outdated);
-        // Every GitHub thread can be resolved, so the button is never
-        // drawn against a host that would refuse it.
         assert!(thread.is_resolvable);
         assert_eq!(thread.path.as_deref(), Some("src/stores/draft-store.ts"));
         assert_eq!(thread.line, Some(84));
-        // The side and the range start are what let the Code tab hang the
-        // thread on the right row and a suggestion replace the right lines.
         assert_eq!(thread.side.as_deref(), Some("RIGHT"));
         assert_eq!(thread.start_line, Some(82));
         assert_eq!(thread.start_side.as_deref(), Some("RIGHT"));
         assert_eq!(thread.comments.len(), 2);
-        // The REST id rides along: it is what the reply endpoint
-        // addresses and what the UI dedupes the flat list against.
         assert_eq!(thread.comments[0].database_id, Some(8001));
         assert_eq!(thread.comments[0].author, "juliusm");
     }
@@ -5364,19 +4635,12 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
         assert_eq!(threads.len(), 1);
         assert!(threads[0].is_resolved);
         assert!(threads[0].is_outdated);
-        // A thread whose lines left the diff has no line, and that is
-        // not an error — it is the definition of outdated.
         assert_eq!(threads[0].line, None);
-        // Fields the payload does not carry stay absent rather than
-        // being guessed.
         assert_eq!(threads[0].side, None);
         assert_eq!(threads[0].start_line, None);
         assert_eq!(threads[0].start_side, None);
     }
 
-    /// `--paginate` concatenates one *object* per page here (the timeline
-    /// case concatenates arrays). Reading only the first would silently
-    /// hide every thread past the fiftieth.
     #[test]
     fn every_page_of_threads_is_read() {
         let joined = format!(
@@ -5390,8 +4654,6 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
         assert_eq!(threads[1].id, "PRRT_kwDOB");
     }
 
-    /// A thread with nothing readable in it would render as an empty
-    /// card with a Resolve button — worse than not rendering.
     #[test]
     fn a_thread_with_no_readable_comment_is_dropped() {
         let empty = r#"{"id":"PRRT_kwDOC","isResolved":false,"isOutdated":false,
@@ -5400,18 +4662,12 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
         assert!(parse_review_threads(&thread_page(empty)).is_empty());
     }
 
-    /// A payload that is not the shape we expect yields no threads
-    /// rather than a panic: the surface then keeps its last good data.
     #[test]
     fn an_unexpected_payload_yields_no_threads() {
         assert!(parse_review_threads("{}").is_empty());
         assert!(parse_review_threads("not json at all").is_empty());
     }
 
-    /// `--paginate` follows the thread list, not each thread's comments,
-    /// so a thread past the comment page size comes back cut off. Which
-    /// threads those are has to be readable from the payload, or the
-    /// missing comments are missing silently.
     #[test]
     fn a_thread_that_reports_more_comments_is_marked_for_a_follow_up() {
         let truncated = r#"{"id":"PRRT_long","isResolved":false,"isOutdated":false,
@@ -5428,13 +4684,9 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
         let json = thread_page(&format!("{truncated},{complete}"));
         assert_eq!(truncated_thread_ids(&json), vec!["PRRT_long".to_string()]);
 
-        // A payload without the connection's pageInfo at all (an older
-        // recorded response) claims nothing rather than everything.
         assert!(truncated_thread_ids(&thread_page(UNRESOLVED_THREAD)).is_empty());
     }
 
-    /// The follow-up query's own pages, which is where the comments past
-    /// the first hundred actually live.
     #[test]
     fn the_follow_up_reads_every_page_of_one_threads_comments() {
         let page = |id: &str, body: &str| {
@@ -5450,37 +4702,21 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
         assert_eq!(comments[1].id, "PRRC_101");
         assert_eq!(comments[1].author, "juliusm");
 
-        // Same forgiveness as the thread parser: an unusable payload is
-        // no comments, never a panic.
         assert!(parse_thread_comments("{}").is_empty());
         assert!(parse_thread_comments("not json at all").is_empty());
     }
 
-    // ── Failing-check log excerpt ──
-
-    /// A commit can fail several workflows at once. The excerpt is shown
-    /// under one named check, so the run has to be the one that check
-    /// came from — another workflow's log reads as a fact about this
-    /// check and is not one.
     #[test]
     fn the_failing_run_is_matched_to_the_check_that_asked() {
         let rows = "111\tDeploy\n222\tCI\n333\tNightly";
-        // Check names are `workflow / job`, so the workflow name is a
-        // prefix of the check name.
         assert_eq!(
             pick_failing_run(rows, "CI / test (ubuntu-latest)").as_deref(),
             Some("222")
         );
-        // And the other direction, for hosts that report the bare name.
         assert_eq!(pick_failing_run(rows, "Deploy").as_deref(), Some("111"));
-        // Case is not a distinction anybody makes here.
         assert_eq!(pick_failing_run(rows, "nightly").as_deref(), Some("333"));
     }
 
-    /// Workflow names share prefixes all the time. `CI` and `CI-lint` in
-    /// one repository is ordinary, and taking the first matching row put
-    /// `CI`'s log under a `CI-lint` card whenever `CI` was newer — which
-    /// reads as a fact about the failing check and is not one.
     #[test]
     fn the_more_specific_workflow_name_wins_a_shared_prefix() {
         let rows = "111\tCI\n222\tCI-lint";
@@ -5488,20 +4724,15 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
             pick_failing_run(rows, "CI-lint / job").as_deref(),
             Some("222")
         );
-        // Order of the rows is not what decides it.
         let reversed = "222\tCI-lint\n111\tCI";
         assert_eq!(
             pick_failing_run(reversed, "CI-lint / job").as_deref(),
             Some("222")
         );
-        // The less specific check still finds its own workflow.
         assert_eq!(pick_failing_run(rows, "CI / test").as_deref(), Some("111"));
-        // An exact name beats a longer one that merely shares a prefix.
         assert_eq!(pick_failing_run(rows, "CI").as_deref(), Some("111"));
     }
 
-    /// Two runs of the same workflow both match; the newest is the one
-    /// the page is showing, and `gh` lists newest first.
     #[test]
     fn the_newest_of_two_equally_good_rows_is_kept() {
         let rows = "999\tCI\n111\tCI";
@@ -5512,11 +4743,8 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
     fn an_unrelated_failure_is_not_offered_as_this_checks_log() {
         let rows = "111\tDeploy\n222\tCI";
         assert_eq!(pick_failing_run(rows, "Lint"), None);
-        // Nothing to match against is also no match — not "the first
-        // one".
         assert_eq!(pick_failing_run(rows, "   "), None);
         assert_eq!(pick_failing_run("", "CI"), None);
-        // A malformed row is skipped, not treated as an id.
         assert_eq!(pick_failing_run("no-tab-here\n222\tCI", "CI").as_deref(), Some("222"));
     }
 
@@ -5531,8 +4759,6 @@ build\tcompile\t2026-08-16T09:00:03.000Z done";
         assert_eq!(excerpt, "running 3 tests\nassertion failed: left == right");
     }
 
-    /// Job names and check names diverge on matrix builds, and an empty
-    /// card is worse than a slightly wider one.
     #[test]
     fn a_check_name_that_matches_no_job_falls_back_to_the_whole_log() {
         let log = "build\tcompile\t2026-08-16T09:00:00.000Z warming up\n\
@@ -5557,13 +4783,9 @@ build\tcompile\t2026-08-16T09:00:03.000Z done";
             strip_log_prefix("job\tstep\t2026-08-16T09:00:00.000Z hello world"),
             "hello world"
         );
-        // A line whose last tab-separated field is not a timestamp keeps
-        // every word of itself.
         assert_eq!(strip_log_prefix("job\tstep\tnot a timestamp"), "not a timestamp");
         assert_eq!(strip_log_prefix("no tabs at all"), "no tabs at all");
     }
-
-    // ── Merge arguments ──
 
     #[test]
     fn a_merge_commits_subject_and_body_are_passed_through() {
@@ -5581,7 +4803,6 @@ build\tcompile\t2026-08-16T09:00:03.000Z done";
                 "Because."
             ]
         );
-        // Squash takes the same two flags; only the strategy changes.
         let squash = merge_args(7, "squash", false, Some("Ship it"), None);
         assert_eq!(squash[3], "--squash");
         assert!(!squash.contains(&"--delete-branch".to_string()));
@@ -5596,8 +4817,6 @@ build\tcompile\t2026-08-16T09:00:03.000Z done";
         assert_eq!(args, vec!["pr", "merge", "7", "--rebase", "--delete-branch"]);
     }
 
-    /// A blank field is the sheet's default, not an instruction to title
-    /// the commit with whitespace.
     #[test]
     fn blank_message_fields_are_left_off_entirely() {
         assert_eq!(
@@ -5608,11 +4827,8 @@ build\tcompile\t2026-08-16T09:00:03.000Z done";
             merge_args(7, "merge", false, None, None),
             vec!["pr", "merge", "7", "--merge"]
         );
-        // An unrecognised strategy is a merge commit, never a rebase.
         assert_eq!(merge_args(7, "wat", false, None, None)[3], "--merge");
     }
-
-    // ── Draft comment payloads ──
 
     fn draft(start_line: Option<u32>) -> PrDraftComment {
         PrDraftComment {
@@ -5631,17 +4847,11 @@ build\tcompile\t2026-08-16T09:00:03.000Z done";
         assert_eq!(payload["body"], "This allocates twice.");
         assert_eq!(payload["side"], "RIGHT");
         assert_eq!(payload["line"], 42);
-        // No range, so no range keys — GitHub rejects a `start_line`
-        // that equals `line`.
         assert!(payload.get("start_line").is_none());
         assert!(payload.get("start_side").is_none());
-        // The legacy patch offset is never sent: it is only meaningful
-        // against one exact diff.
         assert!(payload.get("position").is_none());
     }
 
-    /// A range cannot straddle sides, so the start side is the end side
-    /// — and saying so explicitly is what keeps GitHub from guessing.
     #[test]
     fn a_multi_line_note_sends_both_ends_on_one_side() {
         let payload = draft(Some(38)).to_json();
@@ -5651,9 +4861,6 @@ build\tcompile\t2026-08-16T09:00:03.000Z done";
         assert_eq!(payload["side"], "RIGHT");
     }
 
-    /// The 422 a reviewer can act on, in every wording GitHub has used
-    /// for it — the modern `line`/`start_line` API does not say "Line
-    /// could not be resolved" at all.
     #[test]
     fn a_stale_anchor_is_recognised_in_every_wording() {
         assert!(is_stale_anchor_error(
@@ -5663,17 +4870,11 @@ build\tcompile\t2026-08-16T09:00:03.000Z done";
             "HTTP 422: pull_request_review_thread.start_line must be part of the same hunk"
         ));
         assert!(is_stale_anchor_error("Line could not be resolved"));
-        // An unrelated failure keeps its own words; replacing them would
-        // send the reviewer re-anchoring notes that are fine.
         assert!(!is_stale_anchor_error("HTTP 403: Resource not accessible"));
     }
 
-    // ── The budget the page gates on ──────────────────────────────────
-
     #[test]
     fn the_graphql_bucket_is_read_off_a_real_reply() {
-        // Trimmed from an actual `gh api rate_limit` response taken
-        // while the page was locked out: core untouched, GraphQL over.
         let limit = parse_rate_limit(
             r#"{"resources":{
                  "core":{"limit":5000,"used":1,"remaining":4999,"reset":1787478026},
@@ -5685,9 +4886,6 @@ build\tcompile\t2026-08-16T09:00:03.000Z done";
 
         assert_eq!(limit.graphql_remaining, 0);
         assert_eq!(limit.graphql_reset, 1787474964);
-        // The two buckets are genuinely independent, and reading the
-        // wrong one is how "the app is broken" gets diagnosed as "the
-        // app is fine": core had 4999 left the whole time.
         assert_eq!(limit.core_remaining, 4999);
         assert_eq!(limit.core_reset, 1787478026);
     }
@@ -5696,8 +4894,6 @@ build\tcompile\t2026-08-16T09:00:03.000Z done";
     fn a_bucket_the_host_did_not_report_reads_as_spent() {
         let limit = parse_rate_limit(r#"{"resources":{"core":{"remaining":10,"reset":5}}}"#)
             .expect("a partial reply still parses");
-        // Not "plenty left": the caller is asking because a request was
-        // already refused, and inventing headroom would send it back.
         assert_eq!(limit.graphql_remaining, 0);
         assert_eq!(limit.graphql_reset, 0);
     }
@@ -5719,10 +4915,6 @@ build\tcompile\t2026-08-16T09:00:03.000Z done";
             "graphql {} left, resets at {} · core {} left, resets at {}",
             limit.graphql_remaining, limit.graphql_reset, limit.core_remaining, limit.core_reset
         );
-        // Not asserting a particular budget — that is the host's
-        // business and changes by the minute. What must hold is that the
-        // reply was understood: a real reset is a plausible epoch, not
-        // the zero a silently-misparsed field would leave behind.
         assert!(limit.graphql_reset > 1_700_000_000, "graphql reset looks unparsed");
         assert!(limit.core_reset > 1_700_000_000, "core reset looks unparsed");
         assert!(limit.core_remaining >= 0);
@@ -5730,8 +4922,6 @@ build\tcompile\t2026-08-16T09:00:03.000Z done";
 
     #[test]
     fn an_unreadable_reply_is_an_error_not_a_zeroed_answer() {
-        // Both of these must fall through to the caller's own back-off
-        // rather than being read as "exhausted until the epoch".
         assert!(parse_rate_limit("not json at all").is_err());
         assert!(parse_rate_limit(r#"{"message":"Bad credentials"}"#).is_err());
     }
@@ -5750,9 +4940,6 @@ build\tcompile\t2026-08-16T09:00:03.000Z done";
 
     #[test]
     fn primary_is_the_current_branchs_pr_even_when_merged() {
-        // Branch identity owns the badge. A workspace sitting on a branch
-        // whose PR already merged must keep naming that PR, not jump to an
-        // unrelated open one further down the stack.
         let mut prs = vec![
             sourced(10, "OPEN", "stack/a", PrSource::Worktree),
             sourced(11, "MERGED", "feature/current", PrSource::Branch),
@@ -5763,8 +4950,6 @@ build\tcompile\t2026-08-16T09:00:03.000Z done";
 
     #[test]
     fn primary_falls_back_to_the_first_open_pr_in_the_stack() {
-        // No PR on the checked-out branch: the bottom of the stack has
-        // merged, so the first PR still carrying work is the better summary.
         let mut prs = vec![
             sourced(20, "MERGED", "stack/01", PrSource::Worktree),
             sourced(21, "MERGED", "stack/02", PrSource::Worktree),
@@ -5772,7 +4957,6 @@ build\tcompile\t2026-08-16T09:00:03.000Z done";
             sourced(23, "OPEN", "stack/04", PrSource::Worktree),
         ];
         promote_primary_pr(&mut prs);
-        // 22 promoted; the rest keep their bottom-up stack order.
         assert_eq!(numbers(&prs), vec![22, 20, 21, 23]);
     }
 
@@ -5788,8 +4972,6 @@ build\tcompile\t2026-08-16T09:00:03.000Z done";
 
     #[test]
     fn workspace_prs_outcome_separates_empty_from_unanswerable() {
-        // The distinction is load-bearing: a dropped network must preserve
-        // the stored set, while a successful empty answer must clear it.
         assert!(matches!(
             workspace_prs_outcome(Ok(Vec::new())),
             WorkspacePrsOutcome::Clear
@@ -5814,27 +4996,18 @@ build\tcompile\t2026-08-16T09:00:03.000Z done";
              remote.origin.url git@github.com:acme/app.git\n\
              remote.fork.url https://github.com/someone/app.git\n",
         );
-        // Same repository as origin: no owner filter needed.
         assert_eq!(config.head_owner("ui-pass/01"), None);
-        // A fork branch is scoped to the fork's owner.
         assert_eq!(config.head_owner("fix.v1.2").as_deref(), Some("someone"));
-        // "." means "tracks a local branch" — never a remote owner.
         assert_eq!(config.head_owner("local-only"), None);
-        // No tracking config at all.
         assert_eq!(config.head_owner("never-pushed"), None);
     }
 
-    /// Real repositories, real worktrees. This is the rule the whole feature
-    /// rests on, so it is exercised against git rather than a stubbed answer.
     mod worktree_discovery {
         use super::super::worktree_owned_branches;
         use std::path::Path;
         use std::process::Command;
         use tempfile::TempDir;
 
-        /// Commits get explicit, increasing timestamps: the result is sorted
-        /// by committer date, and commits made within the same second would
-        /// otherwise leave the order to chance.
         fn git(dir: &Path, args: &[&str], at: u32) {
             let date = format!("2026-01-01T00:{:02}:{:02}Z", at / 60, at % 60);
             let out = Command::new("git")
@@ -5907,8 +5080,6 @@ build\tcompile\t2026-08-16T09:00:03.000Z done";
             };
             let result =
                 get_workspace_prs_with(&repo, lookup, |_| Err("temporary list failure".into()));
-            // The merged current-branch PR must not replace a stored set
-            // that may still contain open stack layers.
             assert!(matches!(
                 workspace_prs_outcome(result),
                 WorkspacePrsOutcome::Preserve
@@ -5957,19 +5128,14 @@ build\tcompile\t2026-08-16T09:00:03.000Z done";
                 3,
             );
 
-            // The agent's move: a commit per concern, a branch cut at each,
-            // HEAD never leaving `ws-branch`.
             commit(&wt, "one.txt", 10);
             git(&wt, &["branch", "stack/01"], 10);
             commit(&wt, "two.txt", 20);
             git(&wt, &["branch", "stack/02"], 20);
             commit(&wt, "three.txt", 30);
             git(&wt, &["branch", "stack/03"], 30);
-            // One more commit so `ws-branch` has its own tip, not stack/03's.
             commit(&wt, "four.txt", 40);
 
-            // A neighbouring workspace's branch, in the same shared refs/heads
-            // but not reachable from this worktree's HEAD.
             git(&repo, &["branch", "neighbour", "main"], 50);
             commit(&repo, "neighbour.txt", 50);
 
@@ -5983,7 +5149,6 @@ build\tcompile\t2026-08-16T09:00:03.000Z done";
         fn excludes_branches_already_in_the_upstream_default() {
             let tmp = TempDir::new().unwrap();
             let repo = cloned_repo(&tmp);
-            // Reachable from HEAD, but also from origin/main — shipped work.
             git(&repo, &["branch", "old-work", "main"], 3);
             git(&repo, &["checkout", "-q", "-b", "fresh"], 4);
             commit(&repo, "fresh.txt", 5);
@@ -6007,8 +5172,6 @@ build\tcompile\t2026-08-16T09:00:03.000Z done";
 
         #[test]
         fn claims_nothing_when_the_default_branch_cannot_be_found() {
-            // With no exclusion ref the query would be "every branch in the
-            // repository". Showing nothing is the safe failure.
             let tmp = TempDir::new().unwrap();
             let repo = cloned_repo(&tmp);
             git(&repo, &["checkout", "-q", "-b", "feature"], 3);
@@ -6027,7 +5190,6 @@ build\tcompile\t2026-08-16T09:00:03.000Z done";
                 &["worktree", "add", "-q", "-b", "idle", wt.to_str().unwrap()],
                 3,
             );
-            // `idle` sits exactly on origin/main, so it is already "shipped".
             assert!(worktree_owned_branches(&wt, "main").is_empty());
         }
     }

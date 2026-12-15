@@ -1,10 +1,3 @@
-//! Which hosting product a checkout's remotes point at.
-//!
-//! Detection is deliberately offline: it reads `git remote -v` (plus the
-//! current branch's upstream) and classifies the *hostname*. No CLI, no
-//! auth, no network — the same properties the old `github::is_github_repo`
-//! gate had, so it can sit on the hot path of the workspace pollers.
-
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{LazyLock, Mutex};
@@ -14,13 +7,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::execution::sanitize_gui_env_std;
 
-/// Which hosting product serves a repository.
-///
-/// Serialized as flat snake_case strings so the value can ride on the
-/// workspace snapshot and be compared in TypeScript without a mapping
-/// table. The variant names are Rust-cased; the wire names are not
-/// derived from them (`GitHub` would render as `git_hub`), so every
-/// variant carries an explicit rename.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum ProviderKind {
     #[serde(rename = "github")]
@@ -31,8 +17,6 @@ pub enum ProviderKind {
     Bitbucket,
     #[serde(rename = "azure_devops")]
     AzureDevOps,
-    /// No remote, a local-only checkout, or a host nothing recognises.
-    /// Never an error: an unclassified repository is a normal state.
     #[default]
     #[serde(rename = "unknown")]
     Unknown,
@@ -49,7 +33,6 @@ impl ProviderKind {
         }
     }
 
-    /// Human-facing product name, for error copy and (later) settings UI.
     pub fn display_name(self) -> &'static str {
         match self {
             ProviderKind::GitHub => "GitHub",
@@ -60,10 +43,6 @@ impl ProviderKind {
         }
     }
 
-    /// Lenient parse for values that arrive from synced settings, where a
-    /// blob written by a newer build (or by hand) must never break the
-    /// read. Separators and case are ignored; anything unrecognised is
-    /// `None` so the caller can drop the entry instead of guessing.
     pub fn parse_lenient(value: &str) -> Option<ProviderKind> {
         let normalized: String = value
             .chars()
@@ -81,30 +60,15 @@ impl ProviderKind {
     }
 }
 
-/// The outcome of classifying a checkout.
-///
-/// `host` is a bare lowercased hostname (no userinfo, no port) — it is
-/// what classification runs against and what error copy may safely echo.
-/// `base_url` is the web origin the host implies, and *does* carry a
-/// port when the remote named one over http/https. An SSH port is
-/// deliberately dropped: `ssh://git@host:2222/…` says nothing about
-/// where the web UI listens, and a `https://host:2222` base would be a
-/// broken link.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DetectedProvider {
     pub kind: ProviderKind,
     pub host: Option<String>,
     pub base_url: Option<String>,
-    /// Which remote the classification came from — see
-    /// [`select_remote`] for the preference order.
     pub remote_name: Option<String>,
 }
 
 impl DetectedProvider {
-    /// The "nothing to go on" result: no remotes, not a repo, or git
-    /// itself unavailable. Callers treat it exactly like a classified
-    /// `Unknown`; only the cache distinguishes them (see
-    /// [`detect_provider`]).
     pub fn unknown() -> Self {
         Self {
             kind: ProviderKind::Unknown,
@@ -121,19 +85,12 @@ impl Default for DetectedProvider {
     }
 }
 
-// ── Remote parsing ──────────────────────────────────────────────
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Remote {
     pub name: String,
     pub url: String,
 }
 
-/// Parse the stdout of `git remote -v` into one entry per remote, in
-/// first-appearance order. `git remote -v` prints a `(fetch)` and a
-/// `(push)` row per remote and they can differ (push-to-fork setups);
-/// the fetch URL is the one that identifies where the code lives, so it
-/// wins when both are present.
 pub(crate) fn parse_remote_lines(text: &str) -> Vec<Remote> {
     let mut out: Vec<Remote> = Vec::new();
     let mut seen_fetch: Vec<String> = Vec::new();
@@ -167,23 +124,13 @@ pub(crate) fn parse_remote_lines(text: &str) -> Vec<Remote> {
     out
 }
 
-/// A remote URL reduced to what detection needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RemoteEndpoint {
-    /// Lowercased hostname with userinfo and port removed.
     pub host: String,
-    /// Web origin implied by the remote, port included when the remote
-    /// used http/https and named one.
     pub base_url: String,
-    /// `host` came from an SSH remote and looks like a GitHub SSH config
-    /// alias. [`resolve_remote_endpoint`] asks ssh for its real `HostName`
-    /// after explicit host mappings had their say.
     ssh_alias: bool,
 }
 
-/// [`parse_remote_endpoint`], then a GitHub SSH alias resolved to the real
-/// host ssh connects to, unless the user mapped the alias itself
-/// (`custom_hosts` keys are lowercased hostnames).
 pub(crate) fn resolve_remote_endpoint(
     url: &str,
     custom_hosts: &HashMap<String, ProviderKind>,
@@ -191,8 +138,6 @@ pub(crate) fn resolve_remote_endpoint(
     resolve_remote_endpoint_with(url, |host| custom_hosts.contains_key(host))
 }
 
-/// [`resolve_remote_endpoint`] with a lazy mapping lookup, for callers that
-/// only want to read settings when an alias is actually in play.
 pub(crate) fn resolve_remote_endpoint_with(
     url: &str,
     is_mapped: impl FnOnce(&str) -> bool,
@@ -207,8 +152,6 @@ fn resolve_with(
 ) -> Option<RemoteEndpoint> {
     let mut endpoint = parse_remote_endpoint(url)?;
     if std::mem::take(&mut endpoint.ssh_alias) && !is_mapped(&endpoint.host) {
-        // Only ssh's own answer redirects the remote: a dotless name may
-        // just as well be a real host reached through corporate DNS.
         if let Some(real) = ssh_hostname(&endpoint.host).filter(|real| *real != endpoint.host) {
             let real = github_canonical_host(&real).map_or(real, str::to_string);
             endpoint.base_url = format!("https://{real}");
@@ -218,8 +161,6 @@ fn resolve_with(
     Some(endpoint)
 }
 
-/// How long one `ssh -G` answer is reused, so editing `~/.ssh/config`
-/// takes effect without restarting.
 #[cfg_attr(test, allow(dead_code))]
 const SSH_HOSTNAME_TTL: Duration = Duration::from_secs(300);
 #[cfg_attr(test, allow(dead_code))]
@@ -229,8 +170,6 @@ const SSH_HOSTNAME_TIMEOUT: Duration = Duration::from_secs(2);
 static SSH_HOSTNAMES: LazyLock<Mutex<HashMap<String, (Instant, Option<String>)>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// The `HostName` ssh would connect to for `alias`, from the user's ssh
-/// config (`ssh -G`). `None` when ssh is missing, fails, or times out.
 fn ssh_config_hostname(alias: &str) -> Option<String> {
     #[cfg(test)]
     return test_ssh_config::hostname(alias);
@@ -247,8 +186,6 @@ pub(crate) mod test_ssh_config {
         static HOSTNAMES: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
     }
 
-    /// Pretend `~/.ssh/config` maps each alias to a `HostName`, for this
-    /// test thread. Unlisted aliases have no `HostName`.
     pub(crate) fn set(entries: &[(&str, &str)]) {
         HOSTNAMES.with(|map| {
             *map.borrow_mut() =
@@ -263,7 +200,6 @@ pub(crate) mod test_ssh_config {
 
 #[cfg_attr(test, allow(dead_code))]
 fn real_ssh_config_hostname(alias: &str) -> Option<String> {
-    // The alias comes from a remote URL: never let it read as an option.
     if alias.starts_with('-')
         || !alias.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
     {
@@ -328,8 +264,6 @@ pub(crate) fn parse_remote_endpoint(url: &str) -> Option<RemoteEndpoint> {
         return None;
     }
 
-    // Strip `user[:pass]@`. The rightmost `@` wins so a password
-    // containing one can't truncate the host.
     let authority = authority
         .rsplit_once('@')
         .map_or(authority.as_str(), |(_, host)| host);
@@ -341,9 +275,6 @@ pub(crate) fn parse_remote_endpoint(url: &str) -> Option<RemoteEndpoint> {
     if host.is_empty() {
         return None;
     }
-    // GitHub's own service hosts (`ssh.github.com:443`, `www.github.com`)
-    // are github.com: gh, the API, the web UI and credential checks only
-    // know that name, and its web origin never carries a port.
     if let Some(canonical) = github_canonical_host(&host) {
         return Some(RemoteEndpoint {
             host: canonical.to_string(),
@@ -354,7 +285,6 @@ pub(crate) fn parse_remote_endpoint(url: &str) -> Option<RemoteEndpoint> {
     let ssh_alias = matches!(scheme.as_str(), "ssh" | "git+ssh" | "ssh+git")
         && looks_like_github_ssh_alias(&host);
 
-    // Only an http(s) remote names a *web* port. See `DetectedProvider`.
     let web_scheme = if scheme == "http" { "http" } else { "https" };
     let keep_port = matches!(scheme.as_str(), "http" | "https");
     let base_url = match port.filter(|_| keep_port) {
@@ -369,10 +299,6 @@ pub(crate) fn parse_remote_endpoint(url: &str) -> Option<RemoteEndpoint> {
     })
 }
 
-/// `github.com` when `host` (optionally `host:port`) is exactly one of
-/// GitHub's own service hostnames, matched case-insensitively and never by
-/// substring or suffix, so `github.com.evil.io` or `evilgithub.com` stay
-/// themselves.
 pub(crate) fn github_canonical_host(host: &str) -> Option<&'static str> {
     let host = host.trim();
     let name = match host.rsplit_once(':') {
@@ -386,15 +312,6 @@ pub(crate) fn github_canonical_host(host: &str) -> Option<&'static str> {
     .then_some("github.com")
 }
 
-/// Whether an SSH remote host may be a GitHub SSH config alias.
-///
-/// Several GitHub accounts on one machine are usually configured as
-/// `Host github-work` → `HostName github.com` in `~/.ssh/config`, so the
-/// remote names the alias, while gh, the API and the web UI only know the
-/// real host. Candidates are a dotless host mentioning "github"
-/// (`github-work`) or `github.com-<label>` / `github.com_<label>` with a
-/// dotless label; only ssh's config decides where they really point. Any
-/// other dotted name (`github.mycorp.com`) is a real hostname.
 fn looks_like_github_ssh_alias(host: &str) -> bool {
     let host = host.to_ascii_lowercase();
     let dotless_alias = !host.contains('.') && host.contains("github");
@@ -405,7 +322,6 @@ fn looks_like_github_ssh_alias(host: &str) -> bool {
     dotless_alias || suffixed_alias
 }
 
-/// Split `host[:port]`, tolerating a bracketed IPv6 literal.
 fn split_host_port(authority: &str) -> Option<(String, Option<String>)> {
     if let Some(rest) = authority.strip_prefix('[') {
         let (host, after) = rest.split_once(']')?;
@@ -416,23 +332,11 @@ fn split_host_port(authority: &str) -> Option<(String, Option<String>)> {
         Some((host, port)) if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => {
             Some((host.to_string(), Some(port.to_string())))
         }
-        // A colon with a non-numeric tail is not a port; keep the whole
-        // authority as the host rather than silently truncating it.
         Some(_) => Some((authority.to_string(), None)),
         None => Some((authority.to_string(), None)),
     }
 }
 
-// ── Classification ──────────────────────────────────────────────
-
-/// Classify a bare hostname.
-///
-/// Order is fixed and load-bearing: an explicit custom-host mapping from
-/// synced settings always wins, because it exists precisely to name a
-/// self-hosted instance whose domain says nothing about the product
-/// (`git.acme.internal`). Only then do the built-in heuristics run —
-/// exact well-known hosts first, then the looser substring rules that
-/// cover the usual self-hosted naming (`gitlab.acme.com`).
 pub(crate) fn classify_host(
     host: &str,
     custom_hosts: &HashMap<String, ProviderKind>,
@@ -458,8 +362,6 @@ pub(crate) fn classify_host(
     if host.ends_with(".dev.azure.com") || host.ends_with(".visualstudio.com") {
         return ProviderKind::AzureDevOps;
     }
-    // A label only: credentials are gated separately on exact, configured
-    // hosts (`github::gh_host_is_trusted`), never on this substring rule.
     if host.contains("github") {
         return ProviderKind::GitHub;
     }
@@ -473,11 +375,6 @@ pub(crate) fn classify_host(
     ProviderKind::Unknown
 }
 
-/// Resolve `git rev-parse --abbrev-ref @{upstream}` (`origin/main`) to
-/// the remote name it names. Matching against the actual remote list
-/// rather than splitting on the first `/` is what makes this correct for
-/// remotes whose own name contains a slash, and for branch names that
-/// contain one.
 pub(crate) fn upstream_remote_name<'a>(upstream: &str, remotes: &'a [Remote]) -> Option<&'a str> {
     remotes
         .iter()
@@ -529,8 +426,6 @@ pub(crate) fn select_remote<'a>(
     origin.or_else(|| remotes.first())
 }
 
-/// Pure core of detection, so the policy above is testable without a
-/// repository on disk.
 pub(crate) fn detect_from_remotes(
     remotes: &[Remote],
     upstream_remote: Option<&str>,
@@ -540,7 +435,6 @@ pub(crate) fn detect_from_remotes(
         return DetectedProvider::unknown();
     };
     let Some(endpoint) = resolve_remote_endpoint(&remote.url, custom_hosts) else {
-        // A filesystem remote is a real remote with no host to classify.
         return DetectedProvider {
             kind: ProviderKind::Unknown,
             host: None,
@@ -556,15 +450,6 @@ pub(crate) fn detect_from_remotes(
     }
 }
 
-// ── Settings ────────────────────────────────────────────────────
-
-/// Read `source_control.custom_hosts` out of the synced-settings cache.
-///
-/// Written by Settings → Source Control's self-hosted mapping. Entries
-/// are normalised (hostname lowercased, any port the user typed dropped,
-/// value parsed leniently) and unparseable ones are skipped: a settings
-/// blob is synced across devices and must never be able to break
-/// detection.
 pub(crate) fn custom_hosts_from_settings() -> HashMap<String, ProviderKind> {
     let Some(settings) = crate::settings_sync::load_cache() else {
         return HashMap::new();
@@ -593,12 +478,6 @@ pub(crate) fn normalize_custom_hosts(
         .collect()
 }
 
-// ── Cache ───────────────────────────────────────────────────────
-
-/// 60s for a positive detection. A recognised remote changes about as
-/// often as a user edits `.git/config`, and the pollers hit detection
-/// every 5s per active workspace, so a minute of reuse removes almost
-/// all of the subprocess cost.
 const DETECTION_TTL: Duration = Duration::from_secs(60);
 /// 5s for an authoritative `Unknown`. The most common way a checkout
 /// gains its first remote is a `git remote add origin ...` typed in a
@@ -628,7 +507,6 @@ impl CacheEntry {
 static DETECTION_CACHE: LazyLock<Mutex<HashMap<String, CacheEntry>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Drop cached detection for one path, or all of them when `None`.
 pub fn invalidate_detection_cache(repo_path: Option<&Path>) {
     if let Ok(mut cache) = DETECTION_CACHE.lock() {
         match repo_path {
@@ -640,8 +518,6 @@ pub fn invalidate_detection_cache(repo_path: Option<&Path>) {
     }
 }
 
-/// Test-only: age an existing cache entry so TTL expiry is observable
-/// without sleeping through it.
 #[cfg(test)]
 fn backdate_detection_cache(repo_path: &Path, age: Duration) {
     if let Ok(mut cache) = DETECTION_CACHE.lock() {
@@ -654,20 +530,12 @@ fn backdate_detection_cache(repo_path: &Path, age: Duration) {
     }
 }
 
-/// `git` in a checkout, reduced to trimmed stdout. `None` when git could
-/// not run, exited non-zero, or said nothing — the three cases every
-/// caller treats the same way ("no answer"). Shared with the provider
-/// adapters, which ask git the same kind of question.
 pub(crate) fn run_git(repo_path: &Path, args: &[&str]) -> Option<String> {
     run_git_allow_empty(repo_path, args)
         .ok()
         .filter(|output| !output.is_empty())
 }
 
-/// Deadline-bounded local git read that distinguishes a successful empty
-/// answer (for example, a repository with no remotes) from a subprocess
-/// failure. Provider refreshers use that distinction to cache authoritative
-/// negative detection while preserving last-known UI state on failures.
 pub(crate) fn run_git_allow_empty(repo_path: &Path, args: &[&str]) -> Result<String, ()> {
     let mut cmd = crate::git::git_command();
     cmd.args(args).current_dir(repo_path);
@@ -679,22 +547,10 @@ pub(crate) fn run_git_allow_empty(repo_path: &Path, args: &[&str]) -> Result<Str
     Ok(output.stdout.trim().to_string())
 }
 
-/// Classify the checkout at `repo_path`.
-///
-/// Never fails: a directory that is not a repository, has no remotes, or sits
-/// on a host nothing recognises all resolve to `Unknown`. Callers that need to
-/// preserve a last-known value across subprocess failures should use
-/// [`try_detect_provider`] instead.
 pub fn detect_provider(repo_path: &Path) -> DetectedProvider {
     try_detect_provider(repo_path).unwrap_or_else(|_| DetectedProvider::unknown())
 }
 
-/// A git checkout with no remote at all: everything in it is local, so
-/// there is no host to sign in to and no pull request to list.
-///
-/// Distinct from an unrecognised host (which has a remote) and from a
-/// failed probe or a folder that is not a repository (git gave no
-/// answer); both of those stay `false`.
 pub fn has_no_remote(repo_path: &Path) -> bool {
     matches!(try_detect_provider(repo_path), Ok(detected) if detected.remote_name.is_none())
 }
@@ -723,9 +579,6 @@ pub fn try_detect_provider(repo_path: &Path) -> Result<DetectedProvider, String>
         .map_err(|_| "git remote detection failed or timed out".to_string())?;
     let remotes = parse_remote_lines(&remote_text);
 
-    // Only worth asking when there is more than one remote to choose
-    // between — for the single-remote case the answer cannot change the
-    // outcome and this is a subprocess.
     let upstream = if remotes.len() > 1 {
         run_git(repo_path, &["rev-parse", "--abbrev-ref", "@{upstream}"])
     } else {
@@ -795,8 +648,6 @@ mod tests {
         assert_eq!(ProviderKind::parse_lenient(""), None);
     }
 
-    // ── remote URL parsing ──
-
     #[test]
     fn parses_ssh_https_and_scp_forms_to_the_same_host() {
         for url in [
@@ -828,14 +679,12 @@ mod tests {
             assert_eq!(endpoint.host, "github.com", "{url}");
             assert_eq!(endpoint.base_url, "https://github.com", "{url}");
         }
-        // Dotted names are real hostnames, not aliases.
         for host in ["github.mycorp.com", "github.company.com", "github.com-work.corp.example"] {
             let url = format!("git@{host}:a/b.git");
             let endpoint = resolve_remote_endpoint(&url, &no_custom()).unwrap();
             assert_eq!(endpoint.host, host);
             assert_eq!(endpoint.base_url, format!("https://{host}"));
         }
-        // An alias over https is a real host name too.
         assert_eq!(
             resolve_remote_endpoint("https://github-work/a/b", &no_custom()).unwrap().host,
             "github-work"
@@ -844,8 +693,6 @@ mod tests {
 
     #[test]
     fn a_dotless_host_keeps_its_name_unless_ssh_config_redirects_it() {
-        // `github` / `github-enterprise` reached through corporate DNS: ssh
-        // has no HostName for them, so nothing points them at github.com.
         test_ssh_config::set(&[("github-corp", "github.corp.example")]);
         for host in ["github", "github-enterprise"] {
             let endpoint =
@@ -853,7 +700,6 @@ mod tests {
             assert_eq!(endpoint.host, host);
             assert_eq!(endpoint.base_url, format!("https://{host}"));
         }
-        // An alias for an enterprise instance resolves to that instance.
         let endpoint = resolve_remote_endpoint("git@github-corp:a/b.git", &no_custom()).unwrap();
         assert_eq!(endpoint.host, "github.corp.example");
         assert_eq!(endpoint.base_url, "https://github.corp.example");
@@ -912,7 +758,6 @@ mod tests {
         }
         let endpoint = parse_remote_endpoint("https://github.com.evil.io/a/b").unwrap();
         assert_eq!(endpoint.host, "github.com.evil.io");
-        // ssh -G answering with a service host is github.com too.
         test_ssh_config::set(&[("github-alt", "www.github.com")]);
         let endpoint = resolve_remote_endpoint("git@github-alt:a/b.git", &no_custom()).unwrap();
         assert_eq!(endpoint.host, "github.com");
@@ -921,13 +766,9 @@ mod tests {
     #[test]
     fn endpoint_host_and_web_origin_per_url_form() {
         for (url, host, base_url) in [
-            // An https port stays in the web origin but never in the host.
             ("https://gitlab.example.com:8443/g/p.git", "gitlab.example.com", "https://gitlab.example.com:8443"),
             ("http://gitlab.example.com:8080/g/p.git", "gitlab.example.com", "http://gitlab.example.com:8080"),
-            // 2222 is where sshd listens, not the web UI: `https://host:2222`
-            // would be a dead link.
             ("ssh://git@gitlab.example.com:2222/g/p.git", "gitlab.example.com", "https://gitlab.example.com"),
-            // In scp form the colon introduces a path, not a port.
             ("git@gitlab.example.com:1234/group/proj.git", "gitlab.example.com", "https://gitlab.example.com"),
             ("https://user:ghp_secret@github.com/acme/app.git", "github.com", "https://github.com"),
             ("https://GitHub.COM/Acme/App.git", "github.com", "https://github.com"),
@@ -956,8 +797,6 @@ mod tests {
         }
     }
 
-    // ── `git remote -v` parsing ──
-
     #[test]
     fn remote_list_dedupes_rows_and_prefers_the_fetch_url() {
         let text = "\
@@ -979,14 +818,6 @@ upstream\thttps://gitlab.com/g/p.git (push)
         assert!(parse_remote_lines("origin\n\n   \n").is_empty());
     }
 
-    // ── classification ──
-
-    /// The gate this module replaced matched the literal string
-    /// `github.com` in the remote URL, so a self-hosted GitHub Enterprise
-    /// domain answered "not GitHub" and the PR/issue UI stayed dark on a
-    /// checkout `gh` could actually serve. Classifying on the hostname
-    /// reverses that deliberately: GHE is GitHub, and the auth question
-    /// is asked separately. Unrecognised hosts are Unknown, never an error.
     #[test]
     fn hosts_classify_by_name() {
         let cases = [
@@ -1011,9 +842,6 @@ upstream\thttps://gitlab.com/g/p.git (push)
         }
     }
 
-    /// The old gate scanned the whole remote URL, so a *path* containing
-    /// the host name could false-positive. Classification reads the
-    /// authority only.
     #[test]
     fn a_host_name_appearing_in_the_path_cannot_classify() {
         let remotes = vec![remote("origin", "https://mirror.acme.com/github.com/acme/app.git")];
@@ -1022,7 +850,6 @@ upstream\thttps://gitlab.com/g/p.git (push)
         assert_eq!(detected.kind, ProviderKind::Unknown);
     }
 
-    /// Likewise a remote *name* is not a URL.
     #[test]
     fn a_remote_named_after_a_product_does_not_classify_it() {
         let remotes = vec![remote("github-old", "git@gitlab.com:user/repo.git")];
@@ -1033,9 +860,7 @@ upstream\thttps://gitlab.com/g/p.git (push)
     #[test]
     fn custom_host_mapping_overrides_the_heuristics() {
         let mut custom = HashMap::new();
-        // A self-hosted instance whose domain reveals nothing.
         custom.insert("git.acme.internal".to_string(), ProviderKind::GitLab);
-        // And a deliberate override of a name the heuristics would guess.
         custom.insert("gitlab-mirror.acme.com".to_string(), ProviderKind::GitHub);
 
         assert_eq!(
@@ -1076,8 +901,6 @@ upstream\thttps://gitlab.com/g/p.git (push)
         assert_eq!(normalized.len(), 2);
     }
 
-    // ── multi-remote preference ──
-
     #[test]
     fn upstream_tracked_remote_wins_over_origin() {
         let remotes = vec![
@@ -1113,15 +936,9 @@ upstream\thttps://gitlab.com/g/p.git (push)
         let cases: &[(&[(&str, &str)], Option<&str>, &str, ProviderKind)] = &[
             // Without a tracked upstream, origin is the conventional primary.
             (&[("mirror", gitlab), ("origin", github)], None, "origin", ProviderKind::GitHub),
-            // A stale upstream remote name falls through to origin.
             (&[("origin", github)], Some("deleted-remote"), "origin", ProviderKind::GitHub),
-            // The gate this replaced matched *any* remote, so a repository
-            // whose `origin` is a mirror on an unrecognised box and whose
-            // second remote is on github.com lit up the PR UI. Preferring
-            // `origin` unconditionally would have silently taken that away.
             (&[("origin", internal), ("hub", github)], None, "hub", ProviderKind::GitHub),
             (&[("backup", internal), ("hub", github)], None, "hub", ProviderKind::GitHub),
-            // …but only over an *unclassifiable* origin.
             (&[("origin", gitlab), ("hub", github)], None, "origin", ProviderKind::GitLab),
             // An unclassifiable upstream does not veto a classifiable origin.
             (&[("origin", github), ("fork", internal)], Some("fork"), "origin", ProviderKind::GitHub),
@@ -1133,7 +950,6 @@ upstream\thttps://gitlab.com/g/p.git (push)
             assert_eq!(detected.kind, *expected_kind, "{remotes:?} {upstream:?}");
         }
 
-        // Nothing classifies: the first remote is reported, host and all.
         let remotes = vec![
             remote("backup", internal),
             remote("other", "git@code.acme.internal:acme/app.git"),
@@ -1172,8 +988,6 @@ upstream\thttps://gitlab.com/g/p.git (push)
         assert_eq!(detected.base_url.as_deref(), Some("https://git.acme.internal:8443"));
     }
 
-    // ── credential stripping ──
-
     #[test]
     fn detection_never_leaks_credentials_into_its_output() {
         let remotes = vec![remote(
@@ -1190,8 +1004,6 @@ upstream\thttps://gitlab.com/g/p.git (push)
             Some("https://gitlab.example.com:8443")
         );
     }
-
-    // ── on-disk behaviour ──
 
     fn git(dir: &Path, args: &[&str]) {
         let status = std::process::Command::new("git")
@@ -1225,10 +1037,6 @@ upstream\thttps://gitlab.com/g/p.git (push)
         invalidate_detection_cache(Some(repo));
     }
 
-    /// The cache must remember an answer, not a lack of one. A directory
-    /// that is not a repository yet (or a git that failed to run) has to
-    /// be re-asked on the next call — otherwise a freshly cloned or
-    /// freshly initialised workspace would sit un-detected for a full TTL.
     #[test]
     fn failures_are_never_cached_but_successes_are() {
         let dir = tempfile::TempDir::new().unwrap();
@@ -1248,8 +1056,6 @@ upstream\thttps://gitlab.com/g/p.git (push)
             "the failed probe must not have been cached"
         );
 
-        // A *successful* probe is cached, so changing the remote is not
-        // observed until the TTL lapses or the entry is dropped.
         git(&repo, &["remote", "set-url", "origin", "git@github.com:a/b.git"]);
         assert_eq!(detect_provider(&repo).kind, ProviderKind::GitLab);
         invalidate_detection_cache(Some(&repo));
@@ -1277,11 +1083,6 @@ upstream\thttps://gitlab.com/g/p.git (push)
         invalidate_detection_cache(Some(repo));
     }
 
-    /// An authoritative `Unknown` is cached — but only for the short
-    /// negative TTL, because remotes are routinely added from a terminal
-    /// pane where no app-owned mutation hook fires. Within that window it
-    /// is served from cache, and app-owned remote edits still invalidate
-    /// explicitly and become visible immediately.
     #[test]
     fn an_unknown_classification_is_cached_briefly_and_invalidatable() {
         let dir = tempfile::TempDir::new().unwrap();
@@ -1308,10 +1109,6 @@ upstream\thttps://gitlab.com/g/p.git (push)
         invalidate_detection_cache(Some(repo));
     }
 
-    /// The two TTLs split: an `Unknown` entry expires quickly so a remote
-    /// added outside the app (no invalidation hook) is picked up within
-    /// seconds, while a positive detection keeps being served from cache
-    /// for the full minute.
     #[test]
     fn unknown_expires_on_the_short_ttl_while_positive_holds_for_the_long_one() {
         let dir = tempfile::TempDir::new().unwrap();
@@ -1319,7 +1116,6 @@ upstream\thttps://gitlab.com/g/p.git (push)
         git(repo, &["init"]);
         assert_eq!(detect_provider(repo).kind, ProviderKind::Unknown);
 
-        // Remote added from a terminal: nothing invalidates the cache.
         git(
             repo,
             &["remote", "add", "origin", "git@github.com:acme/app.git"],
@@ -1337,7 +1133,6 @@ upstream\thttps://gitlab.com/g/p.git (push)
             "past the short TTL the new remote must be re-detected"
         );
 
-        // The positive entry survives well past the negative TTL...
         git(repo, &["remote", "set-url", "origin", "git@gitlab.com:g/p.git"]);
         backdate_detection_cache(repo, DETECTION_TTL / 2);
         assert_eq!(
@@ -1346,7 +1141,6 @@ upstream\thttps://gitlab.com/g/p.git (push)
             "a positive detection is served from cache within its 60s TTL"
         );
 
-        // ...but not past its own.
         backdate_detection_cache(repo, DETECTION_TTL / 2);
         assert_eq!(detect_provider(repo).kind, ProviderKind::GitLab);
 

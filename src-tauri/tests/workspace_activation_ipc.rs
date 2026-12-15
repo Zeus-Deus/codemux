@@ -51,18 +51,11 @@ fn isolate_env(tmp: &std::path::Path) {
     }
     std::env::set_var("CODEMUX_DISABLE_PTY_DAEMON", "1");
     std::env::set_var("CODEMUX_API_URL", "http://127.0.0.1:1");
-    // Lazy PTY hydration runs on activation. A shell that exits immediately
-    // keeps the test from leaving interactive children behind.
     std::env::set_var("SHELL", "/bin/true");
     std::env::remove_var("DISPLAY");
     std::env::remove_var("WAYLAND_DISPLAY");
 }
 
-/// Persistence is intentionally off the activation path: `emit_app_state`
-/// hands the selection to a coalesced background worker
-/// (`active_workspace_persistence`), so the DB record lands shortly *after*
-/// the invoke returns. Reading immediately would race that worker — poll
-/// instead, with a deadline far beyond any healthy write.
 fn await_persisted_active_workspace(db: &DatabaseStore, expected: &str, context: &str) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
@@ -118,8 +111,6 @@ fn activate_persists_the_active_workspace() {
         .expect("headless app should expose a \"main\" webview");
     let invoke_key = app.handle().invoke_key().to_string();
 
-    // Two workspaces, created straight on the managed store: this test is
-    // about the activation path, not about workspace creation.
     let state = app.state::<AppStateStore>();
     let first = state
         .create_empty_workspace_at_path(tmp.path().join("one"))
@@ -163,6 +154,5 @@ fn activate_persists_the_active_workspace() {
     )
     .is_err());
     assert_eq!(state.active_workspace_id(), first);
-    // Sanity: the touched workspace is distinct from the active one.
     assert_ne!(first, second);
 }

@@ -1,8 +1,3 @@
-//! One process-wide budget for every GitHub read, including background jobs.
-//!
-//! Reserve quota and coalesce equal reads under a short-lived lock; perform
-//! HTTP/CLI work outside it with bounded concurrency. A cold account has one
-//! quota probe, and refreshes/writes fence late results without lifting pauses.
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -62,7 +57,6 @@ struct HostState {
     probe_boundary: Option<(ChargeDebt, ChargeDebt, u64, u64)>,
 }
 
-/// Fixed-size per-account ledger: cache eviction cannot forgive a charge.
 #[derive(Clone, Copy, Default)]
 struct ChargeDebt {
     confirmed: u64,
@@ -80,8 +74,6 @@ impl ChargeDebt {
             self.confirmed = self.confirmed.saturating_add(cost);
         } else if cost > 0 {
             self.uncertain = self.uncertain.saturating_add(cost);
-            // A timeout completing after its admitted epoch needs a new
-            // epoch established before we can choose a safe reset boundary.
             let until = if reset > epoch() { reset } else { u64::MAX };
             self.uncertain_until = self.uncertain_until.max(until);
         }
@@ -119,7 +111,6 @@ static READ_CHANGED: OnceLock<Condvar> = OnceLock::new();
 
 #[cfg(test)]
 thread_local! {
-    // Scheduling-only hooks for public fresh-read races; no transport is mocked.
     static FRESH_BOUNDARY_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     static READ_WAIT_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
@@ -162,13 +153,10 @@ fn run_read_mode(
     declared_cost: Option<u64>,
     mut execute: impl FnMut(&[&str], Option<&str>) -> Executed,
 ) -> Result<String, String> {
-    // Local Git resolution stays outside the shared state lock too.
     let key = read_key(path, args);
     let scope = scope_key(path, args);
     let changed = READ_CHANGED.get_or_init(Condvar::new);
     if fresh {
-        // Fence both the cache and pre-boundary admission in one lock, using
-        // the exact context/credential/key that the ensuing read will use.
         lock_until(deadline)?.invalidate_key(&((host.to_string(), identity), key));
         #[cfg(test)]
         FRESH_BOUNDARY_HOOK.with(|hook| {
@@ -286,8 +274,6 @@ fn clean_host(host: &str) -> Option<String> {
 }
 
 fn remote_repository(url: &str) -> Option<String> {
-    // Settings are read only when the host looks like an SSH alias, so an
-    // alias the user mapped explicitly is never redirected to github.com.
     let endpoint = crate::git_provider::detect::resolve_remote_endpoint_with(url, |host| {
         crate::git_provider::detect::custom_hosts_from_settings().contains_key(host)
     })?;
@@ -312,8 +298,6 @@ fn remote_repository(url: &str) -> Option<String> {
     (parts.len() == 2 && parts.iter().all(|p| !p.is_empty())).then(|| format!("{host}/{path}"))
 }
 
-/// Resolve locally, then pin the operation and quota probe to the same host.
-/// No remote URL (which can contain credentials) is kept in a cache key.
 fn context(path: &Path, args: &[&str]) -> Result<(String, Vec<String>), String> {
     let env_repo = std::env::var("GH_REPO")
         .ok()
@@ -359,7 +343,6 @@ fn context(path: &Path, args: &[&str]) -> Result<(String, Vec<String>), String> 
         .map(str::to_string)
         .or(repo_host)
         .or_else(|| env_host.filter(|h| !h.trim().is_empty()))
-        // OWNER/REPO selects the default host, not a host named OWNER.
         .or_else(|| selected_repo.map(|_| "github.com".to_string()));
     let inferred_from_remote = configured_host.is_none();
     let host = configured_host
@@ -371,12 +354,8 @@ fn context(path: &Path, args: &[&str]) -> Result<(String, Vec<String>), String> 
         .or_else(|| detected.and_then(|d| d.host))
         .unwrap_or_else(|| "github.com".into());
     let host = clean_host(&host).ok_or("Invalid GitHub hostname")?;
-    // gh keys credentials and quota by `github.com`, never its service hosts.
     let host =
         crate::git_provider::detect::github_canonical_host(&host).map_or(host, str::to_string);
-    // A remote URL comes from the repository, not the user. Pinning gh to
-    // an unconfigured host would hand it an enterprise env token, so such a
-    // host is refused before any gh call or credential lookup.
     if inferred_from_remote && !crate::github::gh_host_is_trusted(&host) {
         return Err(untrusted_host_message(&host));
     }
@@ -402,7 +381,6 @@ fn context(path: &Path, args: &[&str]) -> Result<(String, Vec<String>), String> 
         pinned.extend(["--hostname".into(), host.clone()]);
     } else if matches!(args.first(), Some(&"pr" | &"issue" | &"run")) && explicit_repo.is_none() {
         if let Some(repo) = repository {
-            // GH_HOST explicitly supplied should not silently query a different host.
             let repo_path = if repo.split('/').count() == 3 {
                 repo.split_once('/').ok_or("Invalid GitHub repository")?.1
             } else {
@@ -437,7 +415,6 @@ fn untrusted_host_message(host: &str) -> String {
     )
 }
 
-/// Auth and budget probes must use the same offline host resolution as reads.
 pub(crate) fn host_for_path(path: &Path) -> Result<String, String> {
     context(path, &["pr", "list"]).map(|(host, _)| host)
 }
@@ -483,8 +460,6 @@ fn bucket(args: &[&str]) -> Bucket {
 }
 
 fn uses_core_too(args: &[&str]) -> bool {
-    // High-level gh commands may resolve repository context with REST before
-    // their GraphQL read. Direct GraphQL and REST calls keep separate budgets.
     matches!(args.first().copied(), Some("pr" | "issue" | "repo"))
 }
 
@@ -492,7 +467,6 @@ fn read_key(path: &Path, args: &[&str]) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     if let Some(repo) = repository_scope(args) {
         repo.hash(&mut hasher);
-        // gh resolves an omitted PR number from this checkout's branch.
         if args.first() == Some(&"pr")
             && matches!(args.get(1).copied(), Some("view" | "checks" | "diff"))
             && args.get(2).is_none_or(|a| a.starts_with('-'))
@@ -542,8 +516,6 @@ fn repository_scope(args: &[&str]) -> Option<String> {
 }
 
 fn foreground_read(args: &[&str]) -> bool {
-    // Keep one transport slot for explicitly selected detail/check/diff work.
-    // Priority changes concurrency only, never the reserved quota floor.
     matches!(
         (args.first().copied(), args.get(1).copied()),
         (Some("pr" | "issue"), Some("view" | "checks" | "diff"))
@@ -563,8 +535,6 @@ fn ttl(args: &[&str]) -> Duration {
 }
 
 fn estimated_cost(args: &[&str]) -> u64 {
-    // gh can resolve a repository and fetch nested connections internally.
-    // Budget conservatively instead of assuming a CLI invocation is one point.
     let rows = flag(args, &["--limit", "-L"])
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(if args.get(1) == Some(&"list") { 30 } else { 1 })
@@ -582,8 +552,6 @@ fn estimated_cost(args: &[&str]) -> u64 {
     if args.contains(&"--paginate") {
         500
     } else if args.first() == Some(&"api") && args.get(1) == Some(&"graphql") {
-        // A page of threads with nested comments is many connection requests.
-        // Each page is separately admitted; its response reports actual cost.
         200
     } else {
         rows.div_ceil(100)
@@ -661,8 +629,6 @@ fn record_refusal(state: &mut HostState, message: &str, now: u64) {
     let delay = (60_u64.saturating_mul(1_u64 << state.refusals.saturating_sub(1).min(4))).min(900);
     let until = retry_epoch(message, now).unwrap_or(now.saturating_add(delay));
     state.pause_until = state.pause_until.max(until);
-    // A refusal might be a primary exhaustion by another program. Re-probe
-    // after the pause instead of reusing our previously healthy snapshot.
     state.snapshot = None;
 }
 
@@ -941,8 +907,6 @@ impl Coordinator {
         let boundary = state.probe_boundary.take();
         match output.result.and_then(parse_snapshot) {
             Ok(snapshot) => {
-                // A read may have refused this account since probe admission.
-                // Its older success cannot supply post-refusal quota evidence.
                 if boundary
                     .is_some_and(|(_, _, _, generation)| generation != state.refusal_generation)
                 {
@@ -968,8 +932,6 @@ impl Coordinator {
                             .reconcile(graphql_debt, started, graphql.reset);
                     }
                 }
-                // A probe runs outside the lock: merge its observations rather
-                // than replacing reservations or replies received meanwhile.
                 if state.snapshot.is_none() {
                     state.snapshot = Some(snapshot);
                 } else {
@@ -1067,8 +1029,6 @@ impl Coordinator {
             reset,
             observed_remaining,
         };
-        // Only inferred bucket pauses can be lifted by conservative quota
-        // evidence; the account-wide refusal cooldown remains untouched.
         if quota.remaining > quota.limit.div_ceil(10) {
             match selected {
                 Bucket::Core => state.core_pause_until = 0,
@@ -1161,8 +1121,6 @@ impl Coordinator {
             }
         }
         let state = self.hosts.get_mut(host_key).unwrap();
-        // Returned rows are not quota evidence: CLI context resolution and
-        // nested reads may already have spent the full admission estimate.
         if !core_observed {
             let cost =
                 flight
@@ -1332,8 +1290,6 @@ fn execute(
     output_result(args, output)
 }
 
-/// Full patches are rendered as labelled prefixes by their callers. Keep
-/// name-only and all other responses strict so incomplete data is never parsed.
 fn is_full_pr_diff(args: &[&str]) -> bool {
     if args.first() != Some(&"pr")
         || args.get(1) != Some(&"diff")
@@ -1386,8 +1342,6 @@ fn output_result(args: &[&str], output: TimedOutput) -> Result<String, String> {
     }
 }
 
-/// API errors are never retried through gh: that would double-charge quota
-/// and make a refusal on one transport invisible to other surfaces.
 fn execute_api(
     host: &str,
     token: &str,
@@ -1500,8 +1454,6 @@ pub(crate) fn run_bounded_graphql(
     run_inner_with_cost(path, args, timeout, None, false, Some(cost))
 }
 
-/// Revalidate a changing resource without discarding a cached failure or
-/// relaxing the account's cooldown. Used by the live review-diff surface.
 pub fn run_fresh(path: &Path, args: &[&str], timeout: Duration) -> Result<String, String> {
     run_inner_mode(path, args, timeout, None, true)
 }
@@ -1570,7 +1522,6 @@ fn run_inner_with_cost(
     } else {
         None
     };
-    // Bind the request and cache identity to the SAME credential snapshot.
     let identity = if let Some(token) = &token {
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         token.hash(&mut hash);
@@ -1639,9 +1590,6 @@ fn lock_until(deadline: Instant) -> Result<std::sync::MutexGuard<'static, Coordi
     }
 }
 
-/// gh's automatic pagination can spend an arbitrary number of requests in a
-/// single subprocess. Admit, meter and cache each page instead. Incomplete
-/// reads are errors so callers retain their last complete result.
 fn run_paginated(
     path: &Path,
     args: &[&str],
@@ -1668,8 +1616,6 @@ fn run_paginated(
         } else {
             let endpoint = request.get_mut(1).ok_or("Missing GitHub API endpoint")?;
             let join = if endpoint.contains('?') { '&' } else { '?' };
-            // These readers use array endpoints. Preserve existing query
-            // parameters while selecting one explicitly bounded page.
             endpoint.push_str(&format!("{join}per_page=100&page={page}"));
         }
         let request: Vec<&str> = request.iter().map(String::as_str).collect();
@@ -1719,8 +1665,6 @@ fn outer_page_info(value: &serde_json::Value) -> Option<&serde_json::Value> {
     find(value, 0).map(|(_, info)| info)
 }
 
-/// The shared timed runner uses null stdin. Mutations with JSON bodies need
-/// the same drain/deadline/kill/reap contract while feeding their own pipe.
 fn run_with_stdin(
     mut command: std::process::Command,
     body: &str,
@@ -2074,7 +2018,6 @@ mod tests {
                 ),
                 "discarding the probe must not lift the genuine refusal cooldown"
             );
-            // Advance only the cooldown boundary, avoiding a real clock sleep.
             c.hosts.get_mut(&account).unwrap().pause_until = epoch() - 1;
             assert!(
                 matches!(
@@ -2117,7 +2060,6 @@ mod tests {
             );
             assert!(!c.observe(&account, selected, 5000, 4999, reset - 1));
             assert_eq!(paused(&c), reset, "stale evidence cannot clear a pause");
-            // Establish a newer epoch, but retain an unobserved charge.
             let state = c.hosts.get_mut(&account).unwrap();
             match selected {
                 Bucket::Core => state.core_debt.confirmed = 200,
@@ -2221,8 +2163,6 @@ mod tests {
                 done_tx.send(result).unwrap();
             });
             wait_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-            // Deliberately do not notify here: only the real probe-completion
-            // path can wake this already sleeping waiter.
             assert!(lock_until(Instant::now() + Duration::from_secs(2))
                 .unwrap()
                 .finish(a, &active_args, Executed::plain(Err("HTTP 429".into())))
@@ -2282,8 +2222,6 @@ mod tests {
             "-f",
             "query=query { repository { pullRequests(first:100) { nodes { number } } } }",
         ];
-        // Large, unknown reads remain denied, without falsely drying up this
-        // entire resource for the bounded discovery owner.
         assert!(matches!(
             c.prepare(host, None, 1, 1, &args, false),
             Admission::Complete(Err(_))
@@ -2365,7 +2303,6 @@ mod tests {
                 )
                 .unwrap();
             }
-            // The probe was sampled before A's charge and arrived later.
             c.probe_finished(host, None, Executed::plain(Ok(raw)));
             assert_eq!(
                 c.hosts[&account]
@@ -2447,7 +2384,6 @@ mod tests {
                 Ok("[]".into())
             };
             let _ = c.finish(a, a_args, Executed::plain(a_result));
-            // B's 700-point report was sampled before A was charged.
             c.finish(b, &graphql, metered_output("graphql", 700, reset))
                 .unwrap();
             assert_eq!(c.hosts[&account].snapshot.as_ref().unwrap().graphql.remaining, 500,
@@ -2506,7 +2442,6 @@ mod tests {
                 c.prepare(host, None, 3, 3, &args, false),
                 Admission::Probe
             ));
-            // B completes after the probe boundary; a pre-B sample cannot reconcile it.
             c.finish(b, &args, Executed::plain(Ok("[]".into())))
                 .unwrap();
             c.probe_finished(host, None, Executed::plain(Ok(quota(4999, 900))));
@@ -2521,7 +2456,6 @@ mod tests {
                 expected,
                 "fresh probes reconcile confirmed preboundary completions only"
             );
-            // Another same-epoch probe now includes B, but cannot settle an uncertain A.
             c.hosts
                 .get_mut(&account)
                 .unwrap()
@@ -2573,7 +2507,6 @@ mod tests {
                 .remaining,
             700
         );
-        // Advancing a quota timestamp, like fetched above, avoids a clock sleep.
         let past_reset = epoch() - 1;
         let state = c.hosts.get_mut(&account).unwrap();
         state.graphql_debt.uncertain_until = past_reset;
@@ -2664,7 +2597,6 @@ mod tests {
     fn fresh_read_requires_postboundary_work() {
         use std::os::unix::fs::PermissionsExt;
         if std::env::var_os("CODEMUX_BUDGET_FRESH_FIXTURE").is_none() {
-            // PATH, HOME and credential isolation apply to this child only.
             let fixture = tempfile::tempdir().unwrap();
             let gh = fixture.path().join("gh");
             std::fs::write(&gh, "#!/bin/sh\ncase \"$1\" in auth|config) exit 1;; pr) printf 'read\\n' >> calls; printf fresh;; *) exit 99;; esac\n").unwrap();
@@ -2935,7 +2867,6 @@ mod tests {
         let account = (host.to_string(), Some(7));
         let args = ["api", "repos/fixture/repo", "--hostname", host];
         let mut snapshot = parse_snapshot(quota(4999, 4999)).unwrap();
-        // Keep one epoch for every observation in this test.
         let reset = snapshot.core.reset;
         snapshot.core.remaining = 4999;
         c.hosts.entry(account.clone()).or_default().snapshot = Some(snapshot);
@@ -3271,7 +3202,6 @@ mod tests {
                 &["pr", "list", "--head", "other", "--repo", "github.com/a/b"]
             ),
         );
-        // If no branch can be resolved, never reuse another checkout's result.
         assert_ne!(
             read_key(
                 Path::new("/nonexistent-a"),
@@ -3366,7 +3296,6 @@ mod tests {
             remote_repository("git@github.example:a/b.git"),
             Some("github.example/a/b".into())
         );
-        // SSH config aliases for extra accounts target github.com.
         crate::git_provider::detect::test_ssh_config::set(&[
             ("github-work", "github.com"),
             ("github.com-work", "github.com"),
@@ -3413,7 +3342,6 @@ mod tests {
                 "{url}"
             );
         }
-        // Lookalikes keep their own host, so the trust gate still sees them.
         for (url, expected) in [
             ("https://github.com.evil.io/a/b", "github.com.evil.io/a/b"),
             ("https://evilgithub.com/a/b", "evilgithub.com/a/b"),
@@ -3502,8 +3430,6 @@ mod tests {
         };
         c.read("healthy.example", None, Path::new("/a"), &args, &mut exec)
             .unwrap();
-        // A different key would be blocked if the upper admission estimate
-        // replaced the actual remaining quota indefinitely.
         c.read("healthy.example", None, Path::new("/b"), &args, &mut exec)
             .unwrap();
     }

@@ -19,15 +19,11 @@ pub struct WorkspaceConfig {
     pub worktree_includes: Vec<String>,
 }
 
-/// Find the git repository root by walking up from `path`.
-/// For worktrees (where `.git` is a file pointing to the main repo),
-/// this follows the pointer to return the actual repo root.
 pub fn find_git_root(path: &Path) -> Option<PathBuf> {
     let checkout = find_git_checkout(path)?;
     Some(resolve_worktree_git_file(&checkout.join(".git")).unwrap_or_else(|| checkout.to_path_buf()))
 }
 
-/// The nearest checkout's own directory, before resolving a linked worktree.
 fn find_git_checkout(path: &Path) -> Option<&Path> {
     path.ancestors().find(|dir| {
         let marker = dir.join(".git");
@@ -35,7 +31,6 @@ fn find_git_checkout(path: &Path) -> Option<&Path> {
     })
 }
 
-/// Parse a worktree `.git` file and resolve to the main repo root.
 fn resolve_worktree_git_file(git_file: &Path) -> Option<PathBuf> {
     if !git_file.is_file() {
         return None;
@@ -45,24 +40,19 @@ fn resolve_worktree_git_file(git_file: &Path) -> Option<PathBuf> {
     if gitdir.is_empty() {
         return None;
     }
-    // gitdir is like "/path/to/main/.git/worktrees/<name>"
-    // Walk up: worktrees/ -> .git/ -> repo root
     git_file.parent()?.join(gitdir)
-        .parent() // worktrees/
-        .and_then(|p| p.parent()) // .git/
-        .and_then(|p| p.parent()) // repo root
+        .parent()
+        .and_then(|p| p.parent())
+        .and_then(|p| p.parent())
         .map(|p| p.to_path_buf())
 }
 
-/// Read `.codemux/config.json` from the workspace directory or git repo root.
 pub fn read_workspace_config(workspace_path: &Path) -> Option<WorkspaceConfig> {
-    // Try workspace directory first
     let config_path = workspace_path.join(".codemux/config.json");
     if let Some(config) = try_read_config(&config_path) {
         return Some(config);
     }
 
-    // Fall back to git repo root
     if let Some(repo_root) = find_git_root(workspace_path) {
         if repo_root != workspace_path {
             let root_config_path = repo_root.join(".codemux/config.json");
@@ -75,9 +65,6 @@ pub fn read_workspace_config(workspace_path: &Path) -> Option<WorkspaceConfig> {
     None
 }
 
-/// Config for manually started setup and run. Commands come only from the
-/// scripts saved in Settings; the repository file supplies include patterns,
-/// as in [`LifecyclePaths::automatic_config`].
 pub fn read_effective_config(
     workspace_path: &Path,
     db: &DatabaseStore,
@@ -91,9 +78,6 @@ pub fn read_effective_config(
     Some(config)
 }
 
-/// The working directory and project root used to select local lifecycle
-/// commands. Keep the directory handles alive until the runner finishes so
-/// replacements cannot be mistaken for the directories we inspected.
 pub(crate) struct LifecyclePaths {
     cwd: PathBuf,
     root: PathBuf,
@@ -186,8 +170,6 @@ impl LifecyclePaths {
         Ok(paths)
     }
 
-    /// Called only for a newly created local workspace, including one which
-    /// adopts an existing linked checkout. A persisted binding is never replaced.
     pub(crate) fn bind_to_workspace(&mut self, db: &DatabaseStore, workspace_id: &str) -> Result<(), String> {
         self.check()?;
         if self.worktree_id.is_none() && self.checkout != self.root {
@@ -263,9 +245,6 @@ impl LifecyclePaths {
         db.get_project_scripts_at(&self.root, Some(&self.root_dir)).map(saved_workspace_config)
     }
 
-    /// Close may proceed for a legacy linked checkout once its Git project
-    /// is verified and has no approved teardown. The legacy check never
-    /// authorizes command execution.
     pub(crate) fn prepare_teardown(
         workspace_path: &Path,
         recorded_project: Option<&str>,
@@ -349,8 +328,6 @@ impl LifecyclePaths {
         }
     }
 
-    /// Repository configuration still supplies include patterns. Only
-    /// commands explicitly saved in Settings can run automatically.
     pub(crate) fn automatic_config(&self, db: &DatabaseStore) -> WorkspaceConfig {
         let mut config = self.saved_config(db).unwrap_or_default();
         if let Some(file) = read_workspace_config(&self.cwd) {
@@ -388,8 +365,6 @@ fn open_directory(path: &Path) -> std::io::Result<File> {
 fn open_directory(path: &Path) -> std::io::Result<File> {
     use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE};
 
-    // Lifecycle paths are captured before background setup starts. These
-    // handles track identity without blocking a concurrent workspace close.
     open_windows_directory(path, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
 }
 
@@ -462,8 +437,6 @@ fn lock_workspace_path_with_leaf_sharing(
     use std::io::{Error, ErrorKind};
     use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
-    // CreateProcess takes a pathname. Hold each component from the volume
-    // root down, excluding writers and renames, until that call returns.
     let mut ancestors: Vec<_> = path.ancestors().collect();
     let mut held = Vec::with_capacity(ancestors.len());
     let changed = || Error::other("Workspace directory changed before starting the command");
@@ -588,15 +561,11 @@ mod tests {
 
     #[test]
     fn test_read_config_fallback_to_repo_root() {
-        // Simulate a worktree: create a main repo with .git dir + config,
-        // and a worktree dir with .git file pointing to the main repo.
         let main_repo = tempfile::tempdir().unwrap();
         let worktree_dir = tempfile::tempdir().unwrap();
 
-        // Main repo: real .git directory
         fs::create_dir_all(main_repo.path().join(".git/worktrees/my-branch")).unwrap();
 
-        // Main repo: .codemux/config.json
         let config_dir = main_repo.path().join(".codemux");
         fs::create_dir_all(&config_dir).unwrap();
         fs::write(
@@ -605,7 +574,6 @@ mod tests {
         )
         .unwrap();
 
-        // Worktree: .git file pointing to main repo
         let gitdir = main_repo.path().join(".git/worktrees/my-branch");
         fs::write(
             worktree_dir.path().join(".git"),
@@ -648,7 +616,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join(".git"), "this is garbage data").unwrap();
 
-        // Should not crash, should fall back to treating directory as root
         let result = find_git_root(dir.path());
         assert_eq!(result, Some(dir.path().to_path_buf()));
     }
@@ -663,7 +630,6 @@ mod tests {
         )
         .unwrap();
 
-        // Should parse the path even if the target doesn't exist
         let result = find_git_root(dir.path());
         assert_eq!(result, Some(missing));
     }
@@ -671,7 +637,6 @@ mod tests {
     #[test]
     fn test_find_git_root_no_git_at_all() {
         let dir = tempfile::tempdir().unwrap();
-        // No .git file or directory anywhere
 
         let result = find_git_root(dir.path());
         assert_eq!(result, None);
@@ -681,7 +646,6 @@ mod tests {
     fn manual_config_runs_only_saved_commands() {
         let db = crate::database::init_test_database();
 
-        // Save scripts to DB
         let db_scripts = crate::database::ProjectScripts {
             setup: vec!["db-setup-cmd".into()],
             teardown: vec!["db-teardown-cmd".into()],
@@ -692,7 +656,6 @@ mod tests {
         db.set_project_scripts(&dir.path().to_string_lossy(), &db_scripts)
             .unwrap();
 
-        // Also create .codemux/config.json with different values
         let config_dir = dir.path().join(".codemux");
         fs::create_dir_all(&config_dir).unwrap();
         fs::write(
@@ -701,7 +664,6 @@ mod tests {
         )
         .unwrap();
 
-        // Commands come from Settings; the repository file supplies includes.
         let config = read_effective_config(dir.path(), &db).unwrap();
         assert_eq!(config.setup, vec!["db-setup-cmd"]);
         assert_eq!(config.teardown, vec!["db-teardown-cmd"]);
@@ -779,8 +741,6 @@ mod tests {
             "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "commit.gpgsign=false",
             "commit", "--allow-empty", "-m", "initial",
         ]);
-        // Put the linked checkout inside the main tree so registration, not
-        // lexical containment, decides whether it can inherit local scripts.
         let linked = project.join("linked");
         run_git(&["worktree", "add", "-b", "fixture", linked.to_str().unwrap()]);
         let nested = linked.join("src").join("feature");
@@ -832,7 +792,6 @@ mod tests {
         assert_eq!(restored.setup, scripts.setup);
         assert_eq!(restored.teardown, scripts.teardown);
 
-        // Another valid entry in the same repo cannot lend its Git pointer.
         let marker = fs::read(linked.join(".git")).unwrap();
         let other = project.join("other");
         run_git(&["worktree", "add", "--detach", other.to_str().unwrap()]);
@@ -841,8 +800,6 @@ mod tests {
         assert!(LifecyclePaths::resolve_for_workspace(&nested, &db, "workspace", true).is_err());
         fs::write(linked.join(".git"), &marker).unwrap();
 
-        // Git still accepts this path when a directory returns with the
-        // original Git pointer. Automatic commands also require its identity.
         let moved = project.join("relocated");
         fs::rename(&linked, &moved).unwrap();
         assert!(read_saved_config(&moved.join("src/feature"), &db).is_none());

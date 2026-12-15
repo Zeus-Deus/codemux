@@ -68,7 +68,6 @@ struct IncomingMessage {
 #[derive(Debug, Clone, Deserialize)]
 struct ScriptEntry {
     after: String,
-    /// Restrict a turn/start fixture to its actual acknowledged turn number.
     #[serde(default)]
     on_turn: Option<u64>,
     #[serde(default)]
@@ -136,10 +135,6 @@ fn fire_script_entries_for(
                 "server_request" => {
                     let id = SERVER_REQ_COUNTER.fetch_add(1, Ordering::Relaxed);
                     let id_val = json!(id);
-                    // Pending server req tracking (no one actually
-                    // consumes the response here — the adapter's call to
-                    // `respond` will reach us as a response message we
-                    // ignore silently).
                     {
                         let mut p = pending.lock().unwrap();
                         p.insert(
@@ -164,8 +159,6 @@ fn fire_script_entries_for(
 
 fn main() {
     let script = load_script();
-    // An explicit synthetic catalog lets adapter tests exercise entitlement
-    // and model-specific tier changes without making real inference requests.
     let default_model_catalog: Value = json!([{
         "id": "gpt-test",
         "model": "gpt-test",
@@ -231,7 +224,6 @@ fn main() {
             }
         };
 
-        // Response to a server-initiated request: quietly accept.
         if msg.method.is_none() {
             if let Some(id) = msg.id.as_ref() {
                 let key = serde_json::to_string(id).unwrap_or_default();
@@ -281,9 +273,7 @@ fn main() {
                     write_line(&json!({"jsonrpc":"2.0","id":id,"result":{"ok":true}}));
                 }
             }
-            "initialized" => {
-                // no-op notification
-            }
+            "initialized" => {}
             "model/list" => {
                 let model_catalog: Value = std::env::var("FAKE_CODEX_MODELS")
                     .ok()
@@ -488,8 +478,6 @@ fn main() {
 
         if let Some(target) = exit_after.as_deref() {
             if target == method {
-                // Flush then exit so the adapter's watchdog sees the
-                // child vanish.
                 std::process::exit(0);
             }
         }

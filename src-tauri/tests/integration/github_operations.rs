@@ -1,10 +1,5 @@
 use codemux_lib::github::*;
 
-// ═══════════════════════════════════════
-// Parsing tests (always run, no gh CLI needed). Checks, inline comments and
-// minimal PR payloads are covered by the `src/github.rs` unit tests.
-// ═══════════════════════════════════════
-
 #[test]
 fn parse_pr_with_all_fields() {
     let json = r#"{
@@ -88,17 +83,14 @@ fn gh_status_returns_valid_enum() {
 #[ignore]
 fn gh_available_returns_bool() {
     let available = gh_available();
-    // Should not panic, just return true or false
     println!("gh available: {}", available);
 }
 
 #[test]
 #[ignore]
 fn provider_detection_runs_against_a_real_checkout() {
-    // Run against the codemux repo root
     let repo_root = std::env::current_dir().expect("cwd");
     let detected = codemux_lib::git_provider::detect_provider(&repo_root);
-    // This test assumes we're in the codemux repo
     println!("detected provider: {detected:?}");
 }
 
@@ -154,7 +146,6 @@ fn get_pr_review_comments_returns_vec() {
 #[ignore]
 fn get_pr_inline_comments_returns_vec() {
     let repo_root = std::env::current_dir().expect("cwd");
-    // Need a PR number — try to get one
     if let Ok(Some(pr)) = get_branch_pr(&repo_root) {
         let result = get_pr_inline_comments(&repo_root, pr.number);
         match result {

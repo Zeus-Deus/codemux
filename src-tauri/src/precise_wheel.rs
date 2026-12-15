@@ -154,8 +154,6 @@ pub fn attach(view: &webkit2gtk::WebView) -> bool {
 
 struct Target {
     view: glib::WeakRef<webkit2gtk::WebView>,
-    // Both emulated-discrete and smooth GTK events can share one input timestamp.
-    // Keep a bounded recent history; do not consume a match on its first event.
     duplicates: RefCell<Duplicates>,
 }
 #[derive(Default)]
@@ -177,14 +175,10 @@ impl Duplicates {
 struct Bridge {
     weak: Weak<RefCell<Bridge>>,
     registry: *mut c_void,
-    // Boxes keep listener userdata addresses stable as seats are added/removed.
     seats: Vec<Box<Seat>>,
     targets: Vec<Rc<Target>>,
     capable_seats: usize,
-    // Keep GTK's borrowed wl_display alive until our proxies are destroyed.
     _display: gdk::Display,
-    // Private metadata is shared with GDK's connection owner and outlives every
-    // seat/pointer and queued closure that refers to its stable boxes.
     protocol: Rc<Protocol>,
 }
 struct Seat {
@@ -208,8 +202,6 @@ struct Frame {
 }
 impl Frame {
     fn wheel(self) -> Option<(u32, f64, f64)> {
-        // value120 is wheel-specific; explicit source prevents replacing finger
-        // events from a broken/mixed frame. Reject missing timestamps as well.
         if self.source != Some(0) || !self.seen120 || (self.x120 == 0 && self.y120 == 0) {
             return None;
         }
@@ -403,8 +395,6 @@ unsafe extern "C" fn frame(data: *mut c_void, _: *mut c_void) {
     }
 }
 unsafe fn frame_inner(data: *mut c_void) {
-    // Snapshot before calling GTK; no Seat reference survives a native handler
-    // that could reenter Wayland dispatch or remove its seat.
     let (frame, surface, pointer_x, pointer_y, owner) = {
         let seat = &mut *data.cast::<Seat>();
         (
@@ -474,8 +464,6 @@ unsafe fn frame_inner(data: *mut c_void) {
         let scroll = &mut (*raw).scroll;
         let window_ptr: *mut gdk::ffi::GdkWindow = window.to_glib_none().0;
         scroll.window = glib::gobject_ffi::g_object_ref(window_ptr.cast()).cast();
-        // Distinguish this native GDK event and its WebKit propagation copy from
-        // GTK legacy duplicates. WebKit creates trusted DOM input from both.
         scroll.send_event = 1;
         scroll.time = time;
         scroll.direction = gdk::ffi::GDK_SCROLL_SMOOTH;
@@ -500,8 +488,6 @@ unsafe fn frame_inner(data: *mut c_void) {
             };
             duplicates.remember(time);
         }
-        // A direct native event retains WebKit's trusted/cancelable wheel path.
-        // Release all RefCell borrows before GTK invokes application handlers.
         view.event(&event);
         break;
     }
@@ -969,10 +955,10 @@ mod tests {
                 }
             };
             for (time, value) in [(321, 15i32), (322, -15i32)] {
-                event(6, &[0]); // axis_source WHEEL
-                event(4, &[time, 0, 0]); // axis/time, zero coarse legacy delta
-                event(9, &[0, value as u32]); // version-8 axis_value120
-                event(5, &[]); // frame
+                event(6, &[0]);
+                event(4, &[time, 0, 0]);
+                event(9, &[0, value as u32]);
+                event(5, &[]);
             }
             server.write_all(&wire).unwrap();
             assert!(wl_display_dispatch(connection.0) >= 0);
@@ -982,6 +968,5 @@ mod tests {
             destroy_request(&mut seat, 3);
             wl_proxy_destroy(registry);
         }
-        // Connection destruction precedes protocol metadata destruction.
     }
 }

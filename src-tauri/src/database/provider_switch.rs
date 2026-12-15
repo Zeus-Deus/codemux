@@ -1,12 +1,3 @@
-//! In-place provider switches (`commands::provider_switch`).
-//!
-//! A switch starts the new provider with no native history, so the chat so
-//! far rides along on the first turn it receives. This table holds that
-//! seed, one row per thread (a later switch replaces it). The row stays
-//! after a turn carried it: `sent_nonce` names that turn, and while its
-//! user message is in the transcript the provider has the context. Once it
-//! isn't (the send failed, its queued turn was cancelled, or a revert rolled
-//! it back) the next turn carries the seed again.
 use super::*;
 
 pub(super) fn create_schema(conn: &Connection) -> Result<(), String> {
@@ -29,13 +20,10 @@ pub(super) fn create_schema(conn: &Connection) -> Result<(), String> {
     .map_err(|e| format!("Failed to create provider switch table: {e}"))
 }
 
-/// How a seed names the chat whose full history it points at.
 pub(crate) fn history_ref(thread_id: &str) -> String {
     format!("conversation_id `{thread_id}`")
 }
 
-/// `seed` with its history pointer moved from `from` to `to`. Only the
-/// header Codemux wrote is touched, never the conversation in the body.
 pub(crate) fn retarget_seed(seed: &str, from: &str, to: &str) -> String {
     let (header, body) = seed.split_once("\n\n").unwrap_or((seed, ""));
     let header = header.replacen(&history_ref(from), &history_ref(to), 1);
@@ -46,7 +34,6 @@ pub(crate) fn retarget_seed(seed: &str, from: &str, to: &str) -> String {
     }
 }
 
-/// See [`DatabaseStore::agent_chat_turn_answered_after`].
 fn turn_answered_after(conn: &Connection, thread_id: &str, nonce: &str, after_id: i64) -> bool {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM agent_chat_messages u
@@ -62,8 +49,6 @@ fn turn_answered_after(conn: &Connection, thread_id: &str, nonce: &str, after_id
     .unwrap_or(false)
 }
 
-/// Tells a provider that already has a handoff where the chat's full
-/// history lives now that a history reopen gave the chat a new id.
 fn reopen_correction(thread_id: &str) -> String {
     format!(
         "<codemux-provider-handoff>\nThis chat was reopened under a new id. Its complete conversation is now under {}: use that with `conversation_search` and `conversation_read`, not the conversation an earlier handoff named.\n</codemux-provider-handoff>",
@@ -71,12 +56,6 @@ fn reopen_correction(thread_id: &str) -> String {
     )
 }
 
-/// A history reopen merges `merged` into `survivor`
-/// (`merge_agent_chat_session_rows`, after the transcript moved). Unless the
-/// survivor has a seed of its own, it takes the newest of theirs: as it
-/// stood, history pointer moved to the survivor, while the provider hasn't
-/// answered it; once it has, a short correction naming the survivor
-/// instead, which the next turn carries. The merged ids are gone.
 pub(super) fn move_to_thread(conn: &Connection, merged: &[String], survivor: &str) -> Result<(), String> {
     let read_error = |e: rusqlite::Error| format!("Failed to read the provider switch context: {e}");
     let own: bool = conn
@@ -133,7 +112,6 @@ pub(super) fn move_to_thread(conn: &Connection, merged: &[String], survivor: &st
     .map_err(|e| format!("Failed to keep the provider switch context: {e}"))
 }
 
-/// A thread's switch seed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderSwitchSeed {
     pub content: String,
@@ -175,7 +153,6 @@ impl DatabaseStore {
         put_seed(&self.conn.lock().unwrap(), thread_id, provider, content, anchor_id)
     }
 
-    /// The new chat and its first-turn context must appear together.
     pub(crate) fn prepare_local_import_handoff(
         &self,
         thread_id: &str,
@@ -224,8 +201,6 @@ impl DatabaseStore {
             .flatten()
     }
 
-    /// Record the turn that carried the seed. Matches the content too, so a
-    /// newer switch's seed is never the one marked.
     pub fn mark_provider_switch_seed_sent(
         &self,
         thread_id: &str,
@@ -245,15 +220,10 @@ impl DatabaseStore {
             .map_err(|e| format!("Failed to record the provider switch context: {e}"))
     }
 
-    /// Whether the turn sent with `nonce` reached the provider: its user
-    /// message is in the transcript after row `after_id`, and a completed
-    /// item follows it. A turn stopped or rejected before the provider took
-    /// it leaves no reply behind.
     pub fn agent_chat_turn_answered_after(&self, thread_id: &str, nonce: &str, after_id: i64) -> bool {
         turn_answered_after(&self.conn.lock().unwrap(), thread_id, nonce, after_id)
     }
 
-    /// A thread's seed and the provider it is for.
     pub fn provider_switch_seed_of(&self, thread_id: &str) -> Option<(String, ProviderSwitchSeed)> {
         self.conn
             .lock()
@@ -339,7 +309,6 @@ mod tests {
         assert_eq!((provider.as_str(), seed.content.as_str(), seed.anchor_id), ("codex", "SEED", 3));
     }
 
-    /// `old` and its history reopen `new`, sharing one native session.
     fn reopened(db: &DatabaseStore) {
         db.conn
             .lock()

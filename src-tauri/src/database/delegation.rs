@@ -1,8 +1,5 @@
-//! Read only through the real database mutex, held through dispatch.
 use super::*;
 impl DatabaseStore {
-    /// Called beneath the canonical state lease. The callback is synchronous;
-    /// it must not reacquire DatabaseStore or AppStateStore locks.
     pub(crate) fn with_delegation_admission<T>(
         &self, thread: &str,
         f: impl FnOnce(AgentChatSessionRecord, Option<i64>, &dyn Fn(i64) -> Result<String, String>) -> Result<T, String>,

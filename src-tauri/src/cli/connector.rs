@@ -120,7 +120,6 @@ pub(crate) async fn run(door: &Door, command: ConnectorCommand) -> Result<Exit, 
                     (None, false) => current_origin(door).await?,
                 };
                 let mut params = json!({"enabled": true, "public_origin": public_origin});
-                // Only when asked, so an app without the port setting still takes it.
                 if let Some(port) = port {
                     params["port"] = json!(port);
                 }
@@ -150,7 +149,6 @@ pub(crate) async fn run(door: &Door, command: ConnectorCommand) -> Result<Exit, 
                 output::note(FULL_ACCESS_WARNING);
             }
             let mut params = json!({"label": label, "access": wire(access)});
-            // Only when asked, so the server's default lifetime applies otherwise.
             if let Some(hours) = expires {
                 params["expires_in_hours"] = json!(hours);
             }
@@ -352,7 +350,6 @@ mod tests {
             ("agent_connector_status", Ok(status(Value::Null))),
             ("agent_connector_revoke_all", Ok(Value::Null)),
         ]);
-        // "hermes-bot" is both a token's label (any case) and an OAuth client's id: the label wins.
         run(&door, connector(&["revoke", "hermes-bot"])).await.unwrap();
         run(&door, connector(&["revoke", "cmcp_token_1"])).await.unwrap();
         assert_eq!(run(&door, connector(&["revoke", "nobody", "--json"])).await.unwrap(), Exit::Failed);

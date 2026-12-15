@@ -25,7 +25,6 @@ const NOUNS: &[&str] = &[
     "wave", "zinc",
 ];
 
-/// Sanitize a string into a valid git branch name.
 pub fn sanitize_branch_name(raw: &str) -> String {
     let mut name: String = raw
         .chars()
@@ -37,16 +36,13 @@ pub fn sanitize_branch_name(raw: &str) -> String {
         .filter(|&c| c != '\0')
         .collect();
 
-    // Collapse consecutive hyphens
     while name.contains("--") {
         name = name.replace("--", "-");
     }
-    // Collapse consecutive dots
     while name.contains("..") {
         name = name.replace("..", ".");
     }
 
-    // Truncate to 50 chars at a word boundary if possible
     if name.len() > 50 {
         if let Some(pos) = name[..50].rfind('-') {
             name.truncate(pos);
@@ -55,11 +51,8 @@ pub fn sanitize_branch_name(raw: &str) -> String {
         }
     }
 
-    // Trim leading/trailing hyphens and dots.
     let mut name = name.trim_matches(|c| c == '-' || c == '.').to_string();
 
-    // Git rejects refs ending in ".lock", so strip any such suffix and
-    // re-trim any separator it exposes (loop handles e.g. "foo.lock.lock").
     while let Some(stripped) = name.strip_suffix(".lock") {
         name = stripped
             .trim_end_matches(|c| c == '-' || c == '.')
@@ -68,7 +61,6 @@ pub fn sanitize_branch_name(raw: &str) -> String {
     name
 }
 
-/// Check name against a set of existing branches, appending -2..-99 on conflict.
 pub fn deconflict_against(name: &str, existing: &HashSet<String>) -> String {
     if !existing.contains(name) {
         return name.to_string();
@@ -82,7 +74,6 @@ pub fn deconflict_against(name: &str, existing: &HashSet<String>) -> String {
     format!("{name}-{}", &uuid::Uuid::new_v4().to_string()[..8])
 }
 
-/// Check name against local and remote branches in a git repo.
 pub fn deconflict_branch_name(name: &str, repo_path: &Path) -> String {
     let mut existing = HashSet::new();
     if let Ok(local) = crate::git::git_list_branches(repo_path, false) {
@@ -90,7 +81,6 @@ pub fn deconflict_branch_name(name: &str, repo_path: &Path) -> String {
     }
     if let Ok(remote) = crate::git::git_list_branches(repo_path, true) {
         for b in remote {
-            // Strip origin/ prefix for comparison
             let stripped = b.strip_prefix("origin/").unwrap_or(&b).to_string();
             existing.insert(stripped);
         }
@@ -98,7 +88,6 @@ pub fn deconflict_branch_name(name: &str, repo_path: &Path) -> String {
     deconflict_against(name, &existing)
 }
 
-/// Generate a random adjective-noun pair.
 pub fn random_name_pair() -> String {
     let mut rng = rand::thread_rng();
     let adj = ADJECTIVES.choose(&mut rng).unwrap_or(&"swift");
@@ -132,27 +121,14 @@ Rules:
 - Do not claim the work is complete.
 - Avoid project names, quotes, filler, and trailing punctuation.";
 
-/// Cap on how much of the user's first message we embed in the branch-name
-/// prompt. The branch name only needs the gist; an overlong message wastes
-/// tokens and distracts the model.
 const TASK_PROMPT_MAX_CHARS: usize = 400;
 
-/// The title gets more of the message than the branch: it has to capture the
-/// umbrella goal, which long requests often state only after the details.
 const TITLE_PROMPT_MAX_CHARS: usize = 2_000;
 
-/// Longest title we accept from the model. The prompt asks for under 40
-/// characters; anything far past that is prose, not a title.
 const TITLE_MAX_CHARS: usize = 60;
 
-/// Naming timeout. Branch naming sits on the critical path of creating a
-/// worktree, so it must not inherit the Utility agent's long summarisation
-/// timeout. Dropping the generation future kills the CLI child.
 const AI_NAME_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Truncate `s` to at most `max_chars` characters on a char boundary,
-/// appending an ellipsis when truncation happened. Uses `char_indices` so we
-/// never slice through a multi-byte UTF-8 sequence (prompts are free text).
 fn truncate_on_char_boundary(s: &str, max_chars: usize) -> String {
     match s.char_indices().nth(max_chars) {
         Some((byte_idx, _)) => format!("{}…", &s[..byte_idx]),
@@ -160,20 +136,9 @@ fn truncate_on_char_boundary(s: &str, max_chars: usize) -> String {
     }
 }
 
-/// Extract a plausible branch-name token from raw CLI stdout.
-///
-/// Even with a strict system prompt, models sometimes wrap the answer in prose
-/// ("Branch name only:\n\nfoo-bar"), backticks, or `**bold**`. We scan
-/// non-empty lines, strip that decoration, and keep only lines that look like a
-/// single branch token: no internal whitespace and 2..=80 chars. The real
-/// answer is almost always last, after any preamble, so we return the LAST
-/// qualifying line. Returns `None` when nothing qualifies — the caller treats
-/// that like a CLI failure and falls back to a random name.
 pub fn extract_branch_candidate(raw: &str) -> Option<String> {
     let mut candidate = None;
     for line in raw.lines() {
-        // Strip surrounding whitespace, then code/emphasis decoration, then
-        // whitespace again in case the decoration hid some.
         let stripped = line
             .trim()
             .trim_matches('`')
@@ -192,13 +157,6 @@ pub fn extract_branch_candidate(raw: &str) -> Option<String> {
     candidate
 }
 
-/// Clean a model's reply into a sidebar title, or `None` when it isn't one.
-///
-/// Takes the last non-empty line (any preamble comes first), strips markdown
-/// and quote decoration plus a leading `Title:` label, collapses whitespace,
-/// and drops trailing punctuation. A reply longer than `TITLE_MAX_CHARS` is
-/// rejected rather than truncated: it is prose, and a cut sentence reads worse
-/// than the caller's fallback.
 pub fn sanitize_workspace_title(raw: &str) -> Option<String> {
     let line = raw.lines().map(str::trim).rev().find(|l| !l.is_empty())?;
     let mut title = line
@@ -224,8 +182,6 @@ pub fn sanitize_workspace_title(raw: &str) -> Option<String> {
     Some(title)
 }
 
-/// Run one naming prompt through the Utility agent, bounded by
-/// `AI_NAME_TIMEOUT`. `Err` carries a reason for the log.
 async fn run_naming_prompt(
     selection: &UtilityModelSelection,
     prompt: &str,
@@ -235,11 +191,6 @@ async fn run_naming_prompt(
         .map_err(|_| format!("timed out after {}s", AI_NAME_TIMEOUT.as_secs()))?
 }
 
-/// Generate a branch name from a prompt with the Utility agent's model.
-///
-/// Falls back to a random name on any failure, and also when no Utility model
-/// is resolved: naming must never fall through to a provider's default model,
-/// which can be its most expensive one.
 pub async fn generate_ai_name(
     prompt: &str,
     repo_path: &Path,
@@ -276,9 +227,6 @@ pub async fn generate_ai_name(
     generate_random_name(repo_path)
 }
 
-/// Generate a human-readable workspace title from the user's first message
-/// with the Utility agent's model. `None` when no Utility model is resolved
-/// or the reply isn't usable; the caller keeps its own fallback.
 pub async fn generate_ai_title(
     prompt: &str,
     selection: Option<&UtilityModelSelection>,
@@ -306,10 +254,6 @@ pub async fn generate_ai_title(
     }
 }
 
-/// Build a terminal preset launch without putting its starting prompt on a
-/// shell command line. PTY delivery cannot prove which program will receive
-/// the bytes after an asynchronous write, so the user enters the prompt in
-/// the agent after it opens.
 pub fn prepare_agent_command(
     base_command: &str,
     initial_prompt: Option<&str>,
@@ -344,7 +288,6 @@ mod tests {
             ("foo...bar", "foo.bar"),
             ("-foo-bar-", "foo-bar"),
             (".foo.bar.", "foo.bar"),
-            // Git forbids refs ending in ".lock"; only the trailing suffix goes.
             ("update.lock", "update"),
             ("hotfix.lock.lock", "hotfix"),
             ("my.lockfile", "my.lockfile"),
@@ -380,8 +323,6 @@ mod tests {
 
     #[tokio::test]
     async fn ai_naming_without_utility_model_never_calls_a_cli() {
-        // No resolved Utility model must not fall through to a provider's
-        // default (possibly expensive) model: branch → random, title → none.
         let repo = std::env::temp_dir();
         let name = generate_ai_name("Fix the login bug", &repo, None).await;
         assert!(name.contains('-'), "expected a random adjective-noun name, got {name}");
@@ -424,9 +365,7 @@ mod tests {
                 Some("fix-review-feedback"),
             ),
             ("**investigate-full-access-approvals**", Some("investigate-full-access-approvals")),
-            // A trailing prose line has whitespace and is skipped.
             ("some-name\nHope that helps!", Some("some-name")),
-            // Every line has internal whitespace, so nothing qualifies.
             ("Sure, here you go.\nHappy to help with that.", None),
             ("", None),
             ("   \n\t\n  ", None),
@@ -443,9 +382,8 @@ mod tests {
     fn truncate_on_char_boundary_cases() {
         assert_eq!(truncate_on_char_boundary("short task", 400), "short task");
         let out = truncate_on_char_boundary(&"a".repeat(500), 400);
-        assert_eq!(out.chars().count(), 401); // 400 chars + ellipsis
+        assert_eq!(out.chars().count(), 401);
         assert!(out.ends_with('…'));
-        // Multi-byte chars must not be split mid-sequence.
         assert_eq!(truncate_on_char_boundary(&"🚀".repeat(10), 4), "🚀🚀🚀🚀…");
     }
 }

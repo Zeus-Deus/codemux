@@ -1,4 +1,3 @@
-//! Real discovery + quota coordinator with a tokenless, offline gh fixture.
 #![cfg(target_os = "linux")]
 use codemux_lib::{github, github_budget};
 use std::fs;
@@ -73,8 +72,6 @@ fn siblings_batch_and_share_coordinator_cache_without_live_credentials() {
     fs::create_dir(&bin).unwrap();
     let config = root.join("gh-config");
     fs::create_dir(&config).unwrap();
-    // The fixture host stands in for an enterprise host signed in with gh;
-    // an unconfigured remote host is never queried.
     fs::write(
         config.join("hosts.yml"),
         "discovery.example.test:\n    user: fixture\n",
@@ -112,7 +109,6 @@ print(json.dumps({'data': {'repository': repository}}))
     let gh = bin.join("gh");
     fs::write(&gh, script).unwrap();
     fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
-    // This integration binary owns its environment and runs one test only.
     let keys = [
         "PATH",
         "HOME",
@@ -184,7 +180,6 @@ print(json.dumps({'data': {'repository': repository}}))
     assert!(query_call
         .iter()
         .all(|arg| !arg.contains("body") && !arg.contains("latestReviews")));
-    // One-head queries from other callers coalesce across different CWDs.
     assert_eq!(github::get_branch_pr(&one).unwrap().unwrap().number, 42);
     assert_eq!(graphql_count(), 2);
     assert_eq!(github::get_branch_pr(&same).unwrap().unwrap().number, 42);

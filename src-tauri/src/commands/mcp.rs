@@ -1,10 +1,3 @@
-// Tauri commands for the cross-provider MCP server runtime.
-//
-// Stage 1 ships `list_mcp_servers` (config discovery). Stage 2 adds the
-// runtime: spawn/stop/restart commands, the runtime-status snapshot the
-// Settings UI hydrates from, and the disabled-set sync from the
-// frontend zustand store. Stage 4 will wire the toggle UI.
-
 use std::path::{Path, PathBuf};
 
 use tauri::{AppHandle, Runtime, State};
@@ -22,11 +15,6 @@ use crate::mcp::{
     source_rank, McpConfigSource, McpServerConfig,
 };
 
-/// Discover all configured MCP servers across every provider's known
-/// config path, plus Codemux's own hardcoded entry, then dedupe identical
-/// configs that show up in multiple sources. Stateless — no spawn, no
-/// caching. Per-file errors are logged on stderr and the offending file
-/// is dropped from the result rather than failing the whole list.
 async fn discover_mcp_servers(
     project_root: Option<String>,
 ) -> Result<Vec<McpServerConfig>, String> {
@@ -37,8 +25,6 @@ async fn discover_mcp_servers(
     let own = PathBuf::from(crate::mcp_server::codemux_mcp_command());
 
     for (path, source) in scan.paths {
-        // `~/.claude.json` is a multi-section file; everything else is the
-        // standard `mcpServers`-key shape.
         let parsed_result = if is_claude_wrapped_path(&path) {
             parse_claude_wrapped_config(&path, project_path.as_deref())
         } else if source == McpConfigSource::CodexUser {
@@ -55,11 +41,6 @@ async fn discover_mcp_servers(
         match parsed_result {
             Ok(parsed) => {
                 for srv in parsed {
-                    // The Codemux self-row already represents Codemux's
-                    // built-in MCP. Provider CLIs may auto-write the same
-                    // `codemux` entry into their own config, and a user may
-                    // add `codemux mcp` under another name; suppress every
-                    // discovered copy so users see the always-on row once.
                     if srv.is_codemux_entry(&own) {
                         continue;
                     }
@@ -72,9 +53,6 @@ async fn discover_mcp_servers(
         }
     }
 
-    // Sort by canonical source rank then name BEFORE dedupe so identical
-    // configs from multiple files merge with the canonical (lowest-rank)
-    // source as the primary.
     servers.sort_by(|a, b| {
         source_rank(a.primary_source())
             .cmp(&source_rank(b.primary_source()))
@@ -94,11 +72,6 @@ pub async fn list_mcp_servers(
     Ok(servers.into_iter().map(McpServerConfig::redacted).collect())
 }
 
-// ── Stage 2 runtime commands ────────────────────────────────────────────
-
-/// Snapshot of every server's current runtime state. Frontend hydrates
-/// the Settings panel from this on mount and then listens to the
-/// `mcp-status-changed` event for incremental updates.
 #[tauri::command]
 pub async fn get_mcp_runtime_status(
     registry: State<'_, McpRegistry>,
@@ -106,9 +79,6 @@ pub async fn get_mcp_runtime_status(
     Ok(registry.list_runtime().await)
 }
 
-/// Mirror the frontend zustand `disabledIds` into the registry. Called
-/// on App mount and on every toggle. Disabled servers currently running
-/// get stopped here.
 #[tauri::command]
 pub async fn set_mcp_disabled_ids<R: Runtime>(
     app: AppHandle<R>,
@@ -118,13 +88,6 @@ pub async fn set_mcp_disabled_ids<R: Runtime>(
     registry.set_disabled_ids(Some(&app), ids).await
 }
 
-/// Spawn every enabled server discovered for the active project (plus
-/// Codemux's hardcoded entry). Idempotent: already-running servers are
-/// untouched. Triggered by:
-///   1. Settings → MCP Servers mount (so users can inspect status
-///      without first opening a chat).
-///   2. The first agent-chat session (lazy spawn — see
-///      `agent_chat_start_session`).
 #[tauri::command]
 pub async fn prime_mcp_runtime<R: Runtime>(
     app: AppHandle<R>,
@@ -138,8 +101,6 @@ pub async fn prime_mcp_runtime<R: Runtime>(
     Ok(registry.list_runtime().await)
 }
 
-/// Start a single server by id. Used by the Settings toggle when the
-/// user re-enables a previously-disabled row.
 #[tauri::command]
 pub async fn start_mcp_server_cmd<R: Runtime>(
     app: AppHandle<R>,
@@ -158,8 +119,6 @@ pub async fn start_mcp_server_cmd<R: Runtime>(
     Ok(registry.ensure_started(Some(&app), cfg).await)
 }
 
-/// Stop a server (graceful EOF then kill, 2s budget). Used by the
-/// Settings toggle when the user disables a row.
 #[tauri::command]
 pub async fn stop_mcp_server_cmd<R: Runtime>(
     app: AppHandle<R>,
@@ -169,7 +128,6 @@ pub async fn stop_mcp_server_cmd<R: Runtime>(
     registry.stop_server(Some(&app), &id).await
 }
 
-/// Manual restart, exposed for the "Restart" affordance on errored rows.
 #[tauri::command]
 pub async fn restart_mcp_server_cmd<R: Runtime>(
     app: AppHandle<R>,
@@ -179,8 +137,6 @@ pub async fn restart_mcp_server_cmd<R: Runtime>(
     registry.restart_server(Some(&app), &id).await
 }
 
-/// Tools registered by a single server. Drives the Settings
-/// tool-list modal.
 #[tauri::command]
 pub async fn list_mcp_tools_for_server(
     registry: State<'_, McpRegistry>,
@@ -189,18 +145,12 @@ pub async fn list_mcp_tools_for_server(
     Ok(registry.list_tools_for_server(&id).await)
 }
 
-/// Re-discover the config for a single server id, deduplicated and tagged
-/// the same way chat priming discovers it. Used by the start command when
-/// the registry doesn't already hold a handle.
 fn find_config(id: &str, project_root: Option<&Path>) -> Option<McpServerConfig> {
     crate::mcp::registry::discover_configs(project_root)
         .into_iter()
         .find(|config| config.id == id)
 }
 
-/// Approve a server defined by the project's own files after the user
-/// reviewed it in Settings, then start it. `fingerprint` comes from the
-/// row's `needsApproval` status; the approval is stored locally only.
 #[tauri::command]
 pub async fn approve_mcp_server<R: Runtime>(
     app: AppHandle<R>,
@@ -211,12 +161,6 @@ pub async fn approve_mcp_server<R: Runtime>(
     registry.approve_project_server(&app, &id, &fingerprint).await
 }
 
-/// `codemux mcp-approve` on the host, the only way to approve on a headless
-/// `codemux serve`. Without `fingerprint` or `revoke`: the servers
-/// `checkout`'s own files define, those that wait for approval with their
-/// full definition and those already approved. With `fingerprint`: approve
-/// the waiting server whose definition it names and start it. With
-/// `revoke`: forget that approval and stop the servers running it.
 pub(crate) async fn project_approval<R: Runtime>(
     app: &AppHandle<R>,
     checkout: &Path,
@@ -277,8 +221,6 @@ mod tests {
     #[tokio::test]
     async fn project_servers_picked_up_from_root_mcp_json() {
         let project = TempDir::new().unwrap();
-        // Project-scope file is at `<project>/.mcp.json`, NOT
-        // `<project>/.claude/.mcp.json`.
         fs::write(
             project.path().join(".mcp.json"),
             r#"{ "mcpServers": { "demo": { "command": "echo" } } }"#,
@@ -303,7 +245,6 @@ mod tests {
 
         let project_root = project.path().display().to_string();
         let result = discover_mcp_servers(Some(project_root)).await.unwrap();
-        // Codemux self still present even though the project file failed.
         assert!(result
             .iter()
             .any(|s| s.primary_source() == McpConfigSource::Codemux));
@@ -311,9 +252,6 @@ mod tests {
 
     #[tokio::test]
     async fn project_codemux_entry_is_filtered_out() {
-        // Older Codemux builds wrote a `codemux` server entry into every
-        // workspace's `.mcp.json`. The list-discovery path should drop it
-        // so users don't see a second always-on row.
         let project = TempDir::new().unwrap();
         fs::write(
             project.path().join(".mcp.json"),
@@ -330,14 +268,6 @@ mod tests {
             .await
             .unwrap();
 
-        // The project-scope `codemux` entry must be suppressed: no
-        // codemux row may carry a project-level source. (Scoped to
-        // project sources rather than a global count because
-        // `list_mcp_servers` also scans real user-level config paths —
-        // on a developer machine where `codemux-remote serve` has
-        // auto-registered itself into e.g. `~/.claude.json`, a
-        // user-level codemux row legitimately coexists with the
-        // hardcoded self row.)
         assert!(
             !result.iter().any(|s| {
                 s.name == "codemux"
@@ -359,13 +289,9 @@ mod tests {
                 .count(),
             1
         );
-        // `demo` from the same file still shows up.
         assert!(result.iter().any(|s| s.name == "demo"));
     }
 
-    /// What an entry runs decides, not what it is called: `codemux mcp`
-    /// under another name is Codemux too, and is listed (and started) once,
-    /// as the built-in row. Other `codemux` subcommands stay ordinary rows.
     #[tokio::test]
     async fn project_codemux_mcp_under_another_name_is_filtered_out() {
         let project = TempDir::new().unwrap();
@@ -390,9 +316,6 @@ mod tests {
         assert!(result.iter().any(|s| s.name == "demo"));
     }
 
-    /// `codemux mcp-approve`: lists what waits with its full definition,
-    /// approves only a fingerprint it listed, lists it as approved, and
-    /// `--revoke` stops it and makes it wait again.
     #[tokio::test]
     async fn host_approval_lists_approves_and_revokes_the_exact_definition() {
         use crate::mcp::runtime::McpServerStatus;

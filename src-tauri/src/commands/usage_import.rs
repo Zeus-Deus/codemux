@@ -21,39 +21,18 @@ use tauri::State;
 use crate::agent_provider::pricing;
 use crate::database::{DatabaseStore, ProviderUsageCacheRow};
 
-/// Bump this whenever a change would make previously-imported rows
-/// wrong — a parse fix, a new field, a price correction.
-///
-/// The ledger is a cache, so a mismatch clears it and rebuilds from the
-/// histories that remain on disk. Version 3 also removes old live-ledger
-/// rows; otherwise Codemux-launched work would appear once from runtime
-/// events and once from provider history.
-///
-/// | v | why |
-/// |---|---|
-/// | 1 | initial import (implicit — installs predating this constant) |
-/// | 2 | per-turn Codex, Claude cache TTLs, corrected model prices |
-/// | 3 | provider history authoritative where available; growing rows upsert; OpenCode imported |
-/// | 4 | October 2026 prices; verified model ids; preserve identical Codex requests when totals grow |
 pub const IMPORT_VERSION: i64 = 4;
 
-/// Settings key holding the [`IMPORT_VERSION`] the current rows were
-/// produced by.
 const IMPORT_VERSION_KEY: &str = "usage.import_version";
 
-/// What one scan did, for the footer note.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UsageImportReport {
     pub files_scanned: i64,
     pub sessions_found: i64,
-    /// New or changed materialized records.
     pub rows_updated: i64,
-    /// True when this scan found a stale [`IMPORT_VERSION`] and rebuilt
-    /// the materialized cache from scratch.
     pub reimported: bool,
 }
 
-/// A normalized, non-overlapping token split ready for the ledger.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ImportedUsage {
     pub input: i64,
@@ -68,7 +47,6 @@ pub struct ImportedUsage {
     /// the four-way non-overlapping invariant everything downstream
     /// rests on.
     pub cache_write_1h: i64,
-    /// Subset of `output`.
     pub reasoning: i64,
 }
 
@@ -78,7 +56,6 @@ impl ImportedUsage {
     }
 }
 
-/// One row an importer wants written.
 #[derive(Debug, Clone)]
 pub struct ImportedRow {
     pub import_key: String,
@@ -88,11 +65,8 @@ pub struct ImportedRow {
     pub model: Option<String>,
     pub subagent: bool,
     pub usage: ImportedUsage,
-    /// Upstream-computed cost when the history includes one (OpenCode).
     pub reported_cost_usd: Option<f64>,
 }
-
-// ── Claude: ~/.claude/projects/**/*.jsonl ──
 
 /// Parse one Claude transcript into ledger rows.
 ///
@@ -128,15 +102,11 @@ pub struct ImportedRow {
 /// here — 0 of 9,537 distinct ids appeared in more than one file — but
 /// the index makes the protection free.)
 pub fn parse_claude_transcript(lines: impl Iterator<Item = String>) -> Vec<ImportedRow> {
-    // message.id -> (usage high-water, first timestamp, model, subagent,
-    //                requestId)
     let mut by_message: HashMap<String, ClaudeMessageAcc> = HashMap::new();
     let mut session_id: Option<String> = None;
 
     for line in lines {
         let Ok(record) = serde_json::from_str::<serde_json::Value>(&line) else {
-            // A truncated or malformed line must never abort the file —
-            // logs are appended live and the tail can be half-written.
             continue;
         };
         if record.get("type").and_then(|v| v.as_str()) != Some("assistant") {
@@ -156,18 +126,6 @@ pub fn parse_claude_transcript(lines: impl Iterator<Item = String>) -> Vec<Impor
             continue;
         };
         let field = |key: &str| usage.get(key).and_then(|v| v.as_i64()).unwrap_or(0);
-        // `cache_creation` breaks the cache-write total down by TTL, and
-        // the two tiers bill differently: 2x input for 1-hour entries
-        // against 1.25x for 5-minute ones. The mix is real and swings by
-        // model and by day — measured across all 1,334 transcripts on
-        // this machine, 70.9M of 176.6M cache-creation tokens (40.2%)
-        // are 1-hour, ranging from 18.7% on one day to 100% on another,
-        // and from 24.6% for opus-5 to 63.5% for fable-5. Pricing the
-        // lot at 1.25x understates real Claude cache cost by ~$419 at
-        // list over that corpus.
-        //
-        // An older transcript without the sub-object yields 0, i.e. the
-        // previous all-5-minute assumption.
         let ephemeral = usage.get("cache_creation");
         let ephemeral_field = |key: &str| {
             ephemeral
@@ -176,14 +134,6 @@ pub fn parse_claude_transcript(lines: impl Iterator<Item = String>) -> Vec<Impor
                 .unwrap_or(0)
         };
         let cache_write_1h = ephemeral_field("ephemeral_1h_input_tokens");
-        // The top-level counter can UNDER-report when one response ran
-        // several server-side iterations: 5 messages of 32,621 here have
-        // `cache_creation_input_tokens` smaller than the ephemeral tiers
-        // sum to (`usage.iterations` has two entries in every such case).
-        // Taking the larger closes exactly the 0.13% cache-create gap
-        // against ccusage — the per-day deltas matched these messages to
-        // the token. Note ccusage does *not* sum the `iterations` array;
-        // that would over-report by an order of magnitude.
         let cache_write = field("cache_creation_input_tokens")
             .max(cache_write_1h + ephemeral_field("ephemeral_5m_input_tokens"));
         let observed = ImportedUsage {
@@ -205,14 +155,9 @@ pub fn parse_claude_transcript(lines: impl Iterator<Item = String>) -> Vec<Impor
             .get("model")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
-        // `<synthetic>` records are CLI-generated placeholders (interrupt
-        // notices and the like), not API responses. They were never
-        // billed, so they must not appear in an accounting ledger even
-        // with a zero price.
         if model.as_deref() == Some("<synthetic>") {
             continue;
         }
-        // `isSidechain` marks a subagent's transcript branch.
         let subagent = record
             .get("isSidechain")
             .and_then(|v| v.as_bool())
@@ -231,17 +176,11 @@ pub fn parse_claude_transcript(lines: impl Iterator<Item = String>) -> Vec<Impor
                 subagent,
                 request_id: request_id.clone(),
             });
-        // Per-field max = the response's final cumulative figure.
         entry.usage.input = entry.usage.input.max(observed.input);
         entry.usage.output = entry.usage.output.max(observed.output);
         entry.usage.cache_read = entry.usage.cache_read.max(observed.cache_read);
         entry.usage.cache_write = entry.usage.cache_write.max(observed.cache_write);
         entry.usage.cache_write_1h = entry.usage.cache_write_1h.max(observed.cache_write_1h);
-        // An unparseable (or absent) timestamp on the FIRST record of a
-        // message leaves a 1970 placeholder that no later duplicate could
-        // repair, which drops the row out of every dashboard window. Any
-        // duplicate carrying a real one supersedes it; a real timestamp is
-        // never overwritten, so the earliest reading still wins.
         if entry.created_at_ms == 0 && timestamp != 0 {
             entry.created_at_ms = timestamp;
         }
@@ -261,10 +200,6 @@ pub fn parse_claude_transcript(lines: impl Iterator<Item = String>) -> Vec<Impor
         .into_iter()
         .filter(|(_, acc)| !acc.usage.is_empty())
         .map(|(message_id, acc)| ImportedRow {
-            // ccusage's key, and deliberately NOT session-scoped — see
-            // the function doc. A missing `requestId` (10 of 19,120
-            // records here) degrades to a bare message id, which is
-            // still globally unique in the measured data.
             import_key: format!(
                 "claude:{message_id}:{}",
                 acc.request_id.as_deref().unwrap_or("-")
@@ -282,7 +217,6 @@ pub fn parse_claude_transcript(lines: impl Iterator<Item = String>) -> Vec<Impor
     rows
 }
 
-/// Per-`message.id` accumulator for [`parse_claude_transcript`].
 struct ClaudeMessageAcc {
     usage: ImportedUsage,
     created_at_ms: i64,
@@ -291,57 +225,13 @@ struct ClaudeMessageAcc {
     request_id: Option<String>,
 }
 
-// ── Codex: ~/.codex/sessions/**/*.jsonl ──
-
-/// Parse one Codex rollout into **one row per turn**.
-///
-/// Shape verified against real rollouts on this machine: a
-/// `session_meta` record carries `payload.id` (the rollout id),
-/// `turn_context` records carry `payload.model`, and `event_msg` records
-/// with `payload.type == "token_count"` carry an `info` object holding
-/// **both** counters:
-///
-/// * `total_token_usage` — the cumulative session total, re-sent every
-///   update.
-/// * `last_token_usage` — that turn's delta.
-///
-/// Both carry `input_tokens`, `cached_input_tokens`,
-/// `cache_write_input_tokens`, `output_tokens`, `reasoning_output_tokens`
-/// and `total_tokens`. `cached_input_tokens` is a **subset** of
-/// `input_tokens` (`total_tokens == input_tokens + output_tokens` holds
-/// in the samples), exactly as in the app-server protocol, so fresh
-/// input is `input - cached - cache_write`.
-///
-/// **This used to write one aggregate row per rollout, and that was
-/// wrong in two ways** — both fixed by importing the per-turn deltas:
-///
-/// 1. **Day bucketing.** The aggregate was stamped with the rollout's
-///    *start* time, so a session spanning three days put all three days'
-///    tokens on day one. Long rollouts are the norm: one file here holds
-///    295 turns over several hours, another 488.
-/// 2. **Model attribution.** The old parse took the *first*
-///    `turn_context` model and applied it to the whole session, so a
-///    mid-session model switch was mispriced end to end. The model is
-///    now carried forward and re-read on every `turn_context`.
-///
-/// The deltas reconcile: summing `last_token_usage` across a rollout
-/// reproduces the final `total_token_usage` exactly in 4 of 6 sampled
-/// files, and to within 0.15% in the rest (attributable to a repeated
-/// event — see the duplicate guard below).
-///
-/// Rollouts predating `last_token_usage` (2 of 148 files here) fall back
-/// to the old single-aggregate behavior rather than importing nothing.
 pub fn parse_codex_rollout(lines: impl Iterator<Item = String>) -> Vec<ImportedRow> {
     let mut session_id: Option<String> = None;
     let mut model: Option<String> = None;
     let mut rows: Vec<ImportedRow> = Vec::new();
     let mut turn_index: usize = 0;
-    // A repeated last-request count is only a re-send when the cumulative
-    // total also repeats. Two real requests can have identical token counts.
-    // Older logs without totals retain the last-request-only duplicate guard.
     let mut previous_observation: Option<(ImportedUsage, Option<ImportedUsage>)> = None;
 
-    // Fallback state, used only when the file has no `last_token_usage`.
     let mut best = ImportedUsage::default();
     let mut best_total: i64 = -1;
     let mut created_at_ms: i64 = 0;
@@ -381,9 +271,6 @@ pub fn parse_codex_rollout(lines: impl Iterator<Item = String>) -> Vec<ImportedR
                 }
             }
             Some("turn_context") => {
-                // Re-read every time, not just the first: a rollout can
-                // switch models mid-session and each turn must be priced
-                // at the model that actually served it.
                 if let Some(next) = record
                     .get("payload")
                     .and_then(|p| p.get("model"))
@@ -415,15 +302,10 @@ pub fn parse_codex_rollout(lines: impl Iterator<Item = String>) -> Vec<ImportedR
                     }
                     previous_observation = Some(observation);
                     let Some(session) = session_id.as_deref() else {
-                        // A `token_count` before the session meta has no
-                        // id to key on. Dropping it (rather than keying
-                        // on a placeholder) keeps the import idempotent.
                         continue;
                     };
                     rows.push(ImportedRow {
                         import_key: format!("codex:{session}:{turn_index}"),
-                        // The turn's own timestamp, which is the whole
-                        // point of the per-turn grain.
                         created_at_ms: if ts > 0 { ts } else { created_at_ms },
                         session_id: session.to_string(),
                         provider: "codex",
@@ -436,7 +318,6 @@ pub fn parse_codex_rollout(lines: impl Iterator<Item = String>) -> Vec<ImportedR
                     continue;
                 }
 
-                // ── legacy fallback: cumulative totals only ──
                 let Some(total) = info.get("total_token_usage") else {
                     continue;
                 };
@@ -445,9 +326,6 @@ pub fn parse_codex_rollout(lines: impl Iterator<Item = String>) -> Vec<ImportedR
                     .get("total_tokens")
                     .and_then(|v| v.as_i64())
                     .unwrap_or(0);
-                // Keep the largest cumulative reading rather than simply
-                // the last: a truncated tail line must not shrink the
-                // session's total.
                 if total_tokens >= best_total {
                     best_total = total_tokens;
                     best = observed;
@@ -467,7 +345,6 @@ pub fn parse_codex_rollout(lines: impl Iterator<Item = String>) -> Vec<ImportedR
         return Vec::new();
     }
     let row = ImportedRow {
-        // One row per rollout, so the rollout id alone is a stable key.
         import_key: format!("codex:{session_id}"),
         created_at_ms: if created_at_ms > 0 {
             created_at_ms
@@ -484,16 +361,6 @@ pub fn parse_codex_rollout(lines: impl Iterator<Item = String>) -> Vec<ImportedR
     vec![row]
 }
 
-/// Normalize either Codex usage object into the disjoint ledger split.
-///
-/// `cached_input_tokens` and `cache_write_input_tokens` are both carved
-/// **out of** `input_tokens`, so fresh input is what remains. The
-/// cache-write counter *is* present in the local rollout format — an
-/// earlier version of this file claimed otherwise and hardcoded 0. It
-/// reads 0 on every rollout on this machine (13,004 occurrences, all
-/// zero), which is presumably how the wrong conclusion was reached, but
-/// reading it costs nothing and a nonzero value would otherwise be
-/// silently folded into fresh input at the wrong rate.
 fn split_from_codex_usage(usage: &serde_json::Value) -> ImportedUsage {
     let field = |key: &str| usage.get(key).and_then(|v| v.as_i64()).unwrap_or(0);
     let cached = field("cached_input_tokens");
@@ -503,20 +370,11 @@ fn split_from_codex_usage(usage: &serde_json::Value) -> ImportedUsage {
         output: field("output_tokens"),
         cache_read: cached,
         cache_write,
-        // OpenAI publishes no longer-TTL cache tier.
         cache_write_1h: 0,
         reasoning: field("reasoning_output_tokens"),
     }
 }
 
-// ── OpenCode: ~/.local/share/opencode/opencode*.db + legacy JSON ──
-
-/// Normalize one OpenCode assistant-message record.
-///
-/// OpenCode's buckets are disjoint. `reasoning` sits beside `output`, but is
-/// billed as output, so it is folded into the output total and also retained
-/// as its informational subset. Message ids are stable while a streaming
-/// response grows, which is why the database layer upserts this key.
 fn parse_opencode_message(
     data: &serde_json::Value,
     fallback_message_id: &str,
@@ -581,8 +439,6 @@ fn read_opencode_db(path: &Path) -> Result<Vec<ImportedRow>, String> {
     )
     .map_err(|e| format!("Could not open {}: {e}", path.display()))?;
 
-    // Parent sessions are OpenCode's subagents. Older schemas may not have
-    // `parent_id`; in that case the usage is still valid, just unclassified.
     let mut child_sessions = HashSet::new();
     if let Ok(mut stmt) =
         conn.prepare("SELECT id FROM session WHERE parent_id IS NOT NULL AND parent_id != ''")
@@ -706,23 +562,6 @@ fn sqlite_signature(path: &Path) -> Option<(i64, i64)> {
     found.then_some((mtime_ms, size))
 }
 
-/// Milliseconds since the epoch for an ISO-8601 timestamp.
-///
-/// Hand-rolled for the same reason `civil_from_days` is: pulling in a
-/// date crate to read `2026-07-10T12:33:12.425Z` would be the larger
-/// dependency. Anything unparseable yields `None` and the record falls
-/// back to a zero timestamp rather than being dropped.
-///
-/// Accepts the three suffixes providers actually write: `Z`, a numeric
-/// offset (`+02:00`, `-0500`, `+05`), and nothing at all. A numeric offset
-/// is SUBTRACTED, since the civil fields it trails are local to that zone —
-/// reading `12:33:12+02:00` as UTC would file a record two hours late and
-/// can move it across a day boundary in the bucketing above. An
-/// unrecognized suffix is treated as UTC rather than failing the whole
-/// record, matching the previous lenient behavior.
-///
-/// Fractional seconds may be any number of digits; the first three are
-/// milliseconds and the rest is discarded.
 pub fn parse_iso8601_ms(raw: &str) -> Option<i64> {
     let bytes = raw.as_bytes();
     if bytes.len() < 19 {
@@ -748,14 +587,12 @@ pub fn parse_iso8601_ms(raw: &str) -> Option<i64> {
             }
             cursor += 1;
         }
-        // ".5" is 500ms, not 5ms.
         while digits < 3 {
             millis *= 10;
             digits += 1;
         }
     }
 
-    // `Z`, nothing, or anything we can't read → already UTC.
     let offset_minutes = raw
         .get(cursor..)
         .and_then(parse_utc_offset_minutes)
@@ -766,10 +603,6 @@ pub fn parse_iso8601_ms(raw: &str) -> Option<i64> {
     Some(civil_ms - offset_minutes * 60_000)
 }
 
-/// Minutes EAST of UTC for an ISO-8601 zone designator (`+02:00`,
-/// `-0500`, `+05`). `Z`, an empty suffix, and anything unrecognized yield
-/// `None`, which the caller reads as "already UTC" — a suffix we cannot
-/// parse must not cost the record its whole timestamp.
 fn parse_utc_offset_minutes(suffix: &str) -> Option<i64> {
     let sign = match suffix.as_bytes().first()? {
         b'+' => 1,
@@ -788,8 +621,6 @@ fn parse_utc_offset_minutes(suffix: &str) -> Option<i64> {
     Some(sign * (hours * 60 + minutes))
 }
 
-/// Howard Hinnant's `days_from_civil` — the inverse of the
-/// `civil_from_days` already used for bucket labels.
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = if y >= 0 { y } else { y - 399 } / 400;
@@ -800,7 +631,6 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-/// Every `*.jsonl` under `root`, recursively. Missing root → empty.
 fn find_jsonl(root: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
@@ -918,8 +748,6 @@ pub async fn usage_scan_provider_history(
     let stale_version = purge_if_importer_changed(&db)?;
     report.reimported = stale_version;
 
-    // `None` is the CLI's own sign-in; extra provider accounts keep their
-    // history in their own homes and are tagged with their id.
     use crate::agent_provider::ProviderKind;
     use crate::provider_accounts::homes::default_home;
     let mut targets: Vec<(PathBuf, &'static str, Option<String>)> = vec![
@@ -935,7 +763,6 @@ pub async fn usage_scan_provider_history(
         ),
     ];
     targets.extend(crate::provider_accounts::history_roots(&db.provider_accounts()?));
-    // Import keys each account's history produced in this scan.
     let mut account_keys: Vec<(String, String)> = Vec::new();
     let mut default_keys: HashSet<String> = HashSet::new();
     for (root, provider, account) in targets {
@@ -990,9 +817,6 @@ pub async fn usage_scan_provider_history(
         }
     }
 
-    // Older OpenCode versions used one JSON file per message. Scan this even
-    // when SQLite exists: migrations can leave orphaned history, and the
-    // global message key deduplicates rows present in both stores.
     if let Some(root) = opencode_root.as_deref() {
         let storage = root.join("storage");
         let mut session_files = Vec::new();
@@ -1058,11 +882,6 @@ pub async fn usage_scan_provider_history(
         }
     }
 
-    // A row is attributed once, to the history that first produced it: a
-    // chat switched to another account carries a copy of its earlier turns,
-    // and those stay with the account that ran them. The account is written
-    // with the row and never updated, so an earlier scan's owner stands; in
-    // one scan the CLI's own history wins.
     let mut owners: HashMap<String, String> = HashMap::new();
     for (account, key) in account_keys {
         if !default_keys.contains(&key) {
@@ -1072,27 +891,12 @@ pub async fn usage_scan_provider_history(
     materialize_rows(&db, pending_rows, &owners, &mut report, &mut sessions)?;
     report.sessions_found = sessions.len() as i64;
     db.set_usage_import_states(&completed_states, now_ms())?;
-    // Record the version only after a complete pass so an interrupted rebuild
-    // is retried instead of being accepted as current.
     if stale_version {
         db.set_setting(IMPORT_VERSION_KEY, &IMPORT_VERSION.to_string())?;
     }
     Ok(report)
 }
 
-/// Drop rebuildable rows produced by an older importer, so this scan rebuilds
-/// them. Exact Grok live rows are retained because no history scan can replace
-/// them.
-///
-/// Returns whether a purge happened, which is also the caller's signal
-/// that the new version still needs recording — deliberately *after* the
-/// scan completes, so a run that dies halfway is retried rather than
-/// leaving a half-rebuilt ledger marked current.
-///
-/// An install predating the constant has no setting and is treated as
-/// version 1, i.e. stale. The comparison is `!=` rather than `<` so a
-/// downgrade also rebuilds: rows written by a *newer* importer are just
-/// as unreadable to this one.
 fn purge_if_importer_changed(db: &DatabaseStore) -> Result<bool, String> {
     let recorded = db
         .get_setting(IMPORT_VERSION_KEY)
@@ -1101,8 +905,6 @@ fn purge_if_importer_changed(db: &DatabaseStore) -> Result<bool, String> {
     if recorded == IMPORT_VERSION {
         return Ok(false);
     }
-    // A failed purge propagates rather than being swallowed: continuing
-    // would append new-format rows beside stale ones and double-count.
     let removed = db.reset_usage_history()?;
     eprintln!(
         "[codemux::usage_import] importer v{recorded} → v{IMPORT_VERSION}: \
@@ -1119,7 +921,6 @@ mod tests {
         raw.lines().map(|l| l.to_string())
     }
 
-    // Redacted but structurally faithful to real logs on this machine.
     const CLAUDE_JSONL: &str = r#"
 {"type":"user","sessionId":"sess-1","message":{"role":"user","content":"hi"}}
 {"type":"assistant","sessionId":"sess-1","isSidechain":false,"timestamp":"2026-07-10T12:33:12.425Z","requestId":"req_1","message":{"id":"msg_A","model":"claude-fable-5","role":"assistant","usage":{"input_tokens":5595,"cache_creation_input_tokens":25661,"cache_read_input_tokens":0,"output_tokens":255,"cache_creation":{"ephemeral_1h_input_tokens":25661,"ephemeral_5m_input_tokens":0}}}}
@@ -1142,7 +943,6 @@ mod tests {
         let rows = parse_claude_transcript(lines(CLAUDE_JSONL));
         assert_eq!(rows.len(), 2, "two distinct message ids");
         let a = find(&rows, "msg_A");
-        // NOT 255 + 812 — the records are cumulative snapshots.
         assert_eq!(a.usage.output, 812);
         assert_eq!(a.usage.input, 5595);
         assert_eq!(a.usage.cache_write, 25661);
@@ -1158,24 +958,16 @@ mod tests {
         assert_eq!(b.usage.cache_read, 900);
     }
 
-    /// The 1-hour tier bills at 2x input, the 5-minute tier at 1.25x, so
-    /// the split has to survive the parse or the row is mispriced.
     #[test]
     fn claude_reads_the_one_hour_cache_write_subset() {
         let rows = parse_claude_transcript(lines(CLAUDE_JSONL));
         let a = find(&rows, "msg_A");
         assert_eq!(a.usage.cache_write, 25661);
         assert_eq!(a.usage.cache_write_1h, 25661, "all of it is 1-hour");
-        // A record with no `cache_creation` sub-object predates the
-        // split and must not claim a 1-hour share it never reported.
         let b = find(&rows, "msg_B");
         assert_eq!(b.usage.cache_write_1h, 0);
     }
 
-    /// A response that ran several server-side iterations under-reports
-    /// `cache_creation_input_tokens` relative to the per-TTL tiers. Five
-    /// messages of 32,621 on this machine do this, and they account for
-    /// exactly the residual gap against ccusage.
     #[test]
     fn claude_prefers_the_ephemeral_sum_when_the_total_under_reports() {
         let raw = r#"{"type":"assistant","sessionId":"s","timestamp":"2026-07-31T10:00:00.000Z","requestId":"r","message":{"id":"m","model":"claude-fable-5","usage":{"input_tokens":1,"output_tokens":2,"cache_read_input_tokens":0,"cache_creation_input_tokens":660934,"cache_creation":{"ephemeral_1h_input_tokens":700000,"ephemeral_5m_input_tokens":26864}}}}"#;
@@ -1184,8 +976,6 @@ mod tests {
         assert_eq!(rows[0].usage.cache_write_1h, 700_000);
     }
 
-    /// `<synthetic>` records are CLI-generated placeholders that were
-    /// never billed; an accounting ledger must not carry them.
     #[test]
     fn claude_skips_synthetic_records() {
         let raw = r#"{"type":"assistant","sessionId":"s","timestamp":"2026-07-31T10:00:00.000Z","message":{"id":"m","model":"<synthetic>","usage":{"input_tokens":5,"output_tokens":5,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}"#;
@@ -1201,9 +991,6 @@ mod tests {
         assert_eq!(rows.len(), 2);
     }
 
-    /// The key is ccusage's — `message.id` + `requestId` — and crucially
-    /// NOT session-scoped, so the same response copied into a resumed or
-    /// forked transcript dedups against the unique index.
     #[test]
     fn claude_import_keys_are_global_and_carry_the_request_id() {
         let rows = parse_claude_transcript(lines(CLAUDE_JSONL));
@@ -1212,8 +999,6 @@ mod tests {
         assert!(keys.contains("claude:msg_A:req_1"), "got {keys:?}");
         assert!(!keys.iter().any(|k| k.contains("sess-1")));
 
-        // The same response under a different session id produces the
-        // SAME key, which is the whole point.
         let forked = CLAUDE_JSONL.replace("sess-1", "sess-2");
         let forked_rows = parse_claude_transcript(lines(&forked));
         let forked_keys: HashSet<&str> =
@@ -1228,7 +1013,6 @@ mod tests {
         assert_eq!(rows[0].import_key, "claude:m:-");
     }
 
-    /// Logs are appended live, so the tail can be half-written.
     #[test]
     fn malformed_lines_never_abort_the_file() {
         let raw = format!(
@@ -1247,8 +1031,6 @@ mod tests {
         assert!(rows.is_empty());
     }
 
-    /// Two turns a day apart, with a mid-rollout model switch — the two
-    /// things the old one-row-per-rollout parse got wrong.
     const CODEX_JSONL: &str = r#"
 {"timestamp":"2026-07-21T13:17:45.999Z","type":"session_meta","payload":{"id":"019f84d2-5235-7aa1-98dc-3ac160d00a32","cwd":"/home/z/p"}}
 {"timestamp":"2026-07-21T13:17:46.000Z","type":"turn_context","payload":{"turn_id":"t1","model":"gpt-5.6-sol","effort":"high"}}
@@ -1257,8 +1039,6 @@ mod tests {
 {"timestamp":"2026-07-22T16:56:17.845Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":51029868,"cached_input_tokens":49715968,"cache_write_input_tokens":0,"output_tokens":69405,"reasoning_output_tokens":26409,"total_tokens":51099273},"last_token_usage":{"input_tokens":51016042,"cached_input_tokens":49705984,"cache_write_input_tokens":0,"output_tokens":69060,"reasoning_output_tokens":26321,"total_tokens":51085102}}}}
 "#;
 
-    /// The per-turn grain: one row per `token_count`, stamped with that
-    /// turn's own timestamp and priced at the model that served it.
     #[test]
     fn codex_imports_one_row_per_turn_from_the_delta_counter() {
         let rows = parse_codex_rollout(lines(CODEX_JSONL));
@@ -1276,18 +1056,14 @@ mod tests {
         );
 
         let second = &rows[1];
-        // The DELTA, not the cumulative total.
         assert_eq!(second.usage.output, 69_060);
         assert_eq!(second.usage.cache_read, 49_705_984);
-        // A mid-rollout model switch is respected rather than smeared.
         assert_eq!(second.model.as_deref(), Some("gpt-5.6-luna"));
-        // …and it lands on its own day rather than the rollout's start.
         assert!(
             second.created_at_ms - first.created_at_ms > 24 * 60 * 60 * 1000,
             "each turn keeps its own timestamp"
         );
 
-        // The deltas reconcile with the final cumulative total.
         assert_eq!(
             first.usage.output + second.usage.output,
             69_405,
@@ -1295,7 +1071,6 @@ mod tests {
         );
     }
 
-    /// Logs without cumulative counters retain last-request deduplication.
     #[test]
     fn codex_suppresses_consecutive_duplicate_deltas() {
         let repeated = r#"
@@ -1311,9 +1086,6 @@ mod tests {
         assert_eq!(rows[1].usage.output, 20);
     }
 
-    /// `cache_write_input_tokens` IS in the local format (an earlier
-    /// version of this file claimed it was not) and is carved out of
-    /// `input_tokens` alongside the cached count.
     #[test]
     fn codex_reads_the_cache_write_counter_and_carves_it_out() {
         let raw = r#"
@@ -1327,8 +1099,6 @@ mod tests {
         assert_eq!(rows[0].usage.input, 100, "1000 - 600 cached - 300 written");
     }
 
-    /// Rollouts predating `last_token_usage` (2 of 148 files here) must
-    /// still import, via the old cumulative-aggregate path.
     #[test]
     fn codex_falls_back_to_one_aggregate_row_for_legacy_rollouts() {
         let legacy = r#"
@@ -1340,7 +1110,6 @@ mod tests {
 "#;
         let rows = parse_codex_rollout(lines(legacy));
         assert_eq!(rows.len(), 1, "one aggregate row per legacy rollout");
-        // A truncated tail must not shrink an already-observed total.
         assert_eq!(rows[0].usage.output, 25, "kept the larger reading");
         assert_eq!(rows[0].import_key, "codex:roll-3");
     }
@@ -1470,8 +1239,6 @@ mod tests {
         assert_ne!(rows[0].import_key, rows[1].import_key);
     }
 
-    // ── importer versioning ──
-
     fn seeded_db() -> DatabaseStore {
         let db = DatabaseStore::new_in_memory();
         db.upsert_provider_usage_row(
@@ -1495,12 +1262,6 @@ mod tests {
         db
     }
 
-    /// An install predating the version constant carries rows priced by
-    /// the old table (`gpt-5.6-sol` at a quarter of its real rate) and
-    /// keyed by the old `import_key`, so a version mismatch rebuilds the
-    /// materialized cache from provider history. A downgrade is as stale
-    /// as an upgrade: rows written by a newer importer are just as
-    /// unreadable to this one.
     #[test]
     fn a_stale_or_newer_importer_version_purges_and_rebuilds() {
         for recorded in [None, Some(IMPORT_VERSION + 5)] {
@@ -1567,8 +1328,6 @@ mod tests {
         assert_eq!(opencode.cost_source.as_deref(), Some("provider"));
     }
 
-    /// The purge must not repeat once the version is recorded, or every
-    /// page open would rebuild the whole ledger.
     #[test]
     fn a_current_importer_version_leaves_the_ledger_alone() {
         let db = seeded_db();
@@ -1584,7 +1343,6 @@ mod tests {
     fn iso8601_parses_to_epoch_millis() {
         assert_eq!(parse_iso8601_ms("1970-01-01T00:00:00.000Z"), Some(0));
         assert_eq!(parse_iso8601_ms("1970-01-01T00:00:01.500Z"), Some(1500));
-        // Spot-checked against `date -u -d ... +%s`.
         assert_eq!(
             parse_iso8601_ms("2026-07-10T12:33:12.425Z"),
             Some(1_783_686_792_425)
@@ -1593,9 +1351,6 @@ mod tests {
         assert!(parse_iso8601_ms("").is_none());
     }
 
-    /// A numeric offset states that the civil fields before it are LOCAL.
-    /// Reading them as UTC files the record hours away from when it
-    /// happened, which can move it into the wrong day bucket entirely.
     #[test]
     fn iso8601_honors_numeric_timezone_offsets() {
         let utc = parse_iso8601_ms("2026-07-10T12:33:12.425Z").unwrap();
@@ -1611,19 +1366,15 @@ mod tests {
                 "{raw} is the same instant as the Z form ({delta_hours}h shift)"
             );
         }
-        // Half-hour zones are real (India is UTC+05:30).
         assert_eq!(
             parse_iso8601_ms("2026-07-10T18:03:12.425+05:30"),
             Some(utc)
         );
-        // No suffix at all — and any suffix we can't read — keeps the old
-        // UTC assumption rather than costing the record its timestamp.
         assert_eq!(parse_iso8601_ms("2026-07-10T12:33:12.425"), Some(utc));
         assert_eq!(parse_iso8601_ms("2026-07-10T12:33:12.425 UTC"), Some(utc));
         assert_eq!(parse_iso8601_ms("2026-07-10T12:33:12.425+"), Some(utc));
     }
 
-    /// Fractional seconds are not always three digits.
     #[test]
     fn iso8601_accepts_any_fractional_precision() {
         let whole = parse_iso8601_ms("2026-07-10T12:33:12Z").unwrap();
@@ -1641,9 +1392,6 @@ mod tests {
         );
     }
 
-    /// A message whose first record has no usable timestamp must not stay
-    /// pinned to 1970 when a later duplicate carries one — the ledger row
-    /// would otherwise fall outside every dashboard window.
     #[test]
     fn a_later_duplicate_repairs_an_unparseable_first_timestamp() {
         let usage = r#""usage":{"input_tokens":10,"output_tokens":5}"#;

@@ -309,7 +309,6 @@ pub(crate) fn launch_arguments(start: &StartArgs, workspace: &str, message: &str
             arguments[key] = json!(value);
         }
     }
-    // An instance carries its own model, so the two never disagree.
     match &start.instance {
         Some(instance) => {
             let mut target = json!({"instance_id": instance});
@@ -460,7 +459,6 @@ async fn read(door: &Door, read: ReadArgs) -> Result<Exit, String> {
             arguments["cursor"] = json!(cursor);
         }
         let mut page = door.call(verbs::THREAD_READ, arguments.clone()).await?;
-        // `--all` follows next_cursor and returns one merged page.
         while read.all {
             let Some(cursor) = page["next_cursor"].as_i64() else { break };
             arguments["cursor"] = json!(cursor);
@@ -509,7 +507,6 @@ async fn list(door: &Door, list: ListArgs) -> Result<Exit, String> {
             cursor = page["next_cursor"].as_str().map(str::to_owned);
             has_more = page["has_more"] == true && cursor.is_some();
         }
-        // A limit that cut a page short leaves more to read after the last kept thread.
         if threads.len() > wanted {
             threads.truncate(wanted);
             has_more = true;
@@ -576,7 +573,6 @@ async fn answer(door: &Door, answer: AnswerArgs) -> Result<Exit, String> {
     }
     .await;
     output::report(verbs::THREAD_ANSWER, outcome, answer.out.json, Some(&request_id), |answered| {
-        // The tool's own result, or the receipt a settled retry read.
         let field = |key: &str| answered[key].as_str().or_else(|| answered["result"][key].as_str()).unwrap_or_default();
         let turn = field("turn_id");
         output::out(turn)?;
@@ -615,8 +611,6 @@ async fn stop(door: &Door, stop: StopArgs) -> Result<Exit, String> {
     .await;
     output::report(verbs::THREAD_STOP, outcome, stop.out.json, Some(&request_id), |_| output::out("Done."))
 }
-
-// ── Following a run ───────────────────────────────────────────────────────
 
 /// The run `--wait` and `thread wait` follow.
 #[derive(Debug, Clone, PartialEq)]
@@ -833,7 +827,6 @@ pub(crate) async fn follow_run(door: &Door, run: Followed, deadline: Option<Inst
     let mut retry = retry_first;
     let mut longest = FIRST_SLICE;
     loop {
-        // Sized from what is left now, after the last call took its time.
         let slice = match deadline {
             None => longest,
             Some(deadline) => {
@@ -860,7 +853,6 @@ pub(crate) async fn follow_run(door: &Door, run: Followed, deadline: Option<Inst
         };
         retry = true;
         longest = WAIT_SLICE;
-        // A message that never ran fails with its receipt's own error.
         if matches!(waited["operation"]["state"].as_str(), Some("failed" | "needs_attention")) {
             return RunReport::of(&run).stopped(CliError::from(output::receipt_error(&waited["operation"])));
         }
@@ -910,8 +902,6 @@ fn print_report(report: RunReport, json: bool) -> Result<Exit, String> {
                 ));
             }
         }
-        // A launch the deadline cut off before Codemux answered names no
-        // thread to wait on yet.
         RunState::TimedOut if thread.is_empty() => {
             if let Some(error) = &report.error {
                 output::note(&error.to_string());
@@ -1044,13 +1034,11 @@ mod tests {
         assert_eq!(serde_json::to_string(&first).unwrap(), serde_json::to_string(&launch_arguments(&args, "ws", "hi", "key-1")).unwrap());
         assert_eq!(first, json!({"workspace_id": "ws", "client_request_id": "key-1", "provider": "codex", "message": "hi", "permission_mode": "read-only"}));
 
-        // No mode is sent as null only when asked; the CLI never picks one.
         let mut argv = base();
         argv.splice(4..6, ["--no-permission-mode"]);
         assert_eq!(launch_arguments(&start_args(&argv), "ws", "hi", "k")["permission_mode"], Value::Null);
         assert!(launch_arguments(&start_args(&argv), "ws", "hi", "k").get("permission_mode").is_some());
 
-        // An instance carries the model inside its target.
         let mut argv = base();
         argv.extend(["--instance", "codex:work", "--model", "gpt-x", "--effort", "low", "--title", "T"]);
         let with_instance = launch_arguments(&start_args(&argv), "ws", "hi", "k");
@@ -1093,9 +1081,6 @@ mod tests {
         let exit = start(&door, start_args(&argv)).await.unwrap();
         assert_eq!(exit, Exit::Done);
         let calls = door.script().calls();
-        // The receipt's workspace (a worktree launch names its new one), not the flag's.
-        // The first slice only reads the run; the next ones park until the
-        // view moves on from the last one.
         assert_eq!(calls[1].1, json!({"workspace_id": "ws-new", "thread_id": "th-1", "turn_id": "t1", "timeout_ms": 1}));
         assert_eq!(calls[2].1, json!({"workspace_id": "ws-new", "thread_id": "th-1", "turn_id": "t1", "timeout_ms": 60_000, "since": "cur-first"}));
         assert_eq!(calls[3].1["since"], "cur-running");
@@ -1110,9 +1095,6 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn start_wait_follows_a_queued_first_message_by_its_operation() {
-        // The provider queued the launch's message, so the settled receipt
-        // names only the queue entry and never changes. The follow waits on
-        // the operation, which the server resolves to the message's run.
         let launched = receipt("succeeded", json!({"turn": {"turn_id": "", "queued_id": "q", "steered": false}}));
         let operation = json!({"operation_id": "op-1", "state": "succeeded", "error": null});
         let door = Door::fake(vec![
@@ -1144,8 +1126,6 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn input_already_pending_is_reported_without_parking() {
-        // A wait does not return for input pending when it starts, so the
-        // first slice, which only reads, reports it before any slice parks.
         let approval = json!({"approvals": [{"request_id": "r1", "turn_id": "t1", "request_kind": "command"}], "questions": [], "secrets": []});
         let blocked = || (FIRST_READ, Ok(waited("needs_input", json!({"pending": approval, "timed_out": true}))));
         for run in [following(None, None), following(Some("t1"), None), following(None, Some("op"))] {
@@ -1156,8 +1136,6 @@ mod tests {
             assert_eq!((calls.len(), calls[0].1["timeout_ms"].as_u64(), calls[0].1.get("since")), (1, Some(1), None), "{run:?}");
         }
 
-        // The server reads that slice for the target, so input a newer run
-        // waits on does not stop the follow of an older one.
         let door = Door::fake(vec![(FIRST_READ, Ok(waited("done", json!({"turn_id": "t0", "final_text": "older", "pending": approval}))))]);
         let report = follow_run(&door, following(Some("t0"), None), None, false).await;
         assert_eq!((report.state, report.final_text.as_deref()), (RunState::Done, Some("older")));
@@ -1166,11 +1144,6 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_retried_launch_follows_its_own_run_not_a_newer_runs_input() {
-        // A keyed retry of a launch returns its settled receipt again. Its
-        // first message was queued, so the receipt names only the queue
-        // entry. That message has since run and finished as t1, and a newer
-        // run in the thread waits on an approval. The follow asks for the
-        // operation's run and never reads the thread's own input.
         let retried = receipt("succeeded", json!({"accepted_as": "queued", "turn": {"turn_id": "", "queued_id": "q", "steered": false}}));
         let operation = json!({"operation_id": "op-1", "state": "succeeded", "error": null});
         let door = Door::fake(vec![
@@ -1186,10 +1159,6 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_first_parked_wait_starts_from_the_first_reads_cursor() {
-        // Input that opens after the first read but before the next slice
-        // starts would be that slice's baseline without `since`, and come
-        // out only at its timeout. With the first read's cursor it is a
-        // change, so the slice returns it at once.
         let approval = json!({"approvals": [{"request_id": "r1", "turn_id": "t1", "request_kind": "command"}], "questions": [], "secrets": []});
         for run in [following(None, None), following(Some("t1"), None), following(None, Some("op"))] {
             let door = Door::fake(vec![busy(), ("thread_wait", Ok(waited("needs_input", json!({"pending": approval}))))]);
@@ -1231,7 +1200,6 @@ mod tests {
         let report = follow(&door, Some(Instant::now() + Duration::from_secs(90))).await;
         assert_eq!((report.state, report.state.exit().code()), (RunState::TimedOut, 3));
         assert_eq!(report.error.unwrap().code, code::TIMED_OUT);
-        // Two slices fit the deadline exactly; nothing else was called.
         assert_eq!(door.script().names(), [FIRST_READ, "thread_wait", "thread_wait"]);
         assert_eq!(door.script().calls()[2].1["timeout_ms"], 30_000);
     }
@@ -1240,7 +1208,6 @@ mod tests {
     async fn the_deadline_bounds_every_call_to_a_stalled_app() {
         let second = Duration::from_secs(1);
         let timed_out = |error: Option<ErrorBody>| error.map(|error| error.code) == Some(code::TIMED_OUT.to_owned());
-        // The follow's first read, and a later wait whose reply never comes.
         for script in [vec![stalled(FIRST_READ)], vec![quick(busy()), stalled("thread_wait")]] {
             let door = Door::fake_slow(script);
             let started = Instant::now();
@@ -1249,7 +1216,6 @@ mod tests {
             assert!(timed_out(report.error), "the deadline, not the call's own bound");
         }
 
-        // A slow first read leaves the first wait only the time that is left.
         let door = Door::fake_slow(vec![
             (busy().0, Duration::from_millis(400), busy().1),
             quick(("thread_wait", Ok(waited("running", json!({"timed_out": true}))))),
@@ -1259,13 +1225,11 @@ mod tests {
         assert_eq!((report.state, started.elapsed()), (RunState::TimedOut, second));
         assert_eq!(door.script().calls()[1].1["timeout_ms"], 600);
 
-        // The mutation itself, which is the verb's first call.
         let door = Door::fake_slow(vec![stalled("thread_launch")]);
         let started = Instant::now();
         let exit = start(&door, start_args(&[base().as_slice(), &["--json", "--request-id", "k", "--timeout", "1s"]].concat())).await.unwrap();
         assert_eq!((exit, started.elapsed()), (Exit::TimedOut, second));
 
-        // A settle poll keeps the receipt it had when the deadline came.
         let accepted = receipt("accepted", Value::Null);
         let door = Door::fake_slow(vec![quick(("thread_launch", Ok(accepted.clone()))), stalled("operation_status")]);
         let started = Instant::now();
@@ -1291,11 +1255,9 @@ mod tests {
         let started = Instant::now();
         let report = follow(&door, Some(started + Duration::from_secs(2))).await;
         assert_eq!((report.state, started.elapsed()), (RunState::TimedOut, Duration::from_secs(2)));
-        // The report keeps what the last wait said.
         assert_eq!((report.turn_id.as_deref(), report.final_text), (Some("t1"), None));
         assert!(!door.script().finished(), "retries stop at the deadline");
 
-        // A settle's polls too.
         let polling = || ("operation_status", Err(CliError::failed(code::UNAVAILABLE, "restarting")));
         let accepted = receipt("accepted", Value::Null);
         let door = Door::fake(vec![
@@ -1327,7 +1289,6 @@ mod tests {
         assert_eq!(calls[2].1, calls[3].1);
         assert_eq!(calls[3].1, calls[4].1);
 
-        // A mutation's settle polls repeat the identical request too.
         let door = Door::fake(vec![
             ("thread_send", Ok(json!({"operation_id": "op-2", "state": "accepted"}))),
             ("operation_status", Err(CliError::failed(code::UNAVAILABLE, "restarting"))),
@@ -1352,9 +1313,6 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_queued_send_follows_its_operation_to_its_own_run() {
-        // The queued receipt names only the queue entry, so the follow waits
-        // on the operation: the server reads `running` until the message's
-        // run starts, then follows that run.
         let receipt = |result: Value| json!({"operation_id": "op", "tool": "thread_send", "state": "succeeded", "workspace_id": "ws",
             "thread_id": "th", "result": result, "error": null});
         let queued = receipt(json!({"workspace_id": "ws", "thread_id": "th", "accepted_as": "queued", "turn": {"queued_id": "q1"}}));
@@ -1375,9 +1333,6 @@ mod tests {
         assert!(calls.iter().all(|(_, arguments)| arguments.get("turn_id").is_none()), "the server picks the run");
         assert!(door.script().finished());
 
-        // A message that never runs fails with its receipt's own error and
-        // none of another run's answer: cancelled from the queue, or held by
-        // a stop.
         for (state, code) in [("failed", "cancelled"), ("needs_attention", "delivery_held")] {
             let ended = json!({"turn_id": null, "failure": "operation_failed", "final_text": null,
                 "operation": operation(state, json!({"code": code, "message": "It never ran"}))});
@@ -1390,7 +1345,6 @@ mod tests {
             assert_eq!((report.turn_id, report.final_text, report.failure), (None, None, None), "{state}");
         }
 
-        // Input that holds the queue is reported, as for any follow.
         let approval = json!({"approvals": [{"request_id": "r1", "turn_id": "t1", "request_kind": "command"}], "questions": [], "secrets": []});
         let door = Door::fake(vec![
             ("thread_wait", Ok(waited("needs_input", json!({"turn_id": null, "pending": approval, "operation": operation("succeeded", Value::Null)})))),
@@ -1401,7 +1355,6 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn queued_work_keeps_a_thread_wait_going_but_not_a_runs() {
-        // Without a turn, the wait follows the thread until its queue drains.
         let door = Door::fake(vec![
             busy(),
             ("thread_wait", Ok(waited("done", json!({"final_text": "older run", "status": {"queued_ids": ["q1", "q2"], "uncertain_queued_ids": []}})))),
@@ -1412,8 +1365,6 @@ mod tests {
         let calls = door.script().calls();
         assert!(calls[2].1.get("turn_id").is_none() && calls[2].1["since"] == "cur-done", "{}", calls[2].1);
 
-        // A named run, or an operation's, ends the follow when it ends; the
-        // queue holds other messages.
         for run in [following(Some("t1"), None), following(None, Some("op"))] {
             let door = Door::fake(vec![
                 busy(),
@@ -1423,7 +1374,6 @@ mod tests {
             assert_eq!((report.state, report.final_text.as_deref()), (RunState::Done, Some("t1 text")));
         }
 
-        // A delivery that needs the person ends the wait instead.
         let stuck = json!({"failure": "delivery_needs_attention", "status": {"queued_ids": [], "uncertain_queued_ids": ["q9"]}});
         let door = Door::fake(vec![("thread_wait", Ok(waited("failed", stuck)))]);
         let report = follow_run(&door, following(None, None), None, false).await;
@@ -1535,7 +1485,6 @@ mod tests {
             json!({"workspace_id": "ws", "thread_id": "th", "client_request_id": "k", "question_id": "q1", "answers": ["staging", "yes"]})
         );
 
-        // A retry while the first call runs settles its receipt.
         let door = Door::fake(vec![
             ("thread_answer", Ok(json!({"operation_id": "op", "state": "running"}))),
             ("operation_status", Ok(json!({"operation_id": "op", "state": "succeeded", "result": {"turn_id": "t2"}}))),
@@ -1543,10 +1492,8 @@ mod tests {
         assert_eq!(answer(&door, answer_args(&["--answer", "staging", "--request-id", "k"])).await.unwrap(), Exit::Done);
         assert!(door.script().finished());
 
-        // The tool needs an answer, so the CLI refuses none before calling.
         let none = Cli::try_parse_from(["codemux", "thread", "answer", "th", "--workspace", "ws", "--question", "q1"]);
         assert!(none.is_err());
-        // The thread is positional, as in every other thread verb.
         let flagged = Cli::try_parse_from(["codemux", "thread", "answer", "--thread", "th", "--question", "q1", "--answer", "a"]);
         assert!(flagged.is_err());
     }
@@ -1556,7 +1503,6 @@ mod tests {
         let door = Door::fake(vec![("thread_answer", Err(CliError::failed("question_closed", "This question was already answered or dismissed")))]);
         assert_eq!(answer(&door, answer_args(&["--answer", "staging"])).await.unwrap(), Exit::Failed);
 
-        // A keyed retry of an answer that failed gets its receipt as a result.
         let failed = json!({"operation_id": "op", "tool": "thread_answer", "state": "failed", "result": null,
             "error": {"code": "question_answer_failed", "message": "The worker did not take the answer", "retryable": false}});
         let door = Door::fake(vec![("thread_answer", Ok(failed))]);

@@ -1,4 +1,3 @@
-//! This target is deliberately portable: no Unix receiver imports outside the identity test.
 use codemux_lib::remote_task_protocol::*;
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Value};

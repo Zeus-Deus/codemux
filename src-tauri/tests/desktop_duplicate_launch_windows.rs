@@ -223,7 +223,6 @@ fn duplicate_desktop_launch_transfers_foreground_permission() {
     });
     assert!(status.success(), "duplicate exited with {status}");
     eventually("duplicate did not focus the primary window", || {
-        // The primary process remains alive and owns this handle.
         assert!(
             primary.status().is_none(),
             "primary exited during forwarding"

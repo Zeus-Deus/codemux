@@ -1,5 +1,3 @@
-//! Native adapters against owned, token-free JSON-RPC processes. No SDK/model
-//! turn is run by these tests; the fixture is a temporary Python script.
 #![cfg(target_os = "linux")]
 
 use async_trait::async_trait;
@@ -207,7 +205,6 @@ async fn exercise(mode: &str) {
         panic!("fixture stream closed before completion")
     })
     .await;
-    // Stop the owned fake even when a regression prevents completion.
     provider.stop_managed_session(id.clone()).await.unwrap();
     assert!(!provider.has_session(&id).await);
     let (completed_turn, status) = completed.expect("adapter lost/stamped the wrong completion");

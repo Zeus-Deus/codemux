@@ -66,8 +66,6 @@ def ownership_catalog():
                 ([" D model "] if selected_model == " D model " else ["default", "vendor:model [1m]"])]}}
 
 def ownership_barrier():
-    # The real pump prioritizes already-routed notifications before callbacks.
-    # Do not send C until it has consumed D and answered this unsupported method.
     send({"jsonrpc": "2.0", "id": "ownership barrier", "method": "fixture/ownership_barrier", "params": {}})
     reply = json.loads(sys.stdin.readline())
     record(reply)
@@ -119,14 +117,12 @@ def ownership_startup(request_id, method):
             notification["params"]["sessionId"] = owner
         return notification
     if "foreign" in mode:
-        # Known N: matching D is retained while foreign/missing IDs use no budget.
         messages = [update(native_id, startup_catalog(True))]
         messages += [update("foreign native ID", startup_catalog(False)) for _ in range(65)]
         messages.append(update(None, startup_catalog(False)))
     elif "malformed" in mode:
         messages = [update(native_id, {"configOptions": "not an array"})]
     else:
-        # Known matching, and unknown new-session queues remain bounded.
         messages = [update(native_id, startup_catalog(True)) for _ in range(65)]
     record({"fixture_burst": messages})
     for notification in messages:
@@ -151,7 +147,6 @@ def coupled_catalog():
 
 def coupled_change(request_id):
     global selected_model, selected_effort, selected_mode
-    # The callback gates the real pump; both wire messages then use one write.
     if "overflow" in mode:
         messages = [{"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": native_id,
                      "update": {"sessionUpdate": "current_mode_update", "currentModeId": " Y mode "}}} for _ in range(65)]
@@ -525,8 +520,6 @@ for line in sys.stdin:
                        {"sessionUpdate": "tool_call", "toolCallId": "ordered-tool", "title": "Synthetic tool", "rawInput": {}, "status": "in_progress"},
                        {"sessionUpdate": "tool_call_update", "toolCallId": "ordered-tool", "rawOutput": "result", "status": "completed"},
                        chunk("agent_message_chunk", "After."),
-                       # An already-known tool ID must not become a new use when
-                       # text segment completion occurs between updates.
                        {"sessionUpdate": "tool_call", "toolCallId": "ordered-tool", "title": "Synthetic tool", "rawInput": {}, "status": "in_progress"}]
             if mode == "review1-alternating":
                 updates += [chunk("agent_thought_chunk", "Thought1."), chunk("agent_message_chunk", "Text2."), chunk("agent_thought_chunk", "Thought2.")]
@@ -554,7 +547,6 @@ for line in sys.stdin:
             prompt_id = request_id
             callback_id = "permission callback"
             options = [{"optionId": "always ID", "name": "Always", "kind": "allow_always"}, {"optionId": "once ID ", "name": "Once", "kind": "allow_once"}]
-            # Same process, wrong session: MUST be cancelled without a UI approval.
             send({"jsonrpc": "2.0", "id": "wrong session", "method": "session/request_permission", "params": {"sessionId": "foreign native ID", "options": options, "toolCall": {"toolCallId": "foreign"}}})
             send({"jsonrpc": "2.0", "id": callback_id, "method": "session/request_permission", "params": {"sessionId": native_id, "options": options, "toolCall": {"toolCallId": "real-tool"}}})
         elif mode in ("hold", "renewed-prompt-hold", "notify-catalog-hold"):
@@ -601,8 +593,6 @@ for line in sys.stdin:
     elif method == "session/set_model" and mode == "invalid-ack-legacy":
         result(request_id, {"models": {"currentModelId": " unadvertised model " if params["modelId"] == "vendor:model [1m]" else params["modelId"], "availableModels": [{"modelId": v, "name": v} for v in ["default", "vendor:model [1m]"]]}})
     elif method == "session/cancel":
-        # Permission-mode fixture deliberately does NOT settle from cancel alone:
-        # client must immediately answer its pending permission callback.
         if mode in ("hold", "renewed-prompt-hold", "notify-catalog-hold") and prompt_id is not None:
             result(prompt_id, {"stopReason": "cancelled"})
             prompt_id = None

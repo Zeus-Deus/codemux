@@ -1,6 +1,3 @@
-//! The layout journal is shared by all platforms. Unix commits it in the
-//! same transaction as terminal daemon ownership.
-
 use super::DatabaseStore;
 use crate::state::{AppStateSnapshot, ArchivedWorkspaceSnapshot, LayoutCloseIntent, PendingArchive};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
@@ -33,8 +30,6 @@ impl PendingArchive {
     }
 
     fn capture_history(&mut self, tx: &Transaction<'_>, legacy_replacement: Option<&str>) -> Result<(), String> {
-        // Legacy intents moved rows eagerly without recording thread IDs. A
-        // retained native binding can prove a moved thread's original owner.
         let mut stmt = tx.prepare(
             "SELECT s.thread_id FROM agent_chat_sessions s
              WHERE s.provider = 'hermes' AND s.cwd = ?2 AND
@@ -76,8 +71,6 @@ impl PendingArchive {
         let retain_transfer = crate::state::retained_layouts().protects(&replacement);
         for thread in self.hermes_thread_ids.iter().flatten() {
             if retain_transfer {
-                // The close intent can be retired or superseded independently
-                // of a saved layout that still names this exact replacement.
                 tx.execute(
                     "INSERT OR REPLACE INTO retained_archive_chats
                      (workspace_id, thread_id, cwd, archive_id, archived_workspace_id) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -103,8 +96,6 @@ impl LayoutCloseIntent {
                 tab_id,
             } => ("tab", workspace_id, tab_id),
             Self::Workspace(id) => ("workspace", id, ""),
-            // Older workspace closes have an empty target. A consumed archive
-            // closes the same workspace and also removes this exact entry.
             Self::ConsumedArchive { workspace_id, archive_id } => ("workspace", workspace_id, archive_id),
             Self::Archive(archive) => ("archive", &archive.entry.workspace_id, &archive.entry.archive_id),
         }
@@ -124,8 +115,6 @@ pub(super) fn write_intent(
     )
     .map_err(|error| error.to_string())?;
     if let Some(id) = intent.closed_workspace_id() {
-        // Once the user closes or rearchives the replacement, its absence
-        // from a later snapshot must not bring the original archive back.
         let mut select = tx.prepare("SELECT workspace_id, target_id, payload FROM pending_layout_closes
             WHERE scope='archive' AND json_extract(payload, '$.restored_workspace_id') = ?1")
             .map_err(|e| e.to_string())?;
@@ -146,8 +135,6 @@ pub(super) fn write_intent(
 }
 
 impl DatabaseStore {
-    /// Follow a selected replacement even if the repaired primary was used
-    /// (and the archive unarchived there again) between these two boots.
     pub(crate) fn settle_startup_chat_history(
         &self,
         intents: &[LayoutCloseIntent],
@@ -189,7 +176,6 @@ impl DatabaseStore {
                     params![workspace, thread]).map_err(|e| e.to_string())?;
             }
         }
-        // A newer, still-pending unarchive takes precedence.
         Self::settle_closes(&tx, intents, snapshot, false)?;
         tx.commit().map_err(|e| e.to_string())
     }
@@ -207,8 +193,6 @@ impl DatabaseStore {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         if let Some(workspace) = check_pending_parent {
-            // Startup can have selected a durable primary while the
-            // conditional unarchive is still waiting for acknowledgement.
             let pending: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM pending_layout_closes WHERE scope='archive'
                  AND json_extract(payload, '$.restored_workspace_id')=?1)",
@@ -272,8 +256,6 @@ impl DatabaseStore {
         .collect()
     }
 
-    /// Settle history and, once the final primary is durable, acknowledge the
-    /// same intent atomically. A queued save may hold an older archive payload.
     pub(crate) fn settle_layout_closes(
         &self,
         intents: &[LayoutCloseIntent],
@@ -325,8 +307,6 @@ impl DatabaseStore {
         Ok(())
     }
 
-    /// A deletion is unconditional. An unarchive consumes the entry only in
-    /// layouts that contain the exact workspace that replaced it.
     pub(crate) fn consume_recovery_archive(
         &self,
         entry: &ArchivedWorkspaceSnapshot,
@@ -337,7 +317,6 @@ impl DatabaseStore {
         }
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction().map_err(|error| error.to_string())?;
-        // Older retained archives displaced by this entry stay consumed.
         for intent in Self::read_layout_closes(&tx)? {
             if let LayoutCloseIntent::Archive(prior) = intent {
                 if entry.supersedes_or_matches(&prior.entry)
@@ -362,7 +341,6 @@ impl DatabaseStore {
                 archive.capture_history(&tx, legacy.then_some(id))?;
             }
             let payload = serde_json::to_string(&archive).map_err(|error| error.to_string())?;
-            // An explicit delete wins over a concurrent restore or a retry.
             let changed = tx.execute(
                 "INSERT INTO pending_layout_closes (scope, workspace_id, target_id, payload)
                  SELECT 'archive', ?1, ?2, ?3 WHERE NOT EXISTS (
@@ -372,7 +350,6 @@ impl DatabaseStore {
             ).map_err(|error| error.to_string())?;
             (changed != 0).then_some(archive)
         } else {
-            // The archive may have come from a layout with no journal row.
             tx.execute(
                 "INSERT INTO pending_layout_closes (scope, workspace_id, target_id)
                  VALUES ('workspace', ?1, ?2) ON CONFLICT DO NOTHING",

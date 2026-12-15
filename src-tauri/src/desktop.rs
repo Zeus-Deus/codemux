@@ -28,15 +28,12 @@ pub fn focus_main_window<R: Runtime>(app: &AppHandle<R>) {
     hyprland::focus_own_window();
 }
 
-/// Focus fallback for Hyprland, run once as the direct response to a click.
 #[cfg(target_os = "linux")]
 mod hyprland {
     use std::io::Read;
     use std::process::Stdio;
     use std::time::{Duration, Instant};
 
-    /// hyprctl answers over a local socket, so a reply takes milliseconds. The
-    /// bound only keeps a hung compositor from parking the caller.
     const HYPRCTL_TIMEOUT: Duration = Duration::from_secs(1);
 
     /// Ask Hyprland to focus this process's window, switching to its
@@ -70,11 +67,7 @@ mod hyprland {
         );
     }
 
-    /// Run hyprctl and return its stdout, killing it if it outlives
-    /// [`HYPRCTL_TIMEOUT`].
     fn run_hyprctl(args: &[String]) -> std::io::Result<String> {
-        // `host_command` strips AppImage library paths so the host hyprctl
-        // loads its own libraries.
         let mut child = crate::execution::host_command("hyprctl")
             .args(args)
             .stdin(Stdio::null())
@@ -100,7 +93,6 @@ mod hyprland {
         Ok(reply)
     }
 
-    /// `hl.dsp.focus` for Lua-config Hyprland (0.55+), as Omarchy dispatches it.
     fn lua_focus_args(pid: u32) -> Vec<String> {
         vec![
             "dispatch".to_string(),
@@ -108,7 +100,6 @@ mod hyprland {
         ]
     }
 
-    /// The `focuswindow` dispatcher of older Hyprland and hyprlang configs.
     fn legacy_focus_args(pid: u32) -> Vec<String> {
         vec![
             "dispatch".to_string(),
@@ -145,8 +136,6 @@ mod hyprland {
         fn only_an_ok_reply_counts_as_success() {
             assert!(is_ok("ok"));
             assert!(is_ok("ok\n"));
-            // Hyprland 0.57 replies with a Lua error to the legacy syntax, and
-            // with this to any dispatch when the config is not Lua.
             assert!(!is_ok("current config provider doesn't support dispatch"));
             assert!(!is_ok(
                 "error: [string \"return hl.dispatch(focuswindow pid:1)\"]:1: ')' expected"

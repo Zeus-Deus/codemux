@@ -48,8 +48,6 @@ fn ssh_push_pull_round_trip_against_real_host() {
     };
     let rt = tokio::runtime::Runtime::new().unwrap();
 
-    // Unique sandbox under /tmp; remote == localhost in the loopback
-    // setup, so the "remote" path is inspectable on this filesystem.
     let stamp = std::process::id();
     let base = std::env::temp_dir().join(format!("cmx-ssh-rt-{stamp}"));
     let src = base.join("src_ws");
@@ -57,13 +55,11 @@ fn ssh_push_pull_round_trip_against_real_host() {
     let pulled = base.join("pulled_ws");
     let _ = std::fs::remove_dir_all(&base);
 
-    // A realistic worktree: tracked files, nested dirs, a .git dir, and
-    // the two things the excludes must drop.
     write(&src.join("README.md"), "hello\n");
     write(&src.join("src/lib/util.rs"), "pub fn x() {}\n");
     write(&src.join(".git/HEAD"), "ref: refs/heads/main\n");
-    write(&src.join(".git/index.lock"), "LOCK\n"); // must be excluded
-    write(&src.join("node_modules/junk.js"), "// huge\n"); // must be excluded
+    write(&src.join(".git/index.lock"), "LOCK\n");
+    write(&src.join("node_modules/junk.js"), "// huge\n");
 
     let opts = PushOptions {
         ssh_target: &host,
@@ -76,14 +72,12 @@ fn ssh_push_pull_round_trip_against_real_host() {
         other => panic!("push failed: {other:?}"),
     }
 
-    // Contents landed (not nested under an extra dir level).
     assert!(remote.join("README.md").exists(), "README must land");
     assert!(
         remote.join("src/lib/util.rs").exists(),
         "nested file must land"
     );
     assert!(remote.join(".git/HEAD").exists(), ".git/HEAD must land");
-    // Excludes honored.
     assert!(
         !remote.join("node_modules/junk.js").exists(),
         "node_modules must be excluded"
@@ -93,13 +87,11 @@ fn ssh_push_pull_round_trip_against_real_host() {
         ".git/index.lock must be excluded"
     );
 
-    // Tools are delivered per session; a push must not provision agent config.
     assert!(
         !remote.join(".mcp.json").exists(),
         "push must not write ambient MCP config"
     );
 
-    // --delete mirror: remove a file locally, add another, re-push.
     std::fs::remove_file(src.join("README.md")).unwrap();
     write(&src.join("NEW.txt"), "added\n");
     let opts2 = PushOptions {
@@ -118,7 +110,6 @@ fn ssh_push_pull_round_trip_against_real_host() {
     );
     assert!(remote.join("NEW.txt").exists(), "new file must land");
 
-    // Pull back into a fresh dir → contents match the current source.
     let pull = PullOptions {
         ssh_target: &host,
         remote_path: remote.to_str().unwrap(),
@@ -136,8 +127,6 @@ fn ssh_push_pull_round_trip_against_real_host() {
         "pulled tree must reflect the deletion"
     );
 
-    // RemoteNotFound guard: pulling a missing remote path must NOT wipe
-    // the local target (the whole reason for the `test -d` pre-check).
     let guard_local = base.join("guard_local");
     write(&guard_local.join("sentinel.txt"), "do not delete me\n");
     let missing = base.join("does_not_exist_remote");
@@ -156,9 +145,6 @@ fn ssh_push_pull_round_trip_against_real_host() {
         "RemoteNotFound must NOT --delete-wipe the local target",
     );
 
-    // R6 regression: a `~/`-relative remote path must be tilde-EXPANDED
-    // by the remote shell. A naive single-quote in push's mkdir would
-    // create a literal `~` directory and lose the files.
     let home = std::env::var("HOME").unwrap();
     let tilde_rel = format!("cmx-e2e-tilde-{stamp}");
     let tilde_abs = std::path::PathBuf::from(&home).join(&tilde_rel);

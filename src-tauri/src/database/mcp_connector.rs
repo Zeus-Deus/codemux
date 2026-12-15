@@ -1,22 +1,12 @@
-//! Independent MCP client registrations and hash-at-rest grants. No web sessions.
-//!
-//! A grant row is one sign-in. Its access token and every refresh token are
-//! stored only as `credential_hash`es; callers pass hashes in and plaintext
-//! never reaches this module. A refresh rotates the same grant row, so the
-//! grant id and principal survive it. Personal tokens are grants of a
-//! synthetic client, one client per label.
 use super::DatabaseStore;
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 
 pub const MAX_CLIENTS: i64 = 256;
 pub const UNAPPROVED_CLIENT_TTL_MS: i64 = 600_000;
-// Registration metadata survives short-lived tokens, but is not bearer authority.
 pub const APPROVED_CLIENT_RETENTION_MS: i64 = 7 * 86_400_000;
-/// Personal tokens always expire: between one hour and a year after issue.
 pub const PERSONAL_TOKEN_MIN_TTL_MS: i64 = 3_600_000;
 pub const PERSONAL_TOKEN_MAX_TTL_MS: i64 = 365 * 86_400_000;
 pub const PERSONAL_TOKEN_DEFAULT_TTL_MS: i64 = 30 * 86_400_000;
-/// Synthetic client ids for personal tokens start with this.
 pub const PERSONAL_CLIENT_PREFIX: &str = "cmcp_token_";
 pub const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS agent_mcp_config (
@@ -83,53 +73,37 @@ pub struct McpGrant {
     pub resource: String,
     pub access: String,
     pub created_at: i64,
-    /// When the current access token expires.
     pub expires_at: i64,
-    /// The personal-token label; `None` for OAuth sign-ins.
     pub label: Option<String>,
-    /// Expiry of the unspent refresh token; `None` when the grant cannot renew.
     pub refresh_expires_at: Option<i64>,
 }
 
-/// A refresh token to store with a grant. `token_hash` is `credential_hash(token)`.
 pub struct NewMcpRefresh {
     pub token_hash: String,
     pub expires_at: i64,
 }
 
-/// One `refresh_token` grant request, already shape-checked by `oauth::RefreshInput`.
 pub struct RefreshRotation<'a> {
     pub client_id: &'a str,
     pub presented_hash: &'a str,
     pub resource: &'a str,
     pub now: i64,
-    /// The replacement access token's hash and expiry.
     pub access_hash: String,
     pub access_expires_at: i64,
-    /// The replacement refresh token.
     pub refresh: NewMcpRefresh,
-    /// How long a spent refresh token may be presented again without
-    /// revoking the grant (two processes refreshing one stored token).
     pub reuse_grace_ms: i64,
 }
 
 pub enum RefreshOutcome {
-    /// The grant now holds the new access and refresh tokens.
     Rotated(McpGrant),
-    /// Unknown, expired, spent within the grace window, revoked, or bound to
-    /// another client or resource. Nothing changed.
     Invalid,
-    /// A spent token came back after the grace window. The grant, its access
-    /// token and every refresh token are revoked.
     FamilyRevoked {
         grant_id: String,
         client_name: String,
     },
 }
 
-/// A personal token to issue. `token_hash` is `credential_hash(token)`.
 pub struct NewPersonalToken {
-    /// Trimmed by the store before the label rule applies.
     pub label: String,
     pub access: String,
     pub resource: String,
@@ -144,13 +118,9 @@ pub struct NewPersonalToken {
 pub struct IssuedPersonalToken {
     pub client_id: String,
     pub grant_id: String,
-    /// An unexpired, unrevoked token for this label was revoked by this issue.
     pub replaced: bool,
 }
 
-/// Personal-token labels: 1-64 ASCII letters, digits, spaces and `._@-`,
-/// starting with a letter or digit and with no trailing space. Unique without
-/// regard to case. Pass the trimmed label, as `mcp_issue_personal_token` does.
 pub fn personal_label_valid(label: &str) -> bool {
     let mut chars = label.chars();
     chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
@@ -175,15 +145,10 @@ fn grant_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<McpGrant> {
 }
 const GRANT_SELECT: &str = "SELECT g.id,g.client_id,c.name,g.redirect_uri,g.resource,g.access,g.created_at,g.expires_at,p.label,(SELECT MAX(r.expires_at) FROM agent_mcp_refresh_tokens r WHERE r.grant_id=g.id AND r.used_at IS NULL) FROM agent_mcp_grants g JOIN agent_mcp_clients c ON c.id=g.client_id LEFT JOIN agent_mcp_personal_clients p ON p.client_id=g.client_id";
 
-/// The one definition of a grant that still carries authority, over alias `g`:
-/// not revoked, and its access token or an unspent refresh token is unexpired.
-/// `now` is the SQL placeholder for the current time, such as `"?3"`. Every
-/// other grant is dead and is deleted on the next prune.
 fn alive(now: &str) -> String {
     format!("(g.revoked=0 AND (g.expires_at>{now} OR EXISTS(SELECT 1 FROM agent_mcp_refresh_tokens r WHERE r.grant_id=g.id AND r.used_at IS NULL AND r.expires_at>{now})))")
 }
 
-/// Recheck time-based grant authority within an existing write transaction.
 #[cfg(unix)]
 pub(super) fn mcp_grant_is_live(
     conn: &rusqlite::Connection,
@@ -197,7 +162,6 @@ pub(super) fn mcp_grant_is_live(
     )
 }
 
-/// Deletes every dead grant at `?1`; their refresh tokens cascade.
 fn delete_dead_grants_sql() -> String {
     format!(
         "DELETE FROM agent_mcp_grants WHERE id IN (SELECT g.id FROM agent_mcp_grants g WHERE NOT {})",
@@ -206,9 +170,6 @@ fn delete_dead_grants_sql() -> String {
 }
 
 pub(super) fn migrate(conn: &rusqlite::Connection) -> Result<(), String> {
-    // Reserve the writer before schema reads retain a WAL snapshot. A Deferred
-    // read-to-write upgrade can otherwise fail with BUSY_SNAPSHOT after another
-    // connection commits, even with the normal busy timeout.
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;
     tx.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
@@ -222,14 +183,9 @@ pub(super) fn migrate(conn: &rusqlite::Connection) -> Result<(), String> {
             [],
         )
         .map_err(|e| e.to_string())?;
-        // Only a persisted grant proves earlier owner consent. Preserve its
-        // historical time; never invent approval for anonymous registrations.
         tx.execute("UPDATE agent_mcp_clients SET approved_at=(SELECT MAX(g.created_at) FROM agent_mcp_grants g WHERE g.client_id=agent_mcp_clients.id)", [])
             .map_err(|e| e.to_string())?;
     }
-    // Preserve only legacy receipt owners that still have an exact persisted
-    // grant-to-registration mapping and no competing receipt for the stable key.
-    // Missing mappings/collisions stay untouched; never guess or merge receipts.
     tx.execute(
         "UPDATE agent_control_operations SET principal=(
             SELECT 'mcp-client:' || g.client_id FROM agent_mcp_grants g
@@ -253,10 +209,8 @@ pub(super) fn migrate(conn: &rusqlite::Connection) -> Result<(), String> {
     tx.commit().map_err(|e| e.to_string())
 }
 fn prune_clients(conn: &rusqlite::Connection, now: i64, protected: &str) -> Result<(), String> {
-    // A grant whose access token lapsed but which can still refresh is alive.
     conn.execute(&delete_dead_grants_sql(), [now])
         .map_err(|_| "MCP pruning failed")?;
-    // Spent tokens stay until their own expiry so a replay is still detected.
     conn.execute(
         "DELETE FROM agent_mcp_refresh_tokens WHERE expires_at<=?1",
         [now],
@@ -267,8 +221,6 @@ fn prune_clients(conn: &rusqlite::Connection, now: i64, protected: &str) -> Resu
     Ok(())
 }
 
-/// Registers a client inside the caller's transaction. `protected` is a JSON
-/// array of client ids that pruning and flood displacement must keep.
 fn register_client_tx(
     tx: &rusqlite::Connection,
     client: &NewMcpClient,
@@ -290,8 +242,6 @@ fn register_client_tx(
         .query_row("SELECT COUNT(*) FROM agent_mcp_clients", [], |r| r.get(0))
         .map_err(|_| "Client registration failed")?;
     if count >= MAX_CLIENTS {
-        // Recover from an unauthenticated registration flood without
-        // displacing a retained approved client. Admission stays bounded.
         let removed = tx.execute("DELETE FROM agent_mcp_clients WHERE id=(SELECT c.id FROM agent_mcp_clients c WHERE c.approved_at IS NULL AND NOT EXISTS(SELECT 1 FROM agent_mcp_grants g WHERE g.client_id=c.id) AND c.id NOT IN (SELECT value FROM json_each(?1)) ORDER BY c.created_at,c.id LIMIT 1)", [protected])
             .map_err(|_| "Client registration failed")?;
         if removed == 0 {
@@ -311,15 +261,11 @@ fn register_client_tx(
     Ok(())
 }
 
-/// Mints a grant inside the caller's transaction, revoking the client's
-/// earlier grants and their refresh families.
 fn mint_grant_tx(
     tx: &rusqlite::Connection,
     grant: &NewMcpGrant,
     refresh: Option<&NewMcpRefresh>,
 ) -> Result<(), String> {
-    // One active grant per public client. Reauthorization cannot leave an
-    // earlier, more privileged token alive. Roll back on insertion failure.
     tx.execute(
         "UPDATE agent_mcp_grants SET revoked=1 WHERE client_id=?1",
         [&grant.client_id],
@@ -419,7 +365,6 @@ impl DatabaseStore {
     pub fn mcp_mint_grant(&self, grant: NewMcpGrant) -> Result<(), String> {
         self.mcp_mint_grant_with_refresh(grant, None)
     }
-    /// Mints an owner-approved grant, optionally with its first refresh token.
     pub fn mcp_mint_grant_with_refresh(
         &self,
         grant: NewMcpGrant,
@@ -431,13 +376,8 @@ impl DatabaseStore {
         tx.commit().map_err(|_| "Grant persistence failed")?;
         Ok(())
     }
-    /// Spends one refresh token and installs the replacement access and
-    /// refresh tokens on the same grant row. Never bumps `approved_at`: a
-    /// refresh is not owner approval.
     pub fn mcp_rotate_refresh(&self, r: RefreshRotation<'_>) -> Result<RefreshOutcome, String> {
         let mut conn = self.conn.lock().map_err(|_| "MCP store unavailable")?;
-        // Immediate: the read below decides the write, and a spurious BUSY
-        // here would cost the client its sign-in.
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| "Grant refresh failed")?;
@@ -469,7 +409,6 @@ impl DatabaseStore {
             if r.now.saturating_sub(used_at) <= r.reuse_grace_ms {
                 return Ok(RefreshOutcome::Invalid);
             }
-            // A spent token is back: assume it leaked and end the whole family.
             tx.execute(
                 "UPDATE agent_mcp_grants SET revoked=1 WHERE id=?1",
                 [&grant_id],
@@ -509,14 +448,10 @@ impl DatabaseStore {
         tx.commit().map_err(|_| "Grant refresh failed")?;
         Ok(RefreshOutcome::Rotated(grant))
     }
-    /// Issues a personal token for `t.label`. The first issue for a label
-    /// registers its synthetic client; a later one keeps that client id, so
-    /// receipts survive, and revokes only that label's previous token.
     pub fn mcp_issue_personal_token(
         &self,
         t: NewPersonalToken,
     ) -> Result<IssuedPersonalToken, String> {
-        // A pasted label's surrounding whitespace is not part of its name.
         let label = t.label.trim();
         if !personal_label_valid(label) {
             return Err("Token labels are 1-64 letters, digits, spaces or . _ @ -, starting with a letter or digit".into());
@@ -598,8 +533,6 @@ impl DatabaseStore {
         conn.execute("UPDATE agent_mcp_grants SET revoked=1 WHERE revoked=0", [])
             .map_err(|_| "Grant revocation failed".into())
     }
-    /// Revokes every unrevoked grant bound to another resource, after the
-    /// issuer changed. Counts like `mcp_revoke_all`.
     pub fn mcp_revoke_grants_not_bound_to(&self, resource: &str) -> Result<usize, String> {
         let conn = self.conn.lock().map_err(|_| "MCP store unavailable")?;
         conn.execute(
@@ -608,8 +541,6 @@ impl DatabaseStore {
         )
         .map_err(|_| "Grant revocation failed".into())
     }
-    /// When the owner last approved this client, if ever. A refresh never
-    /// changes it.
     pub fn mcp_client_approved_at(&self, id: &str) -> Result<Option<i64>, String> {
         let conn = self.conn.lock().map_err(|_| "MCP store unavailable")?;
         conn.query_row(
@@ -621,7 +552,6 @@ impl DatabaseStore {
         .map(Option::flatten)
         .map_err(|_| "Client lookup failed".into())
     }
-    /// Bearer authentication: the access token itself must be unexpired.
     pub fn mcp_grant_by_hash(
         &self,
         hash: &str,
@@ -637,8 +567,6 @@ impl DatabaseStore {
         .optional()
         .map_err(|_| "Grant lookup failed".to_string())
     }
-    /// Caller re-validation: the grant is alive, so work admitted under it
-    /// survives an access-token lapse while the client can still refresh.
     pub fn mcp_grant(
         &self,
         id: &str,
@@ -723,10 +651,6 @@ mod tests {
             expires_at: 100,
         }
     }
-    // A scheduling-only hook on the real completed migration read. The writer
-    // either commits (old Deferred mode) or signals actual lock contention and
-    // waits for the schema owner to finish; no writer commit is required inside
-    // an Immediate transaction, and no same-thread callback waits for that commit.
     #[test]
     fn migration_serializes_writer_after_snapshot_read() {
         use std::ffi::{c_void, CStr};
@@ -1108,7 +1032,6 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM agent_mcp_clients", [], |r| r.get(0))
             .unwrap();
         assert_eq!(count, MAX_CLIENTS);
-        // Seven days since the last successful owner-approved mint, not infinity.
         db.mcp_prune_clients(1 + 7 * 86_400_000, &[]).unwrap();
         assert!(db.mcp_client("client").unwrap().is_none());
         assert!(db.mcp_client("overflow").unwrap().is_none());
@@ -1294,15 +1217,11 @@ mod tests {
         assert_eq!(db.mcp_list_grants(2).unwrap().len(), 1);
     }
 
-    // Refresh families and personal tokens.
-
     const RESOURCE: &str = "https://mcp.example/mcp";
     const GRACE: i64 = 30_000;
     const HOUR: i64 = 3_600_000;
     const DAY: i64 = 86_400_000;
 
-    /// An OAuth sign-in as the code exchange mints it: a 1 h access token and
-    /// a 30-day refresh token.
     fn sign_in(db: &DatabaseStore, id: &str, access: &str, refresh: &str, now: i64) {
         let mut minted = grant(id, access);
         minted.created_at = now;
@@ -1355,7 +1274,6 @@ mod tests {
             RefreshOutcome::FamilyRevoked { .. } => "family_revoked",
         }
     }
-    /// (token_hash, used_at) of a grant's refresh tokens, oldest first.
     fn refresh_rows(db: &DatabaseStore, grant_id: &str) -> Vec<(String, Option<i64>)> {
         db.conn
             .lock()
@@ -1461,7 +1379,6 @@ mod tests {
             outcome(&rotate(&db, "refresh-2", ("access-3", "refresh-3"), replay)),
             "invalid"
         );
-        // A revoked family stays revoked; a second replay changes nothing.
         assert_eq!(
             outcome(&rotate(
                 &db,
@@ -1563,7 +1480,6 @@ mod tests {
             by_hash(&db, "access-1", lapsed).is_none(),
             "an expired access token is still refused as a bearer"
         );
-        // Past client retention the registration stays, because its grant can renew.
         db.mcp_prune_clients(8 * DAY, &[]).unwrap();
         assert!(db.mcp_client("client").unwrap().is_some());
         assert_eq!(
@@ -1587,7 +1503,6 @@ mod tests {
             outcome(&rotate(&db, "refresh-1", ("access-2", "refresh-2"), DAY)),
             "rotated"
         );
-        // The spent token is kept for replay detection until its own expiry.
         db.mcp_prune_clients(30 * DAY, &[]).unwrap();
         assert_eq!(
             refresh_rows(&db, "grant"),
@@ -1627,7 +1542,6 @@ mod tests {
         );
     }
 
-    /// Fails if any stored text contains one of the token bodies.
     fn assert_no_plaintext(db: &DatabaseStore, tokens: &[&str]) {
         let bodies: Vec<&str> = tokens.iter().map(|t| &t[5..]).collect();
         let conn = db.conn.lock().unwrap();
@@ -1755,7 +1669,6 @@ mod tests {
             Some(1_000)
         );
 
-        // A label whose token was revoked keeps its client, with nothing replaced.
         db.mcp_revoke_client(&ci.client_id).unwrap();
         let ci_again = issue("ci-bot", "token-ci-2", 2_000);
         assert!(!ci_again.replaced);
@@ -1809,7 +1722,6 @@ mod tests {
             db.mcp_issue_personal_token(personal(&good, &format!("token-{good}"), 3))
                 .unwrap_or_else(|e| panic!("refused {good:?}: {e}"));
         }
-        // Surrounding whitespace is trimmed, so a pasted label names one bot.
         let padded = db
             .mcp_issue_personal_token(personal(" hermes ", "token-padded", 4))
             .unwrap();
@@ -1823,7 +1735,6 @@ mod tests {
             .unwrap();
         assert_eq!(reissued.client_id, padded.client_id);
         assert!(reissued.replaced);
-        // The store itself refuses a second spelling for another client.
         db.mcp_register_client(client("other"), 0).unwrap();
         assert!(db
             .conn
@@ -1847,7 +1758,6 @@ mod tests {
                 .unwrap();
         }
         db.mcp_register_client(client("overflow"), 2).unwrap();
-        // A new label is admitted into a pool full of unapproved clients.
         let ci = db
             .mcp_issue_personal_token(personal("ci-bot", "token-ci", 3))
             .unwrap();
@@ -1857,7 +1767,6 @@ mod tests {
         }
         assert!(by_hash(&db, "token-hermes", 4).is_some());
         assert!(by_hash(&db, "token-ci", 4).is_some());
-        // Later floods, after the unapproved TTL, still leave both.
         let later = UNAPPROVED_CLIENT_TTL_MS + 10;
         for i in 0..MAX_CLIENTS {
             let mut spam = client(&format!("late-{i:03}"));
@@ -1868,8 +1777,6 @@ mod tests {
             assert!(db.mcp_client(id).unwrap().is_some());
         }
 
-        // A pool of approved clients is never displaced: a new label is refused,
-        // while an existing label can still rotate its token.
         let db = self::db();
         let kept = db
             .mcp_issue_personal_token(personal("kept", "token-kept", 0))
@@ -1896,8 +1803,6 @@ mod tests {
     fn personal_token_issue_keeps_clients_with_consent_in_flight() {
         let db = db();
         db.mcp_register_client(client("pending"), 0).unwrap();
-        // Past the unapproved TTL, a first issue's registration prunes, but not
-        // a client whose consent is pending.
         let now = UNAPPROVED_CLIENT_TTL_MS + 1;
         db.mcp_issue_personal_token(NewPersonalToken {
             protected_clients: vec!["pending".into()],
@@ -1957,13 +1862,11 @@ mod tests {
             .unwrap()
             .iter()
             .any(|g| g.id == issued.grant_id));
-        // Within retention the label keeps its client.
         let reissued = db
             .mcp_issue_personal_token(personal("bot", "token-2", expiry + 1))
             .unwrap();
         assert_eq!(reissued.client_id, issued.client_id);
         assert!(!reissued.replaced, "nothing live was replaced");
-        // Once revoked and past retention the client is pruned and the label freed.
         db.mcp_revoke_client(&issued.client_id).unwrap();
         db.mcp_prune_clients(expiry + 1 + APPROVED_CLIENT_RETENTION_MS, &[])
             .unwrap();

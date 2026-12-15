@@ -1,4 +1,3 @@
-//! Test-only Python 3 discovery; fixtures always launch literal interpreter argv.
 use std::{path::PathBuf, process::Command, sync::OnceLock};
 
 pub fn executable() -> String {

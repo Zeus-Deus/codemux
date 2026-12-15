@@ -92,8 +92,6 @@ fn native_callers_nested_cancel_parent_stop_completes_without_deadlock() {
             "A complete nested task brief".into(),
             1,
         );
-        // Published children can still have live authority. Keep their result
-        // while revoking it, without waiting for any provider acknowledgement.
         task.status = TaskStatus::Completed;
         task.result = Some(PublishedResult {
             version: 1,
@@ -222,8 +220,6 @@ fn native_callers_other_chat_lookup_during_blocked_authority_change() {
             drop(DispatchPermit::capture(&other).unwrap().admit().unwrap());
             lookup_tx.send(()).unwrap();
         });
-        // The first chat's state remains locked throughout this lookup. A
-        // registry guard retained by Stop/replacement would block this chat.
         let result = lookup_rx.recv_timeout(DEADLINE);
         drop(admission);
         result.expect("another chat's authority lookup was blocked by the registry lock");

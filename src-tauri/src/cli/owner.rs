@@ -96,7 +96,6 @@ async fn standing() -> Result<Standing, String> {
     let may_manage = match status["caller"].as_str() {
         Some("owner" | "needs_passphrase") => true,
         Some(_) => false,
-        // A running Codemux without the owner lock: it cannot store one.
         None => return Err("The running Codemux is older than this `codemux` command and has no owner lock. Restart it with the updated version.".into()),
     };
     Ok(Standing { enabled: status["enabled"].as_bool().unwrap_or(false), may_manage })
@@ -116,8 +115,6 @@ async fn online(command: PassphraseCommand) -> Result<(), String> {
                 return Err("An owner passphrase is already set. Use `codemux owner passphrase change`.".into());
             }
             let verifier = owner_auth::hash_passphrase(&new_passphrase()?)?;
-            // With the lock off this is an ordinary owner request; the server
-            // still refuses it to agent processes.
             data(send_control_request(ControlRequest {
                 command: "owner_lock_set".into(),
                 params: json!({ "verifier": verifier }),

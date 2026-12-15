@@ -29,7 +29,6 @@ export const name = "outside-agent";
 export const description =
   "Outside MCP clients (scripted stdio, HTTP token and OAuth, CLI, claude -p, optional Hermes) create a worktree, " +
   "launch a Codex thread, wait, read and report; in-app agents are refused admin commands; the store and the traces agree.";
-/** Seven parts with real model turns; run.mjs honours this over its 10 min. */
 export const budgetMs = 1_500_000;
 
 const CLAUDE_MODEL = process.env.ORCH_LIVE_CLAUDE_MODEL ?? "claude-haiku-4-5";
@@ -53,7 +52,6 @@ function selectedParts(env) {
   return wanted;
 }
 
-/** A prompt whose expected reply never appears in the prompt itself. */
 function challenge(tag) {
   const a = 11 + Math.floor(Math.random() * 40);
   const b = 11 + Math.floor(Math.random() * 40);
@@ -64,7 +62,6 @@ function challenge(tag) {
   return { text, expected };
 }
 
-/** A sandbox path under HOME, as the host sees it (<root>/home). */
 const onHost = (ctx, path) => path.replace(process.env.HOME, `${ctx.env.ROOT}/home`);
 
 function freePort() {
@@ -78,7 +75,6 @@ function freePort() {
   });
 }
 
-/** Every process below the sandbox init, read from the host's /proc. */
 function below(initPid) {
   const children = new Map();
   for (const pid of readdirSync("/proc").filter((p) => /^\d+$/.test(p))) {
@@ -105,11 +101,8 @@ const cmdline = (pid) => {
   }
 };
 
-/** Pids of agent commands whose argv contains `marker` (a unique sleep). */
 const running = (marker) => readdirSync("/proc").filter((pid) => /^\d+$/.test(pid) && cmdline(pid).some((arg) => arg.includes(marker)));
 
-/** A chat pane bound to a fresh thread with a started session and no turn,
- *  through the paired browser (a receiver costs no model call). */
 async function openChat(ctx, { provider, model = null, permissionMode = null }) {
   const threadId = randomUUID();
   const paneId = await ctx.driver.invoke("agent_chat_create_pane", {
@@ -123,7 +116,6 @@ async function openChat(ctx, { provider, model = null, permissionMode = null }) 
   return { threadId, paneId };
 }
 
-/** The tab holding `paneId` in any workspace (ctx.tabOf reads only the seeded one). */
 async function tabIn(ctx, workspaceId, paneId) {
   const state = await ctx.codemux("get_app_state", {});
   const workspace = state.workspaces.find((w) => w.workspace_id === workspaceId);
@@ -135,8 +127,6 @@ async function tabIn(ctx, workspaceId, paneId) {
 
 const workspaceIds = async (ctx) => (await ctx.codemux("get_app_state", {})).workspaces.map((w) => w.workspace_id);
 
-/** Closes a worktree workspace and its checkout from the owner, as the
- *  scenarios' `finally` blocks do, ignoring one that is already gone. */
 async function ownerClose(ctx, workspaceId) {
   if (!workspaceId || !(await workspaceIds(ctx)).includes(workspaceId)) return;
   await ctx.codemux("close_workspace", { workspace_id: workspaceId, delete_worktree: true }).catch((error) => {
@@ -144,8 +134,6 @@ async function ownerClose(ctx, workspaceId) {
   });
 }
 
-/** `workspace_close` with the documented retry: an agent still stopping
- *  refuses the delete once; retry after it settles. */
 async function closeWorktree(ctx, client, workspaceId, key) {
   const args = { workspace_id: workspaceId, client_request_id: key, delete_worktree: true };
   try {
@@ -163,8 +151,6 @@ async function receiptsFor(ctx, tag) {
     `WHERE request_key LIKE ${q(`%-${tag}`)} ORDER BY created_at`);
 }
 
-// ── flow: the guide's end-to-end flow over one stdio connection ───────────
-
 async function flow(ctx) {
   const { env, signal } = ctx;
   const tag = tagOf();
@@ -173,7 +159,6 @@ async function flow(ctx) {
   const client = StdioMcpClient.spawn(env, [env.BIN, "mcp", "--client", "hermes"], { signal, timeoutSec: 900, cwd: outside });
   let workspaceId = null;
   try {
-    // --client names the principal; clientInfo does not override it.
     const init = await client.initialize({ name: "orch-live-script", version: "1" });
     ctx.check("flow: initialize answers as codemux with instructions", init?.serverInfo?.name === "codemux" && !!init.instructions, init?.serverInfo);
     const tools = (await client.list()).map((tool) => tool.name);
@@ -202,7 +187,6 @@ async function flow(ctx) {
     ctx.check("flow: the launch settled", launched.state === "succeeded", launched);
     const threadId = launched.thread_id;
     ctx.observe("flow thread", { workspaceId, threadId, expected });
-    // Listing reads cached catalogs only; after the launch Codex's is known.
     const caps = await client.call("agent_capabilities", { workspace_id: workspaceId, provider: "codex" });
     const codex = caps.providers?.[0];
     ctx.check("flow: agent_capabilities advertises the model and workspace-write",
@@ -227,14 +211,12 @@ async function flow(ctx) {
     await provenanceShot(ctx, workspaceId, launched.result?.pane_id);
     await agentEnvironment(ctx);
 
-    // Interrupt during a wait, on the same connection.
     const SLEEP = "time.sleep(240.0173)";
     const sleeping = await settle(client, await client.call("thread_send", {
       workspace_id: workspaceId, thread_id: threadId, client_request_id: `of-sleep-${tag}`,
       message: `Run this exact shell command with your shell tool and wait for it to finish: python3 -c 'import time; ${SLEEP}'. Then reply DONE.`,
     }), { signal });
     const turn = turnOf(sleeping);
-    // The command runs, or Codex asks to run it; either way the run is busy.
     await ctx.waitFor(async () => running(SLEEP).length > 0
       || (await client.call("thread_status", { workspace_id: workspaceId, thread_id: threadId })).state === "needs_input" || null,
     { timeout: 240_000, interval: 2_000, label: "the agent runs its command" });
@@ -250,14 +232,11 @@ async function flow(ctx) {
       ended.state === "failed" && ended.failure === "interrupted" && Date.now() - interruptedAt < 20_000,
       { state: ended.state, failure: ended.failure, ms: Date.now() - interruptedAt });
 
-    // A cancelled wait gets no answer; the connection keeps serving.
     const SLEEP2 = "time.sleep(240.0179)";
     const held = await settle(client, await client.call("thread_send", {
       workspace_id: workspaceId, thread_id: threadId, client_request_id: `of-sleep2-${tag}`,
       message: `Run this exact shell command with your shell tool and wait for it to finish: python3 -c 'import time; ${SLEEP2}'. Then reply DONE.`,
     }), { signal });
-    // Park the wait only once the run is busy: its start, or an approval
-    // opening after the wait, would answer a wait that the cancel then misses.
     await ctx.waitFor(async () => running(SLEEP2).length > 0
       || (await client.call("thread_status", { workspace_id: workspaceId, thread_id: threadId })).state === "needs_input" || null,
     { timeout: 240_000, interval: 2_000, label: "the agent runs its second command" });
@@ -271,20 +250,15 @@ async function flow(ctx) {
       workspace_id: workspaceId, thread_id: threadId, turn_id: turnOf(held), client_request_id: `of-int2-${tag}`,
     }), { signal });
     await finishRun(client, { workspaceId, threadId, turnId: turnOf(held), signal });
-    // A wait that was never cancelled answers when its run ends, so only
-    // after the interrupt can silence prove the cancel. The pause covers an
-    // answer written just after finishRun's own.
     await sleep(1_000, undefined, { signal });
     ctx.check("flow: the cancelled wait stayed unanswered after its run ended", client.arrivedAt(cancelled) === undefined);
 
-    // `since` returns at its timeout when nothing changes, without spinning.
     const status = await client.call("thread_status", { workspace_id: workspaceId, thread_id: threadId });
     const quietFrom = Date.now();
     const quiet = await client.call("thread_wait", { workspace_id: workspaceId, thread_id: threadId, since: status.wait_cursor, timeout_ms: 2_000 });
     const quietMs = Date.now() - quietFrom;
     ctx.check("flow: a since-wait with nothing new times out at about 2 s", quiet.timed_out === true && quietMs >= 1_500 && quietMs < 10_000, { quietMs });
 
-    // The socket's own thread_wait takes the 600 s maximum.
     const short = challenge(tag);
     const sent = await settle(client, await client.call("thread_send", {
       workspace_id: workspaceId, thread_id: threadId, message: short.text, client_request_id: `of-short-${tag}`,
@@ -307,7 +281,6 @@ async function flow(ctx) {
   }
 }
 
-/** The paired browser shows the outside assistant's message with its label. */
 async function provenanceShot(ctx, workspaceId, paneId) {
   await ctx.driver.clickSelector('[aria-label="Activity view"]').catch(() => {});
   const card = `[data-inbox-card="${workspaceId}"]`;
@@ -322,12 +295,6 @@ async function provenanceShot(ctx, workspaceId, paneId) {
   await ctx.shot("outside-agent-provenance");
 }
 
-/** A live agent process's marker, replayed on a host CLI call, is refused
- *  an admin command (the env-marker path; agent-shell covers ancestry).
- *  Only the two variables the socket reads as a marker are replayed: the
- *  per-chat gateway pair is not one, so a process that carries only that
- *  would make the host CLI the owner. The probe changes nothing, so a miss
- *  cannot pair a device or touch the connector. */
 async function agentEnvironment(ctx) {
   const MARKER = /^(CODEMUX_AGENT_PROCESS|CODEMUX_MCP_PROVIDER_ORIGIN)=/;
   let found = null;
@@ -336,7 +303,7 @@ async function agentEnvironment(ctx) {
     try {
       environ = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
     } catch {
-      continue; // not dumpable (Codex marks itself so)
+      continue;
     }
     const vars = Object.fromEntries(environ.filter((entry) => MARKER.test(entry))
       .map((entry) => [entry.slice(0, entry.indexOf("=")), entry.slice(entry.indexOf("=") + 1)]));
@@ -354,8 +321,6 @@ async function agentEnvironment(ctx) {
   ctx.check("flow: an agent process's marker is refused agent_connector_status",
     refused.code === 1 && refused.stdout.includes("admin_refused"), { code: refused.code, stdout: refused.stdout.slice(0, 300) });
 }
-
-// ── http: the network door ────────────────────────────────────────────────
 
 async function http(ctx) {
   const { env, signal } = ctx;
@@ -378,7 +343,6 @@ async function http(ctx) {
     const client = new HttpMcpClient(url, token, { signal });
     await client.initialize({ name: "orch-live-http", version: "1" });
 
-    // Parity with a stdio client at the same access.
     stdio = StdioMcpClient.spawn(env, [env.BIN, "mcp", "--client", `parity-${tag}`, "--access", "supervised"], { signal, timeoutSec: 300 });
     await stdio.initialize();
     const [overHttp, overStdio] = [await client.list(), await stdio.list()];
@@ -416,14 +380,11 @@ async function http(ctx) {
   } finally {
     await stdio?.close();
     await codemuxCli(env, ["connector", "revoke", label, "--json"], {}).catch(() => {});
-    // Back to the settings the root had.
     await ctx.codemux("agent_connector_set_config", { enabled: before.enabled, public_origin: before.publicOrigin ?? null, port: before.port })
       .catch((error) => ctx.observe("http: restoring the connector settings", error.message));
   }
 }
 
-/** A scripted OAuth sign-in the owner approves with `codemux connector
- *  approve`, then refresh rotation and replay revoking the family. */
 async function oauth(ctx, url, tag) {
   const { env, signal } = ctx;
   const issuer = new URL(url).origin;
@@ -462,8 +423,6 @@ async function oauth(ctx, url, tag) {
   const first = new HttpMcpClient(url, tokens.access_token, { signal });
   await first.initialize();
 
-  // The access token lapses at its TTL (CODEMUX_E2E_CONNECTOR_ACCESS_TTL_SECS
-  // in the serve's env shortens it in debug builds).
   if (tokens.expires_in <= 60) {
     await ctx.waitFor(async () => (await first.ping()) === 401 || null,
       { timeout: (tokens.expires_in + 30) * 1_000, interval: 2_000, label: "the access token lapses" });
@@ -496,8 +455,6 @@ async function oauth(ctx, url, tag) {
     { status: replayed.status, body: replayBody, liveBefore, liveAfter, refreshAfter });
 }
 
-// ── cli: the CLI verbs ────────────────────────────────────────────────────
-
 async function cli(ctx) {
   const { env, signal } = ctx;
   const tag = tagOf();
@@ -526,9 +483,6 @@ async function cli(ctx) {
     ctx.check("cli: thread send --wait exits 0 with the next reply",
       sent.code === 0 && (printed(sent)?.final_text ?? "").includes(second.expected), { code: sent.code, final_text: printed(sent)?.final_text });
 
-    // An outside launch takes only a model id that agent_capabilities lists
-    // (`unsupported_model` otherwise). Claude's catalog lists aliases such as
-    // `haiku`, so pick the cheap one from it, as the guide tells agents to.
     const caps = printed(await run(["call", "agent_capabilities", JSON.stringify({ workspace_id: workspaceId, provider: "claude" })]));
     const claudeModels = caps?.result?.providers?.[0]?.capabilities?.models?.map((model) => model.id) ?? [];
     const claudeModel = claudeModels.find((id) => id === CLAUDE_MODEL) ?? claudeModels.find((id) => /haiku/i.test(id));
@@ -540,9 +494,6 @@ async function cli(ctx) {
     ctx.check("cli: a run that needs approval exits 2 with the approval", asking.code === 2 && !!approval?.request_id,
       { code: asking.code, state: pending?.state, pending: pending?.pending });
     if (approval) {
-      // A denied run may try another way (a shell command, then the Write
-      // tool), and each try asks again: deny every request the run opens, as
-      // an assistant that never allows does, until the run ends.
       const denied = [];
       let waited = null;
       for (let request = approval; request && denied.length < 4;) {
@@ -583,8 +534,6 @@ async function cli(ctx) {
   }
 }
 
-// ── agent-shell: an in-app agent's own shell ──────────────────────────────
-
 async function agentShell(ctx) {
   const tag = tagOf();
   const bin = ctx.env.BIN;
@@ -596,7 +545,6 @@ async function agentShell(ctx) {
   ].join("\n");
   const chat = await ctx.startChat({ provider: "claude", model: CLAUDE_MODEL, permissionMode: "bypassPermissions", text });
   ctx.observe("agent-shell thread", chat.threadId);
-  // `$?` is literal in the commands, so a digit after `=` comes from an output.
   const ran = new RegExp(`AGENT-SHELL-${tag}-B=\\d`);
   const all = await ctx.waitFor(async () => {
     const rows = await ctx.assert.sql(`SELECT payload FROM agent_chat_messages WHERE thread_id=${q(chat.threadId)} ` +
@@ -609,8 +557,6 @@ async function agentShell(ctx) {
   ctx.check("agent-shell: a browser command from the same shell still works", all.includes(`AGENT-SHELL-${tag}-B=0`));
 }
 
-// ── claude: a real outside agent ──────────────────────────────────────────
-
 async function claude(ctx) {
   const { env, signal } = ctx;
   const tag = tagOf();
@@ -618,7 +564,6 @@ async function claude(ctx) {
   mkdirSync(join(env.ROOT, "logs"), { recursive: true });
   mkdirSync(outside, { recursive: true });
   const config = join(outside, "claude-mcp.json");
-  // No --client: the principal comes from Claude Code's clientInfo.
   writeFileSync(config, JSON.stringify({ mcpServers: { codemux: { command: env.BIN, args: ["mcp"] } } }));
   const { text: task, expected } = challenge(tag);
   const call = (tool) => `mcp__codemux__${tool}`;
@@ -631,14 +576,11 @@ async function claude(ctx) {
       `Then call ${call("operation_status")} with its operation_id until its state is "succeeded", and take thread_id from it.`,
     `3. Call ${call("thread_wait")} with {"workspace_id":"<the workspace_id>","thread_id":"<the thread_id>","timeout_ms":120000}. ` +
       `Call it again while state is "running".`,
-    // thread_wait already carries final_text, so without the "even though"
-    // Haiku can skip this step as redundant; the part checks thread_read too.
     `4. Call ${call("thread_read")} with {"workspace_id":"<the workspace_id>","thread_id":"<the thread_id>"} to read the assistant's reply, ` +
       `even though thread_wait already returned final_text. Do not skip this step.`,
     `5. Call ${call("workspace_close")} with {"workspace_id":"<the workspace_id>","client_request_id":"oc-close-${tag}","delete_worktree":true}.`,
     "6. Reply with exactly one line: REPORT: followed by the assistant's reply from step 4.",
   ].join("\n");
-  // Flags are version-dependent: use --max-turns only where this claude has it.
   const help = await sandboxRun(env, ["claude", "--help"], { signal, timeoutSec: 60, cwd: outside });
   const tools = ["worktree_create", "operation_status", "thread_launch", "thread_wait", "thread_read", "workspace_close"].map(call);
   const argv = ["/usr/bin/env", "MCP_TOOL_TIMEOUT=600000", "claude", "-p", prompt, "--model", CLAUDE_MODEL,
@@ -681,8 +623,6 @@ async function claude(ctx) {
   }
 }
 
-// ── user-scope: a user-level codemux entry does not widen in-app chats ───
-
 async function userScope(ctx) {
   const { env, signal } = ctx;
   const tag = tagOf();
@@ -690,7 +630,6 @@ async function userScope(ctx) {
   const savedCodex = existsSync(codexConfig) ? readFileSync(codexConfig, "utf8") : null;
   const added = [];
   try {
-    // The guide's user-scope setup, written only to the sandbox's private HOME.
     for (const [cli, argv] of [
       ["claude", ["claude", "mcp", "add", "--scope", "user", "codemux", "--", env.BIN, "mcp", "--client", "claude-code"]],
       ["codex", ["codex", "mcp", "add", "codemux", "--", env.BIN, "mcp", "--client", "codex"]],
@@ -715,24 +654,19 @@ async function userScope(ctx) {
     const outsiders = await ctx.assert.sql(`SELECT principal FROM agent_message_deliveries WHERE thread_id=${q(receiver.threadId)} ` +
       `AND principal LIKE 'local:%'`);
     ctx.check("user-scope: nothing reached the receiver as a local client", outsiders.length === 0, outsiders);
-    // In-app Codex turns its user-level codemux entry off (D7).
     const appServer = below(env.INIT_PID).map(cmdline).find((argv) => argv.some((arg) => arg === "app-server")
       && argv.some((arg) => /^mcp_servers=\{.*\bcodemux = \{ enabled = false \}/.test(arg)));
     ctx.check("user-scope: in-app Codex starts with the user's codemux entry disabled", !!appServer);
   } finally {
     if (added.includes("claude")) await sandboxRun(env, ["claude", "mcp", "remove", "--scope", "user", "codemux"], { timeoutSec: 120 }).catch(() => {});
     if (added.includes("codex")) await sandboxRun(env, ["codex", "mcp", "remove", "codemux"], { timeoutSec: 120 }).catch(() => {});
-    // Private run-local file: put it back as it was, in place.
     if (savedCodex !== null) writeFileSync(codexConfig, savedCodex);
   }
 }
 
-// ── hermes: Hermes as an outside agent (opt-in) ───────────────────────────
-
 async function hermes(ctx) {
   const { env, signal } = ctx;
   const tag = tagOf();
-  // A file bind into the sandbox: edit it in place, never by rename.
   const config = join(env.ROOT, "private", "hermes", "config.yaml");
   const saved = readFileSync(config, "utf8");
   const outside = join(env.ROOT, "outside");

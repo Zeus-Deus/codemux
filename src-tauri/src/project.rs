@@ -36,9 +36,6 @@ pub fn expand_tilde(path: &str) -> String {
     expand_tilde_with(path, env::var("HOME").ok().as_deref())
 }
 
-/// Pure-function core of [`expand_tilde`], parameterized on `home` so unit
-/// tests don't have to mutate the process-wide `HOME` env var (which would
-/// pollute other tests in the same binary that read `$HOME`).
 pub fn expand_tilde_with(path: &str, home: Option<&str>) -> String {
     if path == "~" {
         return home
@@ -56,12 +53,6 @@ pub fn expand_tilde_with(path: &str, home: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // These tests exercise `expand_tilde_with`, the pure-function core that
-    // takes `home` as an argument — NOT `expand_tilde`, which reads `$HOME`
-    // globally. We deliberately don't touch `std::env::set_var("HOME", ...)`
-    // because that mutation is process-wide and pollutes any other test in
-    // the binary that reads `$HOME`.
 
     #[test]
     fn expand_tilde_slash_uses_home_env() {
@@ -94,15 +85,11 @@ mod tests {
 
     #[test]
     fn expand_tilde_mid_path_tilde_unchanged() {
-        // We only handle a LEADING tilde — `foo/~/bar` is not a
-        // tilde-expansion form; treat it as a literal path.
         assert_eq!(expand_tilde_with("foo/~/bar", Some("/whatever")), "foo/~/bar");
     }
 
     #[test]
     fn expand_tilde_with_no_home_leaves_tilde_alone() {
-        // When `$HOME` isn't set the expansion is a no-op. Better to surface
-        // the resulting failure than to silently resolve somewhere unexpected.
         assert_eq!(expand_tilde_with("~/foo", None), "~/foo");
         assert_eq!(expand_tilde_with("~", None), "~");
     }

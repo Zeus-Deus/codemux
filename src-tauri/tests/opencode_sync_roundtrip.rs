@@ -42,8 +42,6 @@ fn env_ne(k: &str) -> Option<String> {
     }
 }
 
-/// Parse the last bare integer line out of `opencode db "SELECT COUNT(*)…"`
-/// output (TSV header + value, possibly prefixed by login-shell noise).
 fn parse_count(stdout: &str) -> i64 {
     stdout
         .lines()
@@ -52,8 +50,6 @@ fn parse_count(stdout: &str) -> i64 {
         .unwrap_or(-1)
 }
 
-/// Local `opencode db` count for a session (XDG_DATA_HOME is set
-/// process-global to the isolated laptop dir).
 fn laptop_msg_count(session_id: &str) -> i64 {
     let out = Command::new("opencode")
         .arg("db")
@@ -65,9 +61,6 @@ fn laptop_msg_count(session_id: &str) -> i64 {
     parse_count(&String::from_utf8_lossy(&out.stdout))
 }
 
-/// Run a script on the remote via a login shell, feeding it over stdin (so
-/// opencode is on PATH and the SQL's single quotes don't collide with shell
-/// quoting). Returns captured stdout.
 fn remote_login_stdout(host: &str, script: &str) -> String {
     use std::io::Write;
     let mut child = Command::new("ssh")
@@ -83,13 +76,11 @@ fn remote_login_stdout(host: &str, script: &str) -> String {
         .unwrap()
         .write_all(script.as_bytes())
         .expect("write remote script");
-    // drop stdin → EOF → bash runs the script.
     drop(child.stdin.take());
     let out = child.wait_with_output().expect("ssh login shell wait");
     String::from_utf8_lossy(&out.stdout).to_string()
 }
 
-/// Remote `opencode db` count via a login shell (so opencode is on PATH).
 fn remote_msg_count(host: &str, session_id: &str) -> i64 {
     let script = format!(
         "opencode db \"SELECT COUNT(*) FROM message WHERE session_id = '{session_id}'\" 2>/dev/null\n"
@@ -97,7 +88,6 @@ fn remote_msg_count(host: &str, session_id: &str) -> i64 {
     parse_count(&remote_login_stdout(host, &script))
 }
 
-/// Local import of a bundle from `cwd` (sets the session's directory).
 fn laptop_import(bundle: &Path, cwd: &Path) {
     let status = Command::new("opencode")
         .current_dir(cwd)
@@ -108,13 +98,9 @@ fn laptop_import(bundle: &Path, cwd: &Path) {
     assert!(status.success(), "local import of {bundle:?} failed");
 }
 
-/// Remote import of a local bundle from `remote_cwd`: upload via `cat`,
-/// then import in a login shell. Used to seed the unrelated session and to
-/// simulate the conversation continuing on the host.
 fn remote_import(host: &str, local_bundle: &Path, remote_cwd: &str) {
     let data = std::fs::read(local_bundle).expect("read bundle");
     let remote_tmp = format!("/tmp/cmx-oc-e2e-seed-{}.json", std::process::id());
-    // upload
     let mut child = Command::new("ssh")
         .args(["-o", "BatchMode=yes", host])
         .arg(format!("cat > '{remote_tmp}'"))
@@ -131,7 +117,6 @@ fn remote_import(host: &str, local_bundle: &Path, remote_cwd: &str) {
             .expect("stream bundle");
     }
     assert!(child.wait().expect("ssh upload wait").success(), "upload failed");
-    // import from remote_cwd
     let script = format!(
         "mkdir -p '{remote_cwd}' && cd '{remote_cwd}' && opencode import '{remote_tmp}'; rc=$?; rm -f '{remote_tmp}'; exit $rc"
     );
@@ -168,8 +153,6 @@ fn opencode_sync_round_trip_against_real_host() {
         return;
     };
 
-    // Isolate the laptop-side opencode DB so the test never touches the
-    // user's real history. All local `opencode` subprocesses inherit this.
     std::env::set_var("XDG_DATA_HOME", &laptop_xdg);
 
     let local_ws = PathBuf::from(&local_ws);
@@ -180,7 +163,6 @@ fn opencode_sync_round_trip_against_real_host() {
 
     let rt = tokio::runtime::Runtime::new().unwrap();
 
-    // ── Seed: laptop has the SHORT session A; host has an UNRELATED session B.
     laptop_import(&short, &local_ws);
     let short_count = laptop_msg_count(&sid_a);
     assert!(short_count > 0, "seed: laptop short session A has messages");
@@ -192,7 +174,6 @@ fn opencode_sync_round_trip_against_real_host() {
         "seed: host unrelated session B has messages"
     );
 
-    // ── CYCLE 1: push (short) → continue on host (full) → pull (full).
     let sid = rt
         .block_on(sync_opencode_session(&host, &local_ws, Path::new(&remote_ws)))
         .expect("push sync ok")
@@ -209,8 +190,6 @@ fn opencode_sync_round_trip_against_real_host() {
         "after push, host's UNRELATED session B is untouched"
     );
 
-    // Simulate the user continuing the conversation on the host: the session
-    // grows to the full transcript.
     remote_import(&host, &full, &remote_ws);
     let continued = remote_msg_count(&host, &sid_a);
     assert!(
@@ -229,8 +208,6 @@ fn opencode_sync_round_trip_against_real_host() {
         "after pull, laptop has the host's continued message count"
     );
 
-    // ── CYCLES 2 & 3: idempotent push/pull preserve the full history and
-    // never disturb the unrelated session.
     for cycle in 2..=3 {
         rt.block_on(sync_opencode_session(&host, &local_ws, Path::new(&remote_ws)))
             .unwrap_or_else(|e| panic!("cycle {cycle} push: {e}"))
@@ -256,7 +233,6 @@ fn opencode_sync_round_trip_against_real_host() {
         );
     }
 
-    // Final guarantee, stated plainly.
     assert_eq!(
         remote_msg_count(&host, &sid_b),
         unrelated_before,

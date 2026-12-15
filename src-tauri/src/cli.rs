@@ -39,8 +39,6 @@ pub struct Cli {
     pub command: Option<CommandSet>,
 }
 
-// Declaration order is help order: the app, then the control verbs, then
-// the other commands, with debug and internal ones last.
 #[derive(Subcommand)]
 pub enum CommandSet {
     /// Open the desktop app (same as no command)
@@ -507,7 +505,6 @@ pub async fn maybe_run_cli() -> Result<CliOutcome, String> {
     let cli = match parse_outcome(std::env::args_os()) {
         Ok(cli) => cli,
         Err((exit, error)) => {
-            // clap picks the stream: help on stdout, rejections on stderr.
             let _ = error.print();
             return Ok(CliOutcome::Handled(exit));
         }
@@ -651,8 +648,6 @@ impl CommandSet {
             | CommandSet::Owner { .. }
             | CommandSet::ReloadUi
             | CommandSet::Json { .. } => true,
-            // The app, `serve` and the internal children must start whatever
-            // the env says; the rest never reach the socket as a client.
             CommandSet::App
             | CommandSet::Serve { .. }
             | CommandSet::Ports { .. }
@@ -707,7 +702,6 @@ async fn run_control_cli(cli: Cli) -> Result<Exit, String> {
     let caller = match caller_of(&cli, env) {
         Ok(caller) => caller,
         Err(message) => {
-            // A usage error, like the same value given as a flag.
             output::note(&format!("error: {message}"));
             return Ok(Exit::Usage);
         }
@@ -870,7 +864,6 @@ async fn run_control_cli(cli: Cli) -> Result<Exit, String> {
                         params,
                     })
                     .await?;
-                    // Pretty-print as table
                     if let Some(data) = &response.data {
                         if let Some(issues) = data.as_array() {
                             if issues.is_empty() {
@@ -930,22 +923,10 @@ async fn run_control_cli(cli: Cli) -> Result<Exit, String> {
         }
         Some(CommandSet::Browser { command }) => {
             let ws_id = std::env::var("CODEMUX_WORKSPACE_ID").unwrap_or_default();
-            // Best-effort cwd so the control layer can resolve the owning
-            // workspace by path when `CODEMUX_WORKSPACE_ID` is absent — e.g.
-            // Bash subprocesses of the agent-chat sidecar (whose env we don't
-            // inject) or any other env-less caller. Empty string on error;
-            // the handler treats empty `cwd` as "no hint" and falls back to
-            // today's behaviour. See `resolve_workspace_id_by_cwd` in
-            // control.rs.
             let cwd = std::env::current_dir()
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_default();
 
-            // Build the shared params object for every `browser_automation`
-            // request: the env-injected `workspace_id` (may be empty), the
-            // `cwd` fallback hint, and the per-command `action`. Factored so
-            // the two routing params are added in exactly one place instead
-            // of being hand-copied across every command below.
             let make_params = |action: Value| {
                 json!({ "workspace_id": &ws_id, "cwd": &cwd, "action": action })
             };
@@ -1081,26 +1062,14 @@ async fn run_control_cli(cli: Cli) -> Result<Exit, String> {
                     unwrap_response(response)
                 }
                 BrowserCommand::Viewport { spec, dpr, browser_id: _ } => {
-                    // Resolve preset / WxH locally first so we can surface
-                    // a friendly error (with the full preset list) instead
-                    // of letting the socket call return a generic "Unknown
-                    // action" message. The `_configured` variant makes
-                    // `reset` land on the user's `browser.default_viewport`
-                    // setting (read from the settings cache — the CLI is
-                    // the same binary) instead of the hard-coded baseline.
                     let resolved = crate::browser_viewport::parse_spec_configured(&spec, dpr)
                         .map_err(|e| e.to_string())?;
-                    // Shared socket-action builder — keeps CLI and MCP
-                    // payloads byte-identical so a future field bump
-                    // can't ship to one surface and not the other.
                     let action = crate::browser_viewport::socket_action(resolved);
                     let response = send_control_request(ControlRequest {
                         command: "browser_automation".into(),
                         params: make_params(action),
                     }).await?;
                     let data = unwrap_response(response)?;
-                    // Echo back what we applied — useful for agents
-                    // chaining `viewport` → `screenshot`.
                     Ok::<_, String>(json!({
                         "applied": {
                             "width": resolved.width,
@@ -1123,8 +1092,6 @@ async fn run_control_cli(cli: Cli) -> Result<Exit, String> {
                             "description": p.description,
                         }))
                         .collect();
-                    // `reset` reports the *actual* reset target — the
-                    // user's configured default viewport when set.
                     let reset_spec = crate::browser_viewport::configured_default_spec();
                     Ok::<_, String>(json!({
                         "presets": json_presets,
@@ -1141,11 +1108,6 @@ async fn run_control_cli(cli: Cli) -> Result<Exit, String> {
             Ok(Exit::Done)
         }
         Some(CommandSet::Monitor { command }) => {
-            // The pane/workspace ids come from the agent's own injected
-            // environment, so the common call is a bare `codemux monitor
-            // start` from inside the pane that is doing the watching. An
-            // explicit `--pane-id` overrides; with neither, the backend falls
-            // back to the active workspace's active pane.
             let target = |pane_id: Option<String>| {
                 let mut params = json!({});
                 let pane = pane_id.or_else(|| std::env::var("CODEMUX_PANE_ID").ok());
@@ -1177,8 +1139,6 @@ async fn run_control_cli(cli: Cli) -> Result<Exit, String> {
             .await?;
             print_response(&response)
         }
-        // Purely local: the allocation table is a file on disk, so this works
-        // from a bare shell with no Codemux instance running.
         Some(CommandSet::Ports { command }) => {
             ports::run(command)?;
             Ok(Exit::Done)
@@ -1196,9 +1156,6 @@ async fn run_control_cli(cli: Cli) -> Result<Exit, String> {
                     })
                     .await?;
                     if !response.ok {
-                        // Surface the handler's message (e.g. "Remote access is
-                        // not enabled — enable it in Settings first") instead of
-                        // a bare `null`.
                         return Err(response
                             .error
                             .unwrap_or_else(|| "Unknown error from control endpoint".to_string()));
@@ -1219,9 +1176,6 @@ async fn run_control_cli(cli: Cli) -> Result<Exit, String> {
                     })
                     .await?;
                     if !response.ok {
-                        // Surface the handler's message (e.g. the tailscale
-                        // "No Tailscale address found" bind error) rather than a
-                        // bare `null`.
                         return Err(response
                             .error
                             .unwrap_or_else(|| "Unknown error from control endpoint".to_string()));
@@ -1257,9 +1211,6 @@ async fn run_control_cli(cli: Cli) -> Result<Exit, String> {
             crate::auth::cli_login::run_login(email, token, status).await?;
             Ok(Exit::Done)
         }
-        // `connect` is local for the same reason `login` is — it exists to set
-        // up a machine that has nothing running yet. It reaches for the control
-        // socket only when it detects a live instance (see `web_remote::connect`).
         Some(CommandSet::Connect {
             command,
             email,
@@ -1448,8 +1399,6 @@ fn print_enable_result(data: &Value) {
         println!("               Other devices need an SSH tunnel or an encrypted tailnet endpoint.");
     }
     if let Some(err) = status["bind_error"].as_str() {
-        // Relay mode kept remote access on without its LAN listener; don't
-        // print an address nothing is listening on.
         println!("Listener:      not running — {err}");
         println!("               (retrying in the background; relay access is unaffected)");
         return;
@@ -1475,8 +1424,6 @@ fn render_qr(text: &str) -> Option<String> {
     use qrcode::render::unicode;
     use qrcode::{EcLevel, QrCode};
 
-    // Medium EC keeps the code compact while tolerating a smudged terminal /
-    // camera glare; the pairing URL is short so this always fits.
     let code = QrCode::with_error_correction_level(text, EcLevel::M).ok()?;
     Some(
         code.render::<unicode::Dense1x2>()
@@ -1526,8 +1473,6 @@ mod tests {
 
     #[test]
     fn render_qr_encodes_the_pairing_url() {
-        // The pairing URL is short, so it always encodes; the unicode
-        // renderer yields a non-trivial block of half-height module rows.
         let url = "http://100.101.102.103:4377/#pair=deadbeefdeadbeefdeadbeefdeadbeef";
         let qr = render_qr(url).expect("pairing URL encodes to a QR");
         assert!(qr.lines().count() > 8, "renders multiple module rows");
@@ -1539,10 +1484,6 @@ mod tests {
 
     #[test]
     fn account_subcommands_parse() {
-        // `login` must accept both the bare interactive form and the
-        // automation form; `whoami` / `logout` take no arguments. Pinned
-        // because these three are the headless sign-in entry points a
-        // docker/CI harness scripts against.
         let cli = Cli::try_parse_from(["codemux", "login"]).expect("bare login parses");
         assert!(matches!(
             cli.command,
@@ -1576,8 +1517,6 @@ mod tests {
             }
             _ => panic!("expected login"),
         }
-        // A bare `--token` and `--token -` both mean "read it from stdin",
-        // which keeps the secret out of the process command line.
         for argv in [
             &["codemux", "login", "--token"][..],
             &["codemux", "login", "--token", "-"][..],
@@ -1620,8 +1559,6 @@ mod tests {
             Cli::try_parse_from(["codemux", "logout"]).unwrap().command,
             Some(CommandSet::Logout)
         ));
-        // `status` (app status) must not be shadowed by the new account
-        // commands.
         assert!(matches!(
             Cli::try_parse_from(["codemux", "status"]).unwrap().command,
             Some(CommandSet::Status)
@@ -1644,7 +1581,6 @@ mod tests {
             Err((exit, _)) => Some(exit.code()),
         };
 
-        // Help at any level prints on stdout and succeeds.
         for argv in [
             &["codemux", "--help"][..],
             &["codemux", "-h"],
@@ -1668,7 +1604,6 @@ mod tests {
             assert_eq!(exit_of(argv), Some(64), "{argv:?}");
         }
 
-        // Valid argv still parses, including the bare GUI launch.
         for argv in [
             &["codemux"][..],
             &["codemux", "--disable-plugins"],
@@ -1678,7 +1613,6 @@ mod tests {
             assert_eq!(exit_of(argv), None, "{argv:?}");
         }
 
-        // The control verbs follow the same rule.
         assert_eq!(exit_of(&["codemux", "thread", "--help"]), Some(0));
         for argv in [
             &["codemux", "thread", "start", "--provider", "codex", "-m", "hi"][..],
@@ -1708,16 +1642,13 @@ mod tests {
             }
             _ => panic!("expected thread start"),
         }
-        // Exactly one of the permission flags, and never neither.
         let both = [&start[..], &["--permission-mode", "x", "--no-permission-mode"], &message].concat();
         assert!(Cli::try_parse_from(both).is_err());
         assert!(Cli::try_parse_from([&start[..], &message].concat()).is_err());
         assert!(Cli::try_parse_from([&start[..], &["--no-permission-mode"], &message].concat()).is_ok());
-        // A worktree base needs the worktree branch.
         let base_only = [&start[..], &["--no-permission-mode", "--worktree-base", "trunk"], &message].concat();
         assert!(Cli::try_parse_from(base_only).is_err());
 
-        // Branch deletion and force only come with worktree removal.
         assert!(Cli::try_parse_from(["codemux", "workspace", "close", "ws", "--delete-branch"]).is_err());
         assert!(Cli::try_parse_from(["codemux", "workspace", "close", "ws", "--force"]).is_err());
         assert!(Cli::try_parse_from(["codemux", "workspace", "close", "ws", "--remove-worktree", "--delete-branch", "--force"]).is_ok());
@@ -1763,7 +1694,6 @@ mod tests {
 
     #[test]
     fn caller_flags_name_and_narrow_the_client() {
-        // Root flags, before the command, for every verb.
         let cli = Cli::try_parse_from(["codemux", "--client", "Hermes Bot", "--access", "supervised", "tools"]).unwrap();
         assert_eq!(cli.caller.client.as_deref(), Some("Hermes Bot"));
         assert_eq!(cli.caller.access, Some(args::AccessArg::Supervised));
@@ -1777,7 +1707,6 @@ mod tests {
             let cli = Cli::try_parse_from(["codemux", "--access", spelling, "status"]).unwrap();
             assert_eq!(cli.caller.access, Some(access), "{spelling}");
         }
-        // A name with nothing usable would silently run as the owner.
         assert!(Cli::try_parse_from(["codemux", "--client", "!!!", "status"]).is_err());
         assert!(Cli::try_parse_from(["codemux", "--client", "x", "tools", "--client", "y"]).is_err());
         assert_eq!(crate::agent_control::ControlAccess::from(args::AccessArg::Supervised), crate::agent_control::ControlAccess::Supervised);
@@ -1792,7 +1721,6 @@ mod tests {
             _ => None,
         };
         let caller = |argv: &[&str], var: &dyn Fn(&str) -> Option<String>| caller_of(&Cli::try_parse_from(argv).unwrap(), var);
-        // A bad variable never stops the app, serve or the internal children.
         for argv in [
             &["codemux"][..],
             &["codemux", "app"],
@@ -1804,11 +1732,9 @@ mod tests {
         ] {
             assert_eq!(caller(argv, &bad), Ok(CallerArgs::default()), "{argv:?}");
         }
-        // Commands that call the socket refuse it rather than run as the owner.
         for argv in [&["codemux", "tools"][..], &["codemux", "mcp"], &["codemux", "json", "status"]] {
             assert!(caller(argv, &bad).unwrap_err().starts_with("CODEMUX_"), "{argv:?}");
         }
-        // `codemux mcp` flags, then the root's, then the env.
         let env = |key: &str| match key {
             "CODEMUX_CLIENT" => Some("env-bot".to_owned()),
             "CODEMUX_ACCESS" => Some("supervised".to_owned()),
@@ -1842,7 +1768,6 @@ mod tests {
 
     #[test]
     fn mcp_call_still_parses() {
-        // ACP prompts tell agents to run exactly these.
         assert!(matches!(parse(&["codemux", "mcp-call", "--list"]), CommandSet::McpCall { tool: None, list: true, .. }));
         match parse(&["codemux", "mcp-call", "thread_list", "{}"]) {
             CommandSet::McpCall { tool, arguments, list } => {
@@ -1860,7 +1785,6 @@ mod tests {
             assert!(root.find_subcommand(name).is_some_and(|command| command.is_hide_set()), "{name}");
         }
         assert!(matches!(parse(&["codemux", "pty-daemon", "--socket", "/tmp/x.sock"]), CommandSet::PtyDaemon { .. }));
-        // The ignored browser ids are hidden from help but still accepted.
         assert!(matches!(parse(&["codemux", "browser", "screenshot", "default"]), CommandSet::Browser { .. }));
         let help = root.find_subcommand("browser").unwrap().find_subcommand("screenshot").unwrap().clone().render_help().to_string();
         assert!(!help.contains("BROWSER_ID"), "{help}");
@@ -1873,7 +1797,6 @@ mod tests {
             let exit = write_response(&mut printed, response).expect("writes to memory");
             (exit, String::from_utf8(printed).expect("utf-8"))
         };
-        // The exact pretty JSON the legacy verbs always printed.
         let as_before = |response: &ControlResponse| {
             format!("{}\n", serde_json::to_string_pretty(response).unwrap())
         };
@@ -1896,7 +1819,6 @@ mod tests {
         };
         let (exit, printed) = print(&refused);
         assert_eq!((exit, exit.code()), (Exit::Failed, 1));
-        // stdout is unchanged, so scripts still read the error from the reply.
         assert_eq!(printed, as_before(&refused));
         let reply: Value = serde_json::from_str(&printed).unwrap();
         assert_eq!(reply["ok"], json!(false));
@@ -1940,15 +1862,11 @@ mod tests {
             _ => panic!("expected ports release"),
         }
 
-        // A name is required — a bare `allocate` must not silently allocate
-        // something under an empty label.
         assert!(Cli::try_parse_from(["codemux", "ports", "allocate"]).is_err());
     }
 
     #[test]
     fn connect_subcommands_parse() {
-        // The flagship path is the *bare* verb — `codemux connect` with no
-        // arguments must be the whole setup, not an error asking for one.
         match Cli::try_parse_from(["codemux", "connect"]).unwrap().command {
             Some(CommandSet::Connect {
                 command,
@@ -1992,7 +1910,6 @@ mod tests {
                 ..
             })
         ));
-        // `disconnect` reads better in some sentences; both reach the same verb.
         assert!(matches!(
             Cli::try_parse_from(["codemux", "connect", "disconnect"]).unwrap().command,
             Some(CommandSet::Connect {
@@ -2001,15 +1918,11 @@ mod tests {
             })
         ));
 
-        // The same scope values the rest of the remote surface accepts, and
-        // nothing else.
         assert!(Cli::try_parse_from(["codemux", "connect", "--scope", "wan"]).is_err());
     }
 
     #[test]
     fn print_pairing_handles_a_full_control_result_without_panicking() {
-        // Mirrors the `ControlPairing` JSON the `web_remote_pair` control
-        // command returns, so the CLI's formatter is exercised end-to-end.
         let data = json!({
             "pairing_url": "http://100.101.102.103:4377/#pair=abc123",
             "host": "100.101.102.103",
@@ -2024,8 +1937,6 @@ mod tests {
 
     #[test]
     fn print_enable_result_handles_a_full_control_result_without_panicking() {
-        // Mirrors the `ControlEnableResult` JSON the `web_remote_enable` control
-        // command returns, so the CLI's formatter is exercised end-to-end.
         let data = json!({
             "status": {
                 "enabled": true,

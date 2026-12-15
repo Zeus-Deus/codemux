@@ -1,12 +1,3 @@
-//! Chat forks (`commands::chat_fork`).
-//!
-//! A fork is an ordinary chat thread: its own `agent_chat_sessions` row, its
-//! own copy of the source transcript up to the fork point, and the provider's
-//! forked session as its resume cursor. This table only records lineage, so
-//! the fork can say where it came from. The row cascades with the fork; it
-//! deliberately has no foreign key to the source, which may be deleted
-//! while the fork lives on. Reopening either from history keeps the link
-//! ([`move_to_thread`]).
 use super::*;
 use std::path::Path;
 
@@ -31,10 +22,6 @@ pub(super) fn create_schema(conn: &Connection) -> Result<(), String> {
     .map_err(|e| format!("Failed to create chat fork table: {e}"))
 }
 
-/// A history reopen merges `merged` into `survivor`
-/// (`merge_agent_chat_session_rows`): the survivor keeps the lineage of the
-/// fork it continues, unless it has its own, and forks of a merged chat now
-/// come from the survivor.
 pub(super) fn move_to_thread(conn: &Connection, merged: &[String], survivor: &str) -> Result<(), String> {
     let move_error = |e: rusqlite::Error| format!("Failed to keep the fork's origin: {e}");
     for thread in merged {
@@ -53,8 +40,6 @@ pub(super) fn move_to_thread(conn: &Connection, merged: &[String], survivor: &st
     Ok(())
 }
 
-/// The new thread a fork creates: its session row (copied from the source,
-/// with the forked provider session as its resume cursor) and lineage.
 #[derive(Debug, Clone)]
 pub struct NewChatFork<'a> {
     pub thread_id: &'a str,
@@ -63,14 +48,7 @@ pub struct NewChatFork<'a> {
     pub workspace_id: &'a str,
     pub cwd: &'a str,
     pub title: &'a str,
-    /// Copy only rows before this source row id; `None` copies them all.
     pub cut_before: Option<i64>,
-    /// The chat-image root, as written and as canonicalized (a resent image
-    /// is stored by its canonical path), and the fork's folder. Inherited
-    /// images anywhere under the root (the source's folder, or that of a
-    /// chat it absorbed by a history reopen) are re-pointed into the fork's
-    /// own folder, so the fork and its source never share a file: deleting
-    /// or reverting either can't break the other.
     pub image_dirs: Option<(&'a [PathBuf], &'a Path)>,
 }
 
@@ -81,27 +59,17 @@ pub(crate) struct FallbackFork<'a> {
     pub truncated: bool,
 }
 
-/// An inherited image the fork's transcript now points at: copy `from` to
-/// `to` once the fork is written.
 pub type ForkedImage = (PathBuf, PathBuf);
 
-/// Where a fork came from, for the "Forked from" marker.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ChatForkOrigin {
     pub source_thread_id: String,
-    /// The source's title now, or the one it had when forked if it was
-    /// deleted since.
     pub source_title: Option<String>,
     pub source_exists: bool,
     pub boundary_message_id: Option<i64>,
     pub copied_history: bool,
 }
 
-/// Rewrite one copied transcript row for the fork: the envelope's
-/// `thread_id` names the fork, a user-turn journal row points at the fork's
-/// copy of its user message, and a user message's images (or a reply's kept
-/// image copies) inside the chat-image root move into the fork's folder by
-/// file name (unique per image), recorded in `images`.
 pub(crate) fn rewrite_forked_payload(
     payload: &str,
     fork_thread_id: &str,
@@ -118,8 +86,6 @@ pub(crate) fn rewrite_forked_payload(
     if object.get("type").and_then(serde_json::Value::as_str)==Some("user_message") && object.get("message_id").is_some() {
         if let Some(source)=object.get("thread_id").cloned() {object.insert("source_thread_id".into(),source);}
         if let Some(source)=object.get("message_id").cloned() {object.insert("source_message_id".into(),source);}
-        // Forked history retains attribution, but is not a delivery into this
-        // thread and must never consult the source's outbox acceptance.
         object.remove("delivery_id");
     }
     if object.get("thread_id").is_some_and(serde_json::Value::is_string) {
@@ -131,7 +97,6 @@ pub(crate) fn rewrite_forked_payload(
             object.insert("user_message_id".into(), (*copied).into());
         }
     }
-    // A user message's attachments, or the copies kept for a reply's images.
     let list = if object.contains_key("images") {
         object.get_mut("images")
     } else {
@@ -148,7 +113,6 @@ pub(crate) fn rewrite_forked_payload(
                 continue;
             };
             let from = PathBuf::from(path);
-            // A transcript row is data: only plain paths under the root move.
             let inside = roots.iter().any(|root| {
                 from.strip_prefix(root).is_ok_and(|rest| {
                     rest.components().all(|part| matches!(part, std::path::Component::Normal(_)))
@@ -165,10 +129,6 @@ pub(crate) fn rewrite_forked_payload(
     value.to_string()
 }
 
-/// Carry the source's async questions into the fork as they stood at the
-/// cut, so an inherited question stays answerable. Every one routes to the
-/// fork's own native thread: the source's threads, its subagents included,
-/// aren't the fork's to steer, so an answer lands in the fork's conversation.
 fn copy_forked_questions(
     tx: &rusqlite::Transaction<'_>,
     source_thread_id: &str,
@@ -190,15 +150,12 @@ fn copy_forked_questions(
         mapped.collect::<Result<_, _>>().map_err(|e| e.to_string())?
     };
     for (question_id, source_event, question_json) in questions {
-        // Asked after the cut: not part of the fork.
         let Some(&event) = copied_ids.get(&source_event) else {
             continue;
         };
         let mut question: serde_json::Value =
             serde_json::from_str(&question_json).map_err(|e| e.to_string())?;
         question["target"] = fork.sdk_session_id.into();
-        // The newest resolution the fork kept, as the resolution trigger
-        // in `async_questions` recomputes it.
         let resolution: Option<String> = tx
             .query_row(
                 "SELECT json_extract(payload, '$.resolution') FROM agent_chat_messages
@@ -223,10 +180,6 @@ fn copy_forked_questions(
 }
 
 impl DatabaseStore {
-    /// Create the fork thread in one transaction: its session row, its copy
-    /// of the source transcript, and its lineage row. Fails if the thread id
-    /// is already taken, so a retried fork never merges into another chat.
-    /// Returns the inherited images the caller copies into the fork's folder.
     pub fn create_agent_chat_fork(
         &self,
         fork: &NewChatFork<'_>,
@@ -285,9 +238,6 @@ impl DatabaseStore {
         let rows: Vec<(i64, String, String)> = {
             let mut stmt = tx
                 .prepare(
-                    // The source's queue journal stays behind: the fork has
-                    // no queue, and an admission whose dispatch falls after
-                    // the cut would read as a message still waiting to send.
                     "SELECT id, payload, created_at FROM agent_chat_messages
                      WHERE thread_id = ?1 AND (?2 IS NULL OR id < ?2)
                        AND NOT (json_valid(payload)
@@ -320,9 +270,6 @@ impl DatabaseStore {
             )
             .map_err(|e| format!("Failed to copy the transcript: {e}"))?;
             let copied = tx.last_insert_rowid();
-            // A reply still copying its linked images: the fork's copy names
-            // destinations in the fork's folder that the source's job never
-            // writes, so the fork gets a job of its own.
             tx.execute(
                 "INSERT INTO agent_chat_reply_image_jobs (row_id)
                  SELECT ?2 WHERE EXISTS
@@ -416,7 +363,6 @@ impl DatabaseStore {
         Ok(images)
     }
 
-    /// The newest row and the newest user message of a thread.
     pub fn agent_chat_fork_heads(&self, thread_id: &str) -> (Option<i64>, Option<i64>) {
         self.conn
             .lock()
@@ -433,7 +379,6 @@ impl DatabaseStore {
             .unwrap_or((None, None))
     }
 
-    /// Lineage of `thread_id`, or `None` when it is not a fork.
     pub fn agent_chat_fork_origin(&self, thread_id: &str) -> Option<ChatForkOrigin> {
         self.conn
             .lock()
@@ -483,10 +428,6 @@ impl DatabaseStore {
         copied_history_boundary(&self.conn.lock().unwrap(), thread)
     }
 
-    /// What a Claude cut before row `before` needs: the text of every user
-    /// message in the thread, in order (each clipped to
-    /// [`FORK_PROMPT_CHARS`]), and the position of the one at `before`,
-    /// which must start its own turn.
     pub fn agent_chat_fork_prompts(
         &self,
         thread_id: &str,
@@ -540,8 +481,6 @@ fn copied_history_boundary(conn: &Connection, thread: &str) -> Option<i64> {
     .flatten()
 }
 
-/// How much of each prompt a Claude cut compares: enough to tell turns
-/// apart without shipping whole pasted documents to the sidecar.
 pub const FORK_PROMPT_CHARS: usize = 500;
 
 #[cfg(test)]
@@ -583,9 +522,6 @@ mod tests {
     #[test]
     fn rewrite_moves_inherited_images_into_the_forks_folder() {
         let mut images = Vec::new();
-        // `old` belongs to a chat the source absorbed by a history reopen:
-        // its images are the source's now, so they move too, whichever form
-        // of the root (`/real/img` is its canonical path) they were saved by.
         let roots = vec![PathBuf::from("/real/img"), PathBuf::from("/img")];
         let row = rewrite_forked_payload(
             r#"{"type":"user_message","text":"look","images":[{"path":"/img/src/a.png","media_type":"image/png"},{"path":"/elsewhere/b.png"},{"path":"/real/img/old/c.png"},{"path":"/img/../etc/d.png"}]}"#,
@@ -661,7 +597,6 @@ mod tests {
         assert_eq!(jobs.len(), 2, "only the pending reply's copy gets a job");
         assert_eq!(jobs[0], pending);
         assert!(jobs[1] > done);
-        // The fork's job is for its own copy of the pending reply.
         let forked: serde_json::Value =
             serde_json::from_str(&db.get_agent_chat_message_payload(jobs[1]).unwrap()).unwrap();
         assert_eq!(forked["thread_id"], "fork");
@@ -731,7 +666,6 @@ mod tests {
             .unwrap()
             .unwrap();
         let cut = append(&db, serde_json::json!({"type":"user_message","thread_id":"src","text":"two"}));
-        // Dismissed in the source only after the cut, and asked after it.
         db.change_async_question("src", "open", &QuestionResolution::Pending, &QuestionResolution::Dismissed)
             .unwrap()
             .unwrap();
@@ -821,7 +755,6 @@ mod tests {
         .unwrap();
         let boundary = db.agent_chat_fork_origin("fork").unwrap().boundary_message_id;
         db.set_agent_chat_sdk_session_id("src", "native-src").unwrap();
-        // Each is reopened from history under a fresh thread id.
         for (thread, sdk) in [("src2", "native-src"), ("fork2", "native-fork")] {
             db.upsert_agent_chat_session(thread, "ws", Some("/repo"), "claude").unwrap();
             db.conn

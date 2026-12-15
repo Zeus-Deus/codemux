@@ -31,10 +31,8 @@ use std::sync::OnceLock;
 
 use crate::agent_provider::claude::sidecar_path::target_triple;
 
-/// File name stem of the bundled executable.
 pub const BINARY_STEM: &str = "codemux-sidecar";
 
-/// Overrides the multi-role binary for every role; see the module docs.
 pub const PATH_ENV: &str = "CODEMUX_SIDECAR_PATH";
 
 /// Role a `codemux-sidecar` process falls back to when its first argument
@@ -51,10 +49,6 @@ pub const PATH_ENV: &str = "CODEMUX_SIDECAR_PATH";
 /// device launch script (`ssh::sidecar`) for SSH starts.
 pub const ROLE_ENV: &str = "CODEMUX_SIDECAR_ROLE";
 
-/// Drops a [`ROLE_ENV`] this process inherited, e.g. when Codemux is started
-/// from a shell under the plugin host. Call it first in `main`, before any
-/// thread or child starts: everything started later inherits the process
-/// environment, and removing a variable races with concurrent reads of it.
 pub fn scrub_inherited_role() {
     if std::env::var_os(ROLE_ENV).is_some() {
         // SAFETY: called at the top of `main`, while the process is still
@@ -63,7 +57,6 @@ pub fn scrub_inherited_role() {
     }
 }
 
-/// Which program a bundled sidecar process runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SidecarRole {
     Claude,
@@ -72,8 +65,6 @@ pub enum SidecarRole {
 }
 
 impl SidecarRole {
-    /// Env var that overrides this role's executable path. Honored verbatim,
-    /// ahead of every other location, and launched without a role argument.
     pub const fn path_env(self) -> &'static str {
         match self {
             Self::Claude => "CODEMUX_CLAUDE_SIDECAR_PATH",
@@ -82,11 +73,6 @@ impl SidecarRole {
         }
     }
 
-    /// Arguments that must come first on the multi-role binary's command
-    /// line to select this role. Claude needs none: it is the binary's
-    /// default role, which is what every Claude spawn site and SSH devices
-    /// (which install the binary as `codemux-claude-sidecar` and run it
-    /// without arguments) rely on.
     pub fn args(self) -> Vec<String> {
         match self {
             Self::Claude => Vec::new(),
@@ -95,11 +81,6 @@ impl SidecarRole {
         }
     }
 
-    /// Environment the multi-role binary is started with for this role. Only
-    /// the plugin host records its role for its descendants: the other roles
-    /// run agents whose shells would otherwise turn a bare `codemux-sidecar`
-    /// (e.g. a Codemux dev build started from an agent's terminal) into the
-    /// wrong program.
     pub fn env(self) -> Vec<(String, String)> {
         match self {
             Self::PluginHost => vec![(ROLE_ENV.into(), "plugin-host".into())],
@@ -108,9 +89,6 @@ impl SidecarRole {
     }
 }
 
-/// An executable, the leading arguments and the environment it must be
-/// started with. Spawn sites put no arguments before `args` (a role selector
-/// must come first) and apply `env` after any environment filtering.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SidecarCommand {
     pub program: PathBuf,
@@ -118,7 +96,6 @@ pub struct SidecarCommand {
     pub env: Vec<(String, String)>,
 }
 
-/// `.exe` on Windows, empty elsewhere.
 pub fn exe_suffix() -> &'static str {
     if cfg!(windows) {
         ".exe"
@@ -127,14 +104,10 @@ pub fn exe_suffix() -> &'static str {
     }
 }
 
-/// Triple-qualified name the build script stages into `src-tauri/binaries/`
-/// and Tauri copies into the resource dir, e.g.
-/// `codemux-sidecar-x86_64-unknown-linux-gnu[.exe]`.
 pub fn binary_name() -> String {
     format!("{BINARY_STEM}-{}{}", target_triple(), exe_suffix())
 }
 
-/// `src-tauri/binaries/` in the source tree this build was compiled from.
 pub fn dev_binaries_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("binaries")
 }
@@ -148,12 +121,8 @@ pub fn set_resource_dir(dir: PathBuf) {
     let _ = RESOURCE_DIR.set(dir);
 }
 
-/// The packaged headless binary contains the same PTY server as the desktop.
-/// Never search a workspace or PATH for an automatically launched daemon.
 #[cfg(unix)]
 pub(crate) fn desktop_pty_binary() -> Option<PathBuf> {
-    // The dev staging script can reuse a helper from before a PTY edit.
-    // Re-exec the current desktop so respawning picks up the latest code.
     if cfg!(debug_assertions) {
         return None;
     }
@@ -168,12 +137,10 @@ fn non_empty_env(name: &str) -> Option<OsString> {
     std::env::var_os(name).filter(|value| !value.is_empty())
 }
 
-/// The role's non-empty path override, if set.
 pub fn path_override(role: SidecarRole) -> Option<PathBuf> {
     non_empty_env(role.path_env()).map(PathBuf::from)
 }
 
-/// The non-empty [`PATH_ENV`] override, if set.
 pub fn unified_override() -> Option<PathBuf> {
     non_empty_env(PATH_ENV).map(PathBuf::from)
 }
@@ -206,8 +173,6 @@ pub fn resolve_command(role: SidecarRole, resource_dir: Option<&Path>) -> Option
     resolve_command_from(role, |name| non_empty_env(name), &dirs)
 }
 
-/// [`resolve_command`] with the environment and the directories searched
-/// for the bundled binary supplied by the caller.
 fn resolve_command_from(
     role: SidecarRole,
     env: impl Fn(&str) -> Option<OsString>,
@@ -246,7 +211,6 @@ mod tests {
                 "\n#[cfg(unix)]\nfn main() -> ExitCode {",
             ),
         ] {
-            // A Windows checkout can carry CRLF line endings.
             let source = source.replace("\r\n", "\n");
             let start = source.find(signature).unwrap_or_else(|| panic!("{file}: `{}` not found", signature.trim()));
             let first = source[start + signature.len()..]
@@ -337,7 +301,6 @@ mod tests {
     fn a_role_override_launches_verbatim_without_a_role_argument() {
         let (dir, _) = staged_dir();
         for role in ROLES {
-            // It also beats the multi-role override and the bundled binary.
             let env = env_of(&[
                 (role.path_env(), "/opt/standalone"),
                 (PATH_ENV, "/opt/multi"),

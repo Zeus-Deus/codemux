@@ -28,7 +28,6 @@
 //!
 //! Unix-only: `tauri::test` needs WebView2Loader.dll at process startup on
 //! Windows (same gate as the other `serve_*` tests).
-
 #![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
@@ -40,14 +39,9 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::Message;
 
-/// The client callback id the test's `attach_pty_output` channel marker uses.
 const PTY_CHANNEL_CB: u32 = 77;
-/// The same, for the session attached over the compressed connection.
 const ZIPPED_PTY_CHANNEL_CB: u32 = 91;
 
-/// Point every state-dir resolver at `tmp` and defuse boot side effects a
-/// headless test should not perform. Must run BEFORE `build_headless_app()`.
-/// Mirrors `serve_web_remote_roundtrip.rs::isolate_env` verbatim.
 fn isolate_env(tmp: &std::path::Path) {
     for (key, sub) in [
         ("HOME", ""),
@@ -75,7 +69,6 @@ fn isolate_env(tmp: &std::path::Path) {
     std::env::remove_var("WAYLAND_DISPLAY");
 }
 
-/// Ask the OS for a currently-free loopback TCP port.
 fn free_loopback_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
         .expect("bind ephemeral port")
@@ -84,7 +77,6 @@ fn free_loopback_port() -> u16 {
         .port()
 }
 
-/// Poll `/api/health` until the listener accepts.
 fn wait_healthy(client: &reqwest::blocking::Client, base: &str) {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     loop {
@@ -100,12 +92,6 @@ fn wait_healthy(client: &reqwest::blocking::Client, base: &str) {
     }
 }
 
-/// The client half of the compressed-frame contract: ONE streaming raw-deflate
-/// context per connection, fed each `0x02`/`0x03` wrapper in arrival order. This
-/// is the Rust mirror of what the browser shim does with fflate's synchronous
-/// `Inflate` (`FrameInflater` in `src/remote/transport.ts`), and it only
-/// produces correct output if the server really did keep one context and end
-/// every message at a sync-flush boundary.
 struct Inflater {
     inflate: flate2::Decompress,
 }
@@ -117,7 +103,6 @@ impl Inflater {
         }
     }
 
-    /// Unwrap one compressed frame, returning `(tag, original_bytes)`.
     fn feed(&mut self, frame: &[u8]) -> (u8, Vec<u8>) {
         assert!(
             frame.len() >= 5,
@@ -143,10 +128,6 @@ impl Inflater {
                 .decompress_vec(&body[consumed..], &mut out, flate2::FlushDecompress::Sync)
                 .expect("compressed frame should inflate");
             consumed += (self.inflate.total_in() - before_in) as usize;
-            // If the frame declares more bytes than it actually inflates to, the
-            // loop would spin forever on an empty input slice. Stop on the first
-            // no-progress iteration and let the length assertion below fail
-            // loudly instead.
             if self.inflate.total_in() == before_in && self.inflate.total_out() == before_out {
                 break;
             }
@@ -160,21 +141,14 @@ impl Inflater {
     }
 }
 
-/// How many `0x03` (wrapped binary channel) frames [`unwrap_compressed`] has
-/// seen. PTY bursts routinely clear the 64-byte floor, so this is expected to be
-/// non-zero by the end of the test — the assertion is what proves `0x03` was
-/// exercised on a real wire rather than only in the unit tests.
 static WRAPPED_CHANNEL_FRAMES: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
-/// One logical S→C frame, with any compression wrapper already removed.
 enum Frame {
-    /// A JSON text frame (possibly delivered inside a `0x02` wrapper).
     Json(Value),
     /// A `[0x01][u32 BE cb][u64 BE idx][payload]` channel frame (possibly
     /// delivered inside a `0x03` wrapper).
     Channel { cb: u32, idx: u64, payload: Vec<u8> },
-    /// Ping/Pong/Close — nothing this test asserts on.
     Other,
 }
 
@@ -193,11 +167,6 @@ fn parse_channel_frame(bytes: &[u8]) -> Frame {
     }
 }
 
-/// Unwrap one message from the COMPRESSED connection, feeding every `0x02` /
-/// `0x03` wrapper through that connection's single shared inflate context — in
-/// arrival order, which is the contract under test. Also pins the 64-byte floor
-/// in both directions: anything at or above it must have arrived wrapped, and
-/// anything that arrived unwrapped must be below it.
 fn unwrap_compressed(inflater: &mut Inflater, msg: Message) -> Frame {
     let json = |bytes: &[u8]| -> Frame {
         Frame::Json(serde_json::from_slice(bytes).expect("frame bytes should be JSON"))
@@ -246,7 +215,6 @@ type Socket = tokio_tungstenite::WebSocketStream<
     tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
 >;
 
-/// Send `{"t":"invoke",…}` on a socket.
 async fn send_invoke(socket: &mut Socket, id: u64, cmd: &str, args: Value) {
     socket
         .send(Message::Text(
@@ -258,7 +226,6 @@ async fn send_invoke(socket: &mut Socket, id: u64, cmd: &str, args: Value) {
         .unwrap_or_else(|e| panic!("send {cmd} invoke frame: {e}"));
 }
 
-/// Read the next frame, failing the test rather than hanging.
 async fn next_frame(socket: &mut Socket, deadline: tokio::time::Instant) -> Message {
     let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
     tokio::time::timeout(remaining, socket.next())
@@ -276,7 +243,6 @@ fn web_remote_compresses_ws_frames_binary_frames_pty_and_gzips_http() {
     let app = codemux_lib::build_headless_app().expect("headless serve app should build");
     let handle = app.handle().clone();
 
-    // ── Enable on loopback on a free ephemeral port (bind-probe retry). ──
     let mut bound_port = 0u16;
     for _ in 0..12 {
         let port = free_loopback_port();
@@ -301,7 +267,6 @@ fn web_remote_compresses_ws_frames_binary_frames_pty_and_gzips_http() {
         .expect("http client");
     wait_healthy(&client, &base);
 
-    // ── Pair once; both sockets ride the same session. ──
     let token = codemux_lib::web_remote::control_pair(&handle, None)
         .expect("control_pair should mint a token")
         .token;
@@ -337,7 +302,6 @@ fn web_remote_compresses_ws_frames_binary_frames_pty_and_gzips_http() {
     );
 
     tauri::async_runtime::block_on(async move {
-        // ── 1. Plain connection: text frames only, byte-identical to before. ──
         let (mut plain, _) = tokio_tungstenite::connect_async(&plain_url)
             .await
             .expect("plain WS upgrade should succeed");
@@ -367,14 +331,11 @@ fn web_remote_compresses_ws_frames_binary_frames_pty_and_gzips_http() {
             "plain connection should carry the app-state snapshot"
         );
 
-        // ── 2. Compressed connection: the same reply as a 0x02 wrapper. ──
         let (mut zipped, _) = tokio_tungstenite::connect_async(&compressed_url)
             .await
             .expect("compressed WS upgrade should succeed");
         send_invoke(&mut zipped, 1, "get_app_state", json!({})).await;
 
-        // Reaching past this loop is itself the proof that a `0x02` wrapper
-        // arrived: it only breaks out of the binary arm.
         let mut inflater = Inflater::new();
         let compressed_state = loop {
             match next_frame(&mut zipped, deadline).await {
@@ -394,7 +355,6 @@ fn web_remote_compresses_ws_frames_binary_frames_pty_and_gzips_http() {
                         break v["data"].clone();
                     }
                 }
-                // Small frames (under the 64-byte floor) still ride as text.
                 Message::Text(text) => {
                     let v: Value = serde_json::from_str(text.as_str()).expect("valid JSON frame");
                     assert_ne!(
@@ -407,10 +367,6 @@ fn web_remote_compresses_ws_frames_binary_frames_pty_and_gzips_http() {
             }
         };
 
-        // The inflated payload is the same command's reply on the same app
-        // instance. Compare the structure rather than the whole value: nothing
-        // mutated the state between the two invokes, but a live snapshot is not
-        // contractually stable, so pin the field set plus the workspace tree.
         let keys = |v: &Value| {
             let mut k: Vec<String> = v
                 .as_object()
@@ -431,11 +387,6 @@ fn web_remote_compresses_ws_frames_binary_frames_pty_and_gzips_http() {
             "the inflated reply must carry the same workspace tree"
         );
 
-        // ── 3. PTY output arrives as [0x01] binary channel frames. ──
-        // A `Channel<Vec<u8>>` used to reach the browser as a JSON number array
-        // (~3.4x the bytes); it is now re-encoded onto the compact binary frame.
-        // Remote creation must name its target pane; the legacy command that
-        // implicitly targets the desktop's workspace is intentionally denied.
         let pane_id = plain_state["workspaces"][0]["surfaces"][0]["active_pane_id"]
             .as_str()
             .expect("fixture has a terminal pane");
@@ -473,7 +424,6 @@ fn web_remote_compresses_ws_frames_binary_frames_pty_and_gzips_http() {
         )
         .await;
 
-        // Collect binary channel frames until the echoed marker shows up.
         let mut pty_bytes: Vec<u8> = Vec::new();
         let mut last_idx: Option<u64> = None;
         let mut frames = 0usize;
@@ -516,11 +466,6 @@ fn web_remote_compresses_ws_frames_binary_frames_pty_and_gzips_http() {
         }
         assert!(frames > 0, "at least one binary PTY frame should arrive");
 
-        // ── 3b. The same PTY path on the COMPRESSED connection: `0x03`
-        // wrappers riding the connection's ONE ongoing deflate stream (the
-        // `inflater` from step 2, deliberately reused — a fresh context here
-        // would fail, which is the point). Small frames still ride as plain
-        // `0x01`. This is the only place `0x03` is exercised on a real wire.
         send_invoke(&mut zipped, 2, "split_pane", split_args).await;
         let zipped_session = loop {
             match unwrap_compressed(&mut inflater, next_frame(&mut zipped, deadline).await) {
@@ -547,13 +492,6 @@ fn web_remote_compresses_ws_frames_binary_frames_pty_and_gzips_http() {
         )
         .await;
 
-        // The command's OUTPUT must be what ends the read loop, and it must
-        // clear the floor on its own. Waiting for an `echo` marker is not
-        // enough: the tty echoes the typed line back (42 bytes framed), and
-        // when the PTY reader flushes that echo alone, the marker shows up
-        // before any frame above the floor has arrived. `printf` expands to
-        // a 211-byte line the echo cannot contain, written in one `write()`,
-        // so it lands in at least one frame well above the 64-byte floor.
         let burst = format!("cmux-burst-{:0200}", 215);
         send_invoke(
             &mut zipped,
@@ -610,7 +548,6 @@ fn web_remote_compresses_ws_frames_binary_frames_pty_and_gzips_http() {
         );
     });
 
-    // ── 4. HTTP gzip on /api/snapshot. ──
     let authed = |accept_gzip: bool| -> reqwest::blocking::Response {
         let mut req = client
             .get(format!("{base}/api/snapshot"))
@@ -673,7 +610,6 @@ fn web_remote_compresses_ws_frames_binary_frames_pty_and_gzips_http() {
         "the gunzipped body must be the same snapshot as the identity body"
     );
 
-    // ── 5. /api/assets: media streams untouched, text is gzipped. ──
     let fetch_asset = |path: &std::path::Path| -> reqwest::blocking::Response {
         client
             .get(format!("{base}/api/assets"))
@@ -684,9 +620,6 @@ fn web_remote_compresses_ws_frames_binary_frames_pty_and_gzips_http() {
             .expect("asset request")
     };
 
-    // Already-compressed media: gzipping it would waste CPU and force a chunked
-    // body, so tower-http's default predicate excludes `image/*` and the route
-    // keeps streaming with the explicit Content-Length it set.
     let png = tmp.path().join("marker.png");
     std::fs::write(&png, vec![0x89u8; 4096]).expect("write a fake png");
     let asset = fetch_asset(&png);
@@ -709,10 +642,6 @@ fn web_remote_compresses_ws_frames_binary_frames_pty_and_gzips_http() {
         "an uncompressed asset keeps its Content-Length and stays streamable"
     );
 
-    // A compressible text asset takes the other branch: the predicate says yes,
-    // so the body ships gzipped and chunked with Content-Length dropped. Worth
-    // pinning explicitly — the doc's "assets stream unchanged" only ever
-    // applied to the predicate-excluded media types.
     let md = tmp.path().join("notes.md");
     let md_body = "# Codemux\n\nrepeatable line of markdown text\n".repeat(64);
     std::fs::write(&md, &md_body).expect("write a markdown asset");
@@ -739,6 +668,5 @@ fn web_remote_compresses_ws_frames_binary_frames_pty_and_gzips_http() {
         "the gzipped asset must gunzip to the exact file contents"
     );
 
-    // Keep the backend alive for the whole test.
     drop(app);
 }

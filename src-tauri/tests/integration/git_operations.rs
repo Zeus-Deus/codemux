@@ -2,8 +2,6 @@ use codemux_lib::git::*;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
-// ── Helpers ──
-
 fn run_git(path: &Path, args: &[&str]) -> String {
     let output = std::process::Command::new("git")
         .args(args)
@@ -63,14 +61,6 @@ fn add_and_commit(repo: &Path, name: &str, content: &str, msg: &str) {
     commit(repo, msg);
 }
 
-// Behaviour already pinned by the `src/git.rs` unit tests (staged vs unstaged
-// status, stage/unstage/commit, discard, push/pull, log ordering, branch info,
-// resolve ours/theirs/continue/abort and apply_resolution) is not repeated here.
-
-// ═══════════════════════════════════════
-// git_status / stage / unstage
-// ═══════════════════════════════════════
-
 #[test]
 fn status_reports_each_change_kind() {
     let (_dir, repo) = create_test_repo();
@@ -120,7 +110,6 @@ fn stage_and_unstage_are_idempotent_over_multiple_files() {
     let status = git_status(&repo).expect("status");
     assert!(status.iter().all(|f| !f.is_staged), "nothing should stay staged");
 
-    // Unstaging a tracked file with only unstaged edits must not error.
     add_and_commit(&repo, "tracked.txt", "content", "add tracked");
     write_file(&repo, "tracked.txt", "modified");
     git_unstage(&repo, &["tracked.txt".to_string()])
@@ -136,10 +125,6 @@ fn commit_rejects_nothing_staged_and_empty_message() {
     git_stage(&repo, &["empty-msg.txt".to_string()]).expect("stage");
     assert!(git_commit(&repo, "").is_err(), "empty message");
 }
-
-// ═══════════════════════════════════════
-// git_diff / git_diff_stat
-// ═══════════════════════════════════════
 
 #[test]
 fn diff_separates_staged_and_unstaged_changes() {
@@ -173,7 +158,6 @@ fn diff_stat_counts_staged_and_unstaged() {
 
     add_and_commit(&repo, "stat.txt", "line1\nline2\nline3\n", "add stat");
     add_and_commit(&repo, "stat2.txt", "old\n", "add stat2");
-    // Staged: replace 3 lines with 2. Unstaged: replace 1 line with 2.
     write_file(&repo, "stat.txt", "new1\nnew2\n");
     run_git(&repo, &["add", "stat.txt"]);
     write_file(&repo, "stat2.txt", "new\nextra\n");
@@ -184,21 +168,12 @@ fn diff_stat_counts_staged_and_unstaged() {
     assert!(stat.unstaged_additions > 0, "unstaged additions: {}", stat.unstaged_additions);
 }
 
-// ═══════════════════════════════════════
-// push / pull / log / branch info
-// ═══════════════════════════════════════
-
 #[test]
 fn push_and_pull_with_nothing_to_do_succeed() {
     let (_dir, local, _remote) = create_test_repo_with_remote();
-    // Setup already pushed everything.
     git_push(&local, false).expect("push with nothing should succeed");
     git_pull(&local).expect("pull with nothing should succeed");
 }
-
-// ═══════════════════════════════════════
-// Worktree isolation
-// ═══════════════════════════════════════
 
 #[test]
 fn worktree_status_and_log_are_isolated_from_main_checkout() {
@@ -228,24 +203,16 @@ fn worktree_status_and_log_are_isolated_from_main_checkout() {
     git_remove_worktree(Path::new(&wt_path_str), Some("wt-iso"), true).expect("cleanup");
 }
 
-// ═══════════════════════════════════════
-// Merge conflict tests
-// ═══════════════════════════════════════
-
-/// Creates a conflict scenario: main and conflict-branch both modify the same file.
 fn create_conflict_scenario(dir: &TempDir) -> PathBuf {
     let repo = dir.path().to_path_buf();
     run_git(&repo, &["init"]);
-    // Initial commit with base content
     add_and_commit(&repo, "conflict.txt", "base content\n", "base");
 
-    // Create branch and modify
     run_git(&repo, &["checkout", "-b", "conflict-branch"]);
     write_file(&repo, "conflict.txt", "branch change\n");
     run_git(&repo, &["add", "conflict.txt"]);
     commit(&repo, "branch change");
 
-    // Back to main/master and make conflicting change
     run_git(&repo, &["checkout", "-"]);
 
     write_file(&repo, "conflict.txt", "main change\n");
@@ -255,7 +222,6 @@ fn create_conflict_scenario(dir: &TempDir) -> PathBuf {
     repo
 }
 
-/// Starts a merge of `conflict-branch` that stops on the conflict.
 fn start_conflicting_merge(repo: &Path) {
     let output = std::process::Command::new("git")
         .args(["merge", "conflict-branch", "--no-edit"])
@@ -296,14 +262,11 @@ fn mark_resolved_and_continue() {
         .current_dir(&repo)
         .output();
 
-    // Manually resolve by writing the file
     write_file(&repo, "conflict.txt", "manually resolved\n");
     run_git(&repo, &["add", "conflict.txt"]);
 
-    // Complete the merge
     continue_merge(&repo, "merge complete").expect("continue merge");
 
-    // Should be clean now
     let state = get_merge_state(&repo).expect("state");
     assert!(!state.is_merging, "should not be merging after continue");
 
@@ -323,20 +286,17 @@ fn abort_merge_restores_state() {
         .current_dir(&repo)
         .output();
 
-    // Verify we're in a merge state
     let state = get_merge_state(&repo).expect("state during merge");
     assert!(state.is_merging);
 
     abort_merge(&repo).expect("abort");
 
-    // HEAD and content are back to the pre-merge commit
     assert_eq!(run_git(&repo, &["rev-parse", "HEAD"]), pre_merge_head);
     assert_eq!(
         std::fs::read_to_string(repo.join("conflict.txt")).unwrap(),
         "main change\n"
     );
 
-    // Should be clean
     let state = get_merge_state(&repo).expect("state after abort");
     assert!(!state.is_merging);
     assert!(!state.is_rebasing);
@@ -391,9 +351,6 @@ fn merge_state_lists_every_conflicted_file() {
     assert!(git_status(&repo).expect("status").is_empty());
 }
 
-// ── Base Branch Diff Tests ──
-
-/// Get the default branch name for a test repo (handles main vs master).
 fn default_branch(path: &Path) -> String {
     let output = run_git(path, &["branch", "--format=%(refname:short)"]);
     let first = output.lines().next().unwrap_or("master");
@@ -405,14 +362,11 @@ fn base_branch_diff_shows_added_modified_deleted() {
     let (_dir, local, _remote) = create_test_repo_with_remote();
     let base = default_branch(&local);
 
-    // Create feature branch
     run_git(&local, &["checkout", "-b", "feature"]);
 
-    // Add a new file
     std::fs::write(local.join("new.txt"), "new content\n").unwrap();
     run_git(&local, &["add", "new.txt"]);
 
-    // Modify existing file
     std::fs::write(local.join("init.txt"), "modified\n").unwrap();
     run_git(&local, &["add", "init.txt"]);
 
@@ -423,7 +377,6 @@ fn base_branch_diff_shows_added_modified_deleted() {
     assert!(result.files.iter().any(|f| f.path == "new.txt" && f.status == FileStatus::Added));
     assert!(result.files.iter().any(|f| f.path == "init.txt" && f.status == FileStatus::Modified));
 
-    // Check line counts are populated
     let new_file = result.files.iter().find(|f| f.path == "new.txt").unwrap();
     assert!(new_file.additions > 0);
 }
