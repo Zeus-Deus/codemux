@@ -9,7 +9,8 @@ import { rustLanguage } from "@codemirror/lang-rust";
 
 const languages = { rs: rustLanguage, py: pythonLanguage, css: cssLanguage };
 const sources = /^(?:src|src-tauri|sidecar|public|services|iroh-wasm|scripts|packages\/plugin-sdk\/src)\/.*\.(?:[cm]?[jt]sx?|rs|py|css)$/;
-const cli = /^src-tauri\/src\/(?:cli(?:\.rs|\/.*\.rs)|bin\/codemux_remote\.rs|remote\/tasks\/cli\.rs)$/;
+const rustDocs = /^(?:iroh-wasm\/src\/.*|src-tauri\/src\/(?:cli(?:\/.*)?|bin\/codemux_remote|remote\/tasks\/cli))\.rs$/;
+const sdkDocs = /^(?:src\/sdk\/|packages\/plugin-sdk\/src\/|src\/contrib\/types\.ts$|src\/components\/plugins\/contract\.ts$)/;
 
 function comments(file, text) {
   const language = languages[file.split(".").at(-1)];
@@ -36,11 +37,12 @@ function comments(file, text) {
   }).comments.map(({ start, end }) => [start, end]);
 }
 
-function allowed(file, raw) {
-  if (cli.test(file) && /^\/\/\/(?!\/)/.test(raw)) return true;
-  if (/^(?:src\/sdk|packages\/plugin-sdk\/src)\//.test(file) && raw.startsWith("/**")) return true;
+function allowed(file, raw, line) {
+  if (rustDocs.test(file) && /^\/\/\/(?!\/)/.test(raw)) return true;
+  if (sdkDocs.test(file) && raw.startsWith("/**")) return true;
+  if (file.endsWith(".py") && line === 1 && raw.startsWith("#!/")) return true;
   if (/^\/\/\/\s*<reference\s/.test(raw)) return true;
-  const body = raw.replace(/^(?:\/\/|\/\*+|#)\s*/, "").replace(/\*\/$/, "").trim();
+  const body = raw.replace(/^(?:\/\/|\/\*+!?|#)\s*/, "").replace(/\*\/$/, "").trim();
   if (/^(?:@license\b|SPDX-License-Identifier:|Copyright\b)/i.test(body)) return true;
   if (/^(?:@vite-ignore|@vitest-environment \S+|[#@]__PURE__|prettier-ignore)$/.test(body)) return true;
   if (file.endsWith(".rs") && /^SAFETY:\s*\S/.test(body)) return true;
@@ -60,11 +62,13 @@ export function inspect(file, source) {
     throw new Error(file + ": " + error.message, { cause: error });
   }
   for (const [from, to] of ranges) {
-    while (offset < from) if (text[offset++] === "\n") line++;
+    while (offset < from) {
+      if (text[offset++] === "\n") line++;
+    }
     const raw = text.slice(from, to);
     const length = raw.split("\n").length;
     for (let i = 0; i < length; i++) lines.add(line + i);
-    if (!allowed(file, raw)) review.push({ line, raw });
+    if (!allowed(file, raw, line)) review.push({ line, raw });
   }
   return { lines: lines.size, review };
 }
@@ -103,9 +107,7 @@ function changes(base) {
 
 function main(arg) {
   const inventory = arg === "--inventory";
-  const base = inventory ? null : arg
-    ? git("rev-parse", "--verify", "--end-of-options", arg + "^{commit}").trim()
-    : git("merge-base", "HEAD", "origin/main").trim();
+  const base = inventory ? null : resolveBase(arg);
   const files = inventory
     ? paths("ls-files", "-z", "--cached", "--others", "--exclude-standard").map(file => [file, null])
     : changes(base);
@@ -131,6 +133,12 @@ function main(arg) {
     console.error(failures, "new comments. Express intent in names, types or tests. See Code clarity in AGENTS.md for exceptions.");
     process.exitCode = 1;
   } else console.log("Checked", count, "changed source files.");
+}
+
+function resolveBase(arg) {
+  return arg
+    ? git("rev-parse", "--verify", "--end-of-options", arg + "^{commit}").trim()
+    : git("merge-base", "HEAD", "origin/main").trim();
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main(process.argv[2]);

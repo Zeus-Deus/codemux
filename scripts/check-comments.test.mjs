@@ -28,7 +28,11 @@ it("counts lines once and detects replacements and extra copies despite removals
 
 it("limits exceptions to directives, contracts and explicit constraints", () => {
   expect(inspect("src/sdk/areas.ts", "/** API */").review).toEqual([]);
+  expect(inspect("src/components/plugins/contract.ts", "/** Wire format */").review).toEqual([]);
   expect(inspect("src-tauri/src/cli/args.rs", "/// Help").review).toEqual([]);
+  expect(inspect("iroh-wasm/src/lib.rs", "/// Returns bytes or null").review).toEqual([]);
+  expect(inspect("a.css", "/*! @license MIT */").review).toEqual([]);
+  expect(inspect("a.py", "#!/usr/bin/env python3\n# foo").review.map(c => c.line)).toEqual([2]);
   expect(inspect("a.rs", "// SAFETY: single thread\n/// Phase 1").review).toHaveLength(1);
   expect(inspect("a.ts", [
     "/// <reference types=\"vite/client\" />",
