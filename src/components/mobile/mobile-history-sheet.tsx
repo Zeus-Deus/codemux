@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { Search } from "lucide-react";
+import { MobileSheetContent } from "./mobile-sheet";
 import {
   Sheet,
-  SheetContent,
   SheetDescription,
   SheetHeader,
   SheetTitle,
@@ -64,9 +64,9 @@ export function MobileHistorySheet({
         if (!open) onClose();
       }}
     >
-      <SheetContent
-        side="bottom"
-        className="mobile-bottom-sheet mobile-history-sheet"
+      <MobileSheetContent
+        onDismiss={onClose}
+        className="mobile-history-sheet"
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           title.current?.focus();
@@ -90,6 +90,13 @@ export function MobileHistorySheet({
             <input
               aria-label="Find a prompt"
               placeholder="Find a prompt…"
+              autoCorrect="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              enterKeyHint="search"
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.nativeEvent.isComposing) event.currentTarget.blur();
+              }}
               value={query}
               onChange={(event) => {
                 setQuery(event.target.value);
@@ -99,7 +106,7 @@ export function MobileHistorySheet({
           </label>
         )}
         <div
-          className="mobile-history-list"
+          className="mobile-sheet-body mobile-history-list"
           aria-label="Conversation history"
           aria-busy={busy}
         >
@@ -141,7 +148,7 @@ export function MobileHistorySheet({
             </p>
           )}
         </div>
-      </SheetContent>
+      </MobileSheetContent>
     </Sheet>
   );
 }

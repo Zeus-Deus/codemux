@@ -35,6 +35,7 @@ import { relativeTime } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import { resolveProvider } from "@/lib/source-control";
 import { segmentDraftHighlight } from "@/lib/agent-chat/attachment-tokens";
+import { retryImageStaging } from "@/lib/agent-chat/image-staging";
 import {
   buildCommandRegistry,
   parseLeadingCommand,
@@ -121,7 +122,7 @@ import type {
   PullRequestInfo,
 } from "@/tauri/types";
 
-import { AttachmentChip } from "./AttachmentChip";
+import { AttachmentChip, AttachmentGroup } from "./AttachmentChip";
 import { HooksManager } from "./HooksManager";
 import { ProviderCommandsDialog } from "./ProviderCommandsDialog";
 import { useUIStore } from "@/stores/ui-store";
@@ -135,6 +136,9 @@ import { usePopupHighlightSelector, usePopupHighlightStore } from "./popup-highl
 import { CHAT_COLUMN_INNER, CHAT_COLUMN_OUTER } from "./chat-column";
 import { COMPOSER_OVERLAY_CARD } from "./composer-overlay";
 import { interruptUnlessClaimed, isInterruptKey } from "./composer-interrupt";
+import { Sheet } from "@/components/ui/sheet";
+import { MobilePickerContent } from "@/components/mobile/mobile-sheet";
+import { isRemoteClient } from "@/components/remote/is-remote-client";
 import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { useSoftwareKeyboardOpen } from "@/hooks/use-software-keyboard";
 import { isTouchScreen } from "@/lib/focus-return";
@@ -184,6 +188,16 @@ type AttachSubmode =
   | "pr"
   | "mcp"
   | "session";
+
+const ATTACH_TITLE: Record<AttachSubmode, string> = {
+  main: "Add to chat",
+  file: "Attach a file",
+  folder: "Attach a folder",
+  session: "Attach a chat",
+  issue: "GitHub issues",
+  pr: "Pull requests",
+  mcp: "MCP servers",
+};
 
 interface Props {
   draft: string;
@@ -273,9 +287,8 @@ interface Props {
    *  keeps its usual meaning. */
   onSteerNextQueued?: () => boolean;
   onEditLastQueued?: () => boolean;
-  /** Replaces the footer's submit hint, e.g. while Enter saves a queued
-   *  message's edit instead of sending. */
-  submitHint?: string | null;
+  /** Present while the composer edits the text of a queued message. */
+  onCancelQueueEdit?: () => void;
   /** Submit an empty draft too: a queued message's edit may drop its
    *  words while keeping its images. */
   submitWhenEmpty?: boolean;
@@ -537,7 +550,7 @@ export function Composer({
   stripSlot,
   onSteerNextQueued,
   onEditLastQueued,
-  submitHint = null,
+  onCancelQueueEdit,
   submitWhenEmpty = false,
   minTextareaPx,
   paneDragActive = false,
@@ -742,6 +755,8 @@ export function Composer({
   // textarea-anchored). Submode pivots in-place inside the same
   // popup: main → file/folder → pick → close. Mutual exclusion with
   // slash + mention popups is enforced at the toggle point.
+  const mobileLayout = useMobileLayout();
+  const mobileQueueEdit = mobileLayout && !!onCancelQueueEdit;
   const [attachOpen, setAttachOpen] = useState(false);
   const [attachSubmode, setAttachSubmode] = useState<AttachSubmode>("main");
   // Redesigned command menu — the search box is a real focused cmdk
@@ -1435,7 +1450,8 @@ export function Composer({
   // toggle handler fires unhindered; pickers' interior elements are
   // excluded so dragging the scrollbar / clicking items still works.
   useEffect(() => {
-    if (!attachOpen && !slashAnchor && !mentionAnchor) return;
+    // On mobile Radix owns dismissal, including taps on the sheet header.
+    if ((!attachOpen || mobileLayout) && !slashAnchor && !mentionAnchor) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null;
       if (!target) return;
@@ -1463,6 +1479,7 @@ export function Composer({
     };
   }, [
     attachOpen,
+    mobileLayout,
     slashAnchor,
     mentionAnchor,
     closeAttachPopup,
@@ -2191,11 +2208,12 @@ export function Composer({
 
   const attachPopupFooter = useMemo(() => {
     if (attachSubmode === "main") return null;
+    const hint = mobileLayout ? "" : " (Esc to go back)";
     if (attachSubmode === "session") {
       if (attachSessionsLoading && attachSessionMatches.length === 0) {
         return {
           tone: "muted" as const,
-          message: "Finding conversations in this workspace… (Esc to go back)",
+          message: "Finding conversations in this workspace…" + hint,
         };
       }
       if (attachSessionMatches.length === 0) {
@@ -2218,21 +2236,23 @@ export function Composer({
     if (attachSubmode === "file" && attachFileMatches.length === 0) {
       return {
         tone: "muted" as const,
-        message: "Loading files… (Esc to go back)",
+        message: "Loading files…" + hint,
       };
     }
     if (attachSubmode === "folder" && attachFolderMatches.length === 0) {
       return {
         tone: "muted" as const,
-        message: "Loading folders… (Esc to go back)",
+        message: "Loading folders…" + hint,
       };
     }
+    if (mobileLayout) return null;
     return {
       tone: "muted" as const,
       message: "Esc to go back",
     };
   }, [
     attachSubmode,
+    mobileLayout,
     cwd,
     attachFileMatches.length,
     attachFolderMatches.length,
@@ -2263,7 +2283,7 @@ export function Composer({
       return;
     }
     closeAttachPopup();
-    requestAnimationFrame(() => textareaRef.current?.focus());
+    if (!isTouchScreen()) requestAnimationFrame(() => textareaRef.current?.focus());
   }, [attachSubmode, closeAttachPopup]);
 
   const handleAttachPopupSelect = useCallback(
@@ -2335,9 +2355,9 @@ export function Composer({
       // ignore the hint).
       if (item.id === "attach:image") {
         closeAttachPopup();
-        // requestAnimationFrame so the popup unmount completes before
-        // the dialog opens; otherwise the dialog can flash under it.
-        requestAnimationFrame(() => imageInputRef.current?.click());
+        // iOS requires the file picker to open during the initiating tap.
+        if (isTouchScreen()) imageInputRef.current?.click();
+        else requestAnimationFrame(() => imageInputRef.current?.click());
         return;
       }
       // Mode picks — close the popup and activate the mode. The
@@ -2660,27 +2680,25 @@ export function Composer({
     async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
       if (!onAttachImage) return;
 
-      // ── Fast path: clipboardData carries the image bytes ──────────
-      // Works in the browser dev mock (npm run dev / Chrome) and on
-      // platforms where the webview exposes image files on the paste
-      // event. Keep it FIRST so those paths never pay for the IPC
-      // round-trip below.
-      const items = Array.from(e.clipboardData?.items ?? []);
-      const imageItems = items.filter(
-        (item) => item.kind === "file" && item.type.startsWith("image/"),
+      // The clipboard is only readable during dispatch. Snapshot all the
+      // files before the first await. Browsers can expose either list or both.
+      const images = Array.from(e.clipboardData?.files ?? []).filter((file) =>
+        file.type.startsWith("image/"),
       );
-      if (imageItems.length > 0) {
-        // Prevent the data-URL fallback the browser would otherwise
-        // dump into the textarea. We still let plain-text paste work
-        // because this branch only fires when the clipboard has image
-        // files in it.
-        e.preventDefault();
-        for (const item of imageItems) {
+      if (!images.length) {
+        for (const item of Array.from(e.clipboardData?.items ?? [])) {
+          if (item.kind !== "file" || !item.type.startsWith("image/")) continue;
           const file = item.getAsFile();
-          if (file) await onAttachImage(file);
+          if (file) images.push(file);
         }
+      }
+      if (images.length) {
+        e.preventDefault();
+        for (const file of images) await onAttachImage(file);
         return;
       }
+      // A paired desktop's clipboard is unrelated to a paste on this device.
+      if (isRemoteClient()) return;
 
       // ── Fallback: Linux/WebKit2GTK strips image payloads from the JS
       // paste event, so `clipboardData.items` never contains an image
@@ -2772,6 +2790,14 @@ export function Composer({
   // surface the "you're getting close" / "at the limit" copy so the
   // user can self-correct before the next add bounces.
   const stagedCount = stagedAttachments.length;
+  const stripAttachments = stagedAttachments.filter((a) =>
+    a.kind === "image" || a.kind === "pr" || a.kind === "session",
+  );
+  // A phone can spend several seconds fetching a photo from its library
+  // before the upload even starts. Never send just the text in that gap.
+  const imageUnavailable = mobileLayout && stripAttachments.some(
+    (a) => a.kind === "image" && (a.metadata.isLoading || a.metadata.error),
+  );
   const showCountSoftWarning =
     stagedCount >= ATTACHMENT_SOFT_LIMIT && stagedCount < ATTACHMENT_HARD_LIMIT;
   const showCountHardWarning = stagedCount >= ATTACHMENT_HARD_LIMIT;
@@ -2806,22 +2832,21 @@ export function Composer({
   const fitFooter = useCallback((key?: string) => {
     const pill = wrapperRef.current?.getBoundingClientRect().width ?? 0;
     const gapEl = footerGapRef.current;
+    if (!gapEl) return;
     // Content that can't shrink (the context warning) may spill out of a gap
     // with no min-width — on a phone, over the model control.
-    const spill = gapEl ? Math.max(0, gapEl.scrollWidth - gapEl.clientWidth) : 0;
-    const gap = gapEl?.getBoundingClientRect().width ?? 0;
+    const spill = Math.max(0, gapEl.scrollWidth - gapEl.clientWidth);
+    const gap = gapEl.getBoundingClientRect().width;
     // No layout yet (or jsdom): stay at full width.
     if (pill <= 0) return;
     setNarrow(isNarrowComposer(pill));
     // An overflowing row squeezes the gap to its min-width or, without
     // one, to its own padding — never to zero.
-    const gapStyle = gapEl ? getComputedStyle(gapEl) : null;
-    const gapFloor = gapStyle
-      ? Math.max(
-          parseFloat(gapStyle.minWidth) || 0,
-          (parseFloat(gapStyle.paddingLeft) || 0) + (parseFloat(gapStyle.paddingRight) || 0),
-        )
-      : 0;
+    const gapStyle = getComputedStyle(gapEl);
+    const gapFloor = Math.max(
+      parseFloat(gapStyle.minWidth) || 0,
+      (parseFloat(gapStyle.paddingLeft) || 0) + (parseFloat(gapStyle.paddingRight) || 0),
+    );
     // Any remaining overflow must advance the ladder, even if the gap
     // already exceeds the small phone minimum. Record the width needed
     // to fit all its contents before allowing labels to expand again.
@@ -2839,7 +2864,7 @@ export function Composer({
     if (wrapperRef.current) observer.observe(wrapperRef.current);
     if (footerGapRef.current) observer.observe(footerGapRef.current);
     return () => observer.disconnect();
-  }, [fitFooter]);
+  }, [fitFooter, mobileQueueEdit]);
   const footerLadder = composerFooterLadder(footerFit.level);
   configInMenuRef.current = footerLadder.configInMenu;
 
@@ -2877,7 +2902,7 @@ export function Composer({
   const delivery = parseMessageDelivery(draft);
   const steeringUnavailable = streaming && delivery.delivery === "steer" && !supportsSteering;
   const discoveringCommands = draftLeadsWithSlash && providerCommandsEntry.loading && !providerCommandsEntry.loaded;
-  const canSubmit = !remoteDisconnected && (provider !== "acp" || (acp.ready && !acp.busy && customAgentsAllowed && !unsupportedAcpImages)) && sessionReady && !sending && !discoveringCommands && (delivery.text.length > 0 || submitWhenEmpty) && !steeringUnavailable;
+  const canSubmit = !remoteDisconnected && !imageUnavailable && (provider !== "acp" || (acp.ready && !acp.busy && customAgentsAllowed && !unsupportedAcpImages)) && sessionReady && !sending && !discoveringCommands && (delivery.text.length > 0 || submitWhenEmpty) && !steeringUnavailable;
   // Preview the likely action. The backend rechecks live state on send.
   const requested = deliveryForTurn(delivery, mode);
   // OpenCode allows explicit steering but reports Ready, not Running,
@@ -2887,13 +2912,12 @@ export function Composer({
   const showDeliveryHint = streaming && draft.trim().length > 0;
   const deliveryHint = steeringUnavailable
     ? "Steer unavailable"
-    : softwareKeyboardOpen
+    : mobileLayout || softwareKeyboardOpen
       ? null
       : `Enter to ${sendAction}`;
 
   // Anything that changes the controls' natural widths. A change re-fits
   // from step 0, so a shorter label can win its text back.
-  const mobileLayout = useMobileLayout();
   const footerKey = [
     provider,
     model,
@@ -2914,7 +2938,7 @@ export function Composer({
   useLayoutEffect(() => {
     committedFitRef.current = footerFit;
     fitFooter(footerKey);
-  }, [fitFooter, footerKey, footerFit]);
+  }, [fitFooter, footerKey, footerFit, mobileQueueEdit]);
   const dropTarget = paneDragActive || isDragging;
   const textareaMinPx =
     minTextareaPx ??
@@ -3179,8 +3203,87 @@ export function Composer({
         : undefined,
   };
 
+  const attachmentMenu = attachOpen && attachSubmode === "issue" ? (
+    <div
+      data-testid="composer-issue-picker"
+      className={mobileLayout ? "min-h-0 flex-1" : "absolute bottom-full left-0 right-0 z-50 mb-2 overflow-hidden rounded-lg bg-popover shadow-float"}
+      onMouseDown={mobileLayout ? undefined : (e) => e.preventDefault()}
+    >
+      <IssuePickerPanel
+        projectPath={cwd ?? ""}
+        open
+        providerKind={providerKind}
+        onSelect={(issue) => {
+          insertInlineToken(`#${issue.number}`);
+          onAttachIssue?.(issue);
+          closeAttachPopup();
+        }}
+        onClose={closeAttachPopup}
+      />
+    </div>
+  ) : attachOpen && attachSubmode === "pr" ? (
+    <div
+      data-testid="composer-pr-picker"
+      className={mobileLayout ? "min-h-0 flex-1" : "absolute bottom-full left-0 right-0 z-50 mb-2 overflow-hidden rounded-lg bg-popover shadow-float"}
+      onMouseDown={mobileLayout ? undefined : (e) => e.preventDefault()}
+    >
+      <PrPickerPanel
+        projectPath={cwd ?? ""}
+        open
+        providerKind={providerKind}
+        onSelect={(pr) => {
+          // Stage 5 — `@!<n>` is the inline token convention
+          // for PRs (one-char distinct from `@#<n>` issues).
+          insertInlineToken(`!${pr.number}`);
+          onAttachPr?.(pr);
+          closeAttachPopup();
+        }}
+        onClose={closeAttachPopup}
+      />
+    </div>
+  ) : (
+    <ComposerCommandMenu
+      open={attachOpen}
+      inSheet={mobileLayout}
+      items={visibleAttachItems}
+      query={attachQuery}
+      onQueryChange={setAttachQuery}
+      onSelect={handleAttachPopupSelect}
+      onEscape={handleAttachEscape}
+      footerNote={attachPopupFooter}
+      submode={attachSubmode}
+      // Shift+Tab in the textarea cycles these modes; nothing
+      // else names that shortcut.
+      groupShortcuts={
+        configurationEnabled ? MODE_CYCLE_SHORTCUT : undefined
+      }
+      headerSlot={
+        footerLadder.configInMenu && provider !== "acp" && attachSubmode === "main" ? (
+          <PermissionModePicker
+            openSignal={permissionPickerOpenSignal}
+            modes={permissionModes}
+            value={permissionMode}
+            onChange={onPermissionModeChange}
+            disabled={!configurationEnabled || mode !== "default"}
+          />
+        ) : null
+      }
+      placeholder={
+        attachSubmode === "file"
+          ? "Filter files"
+          : attachSubmode === "folder"
+            ? "Filter folders"
+            : attachSubmode === "mcp"
+              ? "Filter servers"
+              : attachSubmode === "session"
+                ? "Filter chats"
+                : "Search or type /"
+      }
+    />
+  );
+
   return (
-    <div className={cn(CHAT_COLUMN_OUTER, "pb-4")}>
+    <div data-composer-column className={cn(CHAT_COLUMN_OUTER, "pb-4")}>
       {/* `data-composer-dock`: the floating browser peek keeps clear of it. */}
       <div data-composer-dock className={cn(CHAT_COLUMN_INNER, COMPOSER_OVERLAY_CARD)}>
         {zone1Override !== null && zone1Override !== undefined ? (
@@ -3269,94 +3372,17 @@ export function Composer({
             open={mentionOpen}
             footerNote={mentionPopupFooter}
           />
-          {/* Stage 4 polish — when the user lands on the issue
-              submode, mount the existing IssuePickerPanel instead of
-              the generic flat-row SlashCommandPopup. The picker
-              already has the affordances users expect from the rest
-              of the app: typeable search bar, debounced server-side
-              search, green CircleDot for open + muted CircleCheck for
-              closed, and a skeleton load. The same Tauri backend
-              (listGithubIssuesByPath / getGithubIssueByPath) powers
-              both surfaces — the cache layer added in Stage 4 makes
-              the second call cheap regardless of which surface
-              triggered the first. */}
-          {attachOpen && attachSubmode === "issue" ? (
-            <div
-              data-testid="composer-issue-picker"
-              className="absolute bottom-full left-0 right-0 z-50 mb-2 overflow-hidden rounded-lg bg-popover shadow-float"
-              onMouseDown={(e) => e.preventDefault()}
-            >
-              <IssuePickerPanel
-                projectPath={cwd ?? ""}
-                open
-                providerKind={providerKind}
-                onSelect={(issue) => {
-                  insertInlineToken(`#${issue.number}`);
-                  onAttachIssue?.(issue);
-                  closeAttachPopup();
-                }}
-                onClose={closeAttachPopup}
-              />
-            </div>
-          ) : attachOpen && attachSubmode === "pr" ? (
-            <div
-              data-testid="composer-pr-picker"
-              className="absolute bottom-full left-0 right-0 z-50 mb-2 overflow-hidden rounded-lg bg-popover shadow-float"
-              onMouseDown={(e) => e.preventDefault()}
-            >
-              <PrPickerPanel
-                projectPath={cwd ?? ""}
-                open
-                providerKind={providerKind}
-                onSelect={(pr) => {
-                  // Stage 5 — `@!<n>` is the inline token convention
-                  // for PRs (one-char distinct from `@#<n>` issues).
-                  insertInlineToken(`!${pr.number}`);
-                  onAttachPr?.(pr);
-                  closeAttachPopup();
-                }}
-                onClose={closeAttachPopup}
-              />
-            </div>
-          ) : (
-            <ComposerCommandMenu
-              open={attachOpen}
-              items={visibleAttachItems}
-              query={attachQuery}
-              onQueryChange={setAttachQuery}
-              onSelect={handleAttachPopupSelect}
-              onEscape={handleAttachEscape}
-              footerNote={attachPopupFooter}
-              submode={attachSubmode}
-              // Shift+Tab in the textarea cycles these modes; nothing
-              // else names that shortcut.
-              groupShortcuts={
-                configurationEnabled ? MODE_CYCLE_SHORTCUT : undefined
-              }
-              headerSlot={
-                footerLadder.configInMenu && provider !== "acp" && attachSubmode === "main" ? (
-                  <PermissionModePicker
-                    openSignal={permissionPickerOpenSignal}
-                    modes={permissionModes}
-                    value={permissionMode}
-                    onChange={onPermissionModeChange}
-                    disabled={!configurationEnabled || mode !== "default"}
-                  />
-                ) : null
-              }
-              placeholder={
-                attachSubmode === "file"
-                  ? "Filter files"
-                  : attachSubmode === "folder"
-                    ? "Filter folders"
-                    : attachSubmode === "mcp"
-                      ? "Filter servers"
-                      : attachSubmode === "session"
-                        ? "Filter chats"
-                        : "Search or type /"
-              }
-            />
-          )}
+          {mobileLayout ? (
+            <Sheet open={attachOpen} onOpenChange={(open) => { if (!open) closeAttachPopup(); }}>
+              <MobilePickerContent
+                title={ATTACH_TITLE[attachSubmode]}
+                onDismiss={closeAttachPopup}
+                onBack={attachSubmode === "main" ? undefined : handleAttachEscape}
+              >
+                {attachmentMenu}
+              </MobilePickerContent>
+            </Sheet>
+          ) : attachmentMenu}
           <div data-testid="composer-body">
               {errorMessage && (
                 <div
@@ -3365,7 +3391,7 @@ export function Composer({
                 >
                   <span>Send failed: {errorMessage}. </span>
                   <span className="text-subtle-foreground">
-                    Press Enter to retry.
+                    {mobileLayout ? "Tap Send to try again." : "Press Enter to retry."}
                   </span>
                 </div>
               )}
@@ -3388,12 +3414,7 @@ export function Composer({
                   inline as text so they stay here. The active mode is a
                   tab on the card's top edge (`ModeTab`), not a chip. */}
               {(pendingCommand !== null ||
-                stagedAttachments.some(
-                  (a) =>
-                    a.kind === "image" ||
-                    a.kind === "pr" ||
-                    a.kind === "session",
-                ) ||
+                stripAttachments.length > 0 ||
                 (interrupted && !streaming && !sending && !!onContinueRun)) && (
                 <div
                   data-testid="composer-attachment-strip"
@@ -3427,7 +3448,7 @@ export function Composer({
                           command is still bare, so a filled-in command
                           doesn't keep nagging with a hint it satisfied. */}
                       {!pendingCommand.args && pendingCommand.argumentHint && (
-                        <span className="shrink-0 text-subtle-foreground">
+                        <span data-command-arguments className="shrink-0 text-subtle-foreground">
                           {pendingCommand.argumentHint}
                         </span>
                       )}
@@ -3452,38 +3473,41 @@ export function Composer({
                       <span>Continue run</span>
                     </button>
                   )}
-                  {stagedAttachments
-                    .filter(
-                      (a) =>
-                        a.kind === "image" ||
-                        a.kind === "pr" ||
-                        a.kind === "session",
-                    )
-                    .map((attachment) => (
-                      <AttachmentChip
-                        key={attachment.id}
-                        attachment={attachment}
-                        onRemove={(id) => {
-                          if (
-                            attachment.kind === "session" &&
-                            attachment.metadata.mentionToken
-                          ) {
-                            onDraftChange(
-                              removeSessionMentionToken(
-                                draft,
-                                attachment.metadata.mentionToken,
-                              ),
-                            );
+                  {stripAttachments.length > 0 && (
+                    <AttachmentGroup attachments={stripAttachments}>
+                      {stripAttachments.map((attachment) => (
+                        <AttachmentChip
+                          key={attachment.id}
+                          attachment={attachment}
+                          onRetryUpload={
+                            mobileLayout && threadId && attachment.kind === "image" &&
+                            attachment.resolvedImage && attachment.metadata.error && !attachment.stagedImage
+                              ? () => retryImageStaging(threadId, attachment.id)
+                              : undefined
                           }
-                          onRemoveAttachment?.(id);
-                        }}
-                        onToggleExpand={
-                          attachment.kind === "pr" && onToggleExpandPr
-                            ? (id) => onToggleExpandPr(id)
-                            : undefined
-                        }
-                      />
-                    ))}
+                          onRemove={(id) => {
+                            if (
+                              attachment.kind === "session" &&
+                              attachment.metadata.mentionToken
+                            ) {
+                              onDraftChange(
+                                removeSessionMentionToken(
+                                  draft,
+                                  attachment.metadata.mentionToken,
+                                ),
+                              );
+                            }
+                            onRemoveAttachment?.(id);
+                          }}
+                          onToggleExpand={
+                            attachment.kind === "pr" && onToggleExpandPr
+                              ? (id) => onToggleExpandPr(id)
+                              : undefined
+                          }
+                        />
+                      ))}
+                    </AttachmentGroup>
+                  )}
                 </div>
               )}
               {/* Step 8 Stage 6 — soft 5MB warning. Non-blocking by
@@ -3752,7 +3776,7 @@ export function Composer({
                   // below the resting size.
                   style={{
                     minHeight: `${textareaMinPx}px`,
-                    maxHeight: `${MAX_ROWS_APPROX_PX}px`,
+                    maxHeight: mobileLayout ? `min(${MAX_ROWS_APPROX_PX}px, var(--composer-text-limit, 100dvh))` : `${MAX_ROWS_APPROX_PX}px`,
                   }}
                 />
               </div>
@@ -3766,47 +3790,72 @@ export function Composer({
             </div>
           ) : null}
           <Slot area={COMPOSER_ACCESSORY_AREA} props={{ workspaceId, threadId }} variant="block" />
-          <ComposerFooter
-            {...sessionSettings}
-            {...footerExtras}
-            streaming={busy}
-            delivery={delivery.delivery}
-            sendAction={sendAction}
-            supportsSteering={supportsSteering}
-            // Keep the resting toolbar quiet until there is a follow-up.
-            onDeliveryChange={streaming && draft.trim().length > 0 ? (value) => {
-              onDraftChange(withMessageDelivery(draft, value));
-              requestAnimationFrame(() => textareaRef.current?.focus());
-            } : undefined}
-            canSubmit={canSubmit}
-            hasDraft={delivery.text.length > 0}
-            showStopButton={showStopButton}
-            onSubmit={() => submit()}
-            onBackgroundSubmit={onBackgroundSubmit ? () => submit(true) : undefined}
-            onStop={onStop}
-            controlsDisabled={!sessionReady}
-            onAttachClick={handleAttachClick}
-            // The workflows panel in the `+` menu works without a session.
-            attachDisabled={!sessionReady && !(workspaceId && workflowsAvailable)}
-            attachOpen={attachOpen}
-            gap={
-              submitHint ? (
-                <span className="truncate text-label leading-none text-subtle-foreground">
-                  {submitHint}
-                </span>
-              ) : showDeliveryHint && deliveryHint ? (
-                <span className="truncate text-label leading-none text-subtle-foreground">
-                  {deliveryHint}
-                </span>
-              ) : null
-            }
-            gapRef={footerGapRef}
-            modelLeafLabel={footerLadder.leafModelLabel}
-            modelIconOnly={footerLadder.modelIconOnly}
-            effortIconOnly={footerLadder.effortIconOnly}
-            accessIconOnly={footerLadder.accessIconOnly}
-            configInMenu={footerLadder.configInMenu}
-          />
+          {mobileQueueEdit ? (
+            <div data-testid="composer-controls-row" className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                aria-label="Cancel editing queued message"
+                className="rounded-full px-4 font-medium active:bg-sel"
+                onClick={onCancelQueueEdit}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                aria-label="Save queued message"
+                className="rounded-full bg-primary px-5 font-semibold text-primary-foreground disabled:opacity-50"
+                disabled={!canSubmit}
+                onClick={() => {
+                  textareaRef.current?.blur();
+                  onSubmit();
+                }}
+              >
+                Save
+              </button>
+            </div>
+          ) : (
+            <ComposerFooter
+              {...sessionSettings}
+              {...footerExtras}
+              streaming={busy}
+              delivery={delivery.delivery}
+              sendAction={sendAction}
+              supportsSteering={supportsSteering}
+              // Keep the resting toolbar quiet until there is a follow-up.
+              onDeliveryChange={streaming && draft.trim().length > 0 ? (value) => {
+                onDraftChange(withMessageDelivery(draft, value));
+                requestAnimationFrame(() => textareaRef.current?.focus());
+              } : undefined}
+              canSubmit={canSubmit}
+              hasDraft={delivery.text.length > 0}
+              showStopButton={showStopButton}
+              onSubmit={() => submit()}
+              onBackgroundSubmit={onBackgroundSubmit ? () => submit(true) : undefined}
+              onStop={onStop}
+              controlsDisabled={!sessionReady}
+              onAttachClick={handleAttachClick}
+              // The workflows panel in the `+` menu works without a session.
+              attachDisabled={!sessionReady && !(workspaceId && workflowsAvailable)}
+              attachOpen={attachOpen}
+              gap={
+                onCancelQueueEdit ? (
+                  <span className="truncate text-label leading-none text-subtle-foreground">
+                    Enter to save the queued message · Esc to cancel
+                  </span>
+                ) : showDeliveryHint && deliveryHint ? (
+                  <span className="truncate text-label leading-none text-subtle-foreground">
+                    {deliveryHint}
+                  </span>
+                ) : null
+              }
+              gapRef={footerGapRef}
+              modelLeafLabel={footerLadder.leafModelLabel}
+              modelIconOnly={footerLadder.modelIconOnly}
+              effortIconOnly={footerLadder.effortIconOnly}
+              accessIconOnly={footerLadder.accessIconOnly}
+              configInMenu={footerLadder.configInMenu}
+            />
+          )}
         </div>
         {/* The scope row / context row under the box. Slot content owns
             any spacing it needs below itself. */}

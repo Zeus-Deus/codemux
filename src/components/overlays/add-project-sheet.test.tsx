@@ -1,4 +1,5 @@
 /// <reference types="@testing-library/jest-dom/vitest" />
+import { mockMobileLayout } from "@/components/mobile/test-layout";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 
@@ -60,6 +61,55 @@ function openSheet(tab: "open" | "clone" | "new") {
 const destination = () => screen.getByTestId("destination-path").textContent;
 
 describe("AddProjectSheet", () => {
+  describe("phone keyboard", () => {
+    beforeEach(mockMobileLayout);
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("keeps typed details across tabs and asks before abandoning the project", async () => {
+      openSheet("new");
+      fireEvent.change(screen.getByLabelText("Name"), { target: { value: "field-notes" } });
+      fireEvent.mouseDown(screen.getByRole("tab", { name: "Clone" }), { button: 0 });
+      expect(useUIStore.getState().addProjectSheet).toBe("clone");
+      fireEvent.change(screen.getByLabelText("Repository"), { target: { value: "acme/journal" } });
+      fireEvent.mouseDown(screen.getByRole("tab", { name: "New" }), { button: 0 });
+      expect(screen.getByLabelText("Name")).toHaveValue("field-notes");
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Keep editing" }));
+      expect(screen.getByLabelText("Name")).toHaveValue("field-notes");
+      expect(useUIStore.getState().addProjectSheet).toBe("new");
+      fireEvent.mouseDown(screen.getByRole("tab", { name: "Clone" }), { button: 0 });
+      expect(screen.getByLabelText("Repository")).toHaveValue("acme/journal");
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Discard" }));
+      await vi.waitFor(() => expect(useUIStore.getState().addProjectSheet).toBeNull());
+      expect(createProjectFlowMock).not.toHaveBeenCalled();
+      expect(cloneProjectFlowMock).not.toHaveBeenCalled();
+    });
+
+    it("leaves the keyboard closed and advances from URL to folder on Next", () => {
+      openSheet("clone");
+      const repo = screen.getByLabelText("Repository");
+      expect(repo).not.toHaveFocus();
+      expect(repo).toHaveAttribute("inputmode", "url");
+      fireEvent.change(repo, { target: { value: "acme/field-notes" } });
+      fireEvent.keyDown(repo, { key: "Enter" });
+      expect(screen.getByLabelText("Folder name")).toHaveFocus();
+      expect(cloneProjectFlowMock).not.toHaveBeenCalled();
+    });
+
+    it("leaves creation to the Create button when Done dismisses the keyboard", () => {
+      openSheet("new");
+      const name = screen.getByLabelText("Name");
+      expect(name).not.toHaveFocus();
+      name.focus();
+      fireEvent.change(name, { target: { value: "notes" } });
+      fireEvent.keyDown(name, { key: "Enter" });
+      expect(name).not.toHaveFocus();
+      expect(createProjectFlowMock).not.toHaveBeenCalled();
+      expect(useUIStore.getState().addProjectSheet).toBe("new");
+    });
+  });
+
   describe("Clone", () => {
     it("opens on the requested tab, clones owner/repo from GitHub into ~/Projects and closes", async () => {
       openSheet("clone");

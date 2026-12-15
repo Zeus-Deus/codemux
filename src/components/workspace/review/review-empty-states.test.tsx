@@ -32,7 +32,10 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 // Five different nothings — each one a different sentence and a
 // different next step. None of them is an empty panel, and none of them
@@ -137,6 +140,7 @@ describe("host not authenticated", () => {
   it("names the product and hands over the command that fixes it", async () => {
     const user = userEvent.setup();
     const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("isSecureContext", true);
     Object.defineProperty(navigator, "clipboard", {
       value: { writeText },
       configurable: true,

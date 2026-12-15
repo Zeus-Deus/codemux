@@ -963,6 +963,16 @@ describe("ComposerStrip — pending approval", () => {
     });
   });
 
+  it("takes a phone user to the full tool request before offering a decision", () => {
+    const onJump = vi.fn();
+    const approval = approvalOccupant([bashCall("r1"), request("r1")], { onJump });
+    render(<ComposerStrip occupants={[approval]} />);
+    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Deny" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    expect(onJump).toHaveBeenCalledWith("tool-r1");
+  });
+
   it("sends a plan or a workflow to its card instead of answering blind", () => {
     const h = handlers();
     const occupant = approvalOccupant([request("p1", { request_kind: "plan" })], h);

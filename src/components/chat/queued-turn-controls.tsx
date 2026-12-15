@@ -24,6 +24,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import {
   ArrowUp,
   ChevronDown,
+  ChevronUp,
   Clock,
   CornerDownLeft,
   CornerUpRight,
@@ -33,6 +34,8 @@ import {
   X,
 } from "lucide-react";
 
+import { MobileSheetContent } from "@/components/mobile/mobile-sheet";
+import { Sheet, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { AnimatedHeight } from "@/components/ui/animated-height";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useTauriEvent } from "@/hooks/use-tauri-event";
@@ -257,6 +260,7 @@ interface DragState {
 }
 
 export interface QueuedTurnsListProps {
+  mobile?: boolean;
   threadId: string;
   provider: AgentChatProviderKind;
   /** Queued turns in dispatch order (`queuedMessages`). */
@@ -278,6 +282,7 @@ function groupOf(queued: UserMessageItem[], saved: boolean): string[] {
 }
 
 export function QueuedTurnsList({
+  mobile = false,
   threadId,
   provider,
   queued,
@@ -293,6 +298,9 @@ export function QueuedTurnsList({
   const listId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
   const [expanded, setExpanded] = useState(true);
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const editFromSheet = useRef(false);
   // A turn being edited (by its pencil or the shortcut) is always in view.
   useEffect(() => {
     if (editor.editingId) setExpanded(true);
@@ -377,6 +385,174 @@ export function QueuedTurnsList({
 
   if (queued.length === 0) return null;
   const count = queued.length;
+
+  const actionsFor = (item: UserMessageItem) => {
+    const { queuedId, saved } = item.queued!;
+    const editing = editor.editingId === queuedId;
+    return editing ? (
+      <button
+        type="button"
+        aria-label="Cancel editing queued message"
+        onClick={() => {
+          editor.cancel();
+          focusComposerNear(rootRef.current);
+        }}
+        className={ACTION}
+      >
+        Cancel
+      </button>
+    ) : (
+      <>
+        <button
+          type="button"
+          aria-label="Edit queued message"
+          title="Edit in the composer"
+          onClick={() => {
+            editor.begin(item);
+            if (mobile) {
+              editFromSheet.current = true;
+              setSheetOpen(false);
+            } else {
+              setExpanded(true);
+              focusComposerNear(rootRef.current);
+            }
+          }}
+          className={cn(ICON_ACTION, !mobile && REVEAL_ON_INTENT)}
+        >
+          <Pencil className="size-3" aria-hidden />
+        </button>
+        {saved ? (
+          <button
+            type="button"
+            aria-label="Send saved message"
+            title={streaming ? "Queue behind the current task" : "Send now"}
+            onClick={() => sendSaved(item)}
+            className={ACTION}
+          >
+            <ArrowUp className="size-3" aria-hidden />
+            Send
+          </button>
+        ) : (
+          <>
+            {canSteer ? (
+              <button
+                type="button"
+                aria-label="Steer with queued message"
+                title={streaming ? "Guide the current task without stopping tools" : "There is no running task to steer"}
+                disabled={!streaming}
+                onClick={() => onSteer(queuedId)}
+                className={ACTION}
+              >
+                <CornerUpRight className="size-3" aria-hidden />
+                Steer
+              </button>
+            ) : null}
+            <button
+              type="button"
+              aria-label={streaming ? "Interrupt and send queued message" : "Send queued message now"}
+              title={streaming ? "Stop current work and send this message" : "Send now"}
+              onClick={() => onInterrupt(queuedId)}
+              className={ACTION}
+            >
+              <CornerDownLeft className="size-3" aria-hidden />
+              {streaming ? "Interrupt" : "Send now"}
+            </button>
+          </>
+        )}
+        <button
+          type="button"
+          aria-label="Remove queued message"
+          title="Remove from the queue"
+          onClick={() => remove(item)}
+          className={cn(ICON_ACTION, !mobile && REVEAL_ON_INTENT, "hover:bg-bad-soft hover:text-bad")}
+        >
+          <X className="size-3.5" aria-hidden />
+        </button>
+      </>
+    );
+  };
+
+  if (mobile) {
+    return (
+      <div ref={rootRef} data-testid="queued-turns">
+        <Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
+          <SheetTrigger asChild>
+            <button
+              type="button"
+              disabled={!!editingId}
+              className="flex min-h-11 w-full items-center gap-2 rounded-lg px-2 text-left text-body-sm active:bg-sel"
+            >
+              <Clock size={16} aria-hidden className="shrink-0 text-muted-foreground" />
+              {editingId ? "Editing queued message" : (
+                <>
+                  <span className="shrink-0 font-medium">{count} queued</span>
+                  <span className="flex-1 truncate text-muted-foreground">{queued[0].text}</span>
+                  <ChevronUp size={17} aria-hidden className="shrink-0 text-muted-foreground" />
+                </>
+              )}
+            </button>
+          </SheetTrigger>
+          <MobileSheetContent
+            onDismiss={() => setSheetOpen(false)}
+            aria-describedby={undefined}
+            onOpenAutoFocus={(event) => {
+              event.preventDefault();
+              titleRef.current?.focus({ preventScroll: true });
+            }}
+            onCloseAutoFocus={(event) => {
+              if (!editFromSheet.current) return;
+              event.preventDefault();
+              editFromSheet.current = false;
+              focusComposerNear(rootRef.current);
+            }}
+          >
+            <SheetHeader>
+              <SheetTitle ref={titleRef} tabIndex={-1}>Queued messages</SheetTitle>
+            </SheetHeader>
+            <ol className="mobile-sheet-body mobile-queue" aria-label="Queued messages">
+              {queued.map((item) => {
+                const { queuedId, saved } = item.queued!;
+                const ids = groupOf(queued, !!saved);
+                const index = ids.indexOf(queuedId);
+                const images = item.images?.length ?? 0;
+                return (
+                  <li key={queuedId} data-testid="queued-turn-row">
+                    <div className="flex items-center text-body-sm text-muted-foreground">
+                      <span className="mr-auto">{saved ? "Saved" : "Queued"} · {index + 1} of {ids.length}</span>
+                      {images > 0 && <span>{images} image{images > 1 ? "s" : ""}</span>}
+                      {ids.length > 1 && (
+                        <>
+                          <button
+                            type="button"
+                            aria-label="Move earlier"
+                            disabled={index === 0}
+                            onClick={() => move(queuedId, ids[index - 1])}
+                          >
+                            <ChevronUp aria-hidden />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Move later"
+                            disabled={index === ids.length - 1}
+                            onClick={() => move(queuedId, ids[index + 2] ?? null)}
+                          >
+                            <ChevronDown aria-hidden />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                    {attributionText(item) && <div className="text-body-sm text-muted-foreground">{attributionText(item)}</div>}
+                    <p className="my-1 whitespace-pre-wrap [overflow-wrap:anywhere]">{item.text}</p>
+                    <div className="flex flex-wrap items-center">{actionsFor(item)}</div>
+                  </li>
+                );
+              })}
+            </ol>
+          </MobileSheetContent>
+        </Sheet>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -517,82 +693,7 @@ export function QueuedTurnsList({
                     Saved
                   </span>
                 ) : null}
-                {editing ? (
-                  <button
-                    type="button"
-                    aria-label="Cancel editing queued message"
-                    onClick={() => {
-                      editor.cancel();
-                      focusComposerNear(rootRef.current);
-                    }}
-                    className={ACTION}
-                  >
-                    Cancel
-                  </button>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      aria-label="Edit queued message"
-                      title="Edit in the composer"
-                      onClick={() => {
-                        setExpanded(true);
-                        editor.begin(item);
-                        focusComposerNear(rootRef.current);
-                      }}
-                      className={cn(ICON_ACTION, REVEAL_ON_INTENT)}
-                    >
-                      <Pencil className="size-3" aria-hidden />
-                    </button>
-                    {saved ? (
-                      <button
-                        type="button"
-                        aria-label="Send saved message"
-                        title={streaming ? "Queue behind the current task" : "Send now"}
-                        onClick={() => sendSaved(item)}
-                        className={ACTION}
-                      >
-                        <ArrowUp className="size-3" aria-hidden />
-                        Send
-                      </button>
-                    ) : (
-                      <>
-                        {canSteer ? (
-                          <button
-                            type="button"
-                            aria-label="Steer with queued message"
-                            title={streaming ? "Guide the current task without stopping tools" : "There is no running task to steer"}
-                            disabled={!streaming}
-                            onClick={() => onSteer(queuedId)}
-                            className={ACTION}
-                          >
-                            <CornerUpRight className="size-3" aria-hidden />
-                            Steer
-                          </button>
-                        ) : null}
-                        <button
-                          type="button"
-                          aria-label={streaming ? "Interrupt and send queued message" : "Send queued message now"}
-                          title={streaming ? "Stop current work and send this message" : "Send now"}
-                          onClick={() => onInterrupt(queuedId)}
-                          className={ACTION}
-                        >
-                          <CornerDownLeft className="size-3" aria-hidden />
-                          {streaming ? "Interrupt" : "Send now"}
-                        </button>
-                      </>
-                    )}
-                    <button
-                      type="button"
-                      aria-label="Remove queued message"
-                      title="Remove from the queue"
-                      onClick={() => remove(item)}
-                      className={cn(ICON_ACTION, REVEAL_ON_INTENT, "hover:bg-bad-soft hover:text-bad")}
-                    >
-                      <X className="size-3.5" aria-hidden />
-                    </button>
-                  </>
-                )}
+                {actionsFor(item)}
               </li>
             );
           })}

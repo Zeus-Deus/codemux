@@ -90,7 +90,11 @@ export function UpdatesSection() {
   ) as Record<string, MachineState>;
   const plan = buildPlan(known, names);
   if (app.newer && !app.available) {
-    plan.skipped.push({ machine: LOCAL, label: "Codemux", reason: "Installed by a package manager. Update it there." });
+    plan.skipped.push({
+      machine: LOCAL,
+      label: "Codemux",
+      reason: remote ? "Update Codemux on the paired desktop." : "Installed by a package manager. Update it there.",
+    });
   }
   const loading = Object.values(known).some((m) => m.loading) || Object.keys(known).length === 0;
   const showLoading = useDelayedPending(loading);
@@ -467,7 +471,7 @@ function useAppUpdate(): AppUpdate {
     getVersion().then(setCurrent).catch(() => setCurrent(null));
   }, []);
   const newer = state === "update-available" || state === "ready";
-  const available = newer && (canAutoUpdate || isRemote);
+  const available = newer && (isRemote ? !!requestDesktopUpdate : canAutoUpdate);
   return {
     version,
     current,
@@ -487,7 +491,10 @@ function useAppUpdate(): AppUpdate {
 function AppRow({ app, remote }: { app: AppUpdate; remote: boolean }) {
   const icon = <Monitor className="size-4 text-muted-foreground" aria-hidden />;
   const current = app.current ? `v${app.current}` : "Codemux";
-  let detail: { text: string; tone: "muted" | "available" | "error" | "done" } = { text: `${current} · up to date`, tone: "muted" };
+  let detail: { text: string; tone: "muted" | "available" | "error" | "done" } = {
+    text: remote ? `${current} · paired desktop` : `${current} · up to date`,
+    tone: "muted",
+  };
   if (app.state === "downloading") detail = { text: `Downloading v${app.version} · ${app.progress}%`, tone: "available" };
   else if (app.state === "ready") detail = { text: `v${app.version} is ready. Restart to finish.`, tone: "available" };
   else if (app.state === "update-available") detail = { text: `${current} → v${app.version}`, tone: "available" };

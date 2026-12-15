@@ -45,4 +45,16 @@ describe("SettingsSyncIndicator", () => {
     expect(visibleText(container)).toBe("Couldn't save");
     expect(screen.getByText("Couldn't save").closest("span")).toHaveClass("text-bad");
   });
+
+  it("uses a short status in the mobile header and announces offline recovery", () => {
+    const { container } = render(<SettingsSyncIndicator compact />);
+    act(() => useSyncedSettingsStore.setState({ syncIssue: "saved-locally" }));
+    expect(visibleText(container)).toBe("Saved offline. Will sync when connected.");
+    expect(screen.getByText("Saved offline")).toBeTruthy();
+    expect(container.querySelector("[data-sync-issue]")).toBeTruthy();
+
+    act(() => useSyncedSettingsStore.setState({ syncIssue: null }));
+    expect(container.querySelector("[data-sync-issue]")).toBeNull();
+    expect(visibleText(container)).toBe("");
+  });
 });

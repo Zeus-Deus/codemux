@@ -1,4 +1,5 @@
 /// <reference types="@testing-library/jest-dom/vitest" />
+import { mockMobileLayout } from "@/components/mobile/test-layout";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { toast } from "sonner";
@@ -15,6 +16,7 @@ import { Toaster } from "./sonner";
 afterEach(() => {
   act(() => toast.dismiss());
   cleanup();
+  vi.unstubAllGlobals();
 });
 
 async function renderedTheme(): Promise<string | null> {
@@ -32,6 +34,14 @@ async function renderedTheme(): Promise<string | null> {
 }
 
 describe("Toaster", () => {
+  it("keeps notifications above the composer on phones", async () => {
+    mockMobileLayout();
+    await renderedTheme();
+    const list = document.querySelector("[data-sonner-toaster]");
+    expect(list).toHaveAttribute("data-y-position", "top");
+    expect(list).toHaveAttribute("data-x-position", "center");
+  });
+
   // Sonner's stylesheet picks description and close-button greys from this
   // attribute; a dark toaster on a light theme paints near-white text on white.
   it.each(["light", "dark"] as const)("follows a %s theme", async (theme) => {

@@ -1,0 +1,266 @@
+html[data-mobile] .mobile-picker-sheet {
+  height: min(640px, var(--mobile-height, 100dvh));
+}
+html[data-mobile] .mobile-picker-sheet:has(.mobile-model-picker[data-providers="false"]):not(:has([data-testid="reasoning-strip"])) {
+  height: min(460px, var(--mobile-height, 100dvh));
+}
+html[data-mobile] .mobile-picker-sheet [data-slot="sheet-header"] {
+  flex-direction: row;
+  align-items: center;
+  min-height: 44px;
+  padding-block: 0 8px;
+}
+.mobile-picker-sheet [data-slot="sheet-header"] button {
+  width: 44px;
+  height: 44px;
+  margin-left: -10px;
+  display: grid;
+  place-items: center;
+}
+html[data-mobile] .mobile-picker-sheet :is([cmdk-input], [cmdk-item], [data-slot="command-input-wrapper"]) {
+  min-width: 0;
+  min-height: 44px;
+}
+html[data-mobile] [data-testid="composer-command-menu"] [cmdk-root] > div:first-of-type {
+  min-height: 44px;
+  margin-bottom: 8px;
+  background: var(--secondary);
+  border-radius: 12px;
+}
+html[data-mobile] [data-testid="composer-command-menu"] [cmdk-list] {
+  max-height: none;
+}
+html[data-mobile] [data-testid="composer-command-menu"] [cmdk-item] {
+  font-size: 15px;
+  height: auto;
+  min-height: 48px;
+  padding-block: 8px;
+}
+html[data-mobile] [data-testid="composer-command-menu"] [cmdk-item] > span.items-baseline {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+}
+html[data-mobile] [data-testid="composer-command-menu"] .items-baseline > span {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.mobile-model-picker {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  gap: 8px;
+  --text-body-sm: 15px;
+  --text-label: 13px;
+}
+.mobile-model-picker > .grid {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 140px;
+  height: auto;
+  gap: 8px;
+}
+.mobile-model-picker > .grid > div:last-child {
+  flex: 1;
+}
+.mobile-model-provider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  font-size: 15px;
+  font-weight: 500;
+  border-radius: 12px;
+  background: var(--secondary);
+}
+.mobile-model-picker [data-provider-rail] {
+  flex: 1;
+  padding: 0;
+}
+.mobile-model-picker [data-provider-rail] button {
+  flex-shrink: 0;
+}
+.mobile-model-picker[data-providers="false"] [data-provider-rail],
+.mobile-model-picker[data-providers="true"] > .grid > div:last-child,
+.mobile-model-picker[data-providers="true"] > :not(.grid) {
+  display: none;
+}
+html[data-mobile] .mobile-model-picker button {
+  min-height: 44px;
+}
+html[data-mobile] .mobile-model-picker [data-testid="model-row-favorite-toggle"] {
+  width: 44px;
+  opacity: 1;
+}
+html[data-mobile] .mobile-model-picker [data-testid="multi-provider-model-row"] {
+  min-height: 48px;
+  height: auto;
+}
+.mobile-model-picker [data-testid="reasoning-strip"] {
+  padding: 8px 0;
+  max-height: 45%;
+  overflow-y: auto;
+}
+.mobile-model-picker [data-slot="toggle-group"] {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+/* A result takes focus between pointer-down and click. Keep it under the
+   finger until the keyboard actually leaves the visible viewport. */
+html[data-keyboard="true"] .mobile-model-picker:has(input)
+  :is(.mobile-model-provider, [data-testid="reasoning-strip"], [data-testid="provider-switch-hint"]) {
+  display: none;
+}
+html[data-mobile] .mobile-picker-sheet > .mobile-sheet-body > [cmdk-root] {
+  --text-body-sm: 15px;
+  background: transparent;
+}
+html[data-mobile] .mobile-picker-sheet > .mobile-sheet-body > [cmdk-root] :is([cmdk-list], button) {
+  max-height: none;
+  min-height: 44px;
+}
+html[data-mobile] .mobile-picker-sheet:has([data-run-location]) {
+  height: auto;
+}
+html[data-mobile] .mobile-picker-sheet [data-run-location] {
+  --text-caption: 13px;
+  height: auto;
+}
+html[data-mobile] [data-run-location] [cmdk-item] {
+  height: auto;
+  padding: 4px 8px;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+html[data-mobile] [data-run-location] [cmdk-item] button {
+  width: 44px;
+  height: 44px;
+}
+html[data-mobile] [data-run-location] + button {
+  min-height: 44px;
+  padding-inline: 14px;
+  flex-shrink: 0;
+  font-size: 15px;
+}
+html[data-mobile] .mobile-picker-sheet:has(.mobile-worktree-name) {
+  height: auto;
+}
+.mobile-worktree-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 4px 12px;
+}
+.mobile-worktree-name input {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  font-family: var(--font-mono);
+  background: var(--secondary);
+  padding-inline: 10px;
+  border-radius: 12px;
+  outline-offset: -2px;
+}
+html[data-mobile] .mobile-picker-sheet [data-branch-picker] {
+  --text-label: 14px;
+  --text-caption: 12px;
+  min-height: 0;
+  padding: 0;
+}
+html[data-mobile] [data-branch-picker] [cmdk-item] {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto 18px;
+  align-items: center;
+  gap: 2px 8px;
+  height: auto;
+  padding: 8px;
+}
+html[data-mobile] [data-branch-name] {
+  grid-column: 2 / 4;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+html[data-mobile] [data-branch-picker] [data-slot="command-item-check"] {
+  grid-column: 4;
+  grid-row: 1;
+}
+html[data-mobile] [data-branch-picker] [cmdk-item] .text-caption {
+  grid-row: 2;
+  grid-column: 2 / 4;
+  justify-self: start;
+}
+html[data-mobile] [data-branch-picker] [cmdk-item] [data-slot="eyebrow"] {
+  grid-column: 3;
+  justify-self: end;
+}
+html[data-short-viewport] [data-branch-picker] > [role="group"] {
+  display: none;
+}
+@media (min-width: 550px) {
+  html[data-short-viewport] .mobile-picker-sheet [data-branch-picker] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: 44px minmax(0, 1fr);
+  }
+  html[data-short-viewport] [data-branch-picker] > [role="group"] {
+    display: flex;
+    margin: 0;
+  }
+  html[data-short-viewport] [data-branch-picker] > [role="group"] button {
+    flex: auto;
+    gap: 4px;
+    padding-inline: 8px;
+  }
+  html[data-short-viewport] [data-branch-picker] [cmdk-list] {
+    grid-column: 1 / -1;
+  }
+}
+
+/* Search and close share the first row. Keep the title available to
+   assistive technology even when that row is the only one above results. */
+html[data-short-viewport] [data-slot="sheet-content"].mobile-bottom-sheet {
+  max-height: calc(var(--mobile-height) - var(--mobile-safe-top));
+  border-radius: 12px 12px 0 0;
+  padding: 2px 6px;
+}
+html[data-short-viewport] .mobile-bottom-sheet :is(.mobile-sheet-handle, [data-slot="sheet-description"]) {
+  display: none;
+}
+html[data-short-viewport] .mobile-bottom-sheet [data-slot="sheet-header"] {
+  min-height: 44px;
+  padding-block: 0;
+  justify-content: center;
+}
+html[data-short-viewport] .mobile-bottom-sheet [data-slot="sheet-close"] {
+  top: 2px;
+  right: 2px;
+}
+html[data-short-viewport] .mobile-bottom-sheet:is(.mobile-picker-sheet, .mobile-history-sheet, .mobile-settings-search):has(input) {
+  padding-right: 48px;
+}
+html[data-short-viewport] :is(.mobile-picker-sheet, .mobile-history-sheet, .mobile-settings-search):has(input) [data-slot="sheet-header"] {
+  position: absolute;
+  top: 2px;
+  left: 8px;
+  padding: 0;
+}
+html[data-short-viewport] :is(.mobile-picker-sheet, .mobile-history-sheet, .mobile-settings-search):has(input) [data-slot="sheet-title"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+html[data-short-viewport] .mobile-picker-sheet:has(input):has([data-slot="sheet-header"] button) {
+  padding-left: 48px;
+}
+html[data-short-viewport] .mobile-model-picker > .grid {
+  min-height: 0;
+}
+html[data-short-viewport] [data-testid="composer-command-menu"] [cmdk-root] > div:first-of-type,
+html[data-short-viewport] .mobile-history-search {
+  margin: 0 0 4px;
+}

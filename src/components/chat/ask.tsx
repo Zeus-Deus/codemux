@@ -79,6 +79,7 @@ export function AskActions({
 }: ComponentProps<"div">) {
   return (
     <div
+      data-slot="ask-actions"
       className={cn("flex flex-wrap items-center gap-2", className)}
       {...props}
     />

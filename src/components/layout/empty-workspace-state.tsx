@@ -2,6 +2,8 @@ import { KbdKeys } from "@/components/ui/kbd";
 import { useShortcutLabel } from "@/components/ui/menu-chrome";
 import { useCallback, useLayoutEffect } from "react";
 import {
+  Folder,
+  Plus,
   Terminal,
   Globe,
   ExternalLink,
@@ -11,6 +13,8 @@ import {
 } from "lucide-react";
 import { selectActiveWorkspaceId, useAppStore } from "@/stores/app-store";
 import { useUIStore } from "@/stores/ui-store";
+import { useMobileNavigationStore } from "@/stores/mobile-navigation-store";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import {
   createTab,
   createBrowserPane,
@@ -47,6 +51,7 @@ function ActionRow({ icon, label, actionId, onClick }: ActionRowProps) {
 }
 
 export function EmptyWorkspaceState() {
+  const mobile = useMobileLayout();
   // Select the workspace OBJECT, not the whole snapshot. Structural sharing
   // keeps an unchanged workspace's reference across commits, so this only
   // re-renders when the active workspace itself changes — subscribing to
@@ -132,6 +137,34 @@ export function EmptyWorkspaceState() {
       );
     }
   }, [workspaceId, ws?.title, canRemoveWorktree]);
+
+  if (mobile && workspaceId) {
+    // There is no pane to split or native editor to open. Use the same
+    // session picker as the title bar, including its in-flight guards.
+    return (
+      <div className="flex h-full flex-col overflow-y-auto px-6 pb-[var(--mobile-safe-bottom)]">
+        <div className="mx-auto my-auto flex w-full max-w-xs flex-col gap-2 py-4">
+          <p className="mb-2 text-center text-muted-foreground">No sessions open</p>
+          <button
+            type="button"
+            className="mobile-primary"
+            onClick={() => useMobileNavigationStore.getState().setSheet("sessions")}
+          >
+            <Plus size={18} aria-hidden />
+            Start a session
+          </button>
+          <button
+            type="button"
+            className="flex min-h-[44px] items-center justify-center gap-2"
+            onClick={() => useUIStore.getState().setRightPanelTab(workspaceId, "files")}
+          >
+            <Folder size={18} aria-hidden />
+            Browse files
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-full flex-1 items-center justify-center px-6 pb-12 pt-10">

@@ -49,6 +49,8 @@ export function ImageLightbox({ src, alt, href, onClose }: ImageLightboxProps) {
   return createPortal(
     <div
       data-testid="image-lightbox"
+      data-state="open"
+      data-markdown-lightbox
       role="dialog"
       aria-modal="true"
       aria-label={alt || "Image"}
