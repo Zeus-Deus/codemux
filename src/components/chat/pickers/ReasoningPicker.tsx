@@ -41,62 +41,21 @@ import {
 import { effortDescription, effortLabel } from "./reasoning-strip";
 
 interface Props {
-  /** Active chat model, or null when capabilities haven't loaded. */
   model: ChatModelInfo | null;
-  /** Current selected effort from the thread slice, or null → default. */
   effortValue: string | null;
-  /** Current selected context window from the thread slice, or null → default. */
   contextWindowValue: string | null;
-  /** Canonical effort-label map from the provider capabilities. */
   labelMap: Record<string, string>;
-  /** True when the composer's draft text contains "ultrathink" outside
-   *  the canonical prefix — disables the effort section. */
   ultrathinkInBodyText: boolean;
-  /** Premium service tier for models that advertise service tiers. */
   serviceTier: string;
-  /** Fires when the user picks an effort row. `"ultrathink"` carries
-   *  the special meaning of "prepend to the prompt"; caller handles that. */
   onEffortChange: (nextValue: string) => void;
-  /** Fires when the user picks a context-window row. */
   onContextWindowChange: (nextValue: string) => void;
-  /** Fires when the user picks a service tier. */
   onServiceTierChange: (serviceTier: string) => void;
   disabled?: boolean;
-  /** Render a leading hairline pipe. Lives inside the picker (not the
-   *  footer) so the pipe disappears together with the control when the
-   *  capability gate hides it — no orphaned separators. */
   withSeparator?: boolean;
-  /** Narrow composer: keep the icon, drop the text label (the label stays
-   *  in the tooltip / accessible name). Ignored when there is no icon. */
   iconOnly?: boolean;
-  /** Footer row (default) or the context row under the composer. */
   placement?: PickerPlacement;
 }
 
-/**
- * Combined Reasoning + Context Window + Service Tier picker.
- *
- * Replaces the separate `EffortPicker` and `ContextWindowPicker` that
- * used to render as two adjacent pills. Merged surface: one pill
- * shows "Effort · Context", one dropdown carries every model-level runtime
- * choice. Service tier lives here instead of taking a permanent footer slot.
- *
- * Null-slice fallback (Option C of the Stage C follow-up): when the
- * slice's effort or contextWindow is null, the picker resolves to the
- * model's default and renders THAT as the "current" value (label +
- * check). The user sees a consistent pill / dropdown state without
- * needing an explicit pick. The moment the user DOES pick something,
- * the slice value wins over the fallback.
- *
- * Render rules:
- *  - Hidden when `model` is null (capabilities unavailable).
- *  - Hidden when the model has no effort levels, ≤1 context-window options,
- *    AND no service-tier choice (e.g. Haiku 4.5 — nothing to pick).
- *  - The effort section only appears when the model has effort levels.
- *  - The context-window section only appears when the model has >1
- *    options.
- *  - The service-tier section only appears when the model supports fast mode.
- */
 export function ReasoningPicker({
   model,
   effortValue,
@@ -130,14 +89,10 @@ export function ReasoningPicker({
   const tierLabel = tiers.find((tier) => tier.value === currentTier)?.label ?? "Standard";
   const accelerated = ["fast", "priority", "ultrafast"].includes(currentTier);
 
-  // Haiku and other models without any configurable runtime choice: hide.
   if (!hasEffortSection && !hasContextSection && !hasServiceTierSection) {
     return null;
   }
 
-  // Option C fallback — null slice values resolve to the model's
-  // default. These are the values the pill reflects and the checkmarks
-  // test against.
   const currentEffort =
     effortValue && effortLevels.includes(effortValue)
       ? effortValue
@@ -161,12 +116,6 @@ export function ReasoningPicker({
       currentContextWindow)
     : null;
 
-  // Pill-label composition:
-  //  - Both sections populated: "Effort · Context"
-  //  - Only effort: just the effort label.
-  //  - Only context: just the context label (edge case; no Claude
-  //    model has this shape today but the branch keeps the picker
-  //    future-proof).
   const reasoningLabel = (() => {
     if (effortLabelText && contextLabelText) {
       return `${effortLabelText} · ${contextLabelText}`;
@@ -174,15 +123,11 @@ export function ReasoningPicker({
     return effortLabelText ?? contextLabelText ?? null;
   })();
   const triggerLabel = reasoningLabel ?? tierLabel;
-  // Plain "Standard" has no icon to fall back to, so it keeps its text.
   const showIconOnly = iconOnly && (accelerated || !!reasoningLabel);
   const triggerAriaLabel = reasoningLabel
     ? `Reasoning: ${reasoningLabel}; service tier: ${tierLabel}`
     : `Service tier: ${tierLabel}`;
 
-  // Every row shares one recipe: title over a muted description (wraps
-  // rather than truncating, so provider blurbs stay readable), check on
-  // the right.
   const optionRow = (
     title: string,
     description: string,
@@ -238,8 +183,6 @@ export function ReasoningPicker({
               <Brain className="size-3.5" />
             ) : null}
             {inContextRow ? (
-              // The context row sheds the window size first, then the
-              // effort itself; a label with no icon keeps its text.
               <span
                 className={cn(
                   "max-w-50 truncate",
@@ -278,8 +221,6 @@ export function ReasoningPicker({
           <Command
             label="Reasoning options"
             className={PICKER_COMMAND}
-            // Start keyboard focus on the current choice, so the highlight
-            // and the check mark never point at different rows on open.
             defaultValue={
               hasEffortSection && currentEffort
                 ? `effort:${currentEffort}`

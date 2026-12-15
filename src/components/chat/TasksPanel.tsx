@@ -8,8 +8,6 @@ import { StatusIndicator, type StatusKind } from "@/components/ui/status-indicat
 import type { TaskSnapshotItem, TasksSnapshot } from "@/tauri/events";
 import { withTimeFormat } from "@/lib/time-format";
 
-/** Overall run state, derived from the rows: every row done → complete;
- *  any row in progress → working; otherwise the plan is still queued. */
 type RunState = "queued" | "working" | "complete";
 
 function runStateOf(snapshot: TasksSnapshot): RunState {
@@ -61,7 +59,6 @@ function StatusGlyph({ task }: { task: TaskSnapshotItem }) {
   );
 }
 
-/** Snapshot → markdown checklist, for the footer's Copy action. */
 export function tasksToMarkdown(snapshot: TasksSnapshot): string {
   const lines = snapshot.tasks.map(
     (task) => `- [${task.status === "completed" ? "x" : " "}] ${task.title}`,
@@ -77,9 +74,7 @@ export function TasksPanel({
   actions,
 }: {
   snapshot: TasksSnapshot;
-  /** Clock time (ms) the snapshot was last applied; null hides the caption. */
   updatedAt?: number | null;
-  /** Pane actions (Copy), at the end of the status row. */
   actions?: ReactNode;
 }) {
   const total = snapshot.tasks.length;
@@ -97,9 +92,6 @@ export function TasksPanel({
       className="flex h-full min-h-0 flex-col bg-background"
       data-testid="tasks-panel"
     >
-      {/* Header earns its space: run state + counts + freshness on one
-          line over a 3px tone-colored bar. The tab already says "Tasks",
-          so the header doesn't restate it. */}
       <div className="shrink-0 px-3.5 pb-2 pt-3">
         <div className="mb-2 flex items-center gap-2.5">
           <span data-testid="tasks-status-badge" className="inline-flex">
@@ -146,8 +138,6 @@ export function TasksPanel({
 
       <ScrollArea className="min-h-0 flex-1">
         <div className="px-2.5 py-3">
-          {/* One-line intent in the agent's words — what makes an old
-              list legible when scrolling back. */}
           {snapshot.explanation && (
             <p className="mx-1.5 mb-3 text-label leading-relaxed text-muted-foreground">
               {snapshot.explanation}
@@ -205,10 +195,6 @@ export function TasksPanel({
   );
 }
 
-/**
- * The tasks pane's actions: Copy-as-markdown, at the end of the panel's own
- * status row (pass it as `TasksPanel`'s `actions`).
- */
 export function TasksPaneActions({ snapshot }: { snapshot: TasksSnapshot }) {
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<number | null>(null);
@@ -226,9 +212,7 @@ export function TasksPaneActions({ snapshot }: { snapshot: TasksSnapshot }) {
         if (copyTimer.current != null) window.clearTimeout(copyTimer.current);
         copyTimer.current = window.setTimeout(() => setCopied(false), 1500);
       })
-      .catch(() => {
-        /* best-effort */
-      });
+      .catch(() => {});
   }, [snapshot]);
 
   return (

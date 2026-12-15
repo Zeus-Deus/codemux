@@ -10,7 +10,6 @@ vi.mock("@/lib/perf/interaction-trace", () => ({
   isInteractionTraceEnabled: () => trace.enabled,
   markPaneReady: trace.ready,
 }));
-// Rows start hidden (opacity 0), the way the virtualizer parks them.
 vi.mock("./MessageList", () => ({
   MessageList: ({ workspaceId }: { workspaceId: string }) => (
     <div data-slot="transcript-list">

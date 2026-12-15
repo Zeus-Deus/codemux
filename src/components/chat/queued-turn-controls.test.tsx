@@ -126,7 +126,6 @@ describe("QueuedTurnsList", () => {
     expect(commands.agentChatMoveQueuedTurn).toHaveBeenLastCalledWith("claude", "t", "c", "b");
     fireEvent.keyDown(grips[1], { key: "ArrowDown" });
     expect(commands.agentChatMoveQueuedTurn).toHaveBeenLastCalledWith("claude", "t", "b", null);
-    // Nothing above the first or below the last.
     commands.agentChatMoveQueuedTurn.mockClear();
     fireEvent.keyDown(grips[0], { key: "ArrowUp" });
     fireEvent.keyDown(grips[2], { key: "ArrowDown" });
@@ -234,7 +233,6 @@ describe("useQueuedTurnEditor", () => {
     act(() => {
       saving = result.current.save("rewritten");
     });
-    // A second submit while saving does nothing.
     await act(() => result.current.save("again"));
     expect(commands.agentChatEditQueuedTurn).toHaveBeenCalledTimes(1);
     act(() => useAgentChatStore.getState().setInputDraft(thread, "next message"));
@@ -243,7 +241,6 @@ describe("useQueuedTurnEditor", () => {
       await saving;
     });
     expect(result.current.editingId).toBeNull();
-    // The displaced draft comes back above the newer typing.
     expect(draft()).toBe("half-typed\nnext message");
   });
 
@@ -262,7 +259,6 @@ describe("useQueuedTurnEditor", () => {
     seed("half-typed", [item("a"), item("b")]);
     const { result } = renderHook(() => useQueuedTurnEditor({ threadId: thread, provider: "claude" }));
     act(() => result.current.begin(item("a")));
-    // Removing B hands its text back to the composer holding A's edit.
     act(() => {
       useAgentChatStore.getState().applyEvent(thread, {
         type: "queued_turn_cancelled",
@@ -286,7 +282,6 @@ describe("useQueuedTurnEditor", () => {
     act(() => {
       saving = result.current.save("rewritten");
     });
-    // Dispatch promotes the bubble: it stays, no longer queued.
     seed("rewritten", [{ ...item("a"), queued: undefined }]);
     expect(result.current.editingId).toBe("a");
     await act(async () => {
@@ -302,7 +297,6 @@ describe("useQueuedTurnEditor", () => {
     const { result } = renderHook(() => useQueuedTurnEditor({ threadId: thread, provider: "claude" }));
     act(() => result.current.begin(item("a")));
     act(() => useAgentChatStore.getState().setInputDraft(thread, "my edit"));
-    // Dispatch promotes the bubble: it stays, no longer queued.
     seed("my edit", [{ ...item("a"), queued: undefined }]);
     expect(result.current.editingId).toBeNull();
     expect(draft()).toBe("half-typed\nmy edit");
@@ -322,7 +316,6 @@ describe("useQueuedTurnEditor", () => {
       });
       act(() => {
         const store = useAgentChatStore.getState();
-        // An accepted edit reached the bubble before the cancellation did.
         if (accepted) store.applyEvent(thread, { type: "queued_turn_edited", thread_id: thread, queued_id: "a", text: "E" });
         store.applyEvent(thread, { type: "queued_turn_cancelled", thread_id: thread, queued_id: "a" });
       });
@@ -391,7 +384,6 @@ describe("useQueuedTurnEditor", () => {
           queued_id: "a",
         });
       });
-    // Unchanged: the composer holds the displaced draft and the turn's text.
     seed("half-typed", [item("a")]);
     const first = renderHook(() => useQueuedTurnEditor({ threadId: thread, provider: "claude" }));
     act(() => first.result.current.begin(item("a")));
@@ -399,7 +391,6 @@ describe("useQueuedTurnEditor", () => {
     expect(first.result.current.editingId).toBeNull();
     expect(draft()).toBe("half-typed\ntext a");
     first.unmount();
-    // Edited: the edit is what returns, below the displaced draft.
     seed("half-typed", [item("a")]);
     const second = renderHook(() => useQueuedTurnEditor({ threadId: thread, provider: "claude" }));
     act(() => second.result.current.begin(item("a")));

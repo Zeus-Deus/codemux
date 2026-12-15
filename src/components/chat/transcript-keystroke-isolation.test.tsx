@@ -1,14 +1,4 @@
 /// <reference types="@testing-library/jest-dom/vitest" />
-/**
- * Exit gate for the chat-update isolation work: typing in the composer must
- * render ZERO timeline rows.
- *
- * The harness mirrors `AgentChatPane`'s store subscriptions (field-level
- * groups over the real store) rather than mounting the 2,800-line pane and
- * its ~40 Tauri commands. What is under test is the causal chain the pane
- * relies on: a draft write leaves the timeline group reference-equal, and
- * the memo boundary on `ChatTranscript` turns that into no row renders.
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
 import { useShallow } from "zustand/react/shallow";
@@ -27,8 +17,6 @@ vi.mock("./AssistantMessage", () => ({
   },
 }));
 
-// jsdom has no layout; mount a bounded tail window like the transcript's
-// virtualizer would.
 vi.mock("@legendapp/list/react", async () => {
   const React = await import("react");
   return {
@@ -80,8 +68,6 @@ function assistantMsg(seq: number, text: string): AssistantMessageItem {
   };
 }
 
-/** The subscription shape `AgentChatPane` uses, minus everything the
- *  transcript does not consume. */
 function Pane({ threadId }: { threadId: string }) {
   const draft = useAgentChatStore(
     (s) => s.threads[threadId]?.inputDraft ?? "",
@@ -146,8 +132,6 @@ describe("keystroke isolation", () => {
     useAgentChatStore.getState().setInputDraft(THREAD, "hello");
 
     const after = useAgentChatStore.getState().threads[THREAD];
-    // The slice object itself is replaced (that is what re-renders the
-    // composer) but nothing the transcript reads moved.
     expect(after).not.toBe(before);
     expect(after.messages).toBe(before.messages);
     expect(after.streaming).toBe(before.streaming);
@@ -172,9 +156,7 @@ describe("keystroke isolation", () => {
       }
     });
 
-    // The pane DOES re-render — it owns the composer.
     expect(paneRenders.count).toBeGreaterThan(paneBefore);
-    // The transcript does not.
     expect(rowRenders.size).toBe(rowsBefore.size);
     for (const [id, count] of rowsBefore) {
       expect(rowRenders.get(id)).toBe(count);

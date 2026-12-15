@@ -55,7 +55,6 @@ import { ReasoningPicker } from "./pickers/ReasoningPicker";
 import { ProviderLogo } from "./provider-logo";
 import { describeError } from "@/lib/describe-error";
 
-/** Same tones as the delegation card, so a started task reads the same. */
 const PHASE_LABEL: Record<DelegationPhase, string> = {
   ...DELEGATION_PHASE_LABEL,
   waiting: "Waiting for your answer",
@@ -86,7 +85,6 @@ function modelInfo(
   return provider ? selectModel(selectCapabilities(caps, provider), model) : null;
 }
 
-/** "Opus 4.8 · High": the model, then the effort when it has one. */
 function runLabel(
   caps: Capabilities,
   provider: AgentChatProviderKind | null,
@@ -102,8 +100,6 @@ function runLabel(
   return effortLabel ? `${name} · ${effortLabel}` : name;
 }
 
-/** Only the effort section of the composer's reasoning picker applies:
- *  the backend starts a follow-up with a model and an effort, nothing else. */
 function effortOnly(model: ChatModelInfo): ChatModelInfo {
   return {
     ...model,
@@ -114,18 +110,6 @@ function effortOnly(model: ChatModelInfo): ChatModelInfo {
   };
 }
 
-/**
- * Follow-up tasks the agent suggested with `suggest_tasks`. Nothing runs
- * until the user acts: Start runs a task as its own workspace on a new git
- * worktree branched from this workspace's latest commit; Do it here asks
- * this chat to do it now; Merge all brings finished branches back.
- *
- * Each task runs on the model and effort its row shows: the parent chat's
- * own by default, or the suggested provider's default model.
- *
- * Without a writable thread (a passive snapshot, a drill-in) it renders the
- * list read-only.
- */
 export const SuggestedTasksCard = memo(function SuggestedTasksCard({
   call,
   views,
@@ -173,7 +157,6 @@ export const SuggestedTasksCard = memo(function SuggestedTasksCard({
       chatEffort,
       defaultModel,
     });
-  /** What Start sends: the effort pinned to one the model accepts. */
   const resolvedRun = (index: number): FollowUpRun => {
     const run = runFor(index);
     return { ...run, effort: resolveFollowUpEffort(modelInfo(caps, run.provider, run.model), run.effort) };
@@ -212,8 +195,6 @@ export const SuggestedTasksCard = memo(function SuggestedTasksCard({
   const startAll = async () => {
     if (startingAll) return;
     setStartingAll(true);
-    // One at a time: each makes a worktree, and the backend refuses a
-    // second start of the same suggestion anyway.
     for (const index of notStarted) await start(index);
     setStartingAll(false);
   };
@@ -230,7 +211,6 @@ export const SuggestedTasksCard = memo(function SuggestedTasksCard({
         display_text: turn.displayText,
         model_override: null,
         effort_override: null,
-        // Runs in the chat's current mode, like a message sent by hand.
         permission_mode_override: turnPermissionOverride(
           chatProvider,
           mode,
@@ -256,7 +236,6 @@ export const SuggestedTasksCard = memo(function SuggestedTasksCard({
   };
 
   if (tasks.length === 0) return null;
-  // Merge all takes every finished child of this chat, not only this card's.
   const mergeable = mergeableCount(allRows);
   const summary = mergeResult ? mergeSummary(mergeResult) : null;
   const count = tasks.length;
@@ -266,7 +245,6 @@ export const SuggestedTasksCard = memo(function SuggestedTasksCard({
       data-testid="suggested-tasks-card"
       className="flex flex-col gap-1 rounded-lg bg-soft px-3.5 py-2.5"
     >
-      {/* min-h keeps the header still when its buttons come and go. */}
       <div className="flex min-h-8 items-center gap-2.5">
         <ListPlus className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
         <span className="min-w-0 flex-1 truncate text-body-sm font-semibold text-foreground">
@@ -420,11 +398,6 @@ function SuggestedTaskRow({
   );
 }
 
-/**
- * The composer's own model and effort pickers, side by side like its
- * footer. Changing provider resets effort to the new model's default; a
- * model change within a provider keeps it while the model accepts it.
- */
 function RunPicker({
   run,
   allowed,
@@ -442,8 +415,6 @@ function RunPicker({
   return (
     <div
       data-testid="suggested-task-run"
-      // The hover plate's padding sits outside the text column, so the
-      // logo lines up with the title above.
       className="-ml-2 flex min-w-0 flex-1 items-center"
     >
       <MultiProviderModelPicker

@@ -150,16 +150,12 @@ describe("SlashCommandPopup", () => {
     const headings = Array.from(popup.querySelectorAll("[cmdk-group-heading]"))
       .map((el) => el.textContent);
     expect(headings).toEqual(["Modes", "Skills"]);
-    // A command row reads as what you type, then what it does; its name
-    // stays on the row as the tooltip.
     expect(screen.getByText("/plan")).toBeInTheDocument();
     expect(screen.getByText("Plan and design before coding")).toHaveAttribute("title", "Plan");
     expect(screen.getByText("/debug")).toBeInTheDocument();
     expect(screen.getByText("Visual + UI work")).toHaveAttribute("title", "Codemux UI");
-    // A null footerNote renders no footer node.
     expect(screen.queryByTestId("slash-popup-footer")).not.toBeInTheDocument();
 
-    // cmdk's data-selected follows the controlled highlightedId.
     expect(screen.getByTestId("slash-item-mode:plan")).toHaveAttribute("data-selected", "true");
     expect(screen.getByTestId("slash-item-mode:debug")).not.toHaveAttribute("data-selected", "true");
     rerender(popupElement({ onSelect, highlightedId: "mode:debug" }));
@@ -199,16 +195,11 @@ describe("SlashCommandPopup", () => {
       />,
     );
     expect(screen.getByText("<pr-url>")).toBeInTheDocument();
-    // The description already carries the hint as its fallback.
     expect(screen.queryByText("<issue>")).toBeNull();
     expect(screen.getByText("/fix <issue>")).toBeInTheDocument();
   });
 
   it("renders the empty state alongside a footerNote when items are empty", () => {
-    // Empty filter and footer are orthogonal: the empty state describes
-    // the filter, the footer describes the skill-loading pipeline. Both
-    // render so the user knows why nothing matched AND what's happening
-    // with skills.
     renderPopup({
       items: [],
       highlightedId: null,

@@ -7,8 +7,6 @@ import type { ProviderRuntimeEvent } from "@/tauri/events";
 import { replayPayloads } from "./hydrate";
 import { applyEvent, createEmptyThreadState } from "./reducer";
 
-// Synthetic native envelopes based on `codex-cli 0.162.1 app-server generate-ts
-// --experimental`; shared with the Rust adapter to pin live/replay parity.
 const cases: Array<{
   name: string;
   item: { type: string; id: string; [key: string]: unknown };

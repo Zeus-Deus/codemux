@@ -123,7 +123,6 @@ describe("useAgentChatEvents", () => {
       expect(detachAgentChatOutput).toHaveBeenCalledWith("thread-1", 7),
     );
 
-    // Events racing the async detach are dropped client-side too.
     channel.onmessage(payloadFor("thread-1", "late"));
     expect(handler).not.toHaveBeenCalled();
   });
@@ -176,7 +175,6 @@ describe("useAgentChatEvents", () => {
   });
 
   it("releases the old channel on web-remote reconnect and the new one on unmount", async () => {
-    // Earlier tests leave their hooks mounted; they would re-attach too.
     cleanup();
     attachAgentChatOutput.mockClear();
     detachAgentChatOutput.mockClear();
@@ -188,7 +186,6 @@ describe("useAgentChatEvents", () => {
     const { unmount } = renderHook(() => useAgentChatEvents("thread-1", handler));
     const dead = lastChannel();
 
-    // The first connect is not a reconnect; a drop and recovery is.
     act(() => useRemoteConnectionStore.getState().setReconnecting("desk"));
     expect(attachAgentChatOutput).toHaveBeenCalledTimes(1);
     act(() => useRemoteConnectionStore.getState().setConnected("desk"));
@@ -219,7 +216,6 @@ describe("useAgentChatEvents", () => {
     await waitFor(() => expect(consoleError).toHaveBeenCalled());
     expect(unregisterCallback).toHaveBeenCalledWith(lastChannel().id);
     unmount();
-    // Let the rejected-detach microtask settle; detach must not fire.
     await act(async () => {});
     expect(detachAgentChatOutput).not.toHaveBeenCalled();
     consoleError.mockRestore();

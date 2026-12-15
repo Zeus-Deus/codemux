@@ -5,23 +5,6 @@ import { AskResolvedLine } from "./ask";
 import { Eyebrow } from "@/components/ui/eyebrow";
 import { USER_INPUT_SKIPPED_MESSAGE } from "./ComposerPendingInputPanel";
 
-/**
- * Right-aligned reply bubble that echoes the user's answer to an
- * AskUserQuestion prompt (`request_kind: "user-input"`) once it has
- * resolved. The interactive picker lives above the composer
- * (ComposerPendingInputPanel); after the user submits, that panel is
- * gone, so without this the transcript only showed a muted "Answered"
- * marker and it never looked like the user replied.
- *
- * The answer is already stored on the resolved request — the sidecar
- * relays the picker's `AskUserQuestionOutput` back as the decision's
- * `updated_input`, whose `answers` map is keyed by question text with
- * the chosen option label(s) as the value (comma-joined for
- * multiSelect). We read it back here instead of re-deriving anything.
- *
- * Styling deliberately mirrors `UserMessage` (the same soft filled block at
- * the right) so a submitted answer reads as a genuine user reply.
- */
 export const UserInputAnswer = memo(function UserInputAnswer({
   item,
 }: {
@@ -29,17 +12,12 @@ export const UserInputAnswer = memo(function UserInputAnswer({
 }) {
   const lines = extractAnswerLines(item);
 
-  // Resolved without a readable answer (e.g. the prompt was cancelled,
-  // or a future decision shape we don't parse) — fall back to the
-  // original muted marker so the row is never blank.
   if (lines.length === 0) {
     return (
       <AskResolvedLine outcome="cancelled">{unansweredLabel(item)}</AskResolvedLine>
     );
   }
 
-  // With a single question the value speaks for itself; with several,
-  // label each answer by its question header so the reply stays legible.
   const showHeaders = lines.length > 1;
 
   return (
@@ -64,10 +42,6 @@ export const UserInputAnswer = memo(function UserInputAnswer({
   );
 });
 
-/** Marker for a prompt resolved without a readable answer. Only the
- *  user's own Skip reads "Skipped": providers also deny a question when
- *  the run is interrupted ("Tool request was aborted."), which the user
- *  never chose. */
 function unansweredLabel(item: PermissionRequestItem): string {
   if (item.resolution.state !== "resolved") return "Answered";
   const { decision } = item.resolution;
@@ -81,16 +55,10 @@ function unansweredLabel(item: PermissionRequestItem): string {
 }
 
 interface AnswerLine {
-  /** Short question header (the chip label), when we can recover it from
-   *  the original prompt payload. `null` falls back to no label. */
   header: string | null;
-  /** The chosen option label(s) — the user's actual answer. */
   value: string;
 }
 
-/** Pull the human-readable answer(s) off a resolved user-input request.
- *  Returns `[]` for any non-resolved / non-`allow` / unparseable shape so
- *  the caller can degrade to the plain marker. */
 function extractAnswerLines(item: PermissionRequestItem): AnswerLine[] {
   if (item.resolution.state !== "resolved") return [];
   const { decision } = item.resolution;
@@ -111,8 +79,6 @@ function extractAnswerLines(item: PermissionRequestItem): AnswerLine[] {
     }));
 }
 
-/** The `answers` map off an `AskUserQuestionOutput`, or `null` if the
- *  payload isn't the shape we expect. */
 function readAnswers(input: unknown): Record<string, unknown> | null {
   if (!isRecord(input)) return null;
   const answers = input["answers"];
@@ -120,8 +86,6 @@ function readAnswers(input: unknown): Record<string, unknown> | null {
   return answers;
 }
 
-/** Map question text → its short `header` chip, read from the original
- *  prompt payload so multi-question replies can be labeled. */
 function buildHeaderMap(payload: unknown): Map<string, string> {
   const map = new Map<string, string>();
   if (!isRecord(payload)) return map;

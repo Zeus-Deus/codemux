@@ -180,20 +180,14 @@ describe("Composer + button + attach popup (Step 8 Stage 3)", () => {
   it("clicking the + button opens the command menu with MODES + ATTACH groups", () => {
     const { getByTestId, getByText, queryByText } = renderControlled();
     fireEvent.click(getByTestId("composer-attach-button"));
-    // The anchored command menu surface, with its search box.
     expect(getByTestId("composer-command-menu")).toBeInTheDocument();
     expect(getByTestId("composer-command-search")).toBeInTheDocument();
-    // MODES at the top — primary affordance now that the `+ Mode`
-    // dropdown is gone.
     expect(getByText("Plan")).toBeInTheDocument();
     expect(getByText("Debug")).toBeInTheDocument();
     expect(getByText("Ask")).toBeInTheDocument();
-    // ATTACH below.
     expect(getByText("File…")).toBeInTheDocument();
     expect(getByText("Folder…")).toBeInTheDocument();
     expect(getByText("GitHub Issue…")).toBeInTheDocument();
-    // NAVIGATION group dropped — `/` and `@` keyboard paths stay
-    // self-evident; the MODES section makes them discoverable.
     expect(queryByText("Slash commands")).toBeNull();
     expect(queryByText("Mention")).toBeNull();
   });
@@ -227,7 +221,6 @@ describe("Composer + button + attach popup (Step 8 Stage 3)", () => {
       expect(getByTestId(`slash-item-attach:${id}`).getAttribute("data-disabled")).toBe("true");
     }
     fireEvent.click(getByTestId("slash-item-attach:issue"));
-    // Still on main — File… still visible.
     expect(getByText("File…")).toBeInTheDocument();
   });
 
@@ -236,8 +229,6 @@ describe("Composer + button + attach popup (Step 8 Stage 3)", () => {
     const { getByTestId, getByText } = renderControlled({ provider });
     fireEvent.click(getByTestId("composer-attach-button"));
     const row = getByTestId("slash-item-workflow");
-    // cmdk emits `data-disabled="false"` for enabled items; either a
-    // missing attribute or "false" both mean "enabled".
     const attr = row.getAttribute("data-disabled");
     expect(attr === null || attr === "false").toBe(true);
     expect(getByText("Run a task on parallel agents")).toBeInTheDocument();
@@ -300,13 +291,9 @@ describe("Composer + button + attach popup (Step 8 Stage 3)", () => {
     fireEvent.click(getByTestId("composer-attach-button"));
     fireEvent.click(getByTestId("slash-item-attach:folder"));
     await findByText("src/components/chat");
-    // The redesigned command menu owns a focused search input; Escape
-    // is handled there (not on the textarea) and bubbles to the menu's
-    // Escape handler.
     fireEvent.keyDown(getByTestId("composer-command-search"), {
       key: "Escape",
     });
-    // Back on main: File… visible, folder rows gone.
     expect(getByText("File…")).toBeInTheDocument();
     expect(queryByText("src/components/chat")).toBeNull();
   });
@@ -327,7 +314,6 @@ describe("Composer + button + attach popup (Step 8 Stage 3)", () => {
     listProjectFilesMock.mockResolvedValue([makeFile()]);
     const { getByTestId, findByText, queryByText } = renderControlled({
     });
-    // Open mention popup by typing @
     const textarea = document.querySelector(
       'textarea',
     ) as HTMLTextAreaElement;
@@ -339,10 +325,7 @@ describe("Composer + button + attach popup (Step 8 Stage 3)", () => {
       },
     });
     await findByText("src/components/chat/Composer.tsx");
-    // Now click the + button — mention popup closes, attach popup opens
     fireEvent.click(getByTestId("composer-attach-button"));
-    // The mention row should no longer be visible (the file submode
-    // hasn't been picked yet so no row should show).
     expect(queryByText("src/components/chat/Composer.tsx")).toBeNull();
     expect(queryByText("File…")).toBeInTheDocument();
   });
@@ -389,8 +372,6 @@ describe("Composer command menu — search + structure (redesign)", () => {
     fireEvent.change(getByTestId("composer-command-search"), {
       target: { value: "debug" },
     });
-    // Only the Debug mode row survives — other modes + attach rows are
-    // filtered out across every group.
     expect(queryByTestId("slash-item-mode:debug")).not.toBeNull();
     expect(queryByTestId("slash-item-mode:plan")).toBeNull();
     expect(queryByTestId("slash-item-attach:file")).toBeNull();
@@ -404,7 +385,6 @@ describe("Composer command menu — search + structure (redesign)", () => {
     });
     expect(queryByTestId("slash-item-mode:plan")).not.toBeNull();
     expect(queryByTestId("slash-item-mode:ask")).toBeNull();
-    // Attach rows have no tag, so the slash-scoped match excludes them.
     expect(queryByTestId("slash-item-attach:file")).toBeNull();
   });
 
@@ -418,9 +398,6 @@ describe("Composer command menu — search + structure (redesign)", () => {
   });
 
   it("keeps disabled rows VISIBLE with their reason (not hidden) + dimmed", () => {
-    // Contract: outside a GitHub repo the Issue / PR rows must NOT
-    // disappear — they render in the quiet ink, non-selectable, with
-    // the reason swapped into the description slot.
     const { getByTestId } = renderControlled({ repoSupported: false });
     fireEvent.click(getByTestId("composer-attach-button"));
     const issue = getByTestId("slash-item-attach:issue");
@@ -432,8 +409,6 @@ describe("Composer command menu — search + structure (redesign)", () => {
   });
 
   it("Enter in the search box selects the first enabled row (cmdk nav)", () => {
-    // The menu's focused cmdk input owns keyboard nav; the first
-    // enabled row (Plan) is auto-highlighted, so Enter activates it.
     const onModeActivate = vi.fn();
     const { getByTestId } = renderControlled({ onModeActivate });
     fireEvent.click(getByTestId("composer-attach-button"));
@@ -465,13 +440,6 @@ describe("Composer + popup → GitHub Issue submode (Step 8 Stage 4)", () => {
     expect(row.textContent).toContain("gh auth login");
   });
 
-  // Regression: a missing CLI used to leave the hosting rows ENABLED —
-  // the preflight reported "not installed" as "the auth question does
-  // not apply", which the gate read as "nothing known to be wrong". The
-  // row opened a picker that could only error. A CLI that is not on
-  // PATH cannot serve a picker, so the rows gate on it too, and the
-  // copy names the download rather than a login for a binary that isn't
-  // there.
   it("disables the hosting rows when the provider CLI is not installed", () => {
     for (const providerAuthenticated of [false, null] as const) {
       cleanup();
@@ -513,24 +481,11 @@ describe("Composer + popup → GitHub Issue submode (Step 8 Stage 4)", () => {
     });
     fireEvent.click(getByTestId("composer-attach-button"));
     const row = getByTestId("slash-item-attach:issue");
-    // cmdk emits `data-disabled="false"` for enabled items; the
-    // composer-side gate sets the attr to "true" when disabled. Either
-    // a missing attribute or "false" both mean "enabled".
     const attr = row.getAttribute("data-disabled");
     expect(attr === null || attr === "false").toBe(true);
-    // The description copy must reflect the active affordance, not
-    // the disabled fallbacks.
     expect(row.textContent).toContain("Pick an issue from this repo");
   });
 
-  // Regression for Stage 4 bug: the user reported "Not a GitHub repo"
-  // copy on the row even though they were inside a verified GitHub
-  // repo. Root cause was Rust-side conflation between "is a GitHub
-  // repo" and "gh is authenticated". The Composer side of the contract
-  // is captured here: when the preflight result is `true`, the popup
-  // must NEVER show the "Not a GitHub repo" disabled copy regardless
-  // of the auth signal. (The backend test suite covers the matching
-  // contract on the Rust side via remote_text_points_at_github_*.)
   it("never shows 'Not a GitHub repo' when repoSupported is true", () => {
     for (const providerAuthenticated of [true, false, null] as const) {
       cleanup();
@@ -555,14 +510,10 @@ describe("Composer + popup → GitHub Issue submode (Step 8 Stage 4)", () => {
     });
     fireEvent.click(getByTestId("composer-attach-button"));
     fireEvent.click(getByTestId("slash-item-attach:issue"));
-    // The picker panel renders a Search input — the affordance the user
-    // reported missing in the prior flat-row implementation.
     expect(getByPlaceholderText("Search issues...")).toBeInTheDocument();
     expect(getByTestId("composer-issue-picker")).toBeInTheDocument();
     await findByText("Backend endpoints");
     await findByText("Dark mode toggle");
-    // Lucide ships each icon with a `lucide-<name>` class: one open-state
-    // icon (CircleDot, success tint) and one closed (CircleCheck, muted).
     expect(container.querySelectorAll("svg.lucide-circle-dot.text-ok")).toHaveLength(1);
     expect(container.querySelectorAll("svg.lucide-circle-check.text-muted-foreground")).toHaveLength(1);
   });
@@ -588,8 +539,6 @@ describe("Composer + popup → GitHub Issue submode (Step 8 Stage 4)", () => {
     expect(finalDraft).toBe("@#92 ");
   });
 
-  // The IssuePickerPanel maps generic errors to "Failed to load issues" and
-  // auth-flavoured ones to the "Connect GitHub" hint.
   it.each([
     ["rate-limited", "Failed to load issues"],
     ["gh CLI is not authenticated. Run: gh auth login", "Connect GitHub to link issues"],
@@ -649,7 +598,6 @@ describe("+ menu → Workflows panel", () => {
     const plus = getByTestId("composer-attach-button");
     expect(plus).not.toBeDisabled();
     fireEvent.click(plus);
-    // Chat actions need the session; workspace navigation doesn't.
     expect(getByTestId("slash-item-attach:file")).toHaveAttribute("aria-disabled", "true");
     fireEvent.click(getByTestId("slash-item-workflows:panel"));
     expect(setRightPanelTab).toHaveBeenCalledWith("ws-local", "workflows");
@@ -709,9 +657,6 @@ describe("+ menu → Chat…", () => {
   });
 
   it("picks a chat when its provider/timestamp corner is clicked", async () => {
-    // The trailing adornment on a chat row is plain text, so it must
-    // stay click-through — guarding it turns the right-hand slice of
-    // the row into a dead zone.
     const session = makeSession();
     listSessionMentionsMock.mockResolvedValue([session]);
     const onAttachSession = vi.fn();

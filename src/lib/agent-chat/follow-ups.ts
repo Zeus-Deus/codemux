@@ -25,9 +25,6 @@ import { isRecord } from "@/lib/is-record";
  * Pure and side-effect-free so every parser is unit-testable.
  */
 
-/** Claude sees host tools as `mcp__codemux__suggest_tasks` (prefixed again
- *  by the SDK's virtual server), Codex as `codemux_mcp__codemux__…`; all end
- *  in the server-scoped name. Another server's `suggest_tasks` does not match. */
 const TOOL_NAME = /(?:^|__)codemux__suggest_tasks$/;
 const CODEX_ENVELOPES = new Set(["dynamicToolCall", "mcpToolCall"]);
 
@@ -36,7 +33,6 @@ export const MAX_SUGGESTED_TASKS = 5;
 export interface SuggestedTask {
   title: string;
   task: string;
-  /** The agent's suggested default, when it named a known one. */
   provider: AgentChatProviderKind | null;
 }
 
@@ -64,9 +60,6 @@ export function isSuggestToolName(name: string): boolean {
   return TOOL_NAME.test(name);
 }
 
-/** The tasks a call suggests, or null for any other tool. Mirrors the
- *  backend's validation loosely: a task needs a brief; a missing title
- *  falls back to the brief's first line. */
 export function suggestedTasksOf(item: ToolCallItem): SuggestedTask[] | null {
   const { name, args } = toolCall(item);
   if (!isSuggestToolName(name) || !isRecord(args) || !Array.isArray(args.tasks)) return null;
@@ -82,7 +75,6 @@ export function suggestedTasksOf(item: ToolCallItem): SuggestedTask[] | null {
   return tasks;
 }
 
-// Tool-call items are copy-on-write; cache the parse by identity.
 const tasksCache = new WeakMap<ToolCallItem, SuggestedTask[] | null>();
 
 export function cachedSuggestedTasks(item: ToolCallItem): SuggestedTask[] | null {
@@ -92,8 +84,6 @@ export function cachedSuggestedTasks(item: ToolCallItem): SuggestedTask[] | null
   return tasks;
 }
 
-/** A `suggest_tasks` call the card can show: it parsed, and the backend did
- *  not refuse it. A refused call stays an ordinary (error) tool row. */
 export function isSuggestToolCall(item: ChatViewItem): item is ToolCallItem {
   if (item.kind !== "tool_call" || item.status === "error") return false;
   const name = item.tool_name;
@@ -102,17 +92,10 @@ export function isSuggestToolCall(item: ChatViewItem): item is ToolCallItem {
   return tasks != null && tasks.length > 0;
 }
 
-/** `parent_item_id` of the row a started suggestion fills. */
 export function suggestionKey(toolUseId: string, index: number): string {
   return `${toolUseId}#${index}`;
 }
 
-/**
- * Started suggestions' live rows, keyed by `suggestionKey`, plus the row ids
- * they claim so the transcript does not show them again as orphan
- * delegation cards. Only rows of calls present in `messages` are claimed;
- * a row whose call was trimmed still renders on its own.
- */
 export function linkSuggestedTasks(messages: readonly ChatViewItem[]): {
   viewByKey: Map<string, SubagentView>;
   claimed: Set<string>;
@@ -138,7 +121,6 @@ export function linkSuggestedTasks(messages: readonly ChatViewItem[]): {
   return { viewByKey, claimed };
 }
 
-/** The views for one call's suggestions, by index. */
 export function viewsForCall(
   call: ToolCallItem,
   viewByKey: ReadonlyMap<string, SubagentView>,
@@ -147,23 +129,12 @@ export function viewsForCall(
   return tasks.map((_, index) => viewByKey.get(suggestionKey(call.tool_use_id, index)) ?? null);
 }
 
-// ── What a task runs on ──
-
-/** Provider, model and effort a suggestion starts with. `effort` null means
- *  "the model's default" until {@link resolveFollowUpEffort} pins it. */
 export interface FollowUpRun {
   provider: AgentChatProviderKind;
   model: string | null;
   effort: string | null;
 }
 
-/**
- * The run a not-yet-started suggestion defaults to. The parent chat's own
- * provider, model and effort, so a follow-up runs like the chat it came
- * from; a suggestion that names another provider gets that provider's
- * default model and effort instead. Providers the backend cannot run
- * (`allowed`) are skipped.
- */
 export function defaultFollowUpRun(input: {
   task: SuggestedTask;
   allowed: readonly AgentChatProviderKind[];
@@ -187,8 +158,6 @@ export function defaultFollowUpRun(input: {
   return fresh(allowed[0] ?? "claude");
 }
 
-/** The effort to send: an explicit choice the model accepts, otherwise the
- *  model's default. Kept as-is while the model's catalog is unknown. */
 export function resolveFollowUpEffort(
   model: ChatModelInfo | null,
   effort: string | null,
@@ -198,30 +167,21 @@ export function resolveFollowUpEffort(
   return model.default_effort ?? null;
 }
 
-// ── A started task's row ──
-
 export interface StartedTaskState {
   phase: DelegationPhase;
-  /** The agent, model and effort it runs on, once the backend reported
-   *  them. Model and effort are null when it runs on the defaults. */
   provider: AgentChatProviderKind | null;
   model: string | null;
   effort: string | null;
-  /** Status line: what it is doing, its report's first line, or why it ended. */
   line: string;
   childThreadId: string | null;
   workspaceId: string | null;
   branch: string | null;
-  /** "+12 −3" once the task finished and the branch was measured. */
   diff: string | null;
   merged: boolean;
-  /** Finished with work left uncommitted in its worktree. */
   uncommitted: number;
   live: boolean;
 }
 
-/** Phase from the durable row alone, before the live card row arrives:
- *  a running row with no card yet is still starting its workspace. */
 const OUTCOME_PHASE: Record<string, DelegationPhase> = {
   running: "starting",
   completed: "done",
@@ -229,8 +189,6 @@ const OUTCOME_PHASE: Record<string, DelegationPhase> = {
   stopped: "stopped",
 };
 
-/** Merge the durable row (always there once started) with the live card
- *  row (once the backend reported it). The live row wins on phase. */
 export function startedTaskState(
   row: FollowUpTaskRow | null,
   view: SubagentView | null,
@@ -268,13 +226,10 @@ export function startedTaskState(
   };
 }
 
-/** Rows Merge all would take: finished, not merged yet. */
 export function mergeableCount(rows: readonly FollowUpTaskRow[]): number {
   return rows.filter((row) => row.outcome === "completed" && !row.merged).length;
 }
 
-/** The user turn "Do it here" sends: the full brief for the model, a short
- *  line for the transcript (the card above already shows the brief). */
 export function doItHereTurn(task: SuggestedTask): { text: string; displayText: string } {
   return {
     text: `Please do this suggested follow-up task now, here in this chat:\n\n${task.title}\n\n${task.task}`,
@@ -282,7 +237,6 @@ export function doItHereTurn(task: SuggestedTask): { text: string; displayText: 
   };
 }
 
-/** One readable sentence for a Merge all result. */
 export function mergeSummary(result: {
   target_branch: string | null;
   merged: Array<{ title: string }>;

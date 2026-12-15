@@ -4,7 +4,6 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 type Lookup = { account_id: string; bound: boolean };
 
 const { lookups, switchThread } = vi.hoisted(() => ({
-  // Each binding read waits until the test answers it.
   lookups: [] as { threadId: string; resolve: (value: Lookup) => void }[],
   switchThread: vi.fn(async (_threadId: string, accountId: string) => ({ account_id: accountId, carried: true })),
 }));
@@ -36,7 +35,6 @@ const WORK = account("codex-work", "Work");
 
 const bound = (account_id: string): Lookup => ({ account_id, bound: true });
 
-/** Answer the oldest unanswered read of `threadId`. */
 async function answer(threadId: string, value: Lookup) {
   const index = lookups.findIndex((l) => l.threadId === threadId);
   expect(index).toBeGreaterThanOrEqual(0);
@@ -47,7 +45,6 @@ async function answer(threadId: string, value: Lookup) {
 beforeEach(() => {
   lookups.length = 0;
   switchThread.mockClear();
-  // Account options are already cached; only the binding is unknown.
   useProviderAccounts.setState({ accounts: [DEFAULT, WORK], defaults: {}, picks: {}, bindingRevisions: {} });
 });
 
@@ -84,10 +81,8 @@ it("ignores a read begun before a switch that answers after it", async () => {
   const { result } = renderHook(() => useThreadAccount("codex", "chat-a"));
   await answer("chat-a", bound("default"));
 
-  // A refresh starts, then the chat moves to Work before it answers.
   act(() => result.current.refreshIdentities());
   await act(() => result.current.choose(WORK));
-  // The read after the move answers first, the stale one last.
   const stale = lookups.shift()!;
   await answer("chat-a", bound("codex-work"));
   await act(async () => stale.resolve(bound("default")));
@@ -107,18 +102,15 @@ it("a draft that just started is not a draft to pick for", async () => {
   await answer("draft-a", unbound("default"));
   expect(result.current.ready).toBe(true);
 
-  // The first send starts the session on Default; its binding read is pending.
   act(() => setStreaming("draft-a", true));
   expect(result.current.ready).toBe(false);
   await act(() => result.current.choose(WORK));
-  // Nor once that turn ends before a read confirms the binding.
   act(() => setStreaming("draft-a", false));
   expect(result.current.ready).toBe(false);
   await act(() => result.current.choose(WORK));
   expect(useProviderAccounts.getState().picks[pickKey("codex", "draft-a")]).toBe("default");
   expect(switchThread).not.toHaveBeenCalled();
 
-  // Only the read begun after the run answers.
   const reads = lookups.splice(0);
   await act(async () => reads[reads.length - 1].resolve(bound("default")));
   expect(result.current.ready).toBe(true);
@@ -152,7 +144,6 @@ it("another chat's finished move does not drop this chat's answer", async () => 
 });
 
 it("a second view of a draft never overrides its explicit pick", async () => {
-  // A catalog reader and the picker each hold a view; the reader answers first.
   const { result } = renderHook(() => ({
     reader: useThreadAccount("codex", "draft-b"),
     picker: useThreadAccount("codex", "draft-b"),
@@ -161,7 +152,6 @@ it("a second view of a draft never overrides its explicit pick", async () => {
   await answer("draft-b", unbound("default"));
   await act(() => result.current.picker.choose(DEFAULT));
 
-  // The app-wide default changes to Work; both views re-read.
   act(() => result.current.reader.refreshIdentities());
   await answer("draft-b", unbound("codex-work"));
   act(() => result.current.picker.refreshIdentities());
@@ -171,7 +161,6 @@ it("a second view of a draft never overrides its explicit pick", async () => {
 });
 
 it("refreshing one view of a chat re-reads every view of it", async () => {
-  // The picker's header and a catalog reader each hold a view.
   const { result } = renderHook(() => ({
     header: useThreadAccount("codex", "chat-c"),
     catalog: useThreadAccount("codex", "chat-c"),
@@ -179,7 +168,6 @@ it("refreshing one view of a chat re-reads every view of it", async () => {
   await answer("chat-c", bound("default"));
   await answer("chat-c", bound("default"));
 
-  // Another client moved the idle chat to Work; opening the picker refreshes.
   act(() => result.current.header.refreshIdentities());
   while (lookups.some((l) => l.threadId === "chat-c")) await answer("chat-c", bound("codex-work"));
 

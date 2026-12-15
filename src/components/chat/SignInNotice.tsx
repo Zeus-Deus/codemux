@@ -8,13 +8,6 @@ import type { AgentChatProviderKind } from "@/tauri/types";
 const ACTION_CLASS =
   "shrink-0 rounded-sm px-1.5 py-0.5 text-label font-medium text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground disabled:text-subtle-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring";
 
-/**
- * Transcript row for a run that failed because the provider's CLI is
- * signed out. Same line as a session error, plus the two actions that
- * fix it. The actions always show: the failed run is fresher evidence than
- * the cached health report, which is often a `ready` probed when the pane
- * mounted, before the CLI was signed out or its token was revoked.
- */
 export function SignInNotice({
   provider,
   message,

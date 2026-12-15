@@ -81,7 +81,6 @@ function renderComposer(props: Partial<ComposerProps> = {}) {
   return { ...result, wrapper, body, textarea };
 }
 
-/** A nearly full window: the only usage the composer itself shows. */
 const USAGE = { used_tokens: 188_000, max_tokens: 200_000 };
 
 afterEach(() => {
@@ -97,20 +96,17 @@ describe("Composer box", () => {
       contextUsage: USAGE,
     });
     expect(wrapper()).toHaveClass("rounded-lg", "border", "border-line-strong", "bg-popover");
-    // Nothing folds: the text area is always there, above the toolbar.
     expect(body()).not.toHaveAttribute("data-collapsed");
     expect(body().compareDocumentPosition(getByTestId("composer-controls-row"))).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
     expect(wrapper()).toContainElement(getByTestId("composer-controls-row"));
     expect(queryByTestId("composer-chin")).toBeNull();
-    // The placeholder lives in the textarea, not in the toolbar.
     expect(getByTestId("composer-gap")).not.toHaveTextContent("Reply or steer the agent…");
     expect(wrapper().querySelector("textarea")).toHaveAttribute(
       "placeholder",
       "Reply or steer the agent…",
     );
-    // A nearly full window warns from the toolbar.
     expect(getByTestId("composer-controls-row")).toContainElement(
       getByTestId("context-usage-trigger"),
     );
@@ -147,7 +143,6 @@ describe("Composer box", () => {
     const gap = result.getByTestId("composer-gap");
     gap.style.minWidth = "0px";
     gap.style.paddingLeft = "8px";
-    // Without a readout, the small phone gap leaves the model label intact.
     expect(result.getByTitle("Claude Opus 4.8")).toHaveTextContent("Claude Opus 4.8");
     return { result, gap, props };
   }
@@ -176,7 +171,6 @@ describe("Composer box", () => {
 
   it("offers Stop but no delivery choice while a turn streams without a draft", () => {
     const { queryByRole, getByRole } = renderComposer({ streaming: true });
-    // Queue / steer only appears once there is something to send.
     expect(queryByRole("button", { name: /Message delivery/ })).toBeNull();
     expect(getByRole("button", { name: "Stop" })).toBeInTheDocument();
   });
@@ -322,7 +316,6 @@ describe("nextFooterFit", () => {
   });
 
   it("measures against the given minimum gap", () => {
-    // A phone's card leaves only 30px of gap: enough there, not on desktop.
     const prev = fit(0);
     expect(nextFooterFit(prev, "k", 358, 30, 12)).toBe(prev);
     expect(nextFooterFit(prev, "k", 358, 10, 12)).toEqual(fit(1, [360]));
@@ -347,7 +340,6 @@ describe("footerMinGapFor", () => {
   });
 
   it("stays above the gap's own floor, so an overflowing row still steps", () => {
-    // Desktop reserves 50px for the context ring; a phone only has padding.
     expect(footerMinGapFor(358, 50)).toBe(54);
     expect(footerMinGapFor(358, 8)).toBe(12);
   });
@@ -366,7 +358,6 @@ describe("Composer /permissions", () => {
         { value: "bypassPermissions", label: "Full access", description: "", is_default: false },
       ],
     });
-    // The row gave up its last step: access lives in the + menu.
     const row = within(result.getByTestId("composer-controls-row"));
     expect(row.queryByRole("button", { name: /Ask/ })).toBeNull();
     const textarea = result.textarea();

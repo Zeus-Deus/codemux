@@ -17,22 +17,10 @@ import {
 } from "@/tauri/commands";
 
 export interface SessionSelectorProps {
-  /** Workspace the dropdown is scoped to. */
   workspaceId: string;
-  /** Cwd of the pane. `null` widens the scope to every session in
-   *  the workspace (used for the Home pane). */
   cwd: string | null;
-  /** Thread id of the session currently shown in the pane — used to
-   *  highlight the active row and to suppress selection when the
-   *  user re-clicks it. */
   activeThreadId: string | null;
-  /** Called when the user picks a past session to reopen. The caller
-   *  is responsible for stopping the current session and starting a
-   *  fresh one with the record's `sdk_session_id` passed through as
-   *  the SDK `resume` field. */
   onSelect: (record: AgentChatSessionRecord) => void;
-  /** Called when the user clicks "New chat" at the top of the
-   *  dropdown. */
   onNewChat: () => void;
   /**
    * Test seam — when provided, skip the `agent_chat_list_sessions`
@@ -40,10 +28,7 @@ export interface SessionSelectorProps {
    * tests drive the dropdown without stubbing out Tauri.
    */
   sessionsOverride?: AgentChatSessionRecord[];
-  /** Same purpose as `sessionsOverride` — skips the delete invoke so
-   *  tests can assert behaviour without a real backend. */
   onDeleteOverride?: (threadId: string) => void;
-  /** Extra rows under New chat (see `SessionHistoryList.footerItem`). */
   footerItem?: React.ReactNode;
 }
 

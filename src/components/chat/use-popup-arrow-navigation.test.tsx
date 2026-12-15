@@ -47,7 +47,6 @@ describe("popup arrow navigation", () => {
     const queuedFrame = [...frames.values()][0];
     act(() => window.dispatchEvent(new KeyboardEvent("keyup", { key })));
     expect(frames.size).toBe(0);
-    // Even a late native repeat or an already dequeued callback cannot restart it.
     act(() => {
       queuedFrame(performance.now());
       result.current.navigate(press(key, true));
@@ -61,7 +60,6 @@ describe("popup arrow navigation", () => {
   it("drops repeats that queued up behind slow frames", () => {
     const { result, move, frames, tick } = setup();
     act(() => result.current.navigate(press("ArrowDown", false)));
-    // WebKitGTK hands over backed-up repeats long after they were pressed.
     for (let i = 0; i < 50; i++) act(() => result.current.navigate(press("ArrowDown", true, 500)));
     expect(frames.size).toBe(0);
     act(() => result.current.navigate(press("ArrowDown", true)));

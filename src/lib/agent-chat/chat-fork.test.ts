@@ -58,7 +58,6 @@ describe("computeForkPoints", () => {
   );
 
   it("reads the transcript in display order, not array order", () => {
-    // U2 and U3 were queued, then promoted with later seqs in their old slots.
     const items = [
       user("u1", 1, { seq: 1 }),
       user("u2", 10, { seq: 3 }),
@@ -82,7 +81,6 @@ describe("computeForkPoints", () => {
       user("optimistic", undefined),
       reply("a2", { streaming: true } as Partial<ChatViewItem>),
     ].map((item, seq) => ({ ...item, seq }));
-    // a1 is followed by a sent prompt with no durable row yet: no cut.
     expect([...computeForkPoints(items, "claude", false)]).toEqual([]);
   });
 });

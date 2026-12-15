@@ -93,7 +93,6 @@ interface HarnessProps {
   onEdit?: (queuedId: string, text: string) => void;
 }
 
-/** Mirrors AgentChatPane's wiring: every occupant source feeding one strip. */
 function Harness({
   messages = [],
   threadId = "t1",
@@ -119,7 +118,6 @@ function Harness({
 }
 
 const rows = () => screen.queryAllByTestId("composer-strip-row");
-/** The Working symbol: the vocabulary's turning arc. */
 const spinners = () => document.querySelectorAll('[data-status-kind="working"]');
 
 describe("ComposerStrip — shell", () => {
@@ -133,14 +131,12 @@ describe("ComposerStrip — shell", () => {
     const strip = screen.getByTestId("composer-strip");
     const shell = screen.getByTestId("composer-strip-shell");
     expect(strip).toContainElement(shell);
-    // On the panel itself; never tinted per occupant.
     expect(shell.className).toContain(COMPOSER_STRIP_SURFACE);
     for (const cls of shell.className.split(/\s+/)) {
       expect(cls).not.toMatch(/^(border|rounded|-?mb-|shadow)/);
     }
     const row = rows()[0];
     expect(row.firstElementChild?.className).toContain(STRIP_ROW_HEIGHT);
-    // Monitoring carries the still Monitoring eye.
     const mark = screen.getByTestId("composer-strip-monitoring-dot");
     const symbol = mark.querySelector('[data-slot="status-symbol"]');
     expect(symbol).toHaveAttribute("data-status-kind", "monitoring");
@@ -174,7 +170,6 @@ describe("ComposerStrip — list", () => {
     expect(rows()).toHaveLength(1);
     expect(rows()[0]).toHaveAttribute("data-kind", "monitoring");
     expect(rows()[0]).toHaveTextContent("CI on PR #482");
-    // 2 subagents + 1 queued message behind the lead.
     expect(screen.getByTestId("composer-strip-toggle")).toHaveTextContent("+3");
   });
 
@@ -216,7 +211,6 @@ describe("ComposerStrip — list", () => {
     expect(onJump).toHaveBeenCalledWith("run-1");
     fireEvent.click(within(rows()[2]).getByRole("button", { name: "Edit" }));
     expect(onEdit).toHaveBeenCalledWith("q-1", "and then run the tests");
-    // Actions never close the list — only the user's toggle does.
     expect(screen.getByTestId("composer-strip")).toHaveAttribute("data-open");
   });
 
@@ -239,8 +233,6 @@ describe("ComposerStrip — list", () => {
   });
 
   it("leaves Escape to the page above it while its workspace is inert", () => {
-    // A utility page (Pull requests, Usage, …) covers the workspace and
-    // marks it `inert`. Claiming Escape there would leave the page open.
     const { container } = render(
       <div inert>
         <Harness messages={busy} />
@@ -257,7 +249,6 @@ describe("ComposerStrip — list", () => {
     const { rerender } = render(<Harness messages={busy} />);
     fireEvent.click(screen.getByTestId("composer-strip-toggle"));
     rerender(<Harness messages={[]} streaming={false} />);
-    // The finished flash still occupies the strip for a moment.
     rerender(<Harness messages={[]} threadId="t2" />);
     expect(screen.queryByTestId("composer-strip")).toBeNull();
     rerender(<Harness messages={busy} threadId="t2" />);
@@ -504,7 +495,6 @@ describe("ComposerStrip — goal", () => {
     expect(screen.getByRole("button", { name: "Show goal" })).toBeInTheDocument();
     expect(screen.queryByTestId("composer-strip-goal-resume")).toBeNull();
     expect(screen.queryByTestId("composer-strip-goal-edge")).toBeNull();
-    // Resting height is one strip row.
     expect(row.firstElementChild?.className).toContain(STRIP_ROW_HEIGHT);
   });
 
@@ -543,7 +533,6 @@ describe("ComposerStrip — goal", () => {
       />,
     );
     expect(within(goalRow()).getByText("Goal interrupted")).toBeInTheDocument();
-    // Said in words and the needs-you ink, not with a tint or an edge.
     expect(within(goalRow()).getByText("Goal interrupted")).toHaveClass("text-needs-you");
     expect(screen.queryByTestId("composer-strip-goal-tint")).toBeNull();
     expect(screen.queryByTestId("composer-strip-goal-edge")).toBeNull();
@@ -681,8 +670,6 @@ describe("ComposerStrip — usage limit", () => {
     document.querySelector<HTMLElement>('[data-kind="usage"]')!;
 
   it("armed: counts down to the automatic resume with Cancel and Try now", () => {
-    // Pin the clock to midday: 72 minutes after a late-evening "now" crosses
-    // midnight, and the resume time then reads "Wed 00:52" instead of "00:52".
     vi.useFakeTimers();
     vi.setSystemTime(new Date(2026, 0, 14, 12, 0, 0));
     const at = Date.now() + 72 * MIN;
@@ -773,7 +760,6 @@ describe("ComposerStrip — usage limit", () => {
     fireEvent.click(screen.getByTestId("composer-strip-usage-try-now"));
     await waitFor(() => expect(onResume).toHaveBeenCalledTimes(1));
 
-    // The backend clears the schedule before dispatching: same limit, disarmed.
     rerender(
       <UsageHarness
         usageLimit={{ ...armed, autoResumeAtMs: null, autoResumeBlockedReason: "cancelled" }}
@@ -788,7 +774,6 @@ describe("ComposerStrip — usage limit", () => {
     fireEvent.click(tryNow);
     expect(onResume).toHaveBeenCalledTimes(1);
 
-    // A newer limit supersedes the click…
     const newer = limit({ at: armed.at + 1 });
     rerender(<UsageHarness usageLimit={newer} onResume={onResume} />);
     const resume = screen.getByTestId("composer-strip-usage-resume");
@@ -797,7 +782,6 @@ describe("ComposerStrip — usage limit", () => {
     fireEvent.click(resume);
     await waitFor(() => expect(onResume).toHaveBeenCalledTimes(2));
 
-    // …and the older click settling does not release the newer one.
     await act(async () => settle[0]!());
     expect(screen.getByTestId("composer-strip-usage-resume")).toHaveTextContent("Resuming…");
     expect(screen.getByTestId("composer-strip-usage-resume")).toBeDisabled();
@@ -951,7 +935,6 @@ describe("ComposerStrip — pending approval", () => {
     expect(lead).toHaveAttribute("data-kind", "approval");
     expect(within(lead).getByText("Needs approval")).toBeInTheDocument();
     expect(within(lead).getByText("Bash · npm test")).toBeInTheDocument();
-    // Waiting on a human is not running work.
     expect(spinners()).toHaveLength(0);
 
     fireEvent.click(screen.getByTestId("composer-strip-approval-allow"));

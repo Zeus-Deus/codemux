@@ -98,8 +98,6 @@ describe("SessionSelector", () => {
   });
 
   it("groups visible sessions into date buckets", () => {
-    // The component uses Date.now(); pin it so the buckets are
-    // deterministic.
     const nowSpy = vi
       .spyOn(Date, "now")
       .mockReturnValue(new Date("2026-04-24T15:00:00Z").getTime());
@@ -172,8 +170,6 @@ describe("SessionSelector", () => {
       />,
     );
     openMenu();
-    // Click the row (not the trigger — the trigger also shows
-    // "Active" since it mirrors the active session's title).
     fireEvent.click(screen.getByTestId("session-row-t-active"));
     expect(onSelect).not.toHaveBeenCalled();
   });

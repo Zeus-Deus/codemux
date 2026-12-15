@@ -8,9 +8,6 @@ import type { BranchDetail, WorkspaceSnapshot } from "@/tauri/types";
 import type { HostView } from "@/tauri/commands";
 import { host } from "@/components/devices/host-fixtures.test-utils";
 
-// ── App-store mock — keep
-// the real grouping helper, stub the store hooks against a
-// test-controlled workspace list. ──
 let currentWorkspaces: WorkspaceSnapshot[] = [];
 
 function makeWs(overrides: Partial<WorkspaceSnapshot>): WorkspaceSnapshot {
@@ -71,10 +68,6 @@ vi.mock("@/stores/local-device-store", () => ({
 
 vi.mock("@/tauri/commands", () => ({
   listBranchesDetailed: vi.fn(),
-  // Probe fallback used by ThreadScopeRow when no workspace row carries
-  // the project's `is_git` flag. Defaults to true (git repo) so the
-  // checkout/branch controls render as they did pre-probe; individual
-  // tests override it to exercise the non-git path.
   checkIsGitRepo: vi.fn().mockResolvedValue(true),
 }));
 
@@ -124,10 +117,6 @@ function renderRow(overrides: Partial<ThreadScopeRowProps> = {}) {
   };
 }
 
-/** Controlled harness: the real composer stores `checkoutMode` /
- *  `baseBranch` in the draft and feeds them back down, so the pill shows
- *  whatever the row seeds. `renderRow` freezes those props, which is fine
- *  for click assertions but hides the seeding effect's result. */
 function renderControlled(
   initial: {
     checkoutMode?: "current" | "worktree";
@@ -228,9 +217,7 @@ describe("ThreadScopeRow", () => {
       expect(screen.getByText("zeus's checkout")).toBeInTheDocument();
       expect(screen.queryByText("feature-x")).toBeNull();
       expect(screen.queryByText(/^From$/)).toBeNull();
-      // Read-only: the device's branch can't be picked from here.
       expect(screen.getByText("zeus's checkout").closest("button")).toBeNull();
-      // This machine's branches are never read for it.
       await Promise.resolve();
       expect(listBranchesDetailed).not.toHaveBeenCalled();
       expect(onChangeBaseBranch).not.toHaveBeenCalled();
@@ -309,7 +296,6 @@ describe("ThreadScopeRow", () => {
       });
       await user.click(screen.getByText("main"));
       const rows = await screen.findAllByText("main");
-      // Click the row inside the popover list (not the trigger).
       await user.click(rows[rows.length - 1]);
       expect(onChangeCheckoutMode).not.toHaveBeenCalled();
       expect(onChangeBaseBranch).toHaveBeenCalledWith("main");

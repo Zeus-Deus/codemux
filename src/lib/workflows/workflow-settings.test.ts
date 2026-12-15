@@ -87,7 +87,6 @@ describe("buildWorkflowRoutes", () => {
       chat: { provider: "claude", model: "opus" },
       models,
     });
-    // OpenCode is enabled but has no model, so it is left out.
     expect(plan.routes.map((route) => route.id)).toEqual(["claude-opus", "codex", "cursor"]);
   });
 

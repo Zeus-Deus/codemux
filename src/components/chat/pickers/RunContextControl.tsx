@@ -117,8 +117,6 @@ export function WorkspaceControl({
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draftName, setDraftName] = useState("");
-  // Mirrors `editing` synchronously: Enter, Esc, blur, and closing the menu
-  // can all end one edit, and only the first of them may commit.
   const editingRef = useRef(false);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const { triggerRef, noteChoice, focusComposer } = useDraftPickerFocus();
@@ -149,8 +147,6 @@ export function WorkspaceControl({
   const cancelEditing = () => {
     editingRef.current = false;
     setEditing(false);
-    // The input unmounts with focus inside it; hand focus back to cmdk so
-    // the arrow keys keep working.
     requestAnimationFrame(focusMenu);
   };
 
@@ -165,7 +161,6 @@ export function WorkspaceControl({
     onChangeCheckoutMode(mode);
   };
 
-  // F2 renames the highlighted "New worktree" row, as in a file list.
   const handleMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "F2" || editing) return;
     const highlighted = event.currentTarget.querySelector(
@@ -177,9 +172,7 @@ export function WorkspaceControl({
   };
 
   const handleNameKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    // Keep cmdk's arrow/Enter handling on the root out of the text field.
     event.stopPropagation();
-    // Enter that confirms an IME candidate belongs to the composition.
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Enter") {
       event.preventDefault();
@@ -217,7 +210,6 @@ export function WorkspaceControl({
         collisionPadding={10}
         onOpenAutoFocus={focusCmdkOnOpen}
         onEscapeKeyDown={(event) => {
-          // Esc while renaming reverts the name, leaving the menu open.
           if (!editing) return;
           event.preventDefault();
           cancelEditing();
@@ -288,8 +280,6 @@ export function WorkspaceControl({
                       startEditing();
                     }}
                     onPointerDown={(e) => e.stopPropagation()}
-                    // cmdk's root turns Enter into a select of the
-                    // highlighted row; keep the button's own activation.
                     onKeyDown={(e) => e.stopPropagation()}
                     className="grid size-5 shrink-0 place-items-center rounded-sm text-muted-foreground opacity-0 transition-[opacity,color,background-color] duration-100 group-hover/command-item:opacity-100 group-data-[selected=true]/command-item:opacity-100 hover:bg-sel hover:text-foreground focus-visible:opacity-100 in-[[data-mobile]]:opacity-100"
                   >

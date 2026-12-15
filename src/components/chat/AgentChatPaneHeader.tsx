@@ -37,8 +37,6 @@ export function AgentChatPaneHeader({ pane, isActive, onPointerDown }: Props) {
   const workspaceId = useAppStore((s) =>
     findWorkspaceIdForPane(s, pane.pane_id),
   );
-  // Resume / new-chat orchestration is shared with the GUI-chrome
-  // title-bar chat tab so both paths stop → hydrate → resume identically.
   const { cwd, handleSelect, handleNewChat } = useAgentChatSessionActions(pane);
 
   const handleSplit = (direction: "horizontal" | "vertical") => {
@@ -59,8 +57,6 @@ export function AgentChatPaneHeader({ pane, isActive, onPointerDown }: Props) {
     >
       <div
         className="flex-1 min-w-0"
-        // Prevent the SessionSelector trigger from initiating
-        // drag-to-swap — otherwise the dropdown never opens.
         onPointerDown={(e) => e.stopPropagation()}
       >
         {workspaceId ? (
@@ -82,10 +78,6 @@ export function AgentChatPaneHeader({ pane, isActive, onPointerDown }: Props) {
           <span className="px-1.5 text-label text-muted-foreground">Agent Chat</span>
         )}
       </div>
-      {/* Match the muted-at-rest / lift-on-hover dialect the rest of
-          the app's pane headers landed in c11a3fc + e96619e: 28px hit
-          target, 14px glyph, drop close to destructive-foreground when
-          its red hover bg kicks in. */}
       <div className="flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover/pane:opacity-100">
         <ShortcutTooltip label="Split right" shortcut="splitPaneRight">
           <Button

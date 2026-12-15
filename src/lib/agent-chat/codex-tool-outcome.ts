@@ -26,7 +26,6 @@ export function toolResultStatus(item: ToolResult): ToolResultStatus {
   const status = native.status;
   if (status === "failed") return "error";
   if ((type === "commandExecution" || type === "fileChange") && status === "declined") {
-    // Codex maps both approval rejection and cancellation to declined.
     return "error";
   }
   if (type === "commandExecution" && typeof native.exitCode === "number"
@@ -36,8 +35,6 @@ export function toolResultStatus(item: ToolResult): ToolResultStatus {
     || (isRecord(native.result) && native.result.isError === true))) return "error";
 
   if (status === "completed") return "done";
-  // A future or nonterminal status is not proof of success, even if another
-  // field happens to contain a successful value.
   if (status != null) return "unconfirmed";
   if (type === "commandExecution" && native.exitCode === 0) return "done";
   if (type === "dynamicToolCall" && native.success === true) return "done";

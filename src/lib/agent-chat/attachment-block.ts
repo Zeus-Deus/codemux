@@ -1,19 +1,3 @@
-/**
- * Build the per-turn attachment block injected by Step 8 (Stage 2+).
- *
- * The block is plain text wedged into the prompt between the skill
- * body and the user's question (see `applyAllPrefixes`). For files,
- * the body is pre-rendered into `attachment.resolvedContent` at
- * attach-time (so we can also surface it in the chip preview); this
- * module wraps each resolved attachment with a short header so the
- * agent can see filename, path, and line count up front.
- *
- * Stage 2 implements `file` fully. `folder`, `issue`, `pr` stub here
- * for Stages 3–5 — they don't render until those stages light them
- * up. `image` is intentionally excluded (handled at the SDK content-
- * block layer in Stage 6, not as text).
- */
-
 import type { Attachment } from "@/stores/agent-chat-store";
 import type {
   FileAttachmentInfo,
@@ -22,16 +6,11 @@ import type {
   PullRequestInfo,
 } from "@/tauri/types";
 
-/** Render a fenced full-content block for small files — agent sees
- *  the whole file. */
 function renderFullFile(info: FileAttachmentInfo): string {
   const lang = info.language ?? "";
   return ["```" + lang, info.content, "```"].join("\n");
 }
 
-/** Render a truncated preview + outline for large files — the agent
- *  still gets a usable summary and an explicit pointer to the full
- *  path so it can `Read` more on demand. */
 function renderTruncatedFile(info: FileAttachmentInfo): string {
   const lang = info.language ?? "";
   const previewLines = info.content.split("\n").slice(0, 50).join("\n");
@@ -56,12 +35,6 @@ function renderTruncatedFile(info: FileAttachmentInfo): string {
   return lines.join("\n");
 }
 
-/**
- * Convert the backend-resolved file metadata into the body that lands
- * inside `attachment.resolvedContent`. The composer calls this after
- * `read_file_for_attachment` returns. Public so tests can hit it
- * directly without going through the React layer.
- */
 export function buildFileResolvedContent(info: FileAttachmentInfo): string {
   if (!info.isText) {
     return "[binary file — use Read tool to access]";
@@ -104,11 +77,6 @@ function formatFileAttachment(att: Attachment): string {
   return [...header, "", att.resolvedContent ?? ""].join("\n");
 }
 
-// Stub formatters for Stages 3–5. They're invoked when the matching
-// kind has resolvedContent set; until each stage lights its kind up,
-// nothing of that kind ever reaches this module so the stubs stay
-// unreachable in practice.
-
 function formatFolderAttachment(att: Attachment): string {
   return [
     `## Folder: ${att.metadata.label}`,
@@ -118,12 +86,6 @@ function formatFolderAttachment(att: Attachment): string {
   ].join("\n");
 }
 
-/** Stage 4 — build the resolved-content body for an issue chip from
- *  the detail-fetch payload. Includes state, URL, body (already
- *  truncated to 50KB by the backend), and up to 20 comments with a
- *  trailing "N more not shown" note when the thread is longer. The
- *  agent gets enough context to triage without us blowing out the
- *  prompt budget on a 200-comment monster thread. */
 export function buildIssueResolvedContent(detail: GitHubIssue): string {
   const parts: string[] = [];
   parts.push(`State: ${detail.state}`);
@@ -178,14 +140,6 @@ function formatPrAttachment(att: Attachment): string {
   ].join("\n");
 }
 
-/** Stage 5 — build the resolved-content body for a PR chip from the
- *  detail-fetch payload + diff. Mirrors `buildIssueResolvedContent`'s
- *  shape (state, URL, body, comments) but layers in branch metadata
- *  (`base ← head`, additions/deletions, mergeable/review state) and
- *  the diff (name-only by default, full when the caller opts in via
- *  the second argument). The `diff` parameter is whatever the gh
- *  command returned — already truncated to 100 KB on the Rust side
- *  if the full unified diff would have blown the budget. */
 export function buildPrResolvedContent(
   detail: PullRequestInfo,
   diff: string,
@@ -224,9 +178,6 @@ export function buildPrResolvedContent(
       parts.push(diff);
       parts.push("```");
     } else {
-      // `--name-only` output is one path per line. Render as a
-      // bulleted list so the agent reads it as files-changed rather
-      // than a half-broken diff.
       const files = diff
         .split("\n")
         .map((s) => s.trim())
@@ -311,19 +262,10 @@ function formatAttachment(att: Attachment): string {
     case "session":
       return formatSessionAttachment(att);
     case "image":
-      // Images are sent as content blocks at the SDK layer — never
-      // formatted here, even if accidentally staged with a label.
       return "";
   }
 }
 
-/**
- * Wrap all resolved text attachments in a sentinel-fenced block so
- * the model can clearly identify "context the user attached" vs
- * "context the agent fetched on its own". Returns `null` when no
- * attachments are eligible — the send pipeline treats `null` as a
- * no-op, leaving the prompt unchanged.
- */
 export function buildAttachmentBlock(attachments: Attachment[]): string | null {
   const eligible = attachments.filter(
     (a) =>
@@ -337,21 +279,6 @@ export function buildAttachmentBlock(attachments: Attachment[]): string | null {
   );
 }
 
-/**
- * Extract resolved image attachments into the wire shape
- * `agent_chat_send_turn` expects (`{ path, media_type }` references to
- * backend staging files). The bytes were written to disk at attach time
- * (`agent_chat_stage_image`), so the turn never marshals them across IPC
- * as a JSON `number[]` — that path was the multi-minute first-send stall
- * and has been deleted.
- *
- * Skips chips that aren't image kind, that never resolved, or whose
- * staging is still in flight / failed (no `stagedImage`). Callers should
- * `awaitImageStaging` for stragglers before calling this and block the
- * send when {@link unstagedImageAttachments} is non-empty. Returns `[]`
- * when nothing is staged so callers can pass the result through without
- * an `?? []`.
- */
 export function buildImageRefs(
   attachments: Attachment[],
 ): Array<{ path: string; media_type: string }> {
@@ -369,19 +296,12 @@ export function buildImageRefs(
     }));
 }
 
-/** Ids of the image chips the user actually attached (bytes resolved).
- *  Callers pass these to `awaitImageStaging` so a paste-then-Enter race
- *  waits for the staging upload to finish before building refs. */
 export function imageAttachmentIds(attachments: Attachment[]): string[] {
   return attachments
     .filter((a) => a.kind === "image" && !!a.resolvedImage)
     .map((a) => a.id);
 }
 
-/** Image chips whose bytes resolved but which have no staged file (the
- *  staging call failed, or hasn't been kicked off). Their raw bytes can no
- *  longer be sent — the `number[]` fallback is gone — so send must be
- *  blocked while any exist rather than silently dropping the image. */
 export function unstagedImageAttachments(
   attachments: Attachment[],
 ): Attachment[] {
@@ -405,7 +325,7 @@ export function unstagedImageAttachments(
  * below.
  */
 export function bytesToBase64(bytes: Uint8Array): string {
-  const CHUNK = 0x8000; // 32 KB — comfortably under engine arg limits.
+  const CHUNK = 0x8000;
   let binary = "";
   for (let i = 0; i < bytes.length; i += CHUNK) {
     const window = bytes.subarray(i, i + CHUNK);
@@ -414,19 +334,6 @@ export function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-/**
- * Sibling to `buildImageRefs`: instead of the staged-file references for
- * the SDK, produce the display shape the user-message bubble renders
- * (`{ src, mediaType }`). Each staged image becomes a self-contained
- * `data:` URL so the optimistically-appended bubble can show the
- * thumbnail immediately — before the turn round-trips and the backend
- * persists the bytes to disk.
- *
- * Filters to resolved images (bytes in memory) so a still-loading chip
- * never renders as a broken thumbnail, and returns
- * `[]` when nothing is staged so callers can pass it straight into the
- * optimistic append.
- */
 export function buildImageDisplaySources(
   attachments: Attachment[],
 ): Array<{ src: string; mediaType: string }> {

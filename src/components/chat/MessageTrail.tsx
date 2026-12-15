@@ -22,39 +22,13 @@ import {
 } from "./message-trail";
 import type { TranscriptSlot } from "./transcript-slots";
 
-/** Below this many user turns the trail is pure noise — hide it entirely
- *  (short threads scroll fine on their own). */
 const TRAIL_MIN_TURNS = 3;
-/** Hard ceiling on rendered ticks; a very long thread downsamples to this
- *  (see `sampleTrailIndices`). 24 ticks on 24px targets keep the rail about
- *  as tall as a third of a laptop screen, a calm column rather than a ruler
- *  down the whole pane. */
 const TRAIL_MAX_TICKS = 24;
-/** Height of one tick's hit target. Targets touch (no gap), so a pointer
- *  resting anywhere on the rail lands on a turn, and a 24px target forgives
- *  a small vertical miss. The effective tick cap is derived from the
- *  measured rail height, so the gutter never overflows on a short viewport. */
 const TICK_SLOT_PX = 24;
-/** Top/bottom breathing room reserved inside the rail. */
 const RAIL_PAD_PX = 12;
-/** Desired viewport-relative offset of a jumped-to turn's top. */
 const SCROLL_MARGIN_PX = 10;
-/** Estimated preview-card height, used only to clamp it within the rail. */
 const CARD_EST_H = 96;
 
-/**
- * Message **navigation trail** for the Agent Chat transcript: a slim gutter
- * of tick marks in the transcript's left margin, one per user turn. Hover a
- * tick to preview the turn (prompt + reply start); click to jump to it. The
- * ticks for turns currently in view are highlighted.
- *
- * Rendered as a sibling of LegendList. Visibility tracking reads the list's
- * position model and updates tick attributes directly on animation frames;
- * scrolling therefore never schedules a React render of the transcript.
- *
- * Memoized: it re-derives its entries from every slot, so it must not be
- * dragged through a render triggered by something it does not consume.
- */
 export const MessageTrail = memo(function MessageTrail({
   slots,
   listRef,
@@ -63,10 +37,7 @@ export const MessageTrail = memo(function MessageTrail({
 }: {
   slots: TranscriptSlot[];
   listRef: React.RefObject<LegendListRef | null>;
-  /** Chrome floating over the viewport's top edge; jumps land below it. */
   topInset?: number;
-  /** Called just before a jump, so the list can hand the viewport to the
-   *  reader; otherwise live-follow pins it straight back to the tail. */
   onNavigate?: () => void;
 }) {
   const entries = useMemo(() => buildTrailEntries(slots), [slots]);
@@ -101,10 +72,9 @@ const TrailRail = memo(function TrailRail({
     centerY: number;
   } | null>(null);
 
-  // Effective tick cap fits the measured rail so the gutter never overflows.
   const maxTicks = useMemo(() => {
     const avail = railHeight - RAIL_PAD_PX * 2;
-    if (avail <= 0) return TRAIL_MAX_TICKS; // pre-measure: assume it fits
+    if (avail <= 0) return TRAIL_MAX_TICKS;
     return Math.max(
       TRAIL_MIN_TURNS,
       Math.min(TRAIL_MAX_TICKS, Math.floor(avail / TICK_SLOT_PX)),
@@ -116,7 +86,6 @@ const TrailRail = memo(function TrailRail({
     [entries.length, maxTicks],
   );
 
-  // Measure the rail (pre-paint) and track resizes so `maxTicks` stays right.
   useLayoutEffect(() => {
     const el = railRef.current;
     if (!el) return;
@@ -128,12 +97,6 @@ const TrailRail = memo(function TrailRail({
     return () => ro.disconnect();
   }, []);
 
-  // LegendList already owns the hot scroll path. Reading its position model
-  // once per animation frame and mutating these tiny presentation attributes
-  // avoids the previous onFirstVisibleItemChanged -> setState -> React commit
-  // cycle for every visible-row transition. This is the standard
-  // editor-minimap strategy and works even when target rows are virtualized
-  // away.
   useEffect(() => {
     const viewport = listRef.current?.getScrollableNode();
     if (!viewport) return;
@@ -196,10 +159,6 @@ const TrailRail = memo(function TrailRail({
 
     scheduleSync();
     viewport.addEventListener("scroll", scheduleSync, { passive: true });
-    // A viewport resize (window resize, or a LegendList re-measurement that
-    // shifts rows without moving `scrollTop`) changes what is visible without
-    // firing `scroll`, which would otherwise leave the ticks stale until the
-    // next scroll. Route it through the same rAF-coalesced sync.
     const resizeObserver =
       typeof ResizeObserver === "undefined"
         ? null
@@ -228,8 +187,6 @@ const TrailRail = memo(function TrailRail({
     setHovered(null);
   }, []);
 
-  // The rail overlays the list but is its sibling, so wheel input over the
-  // rail must be forwarded to LegendList's scroll node.
   const forwardWheel = useCallback(
     (e: React.WheelEvent) => {
       if (e.ctrlKey || e.metaKey || e.shiftKey || e.deltaX !== 0) return;
@@ -263,8 +220,6 @@ const TrailRail = memo(function TrailRail({
     [listRef, topInset, onNavigate],
   );
 
-  // Roving tab stop: the rail is one Tab stop, arrows move between turns.
-  // Defaults to the newest turn, where a reader usually is.
   const [rovingPos, setRovingPos] = useState<number | null>(null);
   const tabStop =
     rovingPos != null && rovingPos < ticks.length ? rovingPos : ticks.length - 1;
@@ -302,10 +257,6 @@ const TrailRail = memo(function TrailRail({
       onMouseLeave={hidePreview}
       onBlur={hidePreview}
       onKeyDown={onRailKeyDown}
-      // Hidden when the pane is too narrow to keep ~16px between the rail
-      // and the text column (53rem = the 760px column + a 44px gutter each
-      // side), e.g. with the right panel open. The container is the
-      // transcript wrapper in MessageList.
       className="group/rail absolute inset-y-0 left-0 z-20 flex w-7 flex-col items-center justify-center @max-[53rem]/transcript:hidden"
     >
       {ticks.map((entryIndex, tickPosition) => {
@@ -336,9 +287,6 @@ const TrailRail = memo(function TrailRail({
               }}
               data-current="false"
               data-in-view="false"
-              // The marks dim, not the rail: the preview card is the rail's
-              // child and must stay fully opaque. A keyboard-focused rail
-              // lights up like a hovered one, and the focused tick widens.
               className={cn(
                 "h-0.5 rounded-full bg-muted-foreground/30 opacity-55 transition-[width,background-color,opacity] duration-150 group-hover/transcript-list:opacity-100 group-focus-within/rail:opacity-100 data-[current=true]:bg-foreground/70 data-[in-view=true]:bg-foreground/90 group-focus-visible/tick:w-6 group-focus-visible/tick:bg-foreground",
                 hoverDistance === 0
@@ -378,17 +326,15 @@ const TrailRail = memo(function TrailRail({
   );
 });
 
-/** First `n` words of a prompt, for the tick's aria-label. */
 function firstWords(text: string, n = 6): string {
   const words = text.split(/\s+/).filter(Boolean).slice(0, n);
   return words.length ? words.join(" ") : "empty turn";
 }
 
-/** Keep the preview card within the rail's vertical bounds. */
 function clampCardTop(centerY: number, railHeight: number): number {
   const half = CARD_EST_H / 2;
   const min = half + 6;
   const max = railHeight - half - 6;
-  if (max <= min) return centerY; // rail too short to clamp meaningfully
+  if (max <= min) return centerY;
   return Math.min(Math.max(centerY, min), max);
 }

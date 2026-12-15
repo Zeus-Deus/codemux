@@ -40,20 +40,10 @@ interface Props {
   threadId: string | null;
 }
 
-/**
- * Orchestration right-panel body (design "run header → phases list →
- * agent detail"). Level (`phases` | `agent`) and the selected agent id
- * are local UI state — reset to `phases` whenever the underlying run
- * changes (a new `Workflow` tool launch), and Escape backs out of an
- * agent detail view.
- */
 export function OrchestrationPanel({ workspace, run, threadId }: Props) {
   const [level, setLevel] = useState<"phases" | "agent">("phases");
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
 
-  // A fresh workflow launch (new `Workflow` tool call) always starts back
-  // at the phases level, even if the previous run left the panel drilled
-  // into an agent.
   useEffect(() => {
     setLevel("phases");
     setSelectedAgentId(null);
@@ -78,33 +68,19 @@ export function OrchestrationPanel({ workspace, run, threadId }: Props) {
   const agentContext =
     level === "agent" && selectedAgentId ? findAgentContext(run, selectedAgentId) : null;
 
-  // The selected agent may have scrolled out of the run's phases (e.g. a
-  // new workflow launched) between selection and render — fall back to
-  // phases rather than rendering a broken detail view.
   useEffect(() => {
     if (level === "agent" && !agentContext) setLevel("phases");
   }, [level, agentContext]);
 
   const handleStop = () => {
     if (!threadId) return;
-    // Same interrupt command the chat Composer's Stop button uses
-    // (AgentChatPane.tsx `handleStop`) — aborts the current turn without
-    // tearing down the whole session, which is the right scope for a
-    // "Stop workflow" control (unlike the Composer's full stop+restart,
-    // this shouldn't kill the pane's session for a running chat).
-    // Workflow runs are Claude-only (see use-workspace-workflow.ts).
     agentChatInterruptTurn("claude", threadId, null).catch(console.error);
   };
 
-  // A run waiting on approval can be answered here as well as from its
-  // card in the thread; both go through the same request.
   const approvalRequestId =
     run.status === "pending_approval" ? run.approvalRequestId : null;
   const [sending, setSending] = useState<"allow" | "deny" | null>(null);
   useEffect(() => setSending(null), [approvalRequestId]);
-  // The thread's card can answer the same request. Once either surface
-  // has sent a decision the request is no longer pending, and a second
-  // send would reach the backend as a stale response that fails the run.
   const requestState = useAgentChatStore((s) =>
     threadId && approvalRequestId
       ? findRequestState(s.threads[threadId]?.messages, approvalRequestId)
@@ -195,8 +171,6 @@ export function OrchestrationPanel({ workspace, run, threadId }: Props) {
                   </Button>
                 </>
               ) : running ? (
-                // A finished run has nothing to stop; its status chip
-                // already says how it ended.
                 <Button
                   variant="destructive"
                   size="icon-sm"
@@ -214,10 +188,6 @@ export function OrchestrationPanel({ workspace, run, threadId }: Props) {
       </div>
 
       <ScrollArea className="flex-1 min-h-0">
-        {/* Radix's viewport wrapper is `display: table`, which sizes to
-            max-content and lets long unbroken strings (result JSON, file
-            paths) push past the panel edge. `w-px min-w-full` pins the
-            content column to exactly the viewport width. */}
         <div className="w-px min-w-full">
         {level === "agent" && agentContext ? (
           <WorkflowAgentDetail
@@ -253,12 +223,6 @@ function Stat({ label, value }: { label: string; value: ReactNode }) {
   );
 }
 
-/** Coarse tick while `active`, feeding the per-phase elapsed labels that
- *  take `now` as a prop. The header's own elapsed readout is a
- *  `TickingText` and stays exact at 1 Hz without any React commit; this
- *  interval exists only for the phase list, where the value crosses a
- *  component boundary, so it trades a few seconds of precision on a
- *  secondary readout for a 12× drop in panel re-renders. */
 const PHASE_TICK_MS = 5000;
 
 function useNow(active: boolean): number {
@@ -271,8 +235,6 @@ function useNow(active: boolean): number {
   return now;
 }
 
-/** The approval request's resolution state, or `null` when the thread
- *  does not hold it. */
 function findRequestState(
   messages: readonly ChatViewItem[] | undefined,
   requestId: string,

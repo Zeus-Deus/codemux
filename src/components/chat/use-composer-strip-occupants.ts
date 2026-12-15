@@ -35,21 +35,10 @@ import type { StripAction, StripOccupant, StripRow } from "./ComposerStrip";
 import { isExactOptionPermission } from "./HermesPermissionOptions";
 import { isAccountProvider, useThreadAccount } from "./use-thread-account";
 
-/** How long the "just finished" row stays before it leaves the strip. */
 export const FINISHED_FLASH_MS = 2500;
 
 const JUMP_TITLE = "Jump to the Subagents card";
 
-/**
- * Subagent occupant: running (one summary row, one row per subagent when
- * the strip is open) and the 2.5s finished flash.
- *
- * Counts every live subagent across every `subagent_run` card. While the
- * matching transcript row is on screen the occupant is withheld — the row
- * is the primary live surface, and the strip is only the off-screen tether
- * back to it. The finished flash plays only on an observed running → zero
- * transition, never on mount or a thread switch.
- */
 export function useSubagentOccupant({
   messages,
   threadId,
@@ -58,8 +47,6 @@ export function useSubagentOccupant({
 }: {
   messages: ChatViewItem[];
   threadId: string | null;
-  /** The thread's live-run flag. Once the run is over, background provider
-   *  tasks stop counting as live, so the strip can't spin forever. */
   streaming: boolean;
   onJump: (cardId: string) => void;
 }): StripOccupant | null {
@@ -70,8 +57,6 @@ export function useSubagentOccupant({
   const [transcriptRowVisible, setTranscriptRowVisible] = useState(false);
   const prevCountRef = useRef(count);
   const prevThreadRef = useRef(threadId);
-  // By the time the >0 → 0 transition is observed `entries` is empty, so
-  // the flash's Jump targets the last card captured while something ran.
   const lastRunningCardIdRef = useRef<string | null>(null);
   if (count > 0) {
     lastRunningCardIdRef.current = entries[entries.length - 1].cardId;
@@ -135,7 +120,6 @@ export function useSubagentOccupant({
     }
     return undefined;
     // eslint-disable-next-line react-hooks/exhaustive-deps -- deliberately
-    // keyed only on count/threadId; prevCountRef/prevThreadRef are refs.
   }, [count, threadId]);
 
   if (count === 0 && !finishedFlash) return null;
@@ -185,21 +169,6 @@ export function useSubagentOccupant({
   return { kind: "running", summary, rows, live: true };
 }
 
-/**
- * Delegation occupant: tasks this chat handed to other agents that are still
- * running in their own tabs.
- *
- * Calm on purpose — no sweep, no spinner. The parent is not working; it is
- * waiting to continue, and the copy says exactly that ("Continues when Codex
- * finishes"). While the parent itself streams, the row only notes that
- * reports will post here. Never withheld behind the transcript card: this is
- * the one place that explains why the chat will pick up again on its own.
- *
- * Stop's pending state copies the monitoring occupant: "Stopping…" holds
- * until the task leaves the running set (the backend's Stopped snapshot),
- * not until the command returns. "Stop all" rides on the first row, so it
- * survives opening the strip.
- */
 export function childInputOccupant(tasks: import("@/lib/agent-chat/durable-tasks").DurableTask[], ownPending: boolean, onOpen: (threadId: string) => void, onOpenRemote?: (taskId: string) => void): StripOccupant | null {
   if (ownPending) return null;
   const pending = tasks.filter(task => (task.pending_request || task.pending_callbacks?.length || task.pending_questions?.length) && (task.backend === "ssh" ? task.remote_task_id && onOpenRemote : task.child_thread_id) && !["completed","failed","cancelled","interrupted"].includes(task.status));
@@ -218,14 +187,10 @@ export function useDelegationOccupant({
 }: {
   messages: ChatViewItem[];
   threadId: string | null;
-  /** The parent's own live-run flag. */
   streaming: boolean;
   onOpen: (childThreadId: string) => void;
-  /** Swallows its own errors (`stopDelegatedTask`), so nothing unwinds. */
   onStop: (provider: AgentChatProviderKind, childThreadId: string) => void;
 }): StripOccupant | null {
-  // Row ids are unique per child, so a settled task's id can never match a
-  // running row again; only a thread switch needs to drop them.
   const [stopping, setStopping] = useState<ReadonlySet<string>>(() => new Set());
   useEffect(() => {
     setStopping((current) => (current.size === 0 ? current : new Set()));
@@ -306,15 +271,6 @@ export function useDelegationOccupant({
   };
 }
 
-/**
- * Monitoring occupant: the pane reports `monitoring` (a settled thread
- * whose only live tasks are watch loops, or `codemux monitor start`).
- *
- * Stop's pending state resolves on the status leaving `monitoring`, not on
- * the command's promise — the recomputed status arrives as a separate
- * app-state emit, so "Stopping…" ends when the stop is visibly true. It
- * also unwinds on a thread switch and on a failed command.
- */
 export function useMonitoringOccupant({
   monitoring,
   reason,
@@ -363,20 +319,8 @@ export function useMonitoringOccupant({
   return { kind: "monitoring", summary: row, rows: [row] };
 }
 
-/** Longest single wait the usage row schedules; it re-arms after. */
 const MAX_TIMER_MS = 24 * 60 * 60_000;
 
-/**
- * Usage-limit occupant: the provider stopped the run on a subscription
- * limit and nothing has been sent since. The row counts down to the
- * automatic resume (or to the reset when none is armed) and carries the
- * one way to resume by hand; the transcript's `usage_limit` row is only
- * the record.
- *
- * The countdown text repaints itself (`liveDetail`); React re-renders only
- * at phase boundaries — the resume or reset instant, the start of the
- * per-second window, and the end of the "Resuming…" grace.
- */
 export function useUsageLimitOccupant({
   usageLimit,
   threadId,
@@ -386,7 +330,6 @@ export function useUsageLimitOccupant({
 }: {
   usageLimit: UsageLimitState | null;
   threadId: string | null;
-  /** Live run or a send in flight: a turn is already answering the limit. */
   streaming: boolean;
   onResume: () => Promise<void>;
   onCancel: () => Promise<void>;
@@ -398,14 +341,11 @@ export function useUsageLimitOccupant({
     token: number;
   } | null>(null);
   const tokenRef = useRef(0);
-  // Signed in more than once: moving to another account is the way out.
   const account = useThreadAccount(usageLimit?.provider ?? "", threadId, !!usageLimit);
 
   useEffect(() => {
     if (!usageLimit) return;
     const now = Date.now();
-    // A limit that arrives after a long idle must not be judged against a
-    // stale clock.
     if (Math.abs(now - clock) > 1_000) {
       setClock(now);
       return;
@@ -445,7 +385,6 @@ export function useUsageLimitOccupant({
           { description: error instanceof Error ? error.message : String(error) },
         );
       })
-      // An older click settling must not release a newer one.
       .finally(() =>
         setPendingAction((cur) => (cur?.token === token ? null : cur)),
       );
@@ -523,16 +462,12 @@ export function useUsageLimitOccupant({
       };
       break;
   }
-  // The disarm that precedes a manual dispatch is not news; explain only
-  // what the user is left with once the resume settles.
   row.note = resuming ? null : usageResumeExplanation(usageLimit, clock);
   const limited = phase.kind === "armed" || phase.kind === "waiting" || phase.kind === "reached";
   const current = account.current;
   if (!limited || !account.multi || !account.bound || !current || !threadId || !isAccountProvider(usageLimit.provider)) {
     return { kind: "usage", summary: row, rows: [row] };
   }
-  // The switch leads; waiting (or retrying) on this account moves to a
-  // second row the open strip shows.
   const provider = usageLimit.provider;
   const others = account.options.filter((a) => a.id !== current.id && a.identity.signed_in === true);
   const moving = account.switching !== null;
@@ -565,8 +500,6 @@ export function useUsageLimitOccupant({
   return { kind: "usage", summary: accountRow, rows: [accountRow, stayRow] };
 }
 
-/** Follow-ups parked behind the active turn, in dispatch order: by `seq`,
- *  which a reorder, a goes-first send and a resent saved turn all set. */
 export function queuedMessages(messages: ChatViewItem[]): UserMessageItem[] {
   const queued: UserMessageItem[] = [];
   for (const m of messages) {
@@ -575,8 +508,6 @@ export function queuedMessages(messages: ChatViewItem[]): UserMessageItem[] {
   return queued.sort((a, b) => a.seq - b.seq);
 }
 
-/** Queued-message occupant. Edit hands the text back to the composer
- *  (cancelling the queued turn), exactly like the transcript's cancel. */
 export function queuedOccupant(
   queued: UserMessageItem[],
   onEdit?: (queuedId: string, text: string) => void,
@@ -601,15 +532,6 @@ export function queuedOccupant(
   return { kind: "queued", summary: rows[0], rows };
 }
 
-/**
- * Approval occupant: the run is parked on a decision only the user can
- * make. It leads the strip so a waiting run never passes for an idle one,
- * even while the transcript is scrolled away from the card. A plain tool
- * approval can be answered from the row; a plan, a workflow or a
- * provider-specific choice needs its card, so the row jumps there.
- * AskUserQuestion prompts are excluded: they already sit above the
- * composer.
- */
 export function approvalOccupant(
   messages: ChatViewItem[],
   handlers: {
@@ -686,7 +608,6 @@ export function approvalOccupant(
   return { kind: "approval", summary: rows[0], rows };
 }
 
-/** The one input field that says what a tool call is about to touch. */
 function toolInputSummary(input: unknown): string {
   if (typeof input !== "object" || input === null) return "";
   const record = input as Record<string, unknown>;
@@ -701,8 +622,6 @@ function toolInputSummary(input: unknown): string {
 
 const SESSION_ERROR_PREFIX = /^Session error:\s*/;
 
-/** Session-error occupant: the thread's latest row (ignoring turn
- *  boundaries) is a terminal runtime error and nothing has run since. */
 export function sessionErrorOccupant(
   messages: ChatViewItem[],
   streaming: boolean,
@@ -723,9 +642,6 @@ export function sessionErrorOccupant(
   return null;
 }
 
-/** Remote-task occupant: the SSH task list could not be read, or its live
- *  updates stopped. A paused subscription outranks a failed read: the list
- *  may still load, but it will not stay current. */
 export function remoteTasksOccupant(
   state: Pick<
     DelegationTasksState,

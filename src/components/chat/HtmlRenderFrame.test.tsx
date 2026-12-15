@@ -94,8 +94,6 @@ describe("HtmlRenderFrame", () => {
     expect(screen.getByRole("alertdialog")).toHaveTextContent("https://example.com/one");
     expect(mocks.openExternalUrl).not.toHaveBeenCalled();
 
-    // A frame script can send more requests while the dialog is open. It
-    // cannot silently replace the address the reader is checking.
     postLink(frame, "https://example.com/two");
     expect(screen.getByRole("alertdialog")).not.toHaveTextContent("https://example.com/two");
 

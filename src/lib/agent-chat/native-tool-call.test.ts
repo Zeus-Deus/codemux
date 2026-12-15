@@ -52,7 +52,6 @@ describe("nativeToolCall: commandExecution", () => {
     expect(nativeToolCall(call("commandExecution", commandEnvelope("cargo test")))).toMatchObject({
       command: "cargo test",
     });
-    // Operators and expansions outside quotes make more than one word.
     const unquoted = "/bin/bash -c echo;true";
     expect(nativeToolCall(call("commandExecution", commandEnvelope(unquoted)))).toMatchObject({ command: unquoted });
   });
@@ -156,7 +155,6 @@ describe("nativeToolCall: MCP and dynamic tools", () => {
     });
     const echo = { type: "text", text: JSON.stringify(structured, null, 2) };
     expect(nativeToolCall(call("mcpToolCall", input, result([echo])))).toMatchObject({ output: [echo] });
-    // Structured data shaped like a text block is still shown in full.
     const lookalike = { ...input, status: "completed", result: { content: [], structuredContent: { type: "text", text: "Summary", payload: 1 } } };
     expect(nativeToolCall(call("mcpToolCall", input, lookalike))).toMatchObject({
       output: [JSON.stringify({ type: "text", text: "Summary", payload: 1 }, null, 2)],

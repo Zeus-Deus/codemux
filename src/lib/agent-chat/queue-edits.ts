@@ -1,12 +1,3 @@
-/**
- * Reducer arms for editing and reordering queued turns.
- *
- * Queued bubbles sit at the bottom of the transcript by `seq` (see
- * `QUEUED_SEQ_BASE` in the reducer), and the composer strip lists them in
- * array order. A reorder therefore permutes both among the bubbles it
- * names: each takes the array slot and seq its new position held, so every
- * other row stays exactly where it was.
- */
 import type { ProviderRuntimeEvent } from "@/tauri/events";
 
 import { replaceTranscriptItem } from "./subagents";
@@ -53,8 +44,6 @@ export function reorderQueuedTurns(
   return messages === state.messages ? state : { ...state, messages };
 }
 
-/** The transcript without queued turns: a queued turn shows in the queue
- *  list above the composer and joins the transcript when it dispatches. */
 export function withoutQueuedTurns<T extends { kind: string }>(messages: T[]): T[] {
   const kept = messages.filter(
     (m) => !(m.kind === "user_message" && "queued" in m && m.queued),

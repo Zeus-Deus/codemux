@@ -1,13 +1,3 @@
-/**
- * Chat fork UI: the "Fork" action under an assistant reply, the fork rows in
- * the chat-history menu, and the "Forked from" marker in a fork.
- *
- * The transcript offers a fork on the last reply of every finished turn.
- * Those points are computed once per transcript snapshot by
- * {@link ChatForkProvider} and read per reply through a subscription, so a
- * streaming token re-renders only a reply whose own point changed — the
- * transcript rows don't have to thread fork props through.
- */
 import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ChevronDown, FolderGit2, Split, ArrowRightLeft } from "lucide-react";
 
@@ -46,8 +36,6 @@ import type { AgentChatProviderKind, ChatForkDestination, ChatForkOrigin } from 
 
 import { MESSAGE_ACTION_CLASS } from "./message-action";
 
-// ── Fork points ─────────────────────────────────────────────────────────
-
 interface ForkPointStore {
   get: (itemId: string) => ForkBefore | undefined;
   subscribe: (listener: () => void) => () => void;
@@ -75,15 +63,11 @@ interface ChatForkContextValue {
   canUseWorktree: boolean;
   provider: AgentChatProviderKind | null | undefined;
   fork: (before: ForkBefore, target: ForkTarget, destination?: ChatForkDestination) => void;
-  /** Where this chat was forked from; `null` when it isn't a fork. */
   origin: ChatForkOrigin | null;
 }
 
-/** Exported so `ChatTranscript` can relay it into the transcript cache's
- *  portal, whose React ancestry skips the pane. */
 export const ChatForkContext = createContext<ChatForkContextValue | null>(null);
 
-/** Supplies the transcript's fork points and this chat's fork origin. */
 export function ChatForkProvider({
   threadId,
   provider,
@@ -98,7 +82,6 @@ export function ChatForkProvider({
   workspaceId: string | null | undefined;
   messages: readonly ChatViewItem[];
   busy: boolean;
-  /** False for a read-only view of the chat. Paired browsers never fork. */
   enabled: boolean;
   children: React.ReactNode;
 }) {
@@ -138,7 +121,6 @@ function useWorkspaceCanFork(workspaceId: string | null | undefined): boolean {
 
 const NO_POINT = () => () => {};
 
-/** The fork point this reply offers, or `undefined` for none. */
 function useForkPoint(itemId: string): ForkBefore | undefined {
   const context = useContext(ChatForkContext);
   return useSyncExternalStore(
@@ -147,9 +129,6 @@ function useForkPoint(itemId: string): ForkBefore | undefined {
   );
 }
 
-// ── Reply action ────────────────────────────────────────────────────────
-
-/** "Fork" in a settled reply's footer strip, beside Copy. */
 export function ChatForkButton({ itemId }: { itemId: string }) {
   const context = useContext(ChatForkContext);
   const before = useForkPoint(itemId);
@@ -246,9 +225,6 @@ function ForkProviderModels({ provider, onSelect }: {
   );
 }
 
-// ── Chat-history menu ───────────────────────────────────────────────────
-
-/** "Fork chat" rows for the chat-history dropdown (its `footerItem`). */
 export function ChatForkMenuItems({
   threadId,
   provider,
@@ -259,7 +235,6 @@ export function ChatForkMenuItems({
   workspaceId: string | null | undefined;
 }) {
   const canUseWorktree = useWorkspaceCanFork(workspaceId);
-  // Forking runs local provider processes; a paired browser can't reach it.
   if (!threadId || !workspaceId || !chatForkSupported(provider) || isRemoteClient()) return null;
   return (
     <ForkMenuRows
@@ -273,9 +248,6 @@ export function ChatForkMenuItems({
   );
 }
 
-// ── "Forked from" marker ────────────────────────────────────────────────
-
-/** Focus the source chat's tab, or reopen it from history. */
 async function openOriginal(threadId: string): Promise<void> {
   try {
     const opened = await agentChatOpenSearchResult(threadId);
@@ -285,14 +257,9 @@ async function openOriginal(threadId: string): Promise<void> {
   }
 }
 
-/** This chat's fork origin, or `null` when it isn't a fork. Read again when
- *  a reopen from history merges into this chat (the pane is bound to its
- *  new thread before the lineage moves there) or merges its source away. */
 export function useChatForkOrigin(threadId: string | null): ChatForkOrigin | null {
   const [origin, setOrigin] = useState<{ threadId: string; origin: ChatForkOrigin | null } | null>(null);
   const [merges, setMerges] = useState(0);
-  // `undefined` until this chat's first read lands: a merge meanwhile may
-  // have moved its source, so it reads again.
   const source = useRef<string | null | undefined>(undefined);
   source.current = origin?.threadId === threadId ? (origin.origin?.source_thread_id ?? null) : undefined;
   useEffect(() => {
@@ -330,8 +297,6 @@ export function useChatForkOrigin(threadId: string | null): ChatForkOrigin | nul
   return origin?.threadId === threadId ? origin.origin : null;
 }
 
-/** Hairline divider at the end of a fork's inherited transcript, shown
- *  until the fork's own first turn. Links back to the source chat. */
 export function ChatForkMarker({ messages }: { messages: readonly ChatViewItem[] }) {
   const origin = useContext(ChatForkContext)?.origin;
   if (!origin || origin.copied_history) return null;

@@ -18,22 +18,11 @@ import { TerminalStatusIcon } from "./workflow-phase-list";
 import { findingTone, workflowAgentOutcome, workflowAgentTone } from "./workflow-tone";
 import { Eyebrow } from "@/components/ui/eyebrow";
 
-/** A label "looks like a file path" when it has no spaces and ends in a
- *  short extension — good enough to gate the "Open {file}" affordance
- *  without a real repo lookup. Subagent names/labels that aren't file
- *  paths (e.g. "Auth auditor") simply don't get the button, rather than
- *  faking a broken open action. */
 function looksLikeFilePath(label: string): boolean {
   if (!label || label.includes(" ") || label.length > 200) return false;
   return /\.[a-zA-Z0-9]{1,10}$/.test(label);
 }
 
-/** Best-available prompt text for the drill-in: the subagent's own
- *  sub-transcript carries no dedicated prompt field (see
- *  `SubagentView`/`SubagentSnapshot` — the Task-tool prompt lives only on
- *  the PARENT thread's tool_call item), so this falls back through the
- *  first non-empty user/assistant text actually observed in the
- *  sub-transcript, then the subagent's name/activity. */
 function derivePrompt(sub: SubagentView): string {
   for (const item of sub.items) {
     if (
@@ -55,14 +44,6 @@ interface Props {
   workspace: WorkspaceSnapshot;
 }
 
-/**
- * Agent-detail level of the Orchestration panel (design "Drill into any
- * agent's work"): header strip, then Prompt / Recent tool calls / Result
- * sections. Restart is a stubbed affordance (no restart backend yet);
- * "Open {file}" only appears when the agent's label looks like a real
- * repo file path, reusing the same `openEditorTab` helper the file tree
- * uses rather than faking a broken action for non-file agents.
- */
 export function WorkflowAgentDetail({
   agent,
   phaseIndex,

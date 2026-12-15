@@ -32,8 +32,6 @@ function approvalSummary(request: RemoteApproval) {
   const record = (value: unknown): Record<string, unknown> | null => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
   const text = (value: unknown) => typeof value === 'string' && value.trim() ? value : null;
   const payload = record(request.payload);
-  // Claude forwards the original tool input alone. No key in that raw object
-  // (including input/tool_input/tool_name) is trusted presentation metadata.
   if (request.request_kind === 'other') {
     return { command: null, reason: null, cwd: null, path: null, scope: null, title: payload ? 'Use remote tool' : null, supported: !!payload, generic: true };
   }
@@ -49,8 +47,6 @@ function approvalSummary(request: RemoteApproval) {
   const directCommand = text(payload?.command);
   const toolCommand = text(input?.command);
   const command = directCommand ?? toolCommand;
-  // Presentation must not "repair" malformed or contradictory consent by
-  // silently preferring an alternate input/command field.
   const valid = !!payload && validInputs
     && (!('command' in payload) || !!directCommand)
     && (!input || !('command' in input) || !!toolCommand)
@@ -100,8 +96,6 @@ export function RemoteTaskDetail(props: RemoteTaskDetailProps) {
   const {task,paneId}=props;
   const owner=delegationResponseReadBoundary(paneId,task.parent_thread_id,task.id)?.owner;
   const [lifecycle,setLifecycle]=useState({owner,alternate:false});
-  // Replace local presentation at the CURRENT lease boundary, never from an
-  // obsolete promise. Two alternating keys suffice; no global owner IDs exist.
   if(lifecycle.owner!==owner) { setLifecycle({owner,alternate:!lifecycle.alternate});return null; }
   return <OwnedRemoteTaskDetail key={JSON.stringify([paneId,task.parent_thread_id,task.id,lifecycle.alternate])} {...props}/>;
 }
@@ -128,8 +122,6 @@ function OwnedRemoteTaskDetail({ task, paneId, writable, onBack }: RemoteTaskDet
     const token = ++generation.current;
     const responseBoundary=delegationResponseReadBoundary(paneId,task.parent_thread_id,task.id);
     const beganWritable=writable;
-    // Capture at BEGIN: a read issued during Cancel cannot become a qualified
-    // confirmation merely because that same mutation settles before it returns.
     const beganStop=stopConfirmation.current?.settled ? stopConfirmation.current : null;
     const previous = historyRef.current?.key === key ? historyRef.current : null;
     setLoading(true);
@@ -169,8 +161,6 @@ function OwnedRemoteTaskDetail({ task, paneId, writable, onBack }: RemoteTaskDet
   const currentTask = currentHistory?.revision === revision ? currentHistory.task : task;
   const error = readError?.key === key ? readError.message : null;
   const mutationError = actionError?.key === key ? actionError.message : null;
-  // Capture the displayed owner's lease with this render's callbacks. Same
-  // pane/thread strings must not let an obsolete callback acquire a new Entry.
   const renderOwner=delegationResponseReadBoundary(paneId,task.parent_thread_id,task.id)?.owner;
   const ownsMutation=()=>mounted.current && renderOwner!==undefined && renderOwner===delegationResponseReadBoundary(paneId,task.parent_thread_id,task.id)?.owner && latest.current.key===key && latest.current.writable && isDelegationPaneOwner(paneId,task.parent_thread_id);
   const canAct = writable && renderOwner!==undefined && currentHistory?.revision===revision && currentHistory.writable && qualifiesDelegationResponseRead(paneId,task.parent_thread_id,task.id,currentHistory.responseBoundary);
@@ -199,22 +189,18 @@ function OwnedRemoteTaskDetail({ task, paneId, writable, onBack }: RemoteTaskDet
         if(retry) {
           if(historyRef.current?.key!==key || historyRef.current.revision!==revision || !historyRef.current.writable || !qualifiesDelegationResponseRead(paneId,task.parent_thread_id,task.id,historyRef.current.responseBoundary) || !!readError || !projection?.eligible || !['not_attempted','before_send'].includes(projection.outcome)) return;
           if(retained && retained.payloadIdentity!==JSON.stringify([request.request_kind,request.payload])) return;
-          // Native durable decision wins; not-attempted retries need the exact
-          // locally retained decision, never a reconstructed/edited form.
           decision=projection.outcome==='before_send' ? projection.decision ?? undefined : retained?.decision;
           if(!decision) return;
         } else if(retained || projection?.decision || (projection && projection.outcome!=='not_attempted')) return;
         retainDelegationResponse(paneId,task.parent_thread_id,task.id,request,decision!);
         const settle=beginDelegationResponse(paneId,task.parent_thread_id,task.id);
         try { await delegationRespond(paneId, task.id, requestId!, decision!, request); }
-        finally { settle(); } // Before success readback, and on every rejection.
+        finally { settle(); }
       }
       if (!current()) return;
       if (kind === 'stop') setStopRequested(key);
       const confirmed = await read(true, true);
       if (!current()) return;
-      // An invalidation/revision read now owns confirmation. Discarding this
-      // older read is not a failed Stop transport or remote cancellation.
       if (!confirmed && kind === 'stop') return;
       if (!confirmed) throw new Error('The task changed before readback completed. Refresh its saved state before retrying.');
       upsertDelegationTask(paneId, task.parent_thread_id, confirmed);

@@ -24,11 +24,6 @@ function collectChatPanes(node: PaneNodeSnapshot, out: RunningAgent[]): void {
   }
 }
 
-/**
- * The agent chat a workspace-level "Stop agent" should interrupt: the focused
- * pane when it is the one running, otherwise the first running chat in the
- * workspace. Null when nothing is working or waiting on a permission.
- */
 export function findRunningAgent(
   workspace: WorkspaceSnapshot,
   paneStatuses: Record<string, PaneStatus> | undefined,
@@ -44,12 +39,6 @@ export function findRunningAgent(
   return running.find((pane) => pane.paneId === focusedPaneId) ?? running[0] ?? null;
 }
 
-/**
- * Interrupt a running turn from outside its pane. Same contract as the
- * composer's Stop (`AgentChatPane` `handleStop`): `false` means no live
- * session was reached and no settlement event is coming, so the thread is
- * settled locally; a rejection proves nothing stopped, so nothing is settled.
- */
 export async function stopRunningAgent(agent: RunningAgent): Promise<void> {
   try {
     const reachedLiveSession = await agentChatInterruptTurn(agent.provider, agent.threadId, null);

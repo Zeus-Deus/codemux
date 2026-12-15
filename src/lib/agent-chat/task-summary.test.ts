@@ -29,8 +29,6 @@ describe("taskChipSummary", () => {
   });
 
   it("keeps the counts but drops the spinner once the run is over", () => {
-    // The snapshot is durable — nothing rewrites the `in_progress` row when
-    // the turn ends, so only `streaming` can settle the chip.
     expect(
       taskChipSummary(snapshot("completed", "in_progress", "pending"), false),
     ).toEqual({ completed: 1, total: 3, running: false, current: "Task 1" });

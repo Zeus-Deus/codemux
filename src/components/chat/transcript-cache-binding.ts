@@ -38,7 +38,6 @@ export function transcriptCacheBinding(workspace: WorkspaceSnapshot | null): Tra
   return bindingForTab(workspace, tab);
 }
 
-/** Valid identities include parked tabs, independently of the selected route. */
 export function transcriptCacheBindings(workspace: WorkspaceSnapshot | null): TranscriptBinding[] {
   return workspace ? workspace.tabs.flatMap((tab) => {
     const binding = bindingForTab(workspace, tab);

@@ -20,66 +20,24 @@ import {
   type SlashCommandItem,
 } from "@/lib/agent-chat/slash-commands";
 
-/** Where a highlight change came from — see `onHighlightChange`. */
 export type HighlightSource = "pointer" | "list";
 
-/**
- * Optional muted footer row appended below all items. Used by Step 7
- * (skills) to communicate the lazy-load progress and surface errors
- * without blocking modes from being picked. Non-selectable.
- */
 export interface SlashCommandFooterNote {
   tone: "muted" | "error";
   message: string;
 }
 
 interface Props {
-  /** Filtered items to show. Filtering happens in the parent so the
-   *  parent can decide which items belong (modes vs. skills, active
-   *  mode hidden, etc.). */
   items: SlashCommandItem[];
-  /** Current cmdk highlight value (matches `SlashCommandItem.id`).
-   *  Controlled so the parent can keep the textarea focused while the
-   *  popup advances on Up/Down. */
   highlightedId: string | null;
-  /** Reports highlight changes. `source` says where one came from:
-   *  `"pointer"` when the cursor moved onto a row (a deliberate user
-   *  action, exactly like ArrowUp/ArrowDown), `"list"` when cmdk
-   *  re-selected on its own because the item list churned. Parents
-   *  that correct the auto-highlight need the difference — treating
-   *  churn as intent freezes the auto-pick on whichever row happened
-   *  to arrive first. */
   onHighlightChange: (id: string, source: HighlightSource) => void;
-  /** Activated when the user clicks an item. The parent also calls
-   *  `item.onSelect` directly when the textarea Enter handler resolves
-   *  the highlighted item — this prop is for mouse-driven selection. */
   onSelect: (item: SlashCommandItem) => void;
-  /** Hide / show. */
   open: boolean;
-  /** Optional muted/error annotation rendered after the items list. */
   footerNote?: SlashCommandFooterNote | null;
 }
 
-/** Shared handler so the three interactive-adornment listeners stay
- *  identical. */
 const stopRowSelection = (event: SyntheticEvent) => event.stopPropagation();
 
-/**
- * Slash-command popup. Anchored above the composer textarea, this
- * component is intentionally generic — it knows about `SlashCommandItem`
- * and nothing else, so Step 7 (skills) can append its own items
- * without touching this file.
- *
- * Filtering and keyboard nav are driven by the parent via the
- * `highlightedId` prop. The parent intercepts ArrowUp/ArrowDown/Enter
- * on the textarea and updates `highlightedId` accordingly. cmdk
- * renders the highlighted state via its `value` prop and forwards
- * mouse-hover changes back through the popup pointer handler.
- *
- * Positioning: rendered as `absolute bottom-full` inside the same
- * `relative` wrapper as the textarea so the popup floats just above
- * the input. Composer sets the wrapper class.
- */
 export function SlashCommandPopup({
   items,
   highlightedId,
@@ -103,8 +61,6 @@ export function SlashCommandPopup({
   selectRef.current = onSelect;
   const selectItem = useCallback((item: SlashCommandItem) => selectRef.current(item), []);
 
-  // Hover must not pull a manually scrolled menu back toward its selection.
-  // Keyboard navigation scrolls only this viewport, never the chat or window.
   useLayoutEffect(() => {
     if (!open || !highlightedId) return;
     if (pointerHighlightRef.current === highlightedId) {
@@ -132,38 +88,11 @@ export function SlashCommandPopup({
   const list = useMemo(
     () => (
       <>
-        {/*
-          Stage 4 polish — wrap the cmdk list in shadcn `ScrollArea`
-          so the popup gets a visible (Radix-styled) scrollbar when
-          content overflows the 320 px cap. Previously the list had
-          `overflow-y-auto no-scrollbar`, which scrolled silently and
-          gave users no affordance that more rows existed below the
-          fold (notably: the new "MCP Servers…" attach row was
-          frequently below the fold). The ScrollArea owns the
-          scrolling ancestor; the cmdk List is a plain listbox inside
-          it. Keyboard navigation adjusts only this viewport’s scroll position.
-        */}
-        {/*
-          `type="always"` keeps the scrollbar permanently visible
-          whenever content overflows the 320 px cap (Radix's default
-          is `"hover"`, which fades the scrollbar out — invisible to
-          users who haven't moved the cursor over the right edge yet).
-          The wider scrollbar (`w-2`) gets explicit sizing via the
-          `[&_…scrollbar]` selectors below so it's a solid affordance
-          rather than a 1 px line.
-        */}
         <ScrollArea
           type="always"
           className={cn(
-            // `min-h-0` + column: the area and its viewport shrink below
-            // the 20rem cap when the popup is held to the room above the
-            // card (see below), so the last rows stay reachable.
             "flex max-h-80 min-h-0 w-full flex-col",
             "[&>[data-slot=scroll-area-viewport]]:min-h-0",
-            // Viewport: cap height + force the inner div cmdk renders
-            // to sit on a single block (cmdk's <Command> spreads
-            // multi-children inside CommandList; the viewport's
-            // default flex layout otherwise stretches a single child).
             "[&>[data-slot=scroll-area-viewport]]:max-h-80",
             "[&>[data-slot=scroll-area-viewport]]:overscroll-contain",
             "[&>[data-slot=scroll-area-viewport]]:scroll-py-5",
@@ -179,8 +108,6 @@ export function SlashCommandPopup({
             "[&>[data-slot=scroll-area-viewport]>div]:!block",
             "[&>[data-slot=scroll-area-viewport]>div]:!w-full",
             "[&>[data-slot=scroll-area-viewport]>div]:!min-w-0",
-            // Scrollbar: solid track + visible thumb in the popover's
-            // contrast tier so it reads against the dark popup bg.
             "[&_[data-slot=scroll-area-scrollbar]]:w-2",
             "[&_[data-slot=scroll-area-thumb]]:bg-line-strong",
             "[&_[data-slot=scroll-area-thumb]]:hover:bg-subtle-foreground",
@@ -218,9 +145,6 @@ export function SlashCommandPopup({
     <div
       ref={rootRef}
       data-testid="slash-command-popup"
-      // Held to the room above the card, so a phone's landing page never
-      // slides it under the header: the list shrinks and scrolls, the
-      // source footer keeps its height.
       style={room === undefined ? undefined : { maxHeight: room }}
       className={cn(
         "absolute bottom-full left-0 right-0 mb-2 z-50 flex flex-col overflow-hidden",
@@ -234,8 +158,6 @@ export function SlashCommandPopup({
         const previous = pointerPositionRef.current;
         const position = { x: event.clientX, y: event.clientY };
         pointerPositionRef.current = position;
-        // Scrolling can place another row under a stationary cursor.
-        // Only actual pointer movement should change the highlight.
         if (previous?.x === position.x && previous.y === position.y) return;
         const row = (event.target as HTMLElement).closest<HTMLElement>("[cmdk-item]");
         const id = row?.getAttribute("data-value");
@@ -269,7 +191,6 @@ export function SlashCommandPopup({
       }}
     >
       <CommandPrimitive
-        // Manual filtering — parent decides what's visible.
         shouldFilter={false}
         value={highlightedId ?? ""}
         disablePointerSelection
@@ -291,7 +212,6 @@ export function SlashCommandPopup({
   );
 }
 
-/** Reads the highlight from a store so arrow keys re-render only this popup. */
 export function StoreSlashCommandPopup({
   highlight,
   ...props
@@ -299,9 +219,6 @@ export function StoreSlashCommandPopup({
   return <SlashCommandPopup {...props} highlightedId={usePopupHighlight(highlight)} />;
 }
 
-// Keep the catalogue mounted during arrow navigation. cmdk updates the two
-// selected rows through its store; recreating every row on each repeat makes
-// long skill inventories lag behind the user's key release.
 const CommandRows = memo(function CommandRows({ items, onSelect }: Pick<Props, "items" | "onSelect">) {
   const groups = groupSlashItems(items);
   return (
@@ -325,12 +242,6 @@ const CommandRows = memo(function CommandRows({ items, onSelect }: Pick<Props, "
                     <CommandPrimitive.Item
                       key={item.id}
                       value={item.id}
-                      // Step 8 Stage 3 — disabled rows skip onSelect
-                      // entirely so accidental clicks on "coming soon"
-                      // entries don't activate them. cmdk's built-in
-                      // `disabled` prop also prevents selection-state
-                      // updates, which keeps the highlight from
-                      // landing on un-pickable items via mouse hover.
                       disabled={disabled}
                       onSelect={() => {
                         if (disabled) return;
@@ -348,15 +259,12 @@ const CommandRows = memo(function CommandRows({ items, onSelect }: Pick<Props, "
                         <span
                           className={cn(
                             "flex w-3.5 shrink-0 items-center",
-                            // Two-line rows keep the icon on the title line.
                             item.stacked && "h-5 self-start",
                           )}
                         >
                         <Icon
                           className={cn(
                             "size-3.5 shrink-0",
-                            // Per-item override (e.g. green for open
-                            // issues) wins over the default.
                             item.iconClassName ?? COMMAND_MENU_ICON,
                           )}
                           aria-hidden
@@ -375,9 +283,6 @@ const CommandRows = memo(function CommandRows({ items, onSelect }: Pick<Props, "
                           )}
                         </span>
                       ) : isSlashCommand ? (
-                        // A command reads as what you type, then what it
-                        // does: the mono `/name` in a fixed column so the
-                        // descriptions line up, the label as the fallback.
                         <>
                       <span
                         className={cn(
@@ -406,8 +311,6 @@ const CommandRows = memo(function CommandRows({ items, onSelect }: Pick<Props, "
                         <>
                       <span className={cn("max-w-[40%] shrink-0 truncate", disabled ? "text-subtle-foreground" : "text-foreground")} title={item.label}>{item.label}</span>
                       {item.argumentHint &&
-                        // The description already falls back to
-                        // `/<name> <hint>`; don't repeat it.
                         item.description !==
                           `${item.command} ${item.argumentHint}` && (
                           <span className="truncate font-mono text-label text-subtle-foreground">
@@ -427,12 +330,6 @@ const CommandRows = memo(function CommandRows({ items, onSelect }: Pick<Props, "
                             "ml-auto",
                             item.stacked && "shrink-0 self-stretch",
                           )}
-                          // Stop the trailing control's clicks from
-                          // bubbling up and triggering row selection
-                          // (e.g. inline Switch in the MCP submenu).
-                          // Only for adornments that really are
-                          // interactive — guarding a decorative one
-                          // makes its slice of the row unclickable.
                           {...(item.rightAdornmentInteractive
                             ? {
                                 onClick: stopRowSelection,
@@ -444,7 +341,6 @@ const CommandRows = memo(function CommandRows({ items, onSelect }: Pick<Props, "
                           {item.rightAdornment}
                         </span>
                       ) : isSlashCommand ? (
-                        // The key that runs the highlighted command.
                         <Kbd aria-hidden className="ml-auto hidden group-data-[selected=true]/row:inline-flex pointer-coarse:hidden!">
                           ↵
                         </Kbd>

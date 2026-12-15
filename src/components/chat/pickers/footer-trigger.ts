@@ -1,14 +1,6 @@
-/** Shared quiet trigger for the composer toolbar's session controls
- *  (model, access, delivery): secondary text with a 26px soft-fill hover
- *  plate, no border, so the row reads as one calm line of text.
- *
- *  Line height is `leading-5`, not `leading-none`: the labels inside are
- *  `truncate` spans (overflow hidden), and a line box the same height as
- *  the font size clips descenders — "High · 1M" lost the tail of its "g". */
 export const FOOTER_TRIGGER =
   "inline-flex h-6.5 shrink-0 items-center gap-1.5 rounded-sm px-1.75 text-label leading-5 text-muted-foreground transition-[color,background-color] duration-100 hover:bg-sel hover:text-foreground data-[state=open]:bg-sel data-[state=open]:text-foreground disabled:text-subtle-foreground disabled:hover:bg-transparent";
 
-/** Spacing kept where a hairline pipe used to divide toolbar controls. */
 export const FOOTER_SEPARATOR =
   "w-0.5 shrink-0";
 
@@ -19,23 +11,14 @@ export const FOOTER_SEPARATOR =
 export const PICKER_CONTENT =
   "flex w-92 max-w-[calc(100vw-16px)] max-h-(--radix-popover-content-available-height) flex-col overflow-hidden p-0";
 
-/** Gap kept between a picker menu and the window edge. */
 export const PICKER_COLLISION_PADDING = 8;
 
-/** Command root / list overrides that let the list shrink inside
- *  `PICKER_CONTENT` instead of applying cmdk's default fixed max height. */
 export const PICKER_COMMAND = "min-h-0";
 export const PICKER_LIST = "thin-scrollbar max-h-none min-h-0";
 
-/** Groups drop their own side padding (the Command root already insets
- *  them) and take the quiet sentence-case group label. The width above is
- *  sized so provider blurbs ("Balances speed and reasoning depth for
- *  everyday tasks") sit on one line; longer text wraps instead of
- *  truncating. */
 export const PICKER_GROUP =
   "px-0 py-0.5 **:[[cmdk-group-heading]]:px-2 **:[[cmdk-group-heading]]:pt-1.5 **:[[cmdk-group-heading]]:pb-1 **:[[cmdk-group-heading]]:text-caption **:[[cmdk-group-heading]]:font-medium **:[[cmdk-group-heading]]:text-subtle-foreground";
 
-/** Two-line option row: title over a muted description, check on the right. */
 export const PICKER_ROW =
   "h-auto items-start gap-2 rounded-sm px-2 py-1.5";
 export const PICKER_ROW_TITLE =
@@ -47,17 +30,9 @@ export const PICKER_ROW_CHECK =
 export const PICKER_SEPARATOR =
   "mx-0 my-1 bg-transparent";
 
-/** Narrow composer: a FOOTER_TRIGGER reduced to its icon, a square the
- *  size of its 26px hover plate. The chevron goes too; the hover
- *  surface and tooltip carry the affordance. */
 export const FOOTER_TRIGGER_ICON_ONLY =
   "w-6.5 justify-center px-0";
 
-/** A model label's leaf name — what the composer's narrow width ladder
- *  shows instead of the full label: the last `/` segment of routed ids
- *  ("openrouter/qwen3-coder" → "qwen3-coder"), without a leading `brand`
- *  word the provider logo beside it already shows ("Claude Opus 4.8" →
- *  "Opus 4.8"). A bare version keeps its brand ("Grok 4" stays). */
 export function leafModelName(label: string, brand?: string): string {
   const leaf = label.split("/").pop()?.trim() || label;
   if (!brand) return leaf;
@@ -66,24 +41,14 @@ export function leafModelName(label: string, brand?: string): string {
   return leaf.toLowerCase().startsWith(prefix) && /^\p{L}/u.test(rest) ? rest : leaf;
 }
 
-/** Where a session-config picker sits: the composer's controls row, or
- *  the context row tucked under the composer card. */
 export type PickerPlacement = "footer" | "context-row";
 
-/** Context-row trigger: the footer recipe without a chevron. The hover
- *  plate carries the affordance. */
 export const CONTEXT_ROW_TRIGGER =
   "inline-flex h-6.5 min-w-0 shrink-0 items-center gap-1.5 rounded-sm px-1.5 text-label leading-5 text-muted-foreground transition-[color,background-color] duration-100 hover:bg-sel hover:text-foreground disabled:text-subtle-foreground data-[state=open]:bg-sel data-[state=open]:text-foreground";
 
-/** Context-row shrink ladder. `ComposerContextRow` measures the row and
- *  sets one `data-hide-*` attribute per step on its `group/ctx` root, so
- *  text goes in a fixed order and only when the row is actually full.
- *  Nothing wraps; the model name, PR chip and details button never hide. */
 export const CONTEXT_ROW_HIDE_SECONDARY = "group-data-[hide-secondary]/ctx:hidden";
 export const CONTEXT_ROW_HIDE_GIT_COUNTS = "group-data-[hide-git-counts]/ctx:hidden";
 export const CONTEXT_ROW_SHOW_GIT_DOT = "hidden group-data-[hide-git-counts]/ctx:block";
 export const CONTEXT_ROW_HIDE_EFFORT = "group-data-[hide-effort]/ctx:hidden";
 
-/** Context-row pickers open upward from their label and overlap the
- *  composer, right-aligned because they sit on the row's right side. */
 export const CONTEXT_ROW_POPOVER = { side: "top", align: "end" } as const;

@@ -30,7 +30,7 @@ describe("remote task transcript integration", () => {
       {kind:'tool_call',id:'read',seq:1,tool_use_id:'read',tool_name:'Read',input:{file_path:'/synthetic/a'},status:'done',result_content:null,approval_request_id:null},
       {kind:'tool_call',id:'live',seq:2,tool_use_id:'live',tool_name:'Bash',input:{command:'parent-only-command'},status:'running',result_content:null,approval_request_id:null},
     ];
-    Object.assign(messages[2], {source_event_id:10}); // persisted hydration metadata is not a reducer field
+    Object.assign(messages[2], {source_event_id:10});
     const props={streaming:true,onRespondToRequest:vi.fn(),onAcceptPlan:vi.fn(),onRejectPlan:vi.fn()};
     const view=render(<MessageList {...props} messages={messages} />);
     fireEvent.click(view.container.querySelector('button[aria-expanded="false"]')!);

@@ -4,7 +4,6 @@ type ArrowKey = "ArrowUp" | "ArrowDown";
 
 const STALE_REPEAT_MS = 100;
 
-/** Coalesce OS repeats, rather than rendering once for every queued key event. */
 export function usePopupArrowNavigation(
   enabled: boolean,
   move: (direction: -1 | 1) => void,
@@ -31,7 +30,6 @@ export function usePopupArrowNavigation(
     const hide = () => {
       if (document.hidden) cancel();
     };
-    // Capture release before any other application key handlers run.
     window.addEventListener("keyup", release, true);
     window.addEventListener("blur", cancel);
     document.addEventListener("visibilitychange", hide);
@@ -51,12 +49,7 @@ export function usePopupArrowNavigation(
       moveRef.current(key === "ArrowDown" ? 1 : -1);
       return;
     }
-    // WebKitGTK delivers key events one at a time, so when frames are slow
-    // repeats back up and keep arriving long after release (the keyup waits
-    // behind them). Dropping repeats older than a few frames drains that
-    // backlog, so movement tracks what the webview can paint.
     if (performance.now() - timeStamp > STALE_REPEAT_MS) return;
-    // Late repeats after release/blur must not start navigation again.
     if (heldKeyRef.current !== key || frameRef.current !== null) return;
     frameRef.current = requestAnimationFrame(() => {
       frameRef.current = null;

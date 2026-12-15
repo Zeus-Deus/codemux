@@ -116,8 +116,6 @@ describe("async question panel", () => {
     input.remove();
   });
   it("eases in when a question first arrives, not when the pane remounts", () => {
-    // The panel is mounted before any question exists; the entry belongs to
-    // the moment the question shows up.
     const view = render(
       <AsyncQuestionPanel threadId="thread" items={[]} working />,
     );
@@ -129,7 +127,6 @@ describe("async question panel", () => {
     );
     view.unmount();
 
-    // Switching tabs away and back remounts the pane for the same question.
     render(
       <AsyncQuestionPanel threadId="thread" items={[item("q-ease")]} working />,
     );

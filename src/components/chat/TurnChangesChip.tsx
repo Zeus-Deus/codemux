@@ -11,7 +11,6 @@ import { useUIStore } from "@/stores/ui-store";
 
 import type { TurnChangeSummary } from "./turn-changes";
 
-/** Show a path relative to the workspace when it lives inside it. */
 function displayPath(path: string, cwd?: string | null): string {
   if (!cwd) return path;
   const root = cwd.replace(/[\\/]+$/, "");
@@ -30,12 +29,6 @@ function Counts({ added, removed }: { added: number; removed: number }) {
   );
 }
 
-/**
- * Closes a settled turn with the answer to "what did it touch?": a file count
- * and summed line counts, and a hover list per file. A click opens the turn's
- * real git diff through `onShowDiff` when the turn's diff can be fetched,
- * else the workspace's Changes pane.
- */
 export function TurnChangesChip({
   changes,
   workspaceId,
@@ -45,7 +38,6 @@ export function TurnChangesChip({
   changes: TurnChangeSummary;
   workspaceId?: string | null;
   cwd?: string | null;
-  /** Opens the turn's diff; the chip passes itself to get focus back. */
   onShowDiff?: (trigger: HTMLElement) => void;
 }) {
   const [listOpen, setListOpen] = useState(false);
@@ -63,7 +55,6 @@ export function TurnChangesChip({
           type="button"
           onClick={(event) => {
             if (onShowDiff) {
-              // Never left floating above the diff dialog this opens.
               setListOpen(false);
               onShowDiff(event.currentTarget);
             } else if (workspaceId) {
@@ -94,7 +85,6 @@ export function TurnChangesChip({
                 key={file.path}
                 className="flex items-center justify-between gap-3 rounded-sm px-1 py-0.5 text-caption"
               >
-                {/* Truncate from the left so the file name stays visible. */}
                 <span
                   className="min-w-0 truncate font-mono text-foreground [direction:rtl]"
                   title={file.path}

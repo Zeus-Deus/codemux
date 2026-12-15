@@ -59,8 +59,6 @@ it.each(['native', 'insecure'] as const)('verifies the grant, guards duplicate c
   const Dialog = await component();
   const getRandomValues = vi.fn(globalThis.crypto.getRandomValues.bind(globalThis.crypto));
   if (context === 'insecure') {
-    // Plain-HTTP webviews retain the RNG but do not expose randomUUID.
-    // Exercise the actual dialog, store, and native command wrappers, not a mocked UUID helper.
     vi.stubGlobal('isSecureContext', false);
     vi.stubGlobal('crypto', { getRandomValues });
     expect(globalThis.isSecureContext).toBe(false);

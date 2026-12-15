@@ -5,9 +5,6 @@ import { parseWorkflowSettings } from "./workflow-settings";
 interface FakeTask { id: string; title: string; route_id: string; access: string; scope: string[]; required?: boolean; output_schema: unknown; prompt: string }
 type Outcome = { status: string; output: unknown; error: string | null };
 
-/** Run the `/workflow` program the way the engine does: an async function
- *  body with `agent`, `parallel`, `workflow`, `args`, `goal`, `routes` and
- *  `allow_writes` in scope. `respond` plays every agent. */
 async function runScript({ respond, routes = [{ id: "claude-opus", provider: "claude" }, { id: "claude-haiku", provider: "claude" }], allowWrites = false, maxWorkers = 4 }: {
   respond: (task: FakeTask) => Outcome;
   routes?: { id: string; provider: string }[];
@@ -46,10 +43,8 @@ describe("CHAT_WORKFLOW_SCRIPT", () => {
       ["work-2", "claude-haiku", "read_only"],
       ["report", "claude-opus", "read_only"],
     ]);
-    // The planner sees the route catalog and the schema limits its choices.
     expect(tasks[0].prompt).toContain("claude-opus: Claude Opus 5.5 (the chat's own model");
     expect(tasks[0].output_schema).toMatchObject({ properties: { tasks: { maxItems: 4, items: { properties: { route_id: { enum: ["claude-opus", "claude-haiku"] } } } } } });
-    // Workers are optional so one failure still reaches the report.
     expect(tasks[1].required).toBe(false);
     expect(tasks[3].prompt).toContain("Found in Sessions");
     expect(result).toEqual({ summary: "Final report" });

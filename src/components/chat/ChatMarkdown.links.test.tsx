@@ -51,7 +51,6 @@ beforeEach(() => {
 });
 afterEach(() => cleanup());
 
-/** Middle click. `fireEvent` has no auxClick helper, and it never fires onClick. */
 function middleClick(element: Element): boolean {
   return fireEvent(
     element,
@@ -215,10 +214,8 @@ describe("ChatMarkdown rich external links", () => {
     );
 
     const link = container.querySelector('[data-streamdown="link"]');
-    // fireEvent returns false once a handler called preventDefault.
     expect(fireEvent.click(link as HTMLAnchorElement)).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    // Middle click asks the same question a click does.
     expect(middleClick(link as HTMLAnchorElement)).toBe(false);
     expect(screen.getByRole("alertdialog")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
@@ -340,11 +337,8 @@ describe("ChatMarkdown rich external links", () => {
 
     const link = container.querySelector('[data-streamdown="link"]');
     const leading = link?.querySelector(".chat-markdown-link-leading");
-    // Bold styling survives, and the icon sits inside it next to the first
-    // character only — the rest of the label stays free to wrap.
     const strong = link?.querySelector('[data-streamdown="strong"]');
     expect(strong).toHaveTextContent("A very long bolded release title");
-    // The nowrap span lives *inside* the styled label, not around it.
     expect(strong?.contains(leading as Node)).toBe(true);
     expect(leading?.textContent).toBe("A");
     expect(leading?.querySelector("img")).toHaveAttribute(
@@ -361,7 +355,6 @@ describe("ChatMarkdown rich external links", () => {
 
     const link = container.querySelector('[data-streamdown="link"]');
     const leading = link?.querySelector(".chat-markdown-link-leading");
-    // The whole code point moves, so no lone surrogate renders as a tofu box.
     expect(leading?.textContent).toBe("🚀");
     expect(link).toHaveTextContent("🚀 Launch notes");
   });
@@ -411,9 +404,6 @@ describe("ChatMarkdown rich external links", () => {
 });
 
 describe("ChatMarkdown non-web link destinations", () => {
-  // `ChatMarkdown` supplies its own rehype plugins, which replaces Streamdown's
-  // sanitize/harden chain, so an agent-authored href reaches the anchor exactly
-  // as written. Nothing but a confirmed http(s) URL may ever be navigable.
   it("renders a script-scheme destination inert", () => {
     const { container } = render(
       <ChatMarkdown>{"[click me](javascript:alert(1))"}</ChatMarkdown>,
@@ -423,7 +413,6 @@ describe("ChatMarkdown non-web link destinations", () => {
     expect(link).toHaveTextContent("click me");
     expect(link).not.toHaveAttribute("href");
     expect(link).toHaveAttribute("data-inert-link");
-    // No href to follow, and the click is swallowed rather than defaulted.
     expect(fireEvent.click(link as HTMLAnchorElement)).toBe(false);
 
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
@@ -437,7 +426,6 @@ describe("ChatMarkdown non-web link destinations", () => {
 
     const link = container.querySelector('[data-streamdown="link"]');
     expect(link).toHaveTextContent("log");
-    // A live href here would unload the single-page app onto app-origin/tmp/…
     expect(link).not.toHaveAttribute("href");
     expect(link).toHaveAttribute("title", "/tmp/build.log");
     expect(fireEvent.click(link as HTMLAnchorElement)).toBe(false);
@@ -489,8 +477,6 @@ describe("ChatMarkdown local image links", () => {
     ).toBeInTheDocument();
   });
 
-  // The path labels still describe the original image, which requires a click
-  // before any read unless an existing app-owned copy is available.
   const renderedCaptions = (markdown: string) => {
     const { container } = render(
       <TooltipProvider>
@@ -502,9 +488,6 @@ describe("ChatMarkdown local image links", () => {
     );
   };
 
-  // Each case pins a parser regression: nested containers, pathological
-  // indentation or marker runs, and reference/footnote resolution must not
-  // hide (or invent) a local image.
   it.each([
     ["outside a code block opened in a list item", "- ```markdown\n  [Example](/tmp/example.png)\n  ```\n\n[Actual proof](/tmp/actual.png)", ["Load Actual proof"]],
     ["whose destination is on its own line", "[Proof](\n/tmp/proof.png\n) and ![Shot](\n/tmp/shot.png\n)", ["Load Proof", "Load Shot"]],
@@ -572,8 +555,6 @@ describe("ChatMarkdown local image links", () => {
 
     expect(container.querySelector("[data-chat-local-image]")).toBeNull();
     expect(container.querySelector("button")).toBeNull();
-    // Falls back to the inert-link treatment every non-web destination gets:
-    // nothing to click, but the path still shows on hover.
     const link = container.querySelector('[data-streamdown="link"]');
     expect(link).toHaveTextContent("implementation");
     expect(link).not.toHaveAttribute("href");
@@ -678,8 +659,6 @@ describe("ChatMarkdown source references", () => {
   });
 
   it("falls back to the workspace root when the tool ran in a subdirectory", async () => {
-    // The turn's last command ran in `<workspace>/src-tauri`, so the chip
-    // resolves there first, but the answer names the repo-root file.
     const rootFile = `${cwd}/package.json`;
     mocks.fileExists.mockImplementation(
       async (path: unknown) => path === rootFile,

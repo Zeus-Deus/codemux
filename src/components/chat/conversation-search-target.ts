@@ -7,9 +7,6 @@ export interface ConversationSearchJumpTarget {
   pendingInput?: PendingChatInput;
 }
 
-/** Resolve a durable search hit into the virtualized row that presents it.
- * Settled turns may fold the exact assistant prose out of view, so turn id is
- * the intentional fallback anchor. A title hit points at the session start. */
 export function resolveConversationSearchTargetIndex(
   slots: readonly TranscriptSlot[],
   target: ConversationSearchJumpTarget,

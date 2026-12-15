@@ -55,24 +55,8 @@ import {
   parseGoalCommand,
 } from "./goal";
 
-/**
- * Seq offset for QUEUED user messages so they always sort to the very
- * bottom of the transcript (below the streaming assistant turn they're
- * parked behind), regardless of how many items stream in after they were
- * enqueued. The 5,000-item cap keeps real seqs far below this; among
- * themselves queued items keep FIFO order via the monotonic `nextSeq`
- * they add on top. Cleared (re-seq'd to a normal tail seq) when a queued
- * turn dispatches.
- */
 const QUEUED_SEQ_BASE = 1_000_000_000;
 
-/**
- * Wall-clock source for reasoning-block timing. Injectable so tests can
- * pin `started_at` / `duration_ms` deterministically; production uses
- * `Date.now`. Threaded through `applyEvent` / `appendUserMessage` rather
- * than read from a module global so the reducer stays a pure function of
- * (state, event, clock).
- */
 export type Clock = () => number;
 const defaultClock: Clock = () => Date.now();
 
@@ -82,16 +66,6 @@ function nextId(prefix: string): string {
   return `${prefix}-${idCounter}`;
 }
 
-/**
- * Hard cap on retained transcript items per thread. The reducer keeps every
- * message in memory so streaming deltas can mutate the trailing assistant
- * row in place; nothing prunes it. Long-running threads (10k+ items) push
- * the spread cost on every event and the React fan-out into territory
- * that visibly stalls the main thread. The cap only fires when the thread
- * is between turns and has no pending approvals — dropping head items
- * mid-turn would orphan `tool_use_id` / `request_id` correlation lookups
- * (`findToolCallByUseId`, `findPermissionRequest`) that scan the full array.
- */
 const MAX_MESSAGES_PER_THREAD = 5_000;
 const TRIM_TARGET_MESSAGES = 4_000;
 
@@ -112,19 +86,8 @@ function maybeCapMessages(state: ChatThreadState): ChatThreadState {
   return { ...state, messages: state.messages.slice(drop) };
 }
 
-/** Tools whose UI is owned by a dedicated specialized renderer
- *  (`PlanProposalBlock` inline, `ComposerPendingInputPanel` attached
- *  to the composer) driven by the `permission_request` row. We
- *  deliberately skip creating a `ToolCallItem` for these so Stage 1's
- *  tool_use_id merge path doesn't swallow the request into a generic
- *  ToolCallCard and shadow the specialized renderer. */
 const SPECIALIZED_TOOLS = new Set(["ExitPlanMode", "AskUserQuestion"]);
 
-/** Request kinds that render via a specialized block rather than the
- *  generic approval footer. Used by the `tool_result` placeholder
- *  guard so a ghost "(pending)" tool card never materialises for a
- *  specialized tool even if the SDK starts emitting tool_result for
- *  them in a future version. */
 const SPECIALIZED_REQUEST_KINDS = new Set(["plan", "user-input"]);
 
 const warnedVariants = new Set<string>();
@@ -134,22 +97,10 @@ function warnOnce(variant: string, payload: unknown) {
   console.warn(`[agent-chat reducer] unhandled event variant: ${variant}`, payload);
 }
 
-/**
- * Consume the thread's `nextSeq` for a newly-created item. Returns the
- * seq to assign and a state clone with `nextSeq` bumped.
- *
- * Only call this when APPENDING a new item. Items that are MUTATED in
- * place (delta text append, tool_result attach, permission_request
- * resolve) must preserve their original seq.
- */
 function takeSeq(state: ChatThreadState): { seq: number; next: ChatThreadState } {
   return { seq: state.nextSeq, next: { ...state, nextSeq: state.nextSeq + 1 } };
 }
 
-/** Copy-on-write single-row replace. Routed through the transcript index
- *  primitive so the O(1) "does any row match?" lookups (`findToolCallByUseId`
- *  on a fresh tool_use, subagent settlement on a tool_result, workflow
- *  lookups on a thread with none) stay exact across every edit. */
 function replaceItem(
   messages: ChatViewItem[],
   index: number,
@@ -158,9 +109,6 @@ function replaceItem(
   return replaceTranscriptItem(messages, index, next);
 }
 
-/** Copy-on-write append — the index-carrying twin of `replaceItem`. Every
- *  append in this module goes through here (never a bare spread) so the
- *  index rides along the whole replay instead of being rebuilt. */
 function appendItem(messages: ChatViewItem[], item: ChatViewItem): ChatViewItem[] {
   return appendTranscriptItem(messages, item);
 }
@@ -171,8 +119,6 @@ function findTrailingAssistant(
 ): { index: number; item: AssistantMessageItem } | null {
   for (let i = messages.length - 1; i >= 0; i--) {
     const item = messages[i];
-    // Native async questions and their replies are chronological boundaries.
-    // A later completed message must not overwrite prose before either one.
     if (
       item.kind === "async_question" ||
       (item.kind === "user_message" && item.inflight)
@@ -189,10 +135,6 @@ function findToolCallByUseId(
   messages: ChatViewItem[],
   toolUseId: string,
 ): { index: number; item: ToolCallItem } | null {
-  // A tool_use that has never been seen (the ordinary case for every new
-  // call) used to walk the entire transcript to learn that. The index
-  // says so in O(1); a hit still scans from the tail, where the match
-  // almost always is (its tool_result lands a few rows later).
   if (!transcriptIndex(messages).toolUseIds.has(toolUseId)) return null;
   for (let i = messages.length - 1; i >= 0; i--) {
     const item = messages[i];
@@ -216,12 +158,6 @@ function findPermissionRequest(
   return null;
 }
 
-/**
- * Locate the trailing reasoning item for `turnId`, mirroring
- * `findTrailingAssistant`. Scans back skipping non-reasoning rows; bails
- * once it crosses into a different turn so a prior turn's block is never
- * mistaken for the active one.
- */
 function findTrailingReasoning(
   messages: ChatViewItem[],
   turnId: string,
@@ -235,15 +171,6 @@ function findTrailingReasoning(
   return null;
 }
 
-/**
- * Seal the trailing reasoning block when it is still streaming. Called
- * before appending any NON-thinking item so a reasoning block that was
- * interrupted (a tool call, assistant text, approval, new turn, or user
- * message landing after it) flips out of its "Thinking…" state instead of
- * shimmering forever. No-op — returns the same reference — when the tail
- * is not a streaming reasoning item, so it is cheap to call unconditionally
- * at boundary sites. Computes `duration_ms` from `started_at` when known.
- */
 function sealTrailingReasoningList(
   messages: ChatViewItem[],
   now: Clock,
@@ -271,17 +198,6 @@ function sealTrailingReasoning(
   return { ...state, messages: sealed };
 }
 
-// ---------------------------------------------------------------------------
-// Shared item-construction helpers
-//
-// These operate on a bare `(messages, nextSeq)` context so the main
-// transcript AND a subagent's sub-transcript build items through the exact
-// same tail-merge / sealing discipline (locked decision: the drill-in
-// reuses every existing renderer, so its items must be built identically).
-// Thread-level side effects (streaming flag, pendingRequestIds) stay in the
-// event handlers that call these.
-// ---------------------------------------------------------------------------
-
 interface ListCtx {
   messages: ChatViewItem[];
   nextSeq: number;
@@ -294,7 +210,6 @@ function takeSeqList(ctx: ListCtx): { seq: number; ctx: ListCtx } {
   };
 }
 
-/** Append a thinking delta with the reasoning tail-merge rule. */
 function appendThinkingDelta(
   ctx: ListCtx,
   text: string,
@@ -333,8 +248,6 @@ function appendThinkingDelta(
   return { messages: appendItem(c2.messages, newReasoning), nextSeq: c2.nextSeq };
 }
 
-/** Append a text delta: seal any trailing reasoning, then tail-merge into
- *  the streaming assistant message (or start a fresh one). */
 function appendTextDelta(
   ctx: ListCtx,
   text: string,
@@ -349,9 +262,6 @@ function appendTextDelta(
     tail.streaming &&
     (!tail.turn_id || tail.turn_id === turnId)
   ) {
-    // Merging an empty delta into the existing streaming tail changes
-    // nothing — keep the ctx reference-stable rather than cloning the row
-    // (tail is the assistant, so no reasoning was sealed above).
     if (text.length === 0) return ctx;
     const next: AssistantMessageItem = {
       ...tail,
@@ -364,15 +274,6 @@ function appendTextDelta(
       nextSeq: ctx.nextSeq,
     };
   }
-  // No streaming assistant tail to merge into. Providers (notably the
-  // partial-message stream) routinely open a fresh text content block with
-  // an empty first delta. Materializing an assistant_message for it would
-  // render a near-blank row AND, being a non-step item, settle the live
-  // Activity run mid-turn — so the transcript reads finished-but-empty while
-  // the turn is still working. Drop the empty / whitespace-only delta; a
-  // later non-empty delta creates the row. The guard is deterministic, so a
-  // hydrate/replay of the same event sequence produces the identical item
-  // count as live streaming.
   if (text.trim().length === 0) return ctx;
   const { seq, ctx: c2 } = takeSeqList({ messages, nextSeq: ctx.nextSeq });
   const newAssistant: AssistantMessageItem = {
@@ -387,9 +288,6 @@ function appendTextDelta(
   return { messages: appendItem(c2.messages, newAssistant), nextSeq: c2.nextSeq };
 }
 
-/** Apply a `content_delta` (text / thinking; tool_input is a no-op) to a
- *  message list. Returns the same ctx reference-equal messages when
- *  nothing rendered. */
 function applyContentDeltaToList(
   ctx: ListCtx,
   delta: ContentDelta,
@@ -405,9 +303,6 @@ function applyContentDeltaToList(
   return ctx;
 }
 
-/** Apply a completed item to a message list with the same discipline the
- *  main transcript uses (seal reasoning at non-thinking boundaries,
- *  tail-merge streaming assistant/reasoning, attach tool results). */
 function applyCompletedItemToList(
   ctx: ListCtx,
   item: CompletedItem,
@@ -433,11 +328,6 @@ function applyCompletedItemToList(
           nextSeq: ctx.nextSeq,
         };
       }
-      // No streaming assistant to seal. A completion whose text is empty
-      // (a turn whose only text block was empty — Layer 1 dropped its
-      // deltas) must not materialize a blank settled row: there is nothing
-      // to render and nothing to seal. Return the (reasoning-sealed)
-      // messages so the turn still settles cleanly.
       if (item.text.length === 0) {
         return { messages, nextSeq: ctx.nextSeq };
       }
@@ -497,9 +387,6 @@ function applyCompletedItemToList(
           turn_id: turnId,
           tool_name: item.tool_name,
           input: item.input,
-          // Result-first ordering already stamped `completed_at`; only
-          // fill `started_at` if this is genuinely the first time we
-          // observe the use landing.
           started_at: found.item.started_at ?? now(),
         };
         return {
@@ -508,8 +395,6 @@ function applyCompletedItemToList(
         };
       }
       const { seq, ctx: c2 } = takeSeqList({ messages, nextSeq: ctx.nextSeq });
-      // Only worth a scan when an approval row exists at all — on a thread
-      // that auto-approves everything this was a full walk per tool call.
       const priorRequest =
         transcriptIndex(c2.messages).permissionRequestCount > 0
           ? c2.messages.find(
@@ -586,16 +471,6 @@ function applyCompletedItemToList(
   }
 }
 
-/**
- * Locate a subagent view by id, or create it. New subagents join the
- * trailing `subagent_run` card when it is the transcript tail (one card
- * per contiguous spawn group per turn); otherwise a fresh card is opened.
- * Returns the (possibly new) messages array plus the card / sub indices.
- *
- * Cross-provider delegations and native subagents never share a card: a
- * delegation renders as its own transcript card while native runs fold
- * into the work log, so a card is always all one or all the other.
- */
 function locateOrCreateSubagent(
   state: ChatThreadState,
   subagentId: string,
@@ -621,8 +496,6 @@ function locateOrCreateSubagent(
     }
   }
 
-  // A new subagent — seal any trailing reasoning, then join the tail card
-  // or open a new one.
   const sealed = sealTrailingReasoningList(state.messages, now);
   const tailIndex = sealed.length - 1;
   const tail = sealed[tailIndex];
@@ -659,7 +532,6 @@ function locateOrCreateSubagent(
   };
 }
 
-/** Write a mutated subagent view back into its card. */
 function replaceSubagent(
   messages: ChatViewItem[],
   cardIndex: number,
@@ -673,21 +545,6 @@ function replaceSubagent(
   return replaceItem(messages, cardIndex, { ...card, subagents: subs });
 }
 
-// ---------------------------------------------------------------------------
-// Workflow routing
-//
-// A `Workflow` tool run gets its own top-level `WorkflowRunItem` (not a
-// card of many — one per launch) and every subagent it spawns is routed
-// into that item's phases instead of the generic `subagent_run` card.
-// Attribution rides on `SubagentSnapshot.workflow_id` / `.phase`, set
-// server-side (translate.rs) only while a workflow is active, so a
-// subagent spawned outside a workflow is byte-identical to pre-workflow
-// behavior — it never reaches this code path.
-// ---------------------------------------------------------------------------
-
-/** Whether the transcript holds any `workflow_run` row at all. Most
- *  threads never launch a workflow, yet every parent tool_result and every
- *  approval used to walk the whole transcript to discover that. */
 function hasWorkflows(messages: ChatViewItem[]): boolean {
   return transcriptIndex(messages).workflowCount > 0;
 }
@@ -720,9 +577,6 @@ function findWorkflowByApprovalRequestId(
   return null;
 }
 
-/** Locate a subagent living inside any workflow's phases (searched
- *  separately from `subagent_run` cards since the two containers have
- *  different shapes). */
 function findSubagentInWorkflows(
   messages: ChatViewItem[],
   subagentId: string,
@@ -739,15 +593,12 @@ function findSubagentInWorkflows(
   return null;
 }
 
-/** Phase key a subagent attributes to: its own `phase` hint, else the
- *  workflow's last planned phase title, else a catch-all "Run" bucket. */
 function workflowPhaseKeyFor(item: WorkflowRunItem, hint: string | null | undefined): string {
   if (hint) return hint;
   const last = item.plannedPhases[item.plannedPhases.length - 1];
   return last?.title ?? "Run";
 }
 
-/** Write a mutated subagent view back into its workflow phase. */
 function replaceWorkflowSubagent(
   messages: ChatViewItem[],
   itemIndex: number,
@@ -780,8 +631,6 @@ function applyWorkflowSubagentUpdated(
     const item = state.messages[existing.itemIndex];
     if (item.kind !== "workflow_run") return state;
     const sub = item.phases[existing.phaseIndex].agents[existing.subIndex];
-    // The clock is what stamps `finishedAt` when this snapshot settles the
-    // row, so the pane can freeze its elapsed instead of counting forever.
     const nextView = mergeSnapshot(sub, snap, now());
     return {
       ...state,
@@ -815,15 +664,7 @@ function applyWorkflowSubagentUpdated(
   };
 }
 
-/** Stop every workflow still `running`/`pending_approval` — used when
- *  the thread's turn dies with no other terminal signal coming for it.
- *  Returns the SAME array reference when no workflow changed, so callers
- *  can cheaply detect a no-op (issue #153: the session-close settle path
- *  keys off reference identity to avoid a needless state churn). */
 function stopRunningWorkflows(messages: ChatViewItem[]): ChatViewItem[] {
-  // Runs on every user turn (live and replayed) — an O(1) exit for the
-  // workflow-free thread keeps a long replay from mapping the transcript
-  // once per turn.
   if (!hasWorkflows(messages)) return messages;
   let next = messages;
   for (let i = 0; i < messages.length; i++) {
@@ -835,13 +676,6 @@ function stopRunningWorkflows(messages: ChatViewItem[]): ChatViewItem[] {
   return next;
 }
 
-/** Settle a workflow whose spawning `Workflow` tool_use just produced a
- *  parent-scoped `tool_result` (the raw spawn result leaked through
- *  because the adapter's demux lost track — issue #153): flip the run to
- *  `completed`/`failed` and settle its still-running phase agents
- *  (`completed` on success; view-only `interrupted` on error) with
- *  `statusAssumed` so a later real snapshot can revive/confirm them.
- *  Same-ref when there is no matching in-flight workflow. */
 function settleWorkflowForToolResult(
   messages: ChatViewItem[],
   toolUseId: string,
@@ -877,22 +711,6 @@ function settleWorkflowForToolResult(
   return replaceItem(messages, found.index, nextItem);
 }
 
-/** Store the latest context-window occupancy snapshot for the thread.
- *
- *  Latest snapshot wins wholesale — the provider re-reports the full
- *  reading every time, so there is nothing to accumulate. Two
- *  exceptions:
- *
- *  - Malformed readings are dropped. A non-finite or negative
- *    `used_tokens` would blank/NaN the meter, so we keep the previous
- *    (still-plausible) snapshot instead.
- *  - `total_processed_tokens` is a monotonic lifetime counter, but only
- *    travels on snapshots where it exceeds `used_tokens`. A later
- *    snapshot that omits it (or reports a smaller value) must not make
- *    the "Total processed" row shrink or vanish, so the larger known
- *    value is merged forward within the same provider. A switch starts a
- *    new accounting scope even when the Codemux thread ID stays the same.
- */
 function applyContextUsage(
   state: ChatThreadState,
   usage: ContextUsageSnapshot,
@@ -920,8 +738,6 @@ function finiteOrNull(value: number | null | undefined): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-/** Merge a `workflow_updated` snapshot into its item (non-null fields
- *  win, status stays monotonic), creating the item on first sight. */
 function applyWorkflowUpdated(
   state: ChatThreadState,
   snap: WorkflowSnapshot,
@@ -944,14 +760,6 @@ function applyWorkflowUpdated(
   };
 }
 
-/** Route a `subagent_id`-tagged content/item event into its subagent's
- *  sub-transcript using the shared item-builders. Checks workflow phases
- *  first (a workflow-attributed subagent's own snapshot always lands
- *  before its content), falling back to the generic `subagent_run` card
- *  path unchanged. */
-/** Bound on one subagent's retained transcript. The head item (the brief
- *  the child was started with) is always kept so its view still explains
- *  the work; older middle items are dropped in batches. */
 const MAX_SUBAGENT_ITEMS = 2_000;
 const TRIM_TARGET_SUBAGENT_ITEMS = 1_600;
 
@@ -993,8 +801,6 @@ function routeSubagentItem(
   const sub = card.subagents[loc.subIndex];
   const ctx = build({ messages: sub.items, nextSeq: loc.nextSeq });
   if (ctx.messages === sub.items && ctx.nextSeq === loc.nextSeq) {
-    // Nothing changed inside the sub-transcript; still commit any new
-    // card that `locateOrCreate` may have appended.
     if (loc.messages === state.messages) return state;
     return { ...state, messages: loc.messages, nextSeq: loc.nextSeq };
   }
@@ -1009,20 +815,7 @@ function routeSubagentItem(
   };
 }
 
-/** Best-effort current turn id from the trailing turn-bearing item, so a
- *  freshly-opened card records which turn spawned it. */
-/** Delegated agent work still running in the CURRENT prompt's segment — a
- *  real launch that is running or pending, spawned after the last
- *  dispatched user message. Earlier segments are deliberately out of
- *  scope: a stale `running` row leaked by an old turn (sidecar restart /
- *  resume, an unresolvable task notification) must not pin every later
- *  completion as interim. Background shell jobs and watch loops are
- *  excluded on purpose: either can outlive the turn indefinitely without a
- *  terminal snapshot, so holding the turn open on them would pin the thread
- *  at "working" forever (the issue-#153 shape). Mirrors the backend's
- *  pane-status rule so the sidebar and the thread settle together. */
 function hasLiveDelegatedWork(messages: ChatViewItem[]): boolean {
-  // Nothing running anywhere means nothing running in this segment.
   if (!hasRunningSubagents(messages)) return false;
   for (let i = messages.length - 1; i >= 0; i--) {
     const item = messages[i];
@@ -1032,8 +825,6 @@ function hasLiveDelegatedWork(messages: ChatViewItem[]): boolean {
     }
     if (item.kind !== "subagent_run") continue;
     for (const sub of item.subagents) {
-      // A cross-provider delegation reports back in a later turn of its
-      // own, so the parent's turn settles normally around it.
       if (
         isRunning(sub) &&
         !sub.backgroundTask &&
@@ -1047,11 +838,6 @@ function hasLiveDelegatedWork(messages: ChatViewItem[]): boolean {
   return false;
 }
 
-/** Index of the `turn_ended` marker that is the current prompt's most
- *  recent boundary, or -1 when the trailing rendered row is something
- *  else. The walk skips subagent snapshots (the task notifications that
- *  wake the model) and queued bubbles, and stops at the first rendered
- *  row, so it stays O(1) per event. */
 function trailingTurnEndIndex(messages: ChatViewItem[]): number {
   for (let i = messages.length - 1; i >= 0; i--) {
     const item = messages[i];
@@ -1063,10 +849,6 @@ function trailingTurnEndIndex(messages: ChatViewItem[]): number {
   return -1;
 }
 
-/** Mark tool calls still `running` as `unconfirmed` when `cutOff` says
- *  no result will come for them. Scans back only to the last turn end,
- *  since anything before it was settled already, unless `wholeTranscript`
- *  is set. Same-ref when nothing changed. */
 function settleRunningToolCalls(
   messages: ChatViewItem[],
   cutOff: (call: ToolCallItem) => boolean,
@@ -1084,9 +866,6 @@ function settleRunningToolCalls(
   return next;
 }
 
-/** Settle tool calls of other turns once parent output for `turnId`
- *  arrives: a turn's calls never outlive it, so one left running belongs
- *  to a run that died (a quit or crash cut it off). */
 function settleCutOffToolCalls(
   messages: ChatViewItem[],
   turnId: string | null | undefined,
@@ -1100,15 +879,6 @@ function settleCutOffToolCalls(
   );
 }
 
-/** Parent-scoped output just landed. If the most recent boundary of the
- *  current prompt is a successful `turn_ended` with no output after it, the
- *  provider had only yielded to wait on background work and has now resumed
- *  the SAME turn — flag that boundary `interim` (unless `reopen` is false)
- *  so the transcript stops presenting the turn as finished. Output already past the marker means it
- *  was reopened when that output arrived. `interim` reports whether the
- *  trailing boundary is interim after the call (newly or already), so
- *  callers can flip `streaming` back on even when nothing changed — a cold
- *  hydrate during the wait lands with `streaming: false`. */
 function reopenInterimTurnEnd(
   messages: ChatViewItem[],
   reopen = true,
@@ -1127,10 +897,6 @@ function reopenInterimTurnEnd(
   };
 }
 
-/** The wait is over with no further completion coming for it (a new
- *  prompt dispatched, or the session went `ready`): an interim trailing
- *  boundary was the turn's real end in hindsight, so drop the flag and let
- *  the turn fold. Returns the SAME array when there is nothing to settle. */
 function settleInterimTurnEnd(messages: ChatViewItem[]): ChatViewItem[] {
   const i = trailingTurnEndIndex(messages);
   if (i < 0) return messages;
@@ -1148,10 +914,6 @@ function trailingTurnId(messages: ChatViewItem[]): string | null {
   return null;
 }
 
-/** Merge a `subagent_updated` snapshot into its view (non-null fields win,
- *  status stays monotonic), creating the card / view when first seen.
- *  Snapshots carrying `workflow_id` (stamped server-side only while a
- *  workflow is active) route into that workflow's phases instead. */
 function applySubagentUpdated(
   state: ChatThreadState,
   snap: SubagentSnapshot,
@@ -1170,8 +932,6 @@ function applyGenericSubagentUpdated(
   const card = loc.messages[loc.cardIndex];
   if (card.kind !== "subagent_run") return state;
   const sub = card.subagents[loc.subIndex];
-  // Same clock the row was born on: a terminal snapshot stamps `finishedAt`
-  // so the elapsed readout freezes at the settle instead of ticking on.
   const nextView = mergeSnapshot(sub, snap, now());
   return {
     ...state,
@@ -1180,11 +940,6 @@ function applyGenericSubagentUpdated(
   };
 }
 
-/** Whether a bubble carrying this correlation token is already on screen.
- *  The dedup key for every path that can deliver the same user turn twice:
- *  an optimistic append racing its own persisted row, a live fan-out
- *  racing a cursor tail read, or a `turn_queued` bubble meeting the
- *  envelope written when the turn dispatched. */
 export function hasUserMessageNonce(
   state: ChatThreadState,
   nonce: string,
@@ -1203,19 +958,6 @@ function appendUserMessageLocal(
   provenance?: import("@/tauri/events").MessageProvenance,
 ): ChatThreadState {
   let sealed = sealTrailingReasoning(state, now);
-  // A new user turn while nothing is streaming is a fresh boundary —
-  // mirror the backend `SubagentTracker::clear_thread` on send (issue
-  // #153): interrupt any leftover running subagents and stop any leftover
-  // running workflow from a PRIOR turn so they don't spin under the new
-  // turn. When STREAMING (this is a queued follow-up parked behind an
-  // active turn) leave them alone — that turn is still live. The exception
-  // is an interim hold: the provider has no active turn (it yielded on
-  // background work), so the backend dispatches this prompt immediately —
-  // the prior turn is settled in hindsight, its boundary loses `interim`
-  // so it can fold, and its leftover rows are cleaned up too. On hydrate
-  // replay this also runs for each persisted user_message and self-
-  // corrects: a later replayed `running` snapshot revives, a later
-  // terminal snapshot wins by rank.
   const afterHold = settleInterimTurnEnd(sealed.messages);
   if (!state.streaming || afterHold !== sealed.messages) {
     const settled = interruptRunningSubagents(
@@ -1233,19 +975,11 @@ function appendUserMessageLocal(
     text,
     created_at: now(),
     ...(clientNonce ? { clientNonce } : {}),
-    // Only stamp `images` when there actually are some, so a text-only
-    // turn's item stays byte-identical to the pre-images shape (keeps
-    // existing snapshot-style assertions honest).
     ...(images && images.length > 0 ? { images } : {}),
   };
-  // Sending a new turn (including the one-click "Continue run") clears the
-  // interrupted flag: the optimistic bubble is the user resuming the run.
   const appended: ChatThreadState = {
     ...next,
     interrupted: false,
-    // Any new user turn is the answer to a usage-limit stop (a manual
-    // resume, the automatic one, or simply moving on), so the standing
-    // limit and its composer row go with it.
     usageLimit: null,
     // A user turn with no completion after it is the definition of an
     // unsettled tail. Set optimistically for the same reason the bubble is:
@@ -1255,23 +989,9 @@ function appendUserMessageLocal(
     turnUnsettled: true,
     messages: appendItem(next.messages, item),
   };
-  // A `/goal` turn records the goal here, on the one path shared by the
-  // optimistic send, the live fan-out and hydrate replay.
   return applyGoalFromUserMessage(appended, item, now());
 }
 
-/**
- * Local-only action: append a user turn the composer just submitted.
- * Providers do not echo user messages back in the event stream, so the
- * UI inserts them optimistically. `clientNonce` (when provided) lets a
- * later `turn_queued` event reconcile this exact bubble instead of
- * duplicating it, and lets an error path roll it back
- * (`removeUserMessageByNonce`).
- *
- * `images` (when present) attaches the turn's paste/drop/picker images
- * to the bubble so they render alongside the text — `data:` URLs on an
- * optimistic send, absolute filesystem paths on a hydrate replay.
- */
 export function appendUserMessage(
   state: ChatThreadState,
   text: string,
@@ -1284,19 +1004,6 @@ export function appendUserMessage(
   );
 }
 
-/**
- * Local-only action: roll back an optimistic user bubble by its client
- * nonce. Used when the send RPC fails outright so no orphan bubble is
- * left behind (fixes the pre-queue orphan bug). No-op when not found.
- *
- * `restoreInterrupted` re-arms the `interrupted` flag when the rolled-back
- * send was a resume attempt on an interrupted thread: `appendUserMessage`
- * optimistically clears `interrupted` (the bubble is the user resuming), so a
- * failed send must put it back or the "Run interrupted" divider + Continue
- * chip vanish with no recovery affordance after a single failed click. The
- * caller passes the pre-append `interrupted` value so a send on a
- * never-interrupted thread never spuriously grows the affordance.
- */
 export function removeUserMessageByNonce(
   state: ChatThreadState,
   clientNonce: string,
@@ -1306,15 +1013,11 @@ export function removeUserMessageByNonce(
     (m) => m.kind === "user_message" && m.clientNonce === clientNonce,
   );
   if (idx < 0) {
-    // Bubble already gone (or never appended): still honor an interrupted
-    // restore so a failed resume keeps its affordance.
     return restoreInterrupted && !state.interrupted
       ? { ...state, interrupted: true }
       : state;
   }
   const messages = state.messages.filter((_, i) => i !== idx);
-  // A rolled-back `/goal <text>` or `/goal clear` never reached the provider,
-  // so rebuild the goal from the turns that did.
   const removed = state.messages[idx] as UserMessageItem;
   const command = parseGoalCommand(removed.text);
   const goalFields =
@@ -1325,7 +1028,6 @@ export function removeUserMessageByNonce(
   return restoreInterrupted ? { ...next, interrupted: true } : next;
 }
 
-/** Find a queued user bubble by its backend queued id. */
 function findQueuedUserMessage(
   messages: ChatViewItem[],
   queuedId: string,
@@ -1335,12 +1037,6 @@ function findQueuedUserMessage(
   );
 }
 
-/** Promote a queued bubble into the normal transcript at dispatch time.
- *
- * The live `queued_turn_dispatched` event is not durable, but the
- * `user_message` envelope written at the same boundary is. Both paths use
- * this helper so a pane that missed the live event can still reconcile its
- * warm queued bubble when it replays the persisted envelope. */
 function promoteQueuedUserMessage(
   state: ChatThreadState,
   index: number,
@@ -1353,33 +1049,15 @@ function promoteQueuedUserMessage(
   const promoted: UserMessageItem = {
     ...rest,
     seq,
-    // Queue wait is not agent work. Start the visible duration at the
-    // moment the follow-up actually becomes the active provider turn.
     created_at: now(),
   };
   const dispatched: ChatThreadState = {
     ...next,
-    // A dispatched follow-up means a live turn is starting — clear any
-    // interrupted flag so the Continue chip / divider drop.
     interrupted: false,
-    // A dispatched turn answers a usage-limit stop like a direct send.
     usageLimit: null,
-    // ...and it is an unsettled tail until that turn completes, exactly
-    // like a directly-sent one. `appendUserMessageLocal` sets this for the
-    // ordinary path but a queued turn never goes through it: its persisted
-    // `user_message` envelope (written at dispatch, carrying the nonce)
-    // reconciles here instead, as does the live `queued_turn_dispatched`.
-    // Leaving it false made the live slice disagree with a scan of the same
-    // persisted rows — and since the dispatch row advances the store cursor
-    // it never comes back in a tail, so that wrong value seeds
-    // `previousUnsettled` for the whole turn and a warm merge over a
-    // genuinely unsettled queued turn shows neither divider nor Continue
-    // chip.
     turnUnsettled: true,
     messages: replaceItem(next.messages, index, promoted),
   };
-  // A queued `/goal` counts once it actually dispatches. Idempotent on the
-  // item id, so a bubble whose send already recorded it adds nothing.
   return applyGoalFromUserMessage(dispatched, promoted, now());
 }
 
@@ -1403,9 +1081,6 @@ export function markRequestResponding(
   };
 }
 
-/** Restore a locally-responding request after a retryable IPC/provider
- * failure. Terminal `resolved`/`failed` requests are intentionally left
- * untouched so a late promise rejection can never resurrect them. */
 export function markRequestPending(
   state: ChatThreadState,
   requestId: string,
@@ -1421,14 +1096,6 @@ export function markRequestPending(
   };
 }
 
-/**
- * Local-only action: mark a permission request as resolved. Used for
- * synthetic decisions where there is no round-trip through the sidecar
- * (e.g. plan accept/reject — the sidecar has already denied + interrupted
- * the ExitPlanMode tool use, so no `request-resolved` notification ever
- * fires). Without this, the plan card stays in `pending` forever and
- * pins the transcript tail in a "user must act" state.
- */
 export function markRequestResolved(
   state: ChatThreadState,
   requestId: string,
@@ -1459,15 +1126,9 @@ function applyEventInner(
   event: ProviderRuntimeEvent,
   now: Clock,
 ): ChatThreadState {
-  // The stall notice is transient: ANY real event other than a fresh
-  // `run_stalled` means the thread is no longer silent, so clear it up
-  // front. Rebinding here (rather than clearing per-case) means switch
-  // arms that return `state` untouched still carry the cleared flag.
   if (event.type !== "run_stalled" && state.stalled !== null) {
     state = { ...state, stalled: null };
   }
-  // A terminal event clears this even if the provider omitted its end signal.
-  // Child output and metadata do not end the parent's compaction.
   if (
     state.compacting &&
     (event.type === "turn_completed" ||
@@ -1510,7 +1171,6 @@ function applyEventInner(
       );
       const question = state.messages[index];
       if (question?.kind !== "async_question") return state;
-      // A late command result cannot overwrite an already accepted answer.
       if (question.resolution.status === "answered") return state;
       let next = {
         ...state,
@@ -1533,7 +1193,6 @@ function applyEventInner(
           now,
           resolution.submission_id,
         );
-        // A fast follow-up can finish before its RPC acknowledgement arrives.
         if (
           next.messages.some(
             (m) =>
@@ -1612,19 +1271,6 @@ function applyEventInner(
             : appendItem(state.messages, item),
         };
       }
-      // The one place a user turn enters the transcript from outside the
-      // composer. Two callers, deliberately sharing this case:
-      //   - hydrate replay, folding a persisted `user_message` row;
-      //   - the live stream, folding the backend's fan-out of that same
-      //     row to every client attached to the thread.
-      // Sharing matters because they are the same bytes: a client can
-      // receive a turn live and then read the identical row in a tail,
-      // and only one bubble may result.
-      //
-      // `client_nonce` is that guard. It is on the optimistic bubble the
-      // sender appended, on the greyed bubble `turn_queued` reconstructs,
-      // and on this envelope — so whoever already has the turn on screen
-      // skips it, and whoever does not inserts it in row order.
       if (event.message_id || event.client_nonce) {
         const existingIdx = state.messages.findIndex(
           (m) =>
@@ -1633,18 +1279,11 @@ function applyEventInner(
              (!!event.client_nonce && m.clientNonce === event.client_nonce)),
         );
         if (existingIdx >= 0) {
-          // A queued turn's user-message envelope is only persisted when
-          // that turn dispatches. Therefore a matching durable row is also
-          // an authoritative dispatch signal when the pane missed the
-          // live-only `queued_turn_dispatched` event while detached.
           const next = promoteQueuedUserMessage(state, existingIdx, now);
           const existing = next.messages[existingIdx] as UserMessageItem;
           return { ...next, messages: replaceItem(next.messages, existingIdx, { ...existing, ...messageProvenance(event), text: event.text }) };
         }
       }
-      // Persisted `images` carry absolute paths; the bubble's display
-      // shape wants them under `src`, which `resolveAssetSrc` routes
-      // through the asset protocol at render time.
       const images: UserMessageImage[] | undefined = event.images?.map(
         (image) => ({ src: image.path, mediaType: image.media_type }),
       );
@@ -1659,8 +1298,6 @@ function applyEventInner(
     }
 
     case "session_configured": {
-      // Nothing to render in the transcript yet; the composer/footer
-      // read session config via separate commands.
       return state;
     }
 
@@ -1677,16 +1314,10 @@ function applyEventInner(
     case "session_state_changed": {
       const status = event.status;
       if (status.status === "running") {
-        // A fresh turn started — clear any stale interrupted flag so the
-        // "Run interrupted" divider / Continue chip drop immediately.
         if (state.streaming && !state.interrupted) return state;
         return { ...state, streaming: true, interrupted: false };
       }
       if (status.status === "ready") {
-        // Idle with nothing more coming: an interim trailing boundary was
-        // the turn's real end (a Stop during a background wait, or a
-        // provider that reports `ready` after its completion), so let it
-        // fold. Settle even when `streaming` is already false.
         const settled = settleInterimTurnEnd(state.messages);
         if (!state.streaming && settled === state.messages) return state;
         return {
@@ -1698,21 +1329,10 @@ function applyEventInner(
         };
       }
       if (status.status === "closed" || status.status === "error") {
-        // Session teardown is a hard boundary with no further terminal
-        // signal coming for anything still in flight (issue #153): stop
-        // running workflows and interrupt running/pending subagents so a
-        // persisted transcript never resurrects a perpetual spinner.
-        // Settle even when `streaming` is already false (the running flag
-        // is cleared independently of subagent lifetimes).
         const settled = interruptRunningSubagents(
           stopRunningWorkflows(state.messages),
           now(),
         );
-        // Belt-and-braces: a death path that couldn't recover the turn id
-        // still surfaces as an error while streaming. Mark the thread
-        // interrupted so the Continue affordance appears even without a
-        // `child_exited` `turn_completed`. Closed is a clean stop and
-        // never sets it.
         const interrupted =
           status.status === "error" && state.streaming ? true : state.interrupted;
         // A session ERROR carries the cause of death ("claude-agent
@@ -1768,10 +1388,6 @@ function applyEventInner(
 
     case "content_delta": {
       const delta = event.delta;
-      // Subagent-tagged deltas stream into that subagent's own
-      // sub-transcript (built with the shared item-builders), never the
-      // parent flow. The parent streaming flag is owned by
-      // session_state_changed, so it isn't touched here.
       if (event.subagent_id) {
         return routeSubagentItem(
           state,
@@ -1782,9 +1398,6 @@ function applyEventInner(
         );
       }
       if (delta.kind === "tool_input") {
-        // tool_input deltas are not rendered in the transcript, but they
-        // are still parent output: a resume that opens with a tool call
-        // must reopen a yielded boundary and flip the turn live again.
         const reopened = reopenInterimTurnEnd(state.messages);
         if (!reopened.interim) return state;
         if (reopened.messages === state.messages && state.streaming) {
@@ -1792,9 +1405,6 @@ function applyEventInner(
         }
         return { ...state, streaming: true, messages: reopened.messages };
       }
-      // text / thinking deltas render into the parent transcript through
-      // the shared builder (seal-on-boundary + tail-merge discipline);
-      // both mark the turn as streaming.
       const ctx = applyContentDeltaToList(
         {
           messages: reopenInterimTurnEnd(state.messages).messages,
@@ -1807,7 +1417,6 @@ function applyEventInner(
       return {
         ...state,
         streaming: true,
-        // Live output means the run recovered — drop any interrupted flag.
         interrupted: false,
         messages: ctx.messages,
         nextSeq: ctx.nextSeq,
@@ -1816,9 +1425,6 @@ function applyEventInner(
 
     case "item_completed": {
       const item = event.item;
-      // Subagent-tagged items reuse CompletedItem unchanged and route into
-      // that subagent's sub-transcript, so the drill-in renders through
-      // every existing renderer (locked decision 1).
       if (event.subagent_id) {
         return routeSubagentItem(
           state,
@@ -1828,11 +1434,6 @@ function applyEventInner(
           now,
         );
       }
-      // Parent output after a successful boundary means the provider had
-      // only yielded to wait on background work: the turn is live again.
-      // Except a result for a call already on record: it can be a stopped
-      // call's process reporting late. It updates that row in place, so the
-      // boundary stays trailing and real output after it still reopens.
       const lateResult =
         item.kind === "tool_result" &&
         transcriptIndex(state.messages).toolUseIds.has(item.tool_use_id);
@@ -1843,21 +1444,10 @@ function applyEventInner(
         event.turn_id,
         now,
       );
-      // Output for this turn means any call another turn left running was
-      // cut off (the app or session died under it): no result will come.
-      // A late result is not such output, for the same reason as above.
       let messages =
         item.kind === "tool_result"
           ? ctx.messages
           : settleCutOffToolCalls(ctx.messages, event.turn_id, now);
-      // A parent-scoped `tool_result` for a spawning tool settles any
-      // subagent the adapter's demux lost track of (issue #153): normally
-      // the Claude adapter suppresses the spawn tool_result and emits a
-      // terminal snapshot, but on a sidecar restart/resume the raw
-      // parent-scoped result leaks through and no terminal snapshot ever
-      // arrives — leaving the row stuck "running" forever. Derive the
-      // settlement here (revivable by a later real `running` snapshot for
-      // Claude background tasks).
       if (item.kind === "tool_result") {
         const status = toolResultStatus(item);
         if (status !== "unconfirmed") {
@@ -1874,8 +1464,6 @@ function applyEventInner(
           );
         }
       }
-      // A reopened (or still-interim) turn is streaming again even before
-      // the next delta — including after a cold hydrate during the wait.
       const streaming = reopened.interim || state.streaming;
       if (
         messages === state.messages &&
@@ -1909,13 +1497,8 @@ function applyEventInner(
     }
 
     case "turn_completed": {
-      // A completed turn is a hard boundary — seal any trailing streaming
-      // reasoning block alongside the assistant message.
       state = sealTrailingReasoning(state, now);
-      // Seal any still-streaming assistant message for this turn.
       let messages = state.messages;
-      // Official Hermes can omit foreground completion events. A completed turn
-      // ends the spinner but does not prove that any individual tool succeeded.
       for (let i = 0; i < messages.length; i++) {
         const item = messages[i];
         if (item.kind === "tool_call" && item.turn_id === event.turn_id && item.status === "running"
@@ -1931,43 +1514,20 @@ function applyEventInner(
         };
         messages = replaceItem(messages, existing.index, sealed);
       }
-      // Retain one invisible lifecycle boundary for EVERY completion. The
-      // timeline uses it to settle the whole turn and derive an honest
-      // "Worked for …" duration; successful markers remain visually silent.
-      // Error markers still render their existing in-flow failure line.
       if (event.status.kind === "error") {
-        // A workflow still running/pending-approval when its turn dies
-        // has no other terminal signal coming (the sidecar tears the
-        // session down) — stop it here so it doesn't spin forever.
         messages = interruptRunningSubagents(stopRunningWorkflows(messages), now(), false);
-        // Its running tool calls end with it (a Stop, a crash, a failure),
-        // and the provider may never report their result, so settle them
-        // rather than leave a spinner. A late result still overwrites the
-        // row. A known turn's calls are found past any boundary another
-        // turn's completion left after them; an empty turn id (a Stop that
-        // raced the turn's own end) means the current turn.
         const endedTurn = event.turn_id;
         messages = endedTurn
           ? settleRunningToolCalls(messages, (call) => call.turn_id === endedTurn, now, true)
           : settleRunningToolCalls(messages, () => true, now);
-        // A synthetic child-exit completion (provider watchdog) marks the
-        // run as interrupted so the transcript shows the "Run interrupted"
-        // divider and the composer offers a Continue chip. A user-initiated
-        // stop lands here too but with subtype "interrupted", NOT
-        // "child_exited", so it never nags with the Continue affordance.
         const interrupted =
           event.status.subtype === "child_exited" ? true : state.interrupted;
-        // The error closing a run stopped by a usage limit is already on
-        // record as the `usage_limit` row; keep the boundary silent.
         const usageLimited = state.usageLimit !== null;
         const { seq, next: seqBumped } = takeSeq({ ...state, messages });
         return {
           ...seqBumped,
           streaming: false,
           interrupted,
-          // A terminal event settles the tail even when it failed — the run
-          // recorded an ending, which is all `lastTurnUnsettled` asks. The
-          // `interrupted` flag above carries the "it died" meaning.
           turnUnsettled: false,
           messages: appendItem(seqBumped.messages, {
             kind: "turn_ended",
@@ -1980,30 +1540,7 @@ function applyEventInner(
           }),
         };
       }
-      // A clean (non-error) completion clears any lingering `interrupted`
-      // flag. The stdout-reader / exit-watchdog race can persist BOTH a
-      // synthetic `child_exited` completion and the real success completion
-      // for the same turn; the success is the later of the two (the watchdog
-      // only synthesizes while `active_turn` is still set, which the result
-      // message clears), so clearing here — live AND on hydrate replay — keeps
-      // a genuinely-finished run from being mislabelled "Run interrupted".
-      //
-      // A success reported while delegated agent work is still running is
-      // the provider's main loop *yielding*, not the turn ending — Claude
-      // Code emits a `result` whenever it has nothing left to do but wait
-      // on a background task, then resumes the same session when the task
-      // notification lands. Keep the turn live and record the boundary as
-      // interim; the final settle arrives with the next non-interim
-      // completion, a session `ready` (Stop during the wait, or a provider
-      // that reports ready after completing), or the next prompt. Only
-      // work spawned in the current prompt's segment counts, and background
-      // shell jobs and watch loops deliberately do NOT hold the turn open
-      // (see `hasLiveDelegatedWork`); if the model resumes after one of
-      // those the boundary is reopened in hindsight by the first parent
-      // output.
       const interim = event.status.kind === "success" && hasLiveDelegatedWork(messages);
-      // A successful turn can end while a workflow runs in the background.
-      // A turn that hits its limit settles the workflow along with its agents.
       if (!interim) {
         const hitLimit = event.status.kind !== "success";
         messages = interruptRunningSubagents(
@@ -2015,9 +1552,6 @@ function applyEventInner(
         ...seqBumped,
         streaming: interim,
         interrupted: false,
-        // Settled even when the boundary is `interim`: a `turn_completed`
-        // row IS persisted, so a later hydrate scanning history finds it and
-        // must reach the same answer this live fold does.
         turnUnsettled: false,
         messages: appendItem(seqBumped.messages, {
           kind: "turn_ended",
@@ -2032,8 +1566,6 @@ function applyEventInner(
     }
 
     case "request_opened": {
-      // An approval prompt is a non-thinking boundary — seal any trailing
-      // streaming reasoning block before the request row lands.
       state = sealTrailingReasoning(state, now);
       const existing = findPermissionRequest(state.messages, event.request_id);
       if (existing) return state;
@@ -2047,19 +1579,9 @@ function applyEventInner(
         request_kind: event.request_kind,
         payload: event.payload,
         tool_use_id: event.tool_use_id,
-        // A subagent's approval bubbles into the parent flow (locked
-        // decision 4) tagged with its demux key so the UI can label it
-        // "from subagent X" and the drill-in can mirror it.
         subagent_id: event.subagent_id ?? null,
         resolution: { state: "pending" },
       };
-      // When the request is tied to an in-flight tool_use, link the
-      // two so the renderer can show an inline approval footer on the
-      // ToolCallCard. Falls through without mutation when no match
-      // exists (plan/user-input standalone requests, or a tool_use
-      // that hasn't landed yet — the latter is unexpected in Claude's
-      // ordering but handled defensively by keeping the standalone
-      // row until tool_use arrives, at which point we stamp it).
       let messages: ChatViewItem[] = appendItem(seqBumped.messages, item);
       if (event.tool_use_id) {
         const toolMatch = findToolCallByUseId(messages, event.tool_use_id);
@@ -2070,10 +1592,6 @@ function applyEventInner(
           };
           messages = replaceItem(messages, toolMatch.index, patched);
         }
-        // A `Workflow` tool call gated on approval: link the request and
-        // flip the run card to `pending_approval` so the UI can render
-        // the gate inline instead of (or alongside) the standalone
-        // permission row.
         const wfMatch = findWorkflow(messages, event.tool_use_id);
         if (wfMatch) {
           const patchedWf: WorkflowRunItem = {
@@ -2102,9 +1620,6 @@ function applyEventInner(
           resolution: { state: "resolved", decision: event.decision },
         };
         messages = replaceItem(messages, found.index, next);
-        // The gated call only starts executing now; stamp it so its timer
-        // does not include the time the request waited for an answer. A
-        // re-delivered resolution (a second window) keeps the first stamp.
         const toolMatch =
           found.item.resolution.state !== "resolved" && found.item.tool_use_id
           ? findToolCallByUseId(messages, found.item.tool_use_id)
@@ -2116,20 +1631,12 @@ function applyEventInner(
           });
         }
       }
-      // A workflow gated on this request resumes (`running`) on allow,
-      // or is considered abandoned (`stopped`) on deny/cancel — the
-      // sidecar never restarts a denied Workflow tool call.
       const wfMatch = findWorkflowByApprovalRequestId(messages, event.request_id);
       if (wfMatch) {
         const decision = event.decision.decision;
         const nextStatus = decision === "allow" || decision === "allow_for_session"
           ? "running"
           : "stopped";
-        // Keep `approvalRequestId` linked after resolution: the workflow
-        // card owns this request's row for good (transcript-slots keeps
-        // suppressing the standalone resolved block — otherwise a stray
-        // "Allowed" line would reappear under the card). The approval UI
-        // itself only renders while status === "pending_approval".
         const patchedWf: WorkflowRunItem = {
           ...wfMatch.item,
           status: nextStatus,
@@ -2176,9 +1683,6 @@ function applyEventInner(
         },
       });
 
-      // A request-linked tool/workflow cannot receive a later result once
-      // its provider callback is gone. Settle those visual owners too so a
-      // stale approval never leaves a spinner or pending workflow card.
       if (found.item.tool_use_id) {
         const toolMatch = findToolCallByUseId(
           messages,
@@ -2213,10 +1717,6 @@ function applyEventInner(
     }
 
     case "runtime_warning": {
-      // Most runtime warnings carry SDK-lifecycle debug strings meant for
-      // devtools, not the transcript. The classifier promotes only the
-      // user-facing ones (provider rate-limit rejection, enumerated
-      // assistant errors) to an inline notice; the rest stay console-only.
       const notice = runtimeNoticeFromWarning(
         event.message,
         event.original_payload,
@@ -2229,8 +1729,6 @@ function applyEventInner(
         );
         return state;
       }
-      // A notice is a non-thinking boundary — seal any trailing reasoning
-      // before it lands.
       const sealed = sealTrailingReasoning(state, now);
       const { seq, next } = takeSeq(sealed);
       const signIn = signedOutProviderFromWarning(event.message);
@@ -2273,8 +1771,6 @@ function applyEventInner(
 
     case "usage_resume_cancelled": {
       const reason = event.reason ?? "cancelled";
-      // Disarming nothing changes nothing, but a failed dispatch is news even
-      // when no resume was armed (a manual Resume on an unscheduled limit).
       if (
         !state.usageLimit ||
         (state.usageLimit.autoResumeAtMs === null && reason !== "dispatch_failed")
@@ -2329,8 +1825,6 @@ function applyEventInner(
       };
       return {
         ...next,
-        // The new provider can report its startup reading before the switch
-        // divider. Keep that reading and clear any reading from the old run.
         contextUsage: next.contextUsage?.provider === event.to_provider
           ? next.contextUsage
           : null,
@@ -2339,17 +1833,10 @@ function applyEventInner(
     }
 
     case "resume_cursor_updated": {
-      // Transcript-level no-op: the store slice tracks resume_cursor
-      // outside of ChatThreadState so the reducer stays pure.
       return state;
     }
 
     case "turn_queued": {
-      // A follow-up send parked behind the active turn. Prefer to
-      // reconcile with the optimistic bubble the composer already
-      // appended (matched on client_nonce) so we don't duplicate it;
-      // re-seq it into the QUEUED band so it pins to the bottom below
-      // the streaming turn.
       const nonce = event.client_nonce;
       const existingIdx = state.messages.findIndex(
         (m) => m.kind === "user_message" && ((!!event.message_id && m.message_id === event.message_id) || (!!nonce && m.clientNonce === nonce)),
@@ -2366,8 +1853,6 @@ function applyEventInner(
         };
         return { ...next, messages: replaceItem(next.messages, existingIdx, updated) };
       }
-      // No optimistic bubble (e.g. a remounted pane that never saw the
-      // send) — reconstruct the greyed item straight from the event.
       const { seq, next } = takeSeq(state);
       const item: UserMessageItem = {
         kind: "user_message",
@@ -2384,10 +1869,6 @@ function applyEventInner(
     }
 
     case "queued_turn_dispatched": {
-      // The queued turn is now the active turn — promote its bubble to a
-      // normal user message and re-seq it to the tail so it renders at
-      // its real dispatch position (after everything the prior turn
-      // produced), not where it was typed.
       const idx = findQueuedUserMessage(state.messages, event.queued_id);
       if (idx < 0) return state;
       if (!event.steered) return promoteQueuedUserMessage(state, idx, now);
@@ -2409,8 +1890,6 @@ function applyEventInner(
 
     case "queued_turn_disposed":
     case "queued_turn_cancelled": {
-      // The queued turn was cancelled (by the user, or by session
-      // close/error) — remove its greyed bubble.
       const idx = findQueuedUserMessage(state.messages, event.queued_id);
       if (idx < 0) return state;
       return { ...state, messages: state.messages.filter((_, i) => i !== idx) };
@@ -2422,10 +1901,6 @@ function applyEventInner(
     case "queued_turns_reordered":
       return reorderQueuedTurns(state, event);
 
-    // Legacy usage events are discarded by `forward_event` before fan-out,
-    // so one should never reach here. Ignored
-    // explicitly rather than falling through to `default`, which would
-    // log it as an unknown variant if the interception ever regressed.
     case "usage_recorded":
       return state;
 
@@ -2440,7 +1915,6 @@ export function createEmptyThreadState(): ChatThreadState {
   return emptyThreadState();
 }
 
-// Test helper — resets the monotonic id counter so tests get stable ids.
 export function __resetReducerIdCounterForTests() {
   idCounter = 0;
   warnedVariants.clear();

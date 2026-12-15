@@ -31,15 +31,11 @@ describe("metadataFromSessionContext", () => {
       mentionToken: "authentication-abc123",
     });
     expect(metadata.mentionToken).toBe("authentication-abc123");
-    // A titled context wins over the label captured at attach time.
     expect(metadata.label).toBe("Authentication follow-up");
     expect(metadata.isLoading).toBe(false);
   });
 
   it("clears an earlier failure once the refresh succeeds", () => {
-    // A chip that failed its attach-time read and then resolved on the
-    // pre-send refresh must not keep rendering the error indicator: its
-    // content is about to be sent.
     const metadata = metadataFromSessionContext(context, {
       label: "Authentication follow-up",
       mentionToken: "authentication-abc123",

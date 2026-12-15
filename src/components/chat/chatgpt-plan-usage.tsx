@@ -4,7 +4,6 @@ import { useChatGptStore } from "@/stores/chatgpt-store";
 import type { AgentChatProviderKind } from "@/tauri/types";
 import { CHATGPT_USAGE_URL } from "@/components/auth/chatgpt-connection";
 
-/** Plan attribution stays next to the provider controls, not the app account. */
 export function ChatGptPlanUsage({ provider }: { provider: AgentChatProviderKind }) {
   const connected = useChatGptStore((s) => s.status?.phase === "connected");
   if (provider !== "codex" || !connected || isRemoteClient()) return null;

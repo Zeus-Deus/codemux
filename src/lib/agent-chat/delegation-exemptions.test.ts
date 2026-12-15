@@ -27,12 +27,6 @@ import type {
   TurnEndedItem,
 } from "./types";
 
-/**
- * Cross-provider delegations ride on the parent's subagent rows but are not
- * the parent's work: the backend owns their settle, so every frontend rule
- * that infers a subagent's end or holds the parent's turn must skip them.
- */
-
 const T = "parent";
 
 function snap(
@@ -143,8 +137,6 @@ describe("delegated rows in the subagent helpers", () => {
   });
 
   it("shows no elapsed for a delegation that ended without the backend's duration", () => {
-    // Codemux closed mid-task: the relaunch's Stopped card has no duration,
-    // and start-to-settle would count the hours it was closed.
     const closed: SubagentView = {
       ...newSubagentView("delegate:child-1", 1_000),
       status: "stopped",
@@ -154,7 +146,6 @@ describe("delegated rows in the subagent helpers", () => {
     expect(subagentElapsedMs(closed, 4_000_000)).toBeNull();
     expect(delegationElapsedLabel([closed], 4_000_000)).toBe("");
     expect(subagentElapsedMs({ ...closed, durationMs: 9_000 }, 4_000_000)).toBe(9_000);
-    // A native row still freezes at its settle stamp.
     expect(subagentElapsedMs({ ...closed, id: "explore" }, 4_000_000)).toBe(3_599_000);
   });
 

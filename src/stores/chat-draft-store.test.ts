@@ -67,14 +67,10 @@ function resetStore() {
 describe("chat-draft-store", () => {
   beforeEach(() => {
     resetStore();
-    // Clear localStorage between tests so persistence round-trip tests
-    // do not see leftover state from earlier cases.
     if (typeof window !== "undefined") {
       try {
         window.localStorage.removeItem("codemux:chat-drafts:v1");
-      } catch {
-        // Ignore — jsdom/happy-dom should always expose localStorage.
-      }
+      } catch {}
     }
   });
 
@@ -85,15 +81,6 @@ describe("chat-draft-store", () => {
       expect(draft.provider).toBe("claude");
       expect(draft.checkoutMode).toBe("worktree");
       expect(draft.permissionMode).toBe("bypassPermissions");
-      // Default model is seeded so capability-dependent pickers
-      // (Effort, ContextWindow) render on first paint. In the test
-      // environment the `provider-capabilities-store` is not
-      // hydrated, so `defaultModelId` returns the CLI's `default`
-      // alias, and `capabilityDefaults` returns null
-      // effort / contextWindow because the model payload isn't
-      // available yet. The Stage C Effort-lock fix means these null
-      // values flow through materialize into the slice; real runtime
-      // gets non-null values once caps hydrate.
       expect(draft.model).toBe("default");
       expect(draft.effort).toBeNull();
       expect(draft.contextWindow).toBeNull();
@@ -121,11 +108,6 @@ describe("chat-draft-store", () => {
     });
 
     it("does NOT reuse an implicit pristine draft when an explicit lockedToHome draft is requested", () => {
-      // The implicit empty-state path may have already minted a home
-      // draft whose target the mount-effect auto-seeded to an existing
-      // workspace. Reusing it for an explicit "New agent" click would
-      // defeat the lockedToHome promise — make sure a fresh draft is
-      // minted instead.
       const implicit = useChatDraftStore.getState().getOrCreateHomeDraft();
       expect(implicit.lockedToHome).toBe(false);
       const explicit = useChatDraftStore
@@ -402,7 +384,6 @@ describe("chat-draft-store", () => {
       const store = useChatDraftStore.getState();
       const d1 = store.getOrCreateProjectDraft("/p");
       const d2 = store.getOrCreateProjectDraft("/q");
-      // Force a second draft against /p for testing completeness.
       const extraId = "extra" as DraftId;
       useChatDraftStore.setState((s) => {
         const extra: ChatDraft = {
@@ -453,7 +434,6 @@ describe("chat-draft-store", () => {
       expect(state.draftsById[homeDraft.draftId]).toBeUndefined();
       expect(state.activeHomeDraftId).toBeNull();
       expect(state.activeDraftId).toBeNull();
-      // Untouched: a draft for an unrelated project stays.
       expect(state.draftsById[projectDraft.draftId]).toBeDefined();
     });
 
@@ -467,8 +447,6 @@ describe("chat-draft-store", () => {
         threadId: draft.threadId,
       });
 
-      // Archiving the project group inside the post-send grace window must not
-      // reset the real pane, which inherited the pre-minted thread id.
       useChatDraftStore.getState().clearDraftsForProject("/p", null);
 
       expect(useAgentChatStore.getState().threads[draft.threadId]).toBeDefined();
@@ -805,8 +783,6 @@ describe("chat-draft-store", () => {
       useChatDraftStore.getState().updateDraftInput(draft.draftId, "remembered");
       useChatDraftStore.getState().setActiveDraft(draft.draftId);
 
-      // The persist middleware debounces writes by 300ms — wait for the
-      // timeout to fire before inspecting localStorage.
       await new Promise((r) => setTimeout(r, 350));
 
       const raw = window.localStorage.getItem("codemux:chat-drafts:v1");
@@ -819,10 +795,6 @@ describe("chat-draft-store", () => {
     });
 
     it("wipes draft state on v1→v2 migration (context-window default flip)", async () => {
-      // Simulate a v1 persistence payload where a draft was seeded with
-      // the pre-flip `contextWindow: "200k"` default. Writing this
-      // directly to localStorage mimics what a user who launched a
-      // prior build would have on disk.
       const stalePayload = {
         state: {
           draftsById: {
@@ -853,10 +825,6 @@ describe("chat-draft-store", () => {
         JSON.stringify(stalePayload),
       );
 
-      // Rehydrate from storage — the persist middleware reads the stale
-      // payload, sees version < 2, and applies the migration. We test
-      // `rehydrate()` (the public persist API) rather than re-importing
-      // the module because Vitest caches modules across tests.
       await useChatDraftStore.persist.rehydrate();
 
       const state = useChatDraftStore.getState();
@@ -892,8 +860,6 @@ describe("chat-draft-store", () => {
         },
         version: 2,
       };
-      // Drop the debounced write `resetStore` queued, which the next read
-      // would otherwise flush over the payload below.
       useChatDraftStore.persist.clearStorage();
       window.localStorage.setItem(
         "codemux:chat-drafts:v1",
@@ -955,7 +921,6 @@ describe("chat-draft-store", () => {
       const store = useChatDraftStore.getState();
       const empty = store.getOrCreateHomeDraft();
       expect(empty.provider).toBe("claude");
-      // Pretend another untouched draft was manually put on Codex.
       const other = store.getOrCreateProjectDraft("/repo");
       useChatDraftStore.setState((s) => ({
         draftsById: { ...s.draftsById, [other.draftId]: { ...s.draftsById[other.draftId], provider: "codex" } },
@@ -966,9 +931,7 @@ describe("chat-draft-store", () => {
 
       const { draftsById } = useChatDraftStore.getState();
       expect(draftsById[empty.draftId].provider).not.toBe("claude");
-      // Reusing the home draft (New agent) now starts on an enabled provider.
       expect(useChatDraftStore.getState().getOrCreateHomeDraft().provider).not.toBe("claude");
-      // Untouched drafts on other providers keep their pick.
       expect(draftsById[other.draftId].provider).toBe("codex");
     });
 
@@ -1045,7 +1008,6 @@ describe("chat-draft-store", () => {
         const draft = useChatDraftStore.getState().getOrCreateHomeDraft();
         settle(["opencode"]);
         expect(useChatDraftStore.getState().draftsById[draft.draftId].provider).toBe("opencode");
-        // An app restart: the cache is empty again.
         useProviderHealth.setState((state) => {
           const slots = { ...state.slots };
           for (const provider of Object.keys(slots) as AgentChatProviderKind[]) {
@@ -1105,8 +1067,6 @@ describe("chat-draft-store", () => {
       });
 
       it("keeps a draft on a usable agent when a higher-ranked one answers later", () => {
-        // Opening the model picker probes every agent; Claude answering
-        // ready must not swap the Codex the composer already shows.
         settle(["codex"]);
         const draft = useChatDraftStore.getState().getOrCreateHomeDraft();
         expect(draft).toMatchObject({ provider: "codex", automaticProvider: true });

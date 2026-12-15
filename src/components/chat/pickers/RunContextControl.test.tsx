@@ -86,8 +86,6 @@ describe("RunContextControl", () => {
     });
 
     it("shows a neutral label, with no row checked, for a device the list doesn't know", async () => {
-      // The send still goes to that device (e.g. the list failed to load),
-      // so the control must not claim this machine.
       const user = userEvent.setup();
       hosts = [host(7, "homelab")];
       renderControl({ hostId: 999 });
@@ -113,7 +111,6 @@ describe("RunContextControl", () => {
       expect(await screen.findByText("this device")).toBeInTheDocument();
       const row = (id: number) =>
         document.querySelector<HTMLElement>(`[data-host-id="${id}"]`)!;
-      // One line each: name and status; the SSH address is the tooltip.
       expect(row(1)).toHaveTextContent(/homelab.*online/);
       expect(row(1)).toHaveAttribute("title", "SSH deus@homelab · Online");
       expect(row(2)).toHaveTextContent(/zeus.*needs setup/);
@@ -158,8 +155,6 @@ describe("RunContextControl", () => {
     });
 
     it("keeps this device on offer when the device list failed to load", async () => {
-      // The draft keeps its remote target while the host store errors, so
-      // the menu must still offer the way back to this device.
       const user = userEvent.setup();
       const { onChangeHostId } = renderControl({ hostId: 999, showWorkspace: true });
       await user.click(trigger());
@@ -230,7 +225,6 @@ describe("RunContextControl", () => {
       expect(onChangeWorktreeName).toHaveBeenCalledTimes(1);
       expect(onChangeWorktreeName).toHaveBeenCalledWith("fix-login");
       expect(onChangeCheckoutMode).not.toHaveBeenCalled();
-      // The menu stays open on the workspace choices.
       expect(screen.queryByRole("textbox", { name: "Worktree name" })).toBeNull();
       expect(screen.getByText("Current checkout")).toBeInTheDocument();
     });
@@ -309,7 +303,6 @@ describe("RunContextControl", () => {
       renderControl({ showWorkspace: true, checkoutMode: "current" });
       await user.click(workspaceTrigger());
       await screen.findByText("Workspace");
-      // First row (Current checkout) starts highlighted; move to New worktree.
       await user.keyboard("{ArrowDown}{F2}");
       expect(screen.getByRole("textbox", { name: "Worktree name" })).toHaveFocus();
     });

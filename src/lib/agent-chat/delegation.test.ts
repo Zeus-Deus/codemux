@@ -376,7 +376,6 @@ describe("linkDelegations", () => {
 
   it("pairs concurrent same-provider calls by exact IDs even when rows race ahead", () => {
     const review = { ...INPUT, title: "Review the parser" };
-    // Both rows landed before their calls: the backend handles calls in order.
     const messages: ChatViewItem[] = [
       card("sub-1", 1, [view({ status: "pending",parentItemId: "slugify" })]),
       call({ id: "slugify", seq: 2, status: "running", result_content: null }),

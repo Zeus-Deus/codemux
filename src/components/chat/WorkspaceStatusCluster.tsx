@@ -77,7 +77,6 @@ import {
 export function WorkspaceStatusCluster({
   threadId,
 }: {
-  /** The chat this row belongs to; shows its pull-request watch chip. */
   threadId?: string | null;
 } = {}) {
   const workspace = useActiveWorkspace();
@@ -93,19 +92,11 @@ export function WorkspaceStatusCluster({
   const [open, setOpen] = useState(false);
   const [prInfo, setPrInfo] = useState<PullRequestInfo | null>(null);
   const [pulling, setPulling] = useState(false);
-  // Explicit "Initialize Git" affordance for non-git project folders —
-  // This is the chat surface's home for the opt-in nudge (never
-  // auto-`git init`).
   const { initialize, initializing } = useInitializeGit(workspace ?? null);
 
   const cwd = workspace ? (workspace.worktree_path ?? workspace.cwd) : null;
   const prNumber = workspace?.pr_number ?? null;
 
-  // Fetch-on-open, mirroring `IssueDetailPopover`. A PR's target branch
-  // only exists on the full PR detail fetch; when it resolves it wins over
-  // the branch the worktree was created from (`workspace.base_branch`),
-  // since a PR can be retargeted. On failure `prInfo` stays null and the
-  // Base row falls back to the recorded fork point, if any.
   useEffect(() => {
     if (!open || !cwd || !prNumber) return;
     let cancelled = false;
@@ -151,11 +142,6 @@ export function WorkspaceStatusCluster({
 
   const projectName = basename(workspace.project_root ?? workspace.cwd);
 
-  /* Linked-issue chip — opens the issue detail popover upward. Mirrors
-     the old bottom bar's usage (chip variant, `side="top"`). Rendered
-     right after the PR chip (the old bar's ordering); unlike the git
-     chips it does not require a branch, so a branch-less workspace with
-     a linked issue still shows it (standalone render below). */
   const issueChip = workspace.linked_issue ? (
     <IssueDetailPopover
       providerKind={workspace.provider_kind}
@@ -188,9 +174,6 @@ export function WorkspaceStatusCluster({
 
   return (
     <div className="flex shrink-0 items-center gap-0.5">
-      {/* GUI-mode background browser indicator — first in the cluster,
-          mirroring its old bottom-bar position (right side, before the
-          PR chip). Opens the peek overlay. */}
       {backgroundBrowserSession && (
         <BackgroundBrowserIndicator workspaceId={workspace.workspace_id} />
       )}
@@ -211,8 +194,6 @@ export function WorkspaceStatusCluster({
 
       {gitBranch && (
         <>
-          {/* In a full context row the counts fold into the details
-              popover, which lists them too; a dot on its button says so. */}
           {showBehind && (
             <span
               className={cn(
@@ -267,12 +248,8 @@ export function WorkspaceStatusCluster({
             </button>
           )}
 
-          {/* Not gated on the PR badge: a watch is pinned to its PR and keeps
-              running after the workspace's association changes, so its stop
-              control must stay. The chip renders nothing without a watch. */}
           {threadId && <PrWatchChip threadId={threadId} />}
 
-          {/* Never folds: the details popover can't open the issue. */}
           {issueChip}
 
           <Popover open={open} onOpenChange={setOpen}>
@@ -298,7 +275,6 @@ export function WorkspaceStatusCluster({
                   />
                 )}
                 <AppWindow className="size-3.5" />
-                {/* A bare icon reads as decoration on the phone sheet. */}
                 <span>Details</span>
                 <ChevronUp className="size-3 opacity-50" />
               </button>
@@ -392,8 +368,6 @@ export function WorkspaceStatusCluster({
         </>
       )}
 
-      {/* Branch-less workspace with a linked issue: the git block above
-          didn't render, so show the Issue chip standalone. */}
       {!gitBranch && issueChip}
     </div>
   );
@@ -407,8 +381,6 @@ function DetailRow({
 }: {
   label: string;
   value: string;
-  /** Explicit tone class for the value (warning/success/PR-state).
-   *  Falls back to `muted` when omitted. */
   valueClassName?: string;
   muted?: boolean;
 }) {

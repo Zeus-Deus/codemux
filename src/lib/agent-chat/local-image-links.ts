@@ -1,11 +1,3 @@
-/**
- * Recognise agent-authored links to local image files and turn them into a
- * dedicated chat element. Agents commonly hand visual proof back as a normal
- * Markdown link (`[Screenshot](/absolute/path.png)`) rather than image syntax;
- * a browser anchor cannot navigate to that filesystem path, so ChatMarkdown
- * upgrades both forms to the same preview component.
- */
-
 export const CHAT_LOCAL_IMAGE_TAG = "chat-local-image";
 
 const SUPPORTED_IMAGE_EXTENSION = /\.(?:png|jpe?g|gif|webp)$/i;
@@ -43,7 +35,6 @@ export function localImagePath(destination: unknown): string | null {
         return null;
       }
       path = decodeURIComponent(url.pathname);
-      // file:///C:/foo.png is the standard Windows file-URL spelling.
       if (/^\/[a-zA-Z]:\//.test(path)) path = path.slice(1);
     } catch {
       return null;
@@ -79,8 +70,6 @@ function upgradeNode(node: HastNode) {
         caption,
         sourceSyntax: "link",
       };
-      // The preview is itself a button. Its former link label must be text,
-      // not a nested image reference that creates a second action.
       node.children = [];
     }
   } else if (node.type === "element" && node.tagName === "img") {
@@ -97,7 +86,6 @@ function upgradeNode(node: HastNode) {
   for (const child of node.children ?? []) upgradeNode(child);
 }
 
-/** Rehype plugin entry point. */
 export function rehypeLocalImageLinks() {
   return (tree: HastNode) => upgradeNode(tree);
 }

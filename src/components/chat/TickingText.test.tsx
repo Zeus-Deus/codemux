@@ -47,7 +47,6 @@ describe("TickingText", () => {
     });
 
     expect(node).toHaveTextContent("63");
-    // Three seconds of ticking, zero React commits.
     expect(parentRenders.count).toBe(rendersAfterMount);
   });
 

@@ -20,9 +20,6 @@ vi.mock("@/tauri/commands", async (importActual) => {
     listGithubIssuesByPath: vi.fn().mockResolvedValue([]),
     agentChatListSessionMentions: vi.fn().mockResolvedValue([]),
     getGithubIssueByPath: vi.fn(),
-    // Skills loader is unrelated but the Composer pulls it from the
-    // store on slash-popup open; stub it so we don't trip the real
-    // invoke from inside the mention tests.
     listSkills: vi.fn().mockResolvedValue([]),
   };
 });
@@ -129,10 +126,6 @@ function renderComposer(
   );
 }
 
-/** Controlled wrapper that mirrors the real `AgentChatPane` behavior:
- *  the textarea writes to a parent state that flows back as the
- *  `draft` prop. Without this, the Composer's strip-on-pick reads a
- *  stale prop and asserts trip on empty strings. */
 function ControlledComposer(props: Partial<ComposerProps> = {}) {
   const [draft, setDraft] = useState(props.draft ?? "");
   const baselineProps = baseProps();
@@ -215,10 +208,6 @@ describe("Composer @ mention popup (Step 8 Stage 2)", () => {
     expect(queryArg).toBeNull();
   });
 
-  // Stage 2.1 — inline-chip model: picking a file replaces the typed
-  // `@<query>` with `@<basename> ` where the query was, so the token stays
-  // in the textarea (prose preserved) and the mirror renders it as a chip.
-  // The trailing space lets the user keep typing.
   it.each([
     ["", "@composer", makeMatch(), "src/components/chat/Composer.tsx", "@Composer.tsx "],
     ["prose before it", "hello @utils",
@@ -259,15 +248,12 @@ describe("Composer @ mention popup (Step 8 Stage 2)", () => {
     expect(
       await findByText("Open this chat in a project to attach files."),
     ).toBeInTheDocument();
-    // No fetch should fire when there's nothing to scan.
     expect(listProjectFilesMock).not.toHaveBeenCalled();
   });
 
   it("does not fire the popup on a slash trigger (slash and mention are exclusive)", async () => {
     renderComposer();
     typeIntoTextarea("/plan");
-    // The slash popup uses a different fetch path; mention's listProjectFiles
-    // mock should not have been touched.
     expect(listProjectFilesMock).not.toHaveBeenCalled();
   });
 });
@@ -283,7 +269,6 @@ describe("Composer @issue: mention popup (Step 8 Stage 4)", () => {
     const [pathArg, searchArg] = listGithubIssuesMock.mock.calls[0]!;
     expect(pathArg).toBe("/repo");
     expect(searchArg).toBe("bug");
-    // File search must NOT fire for issue-prefixed mentions.
     expect(listProjectFilesMock).not.toHaveBeenCalled();
   });
 
@@ -302,9 +287,6 @@ describe("Composer @issue: mention popup (Step 8 Stage 4)", () => {
   });
 
   it("renders fetched issues as rows: open with CircleDot + text-ok, closed with CircleCheck + muted", async () => {
-    // Stage 4 polish — the mention popup must visually match the
-    // IssuePickerPanel that the `+ → Issue…` path mounts, so users get a
-    // consistent open/closed signal regardless of how they reached it.
     listGithubIssuesMock.mockResolvedValue([
       makeIssue({ number: 92, title: "Backend endpoints", state: "Open" }),
       makeIssue({ number: 70, title: "Dark mode toggle", state: "Closed" }),
@@ -340,8 +322,6 @@ describe("Composer @issue: mention popup (Step 8 Stage 4)", () => {
     expect(finalDraft).toBe("@#92 ");
   });
 
-  // Don't call gh when we already know it'd fail. A missing CLI points at
-  // the download, not a login.
   it.each([
     ["preflight reports no GitHub repo", { repoSupported: false }, "Not a GitHub repo."],
     ["authentication is missing", { repoSupported: true, providerAuthenticated: false }, "Sign in with: gh auth login"],
@@ -412,10 +392,6 @@ describe("bare @ chats group", () => {
   });
 
   it("keeps the default highlight on the top file when chats resolve first", async () => {
-    // Chats come from a local query and land well before the file
-    // scan. `@foo` + Enter has always meant "top file match" — an
-    // auto-highlighted chat row would silently attach a whole
-    // conversation instead.
     let resolveFiles: (matches: FileMatch[]) => void = () => {};
     listProjectFilesMock.mockReturnValue(
       new Promise<FileMatch[]>((resolve) => {
@@ -424,7 +400,6 @@ describe("bare @ chats group", () => {
     );
     listSessionMentionsMock.mockResolvedValue([makeSession()]);
     const { findByTestId } = renderComposer(WORKSPACE);
-    // Matches both the chat title and (via the stubbed backend) a file.
     typeIntoTextarea("@harden");
 
     const chatRow = await findByTestId("slash-item-session:thread-aaa111");
@@ -441,9 +416,6 @@ describe("bare @ chats group", () => {
   });
 
   it("respects an arrow-key highlight when files land afterwards", async () => {
-    // The auto-pick above must not fight the user: once they have
-    // moved the highlight themselves, a late file result leaves it
-    // where they put it.
     let resolveFiles: (matches: FileMatch[]) => void = () => {};
     listProjectFilesMock.mockReturnValue(
       new Promise<FileMatch[]>((resolve) => {
@@ -464,9 +436,6 @@ describe("bare @ chats group", () => {
   });
 
   it("keeps the highlight on a chat row the pointer moved onto", async () => {
-    // Hover is a deliberate move, exactly like ArrowUp/ArrowDown. The
-    // auto-pick that steers the default highlight off chat rows must
-    // not fight it, or the row under the cursor never lights up.
     listProjectFilesMock.mockResolvedValue([makeMatch()]);
     listSessionMentionsMock.mockResolvedValue([makeSession()]);
     const { findByTestId } = renderComposer(WORKSPACE);
@@ -488,9 +457,6 @@ describe("bare @ chats group", () => {
   });
 
   it("selects the chat row when its provider/timestamp corner is clicked", async () => {
-    // The trailing adornment on a chat row is plain text, so it must
-    // stay click-through — guarding it turns the right-hand slice of
-    // the row into a dead zone.
     listProjectFilesMock.mockResolvedValue([]);
     const session = makeSession();
     listSessionMentionsMock.mockResolvedValue([session]);
@@ -507,11 +473,6 @@ describe("bare @ chats group", () => {
   });
 
   it("does not auto-highlight a chat row under a non-chat prefix", async () => {
-    // `@folder:` builds no rows of its own, so it falls through to the
-    // same builder that prepends CHATS — and it never fetches files,
-    // so a chat left highlighted there stays highlighted and Enter
-    // silently attaches a whole conversation. Only `@session:`, where
-    // the chat rows ARE the list, may auto-land on one.
     listProjectFilesMock.mockReturnValue(new Promise<FileMatch[]>(() => {}));
     listSessionMentionsMock.mockResolvedValue([makeSession()]);
     const { findByTestId } = renderComposer(WORKSPACE);

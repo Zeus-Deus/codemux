@@ -118,8 +118,6 @@ const GPT_54: ChatModelInfo = {
   is_free: false,
 };
 
-// ─── planEffortChange ───
-
 describe("planEffortChange", () => {
   it("returns null when model is null (capabilities unavailable)", () => {
     const plan = planEffortChange({
@@ -178,8 +176,6 @@ describe("planEffortChange", () => {
   });
 });
 
-// ─── planModelChange ───
-
 describe("planModelChange", () => {
   it("returns undefined fields when new model is null", () => {
     const plan = planModelChange({
@@ -207,10 +203,10 @@ describe("planModelChange", () => {
   it("resets effort to the new model's default when orphaned", () => {
     const plan = planModelChange({
       newModel: GPT_54,
-      currentEffort: "ultrathink", // not in GPT-5.4's levels
+      currentEffort: "ultrathink",
       currentContextWindow: null,
     });
-    expect(plan.resetEffort).toBe("medium"); // GPT-5.4 default
+    expect(plan.resetEffort).toBe("medium");
   });
 
   it("Claude → Haiku clears effort (Haiku has no effort levels)", () => {
@@ -235,7 +231,7 @@ describe("planModelChange", () => {
 
   it("keeps ultrathink effort through model switch when new model supports it", () => {
     const plan = planModelChange({
-      newModel: OPUS_4_7, // supports ultrathink (prompt_injected)
+      newModel: OPUS_4_7,
       currentEffort: "ultrathink",
       currentContextWindow: null,
     });
@@ -253,8 +249,6 @@ describe("planModelChange", () => {
   });
 });
 
-// ─── planSubmit ───
-
 describe("planSubmit", () => {
   it.each([
     { name: "Claude non-ultrathink passes text through unchanged", provider: "claude", effort: "high", rawText: "hello", text: "hello", effortOverride: null },
@@ -263,8 +257,6 @@ describe("planSubmit", () => {
     { name: "Codex passes the effort as effort_override (per-turn)", provider: "codex", effort: "high", rawText: "build it", text: "build it", effortOverride: "high" },
     { name: "Codex with null effort passes null effort_override", provider: "codex", effort: null, rawText: "ship", text: "ship", effortOverride: null },
     { name: "Grok passes dynamically advertised effort per turn", provider: "grok", effort: "future-effort", rawText: "build it", text: "build it", effortOverride: "future-effort" },
-    // Shouldn't happen in practice (Codex has no ultrathink), but the
-    // submit plan should NOT mutate text for the Codex branch.
     { name: "Codex never prepends ultrathink even when effort is 'ultrathink'", provider: "codex", effort: "ultrathink", rawText: "hi", text: "hi", effortOverride: "ultrathink" },
   ] as const)("$name", ({ provider, effort, rawText, text, effortOverride }) => {
     const plan = planSubmit({ rawText, provider, effort });
@@ -272,8 +264,6 @@ describe("planSubmit", () => {
     expect(plan.effortOverride).toBe(effortOverride);
   });
 });
-
-// ─── planPermissionModeChange ───
 
 describe("planPermissionModeChange", () => {
   it("returns null when capabilities are unavailable", () => {
@@ -317,11 +307,6 @@ describe("planPermissionModeChange", () => {
   });
 
   it("PerTurn provider skips the restart but must still apply the mode live", () => {
-    // Cursor is the first provider with real permission modes AND
-    // per-turn granularity. `restart: false` alone left the choice
-    // stranded in the DB — every sendTurn call site passes
-    // `permission_mode_override: null`, so nothing ever carried it to
-    // the running session and the picker lied until the next restart.
     const perTurnCaps: ProviderChatCapabilities = {
       ...CODEX_CAPS,
       permission_granularity: "per_turn",
@@ -337,8 +322,6 @@ describe("planPermissionModeChange", () => {
     });
   });
 });
-
-// ─── planCapabilityCompatReset ───
 
 describe("planCapabilityCompatReset", () => {
   it("returns undefined when capabilities are null (nothing to reset against)", () => {
@@ -366,8 +349,6 @@ describe("planCapabilityCompatReset", () => {
   });
 
   it("resets an orphaned value to the new provider's default", () => {
-    // Thread was on Claude's "acceptEdits", now switching to Codex —
-    // that value isn't valid for Codex.
     const plan = planCapabilityCompatReset({
       capabilities: CODEX_CAPS,
       currentPermissionMode: "acceptEdits",

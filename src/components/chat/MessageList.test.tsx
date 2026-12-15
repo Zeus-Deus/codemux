@@ -34,10 +34,6 @@ import {
 import { MessageList } from "./MessageList";
 import { TranscriptTopInsetContext } from "./transcript-top-inset";
 
-// The assistant-turn avatar renders the provider's branded mark via
-// ProviderLogo, which imports the SVG assets at module load. vitest's
-// jsdom env doesn't serve `?import` URLs, so stub the marks for a
-// predictable path string (same pattern as provider-logo.test.tsx).
 vi.mock("@/assets/preset-icons/claude.svg", () => ({
   default: "/mock/claude.svg",
 }));
@@ -48,11 +44,6 @@ vi.mock("@/assets/preset-icons/opencode.svg", () => ({
   default: "/mock/opencode.svg",
 }));
 
-// jsdom has no layout, so use a transparent LegendList test double for the
-// dispatch tests. Dedicated virtualization tests below use a bounded window.
-// The double also models a *measured* list — row positions/sizes, viewport
-// length, and the `isAtEnd` listener — which is the only way to exercise the
-// new-turn scroll contract's geometry without a real browser viewport.
 const {
   scrollToEndSpy,
   scrollToIndexSpy,
@@ -68,10 +59,6 @@ const {
   const ROW_HEIGHT = 100;
   const state = {
     isAtEnd: false,
-    // The signal the component actually subscribes to. LegendList derives it
-    // from `onEndReachedThreshold` (default 0.5 — within half a viewport of
-    // the end), which is why it can read true while the anchor glide is still
-    // travelling. Modeled separately from `isAtEnd` so that gap is testable.
     isNearEnd: false,
     data: [] as unknown[],
     scroll: 0,
@@ -103,19 +90,13 @@ const {
     scrollToOffsetSpy: vi.fn(),
     lastListProps: { current: null as Record<string, any> | null },
     listState: state,
-    /** Both edge signals move together — the shape most tests care about. */
     emitIsAtEnd: (value: boolean) => {
       state.isAtEnd = value;
       state.isNearEnd = value;
       notify("isNearEnd", value);
       notify("isAtEnd", value);
     },
-    /** Any other list signal (`footerSize`, `totalSize`, …). */
     emitListEvent: (type: string, value: unknown) => notify(type, value),
-    /** Move the viewport and let `isNearEnd` fall out of the real 0.5
-     *  threshold against the modeled content height — the only way to
-     *  exercise a mid-glide near-end transition, which is where the follow
-     *  branch used to steal the viewport from the anchor glide. */
     scrollDoubleTo: (offset: number) => {
       state.scroll = offset;
       const contentHeight = state.data.length * state.rowHeight;
@@ -188,8 +169,6 @@ afterEach(() => {
   scrollToOffsetSpy.mockClear();
 });
 
-// The transparent test double above renders all rows so component dispatch
-// and marker behavior can be asserted without browser layout.
 function renderList(
   messages: ChatViewItem[],
   extra?: {
@@ -231,13 +210,9 @@ describe("MessageList retained scroll state", () => {
   });
 
   it("re-pins the end when the list itself leaves it while follow intent holds", async () => {
-    // A tail-first cold open backfills history while LegendList is still
-    // settling its initial scroll; on a phone that settle can land at the
-    // tail's old end, hundreds of turns up. No gesture released follow.
     listState.isAtEnd = true;
     listState.isNearEnd = true;
     renderList([readCall(0, "/a"), readCall(1, "/b")]);
-    // Let the mount-time advance (two frames) drain before the list moves.
     await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     scrollToEndSpy.mockClear();
     act(() => emitIsAtEnd(false));
@@ -245,8 +220,6 @@ describe("MessageList retained scroll state", () => {
   });
 
   it("keeps following when Space activates a control in the transcript", async () => {
-    // Space on a focused Copy / fold / approval button activates it; it does
-    // not scroll, so it must not retire follow the way PageUp does.
     listState.isAtEnd = true;
     listState.isNearEnd = true;
     const view = renderList([readCall(0, "/a"), readCall(1, "/b")]);
@@ -284,8 +257,6 @@ describe("MessageList retained scroll state", () => {
     await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
     view.rerender(tree("hidden", messages));
     scrollToEndSpy.mockClear();
-    // Native reproduction: 143px of new rows exceeds the 3% end-pin
-    // threshold, but remains inside the near-end/follow threshold.
     listState.isAtEnd = false;
     listState.isNearEnd = true;
     view.rerender(tree("visible", [...messages, readCall(1, "/b")]));
@@ -293,8 +264,6 @@ describe("MessageList retained scroll state", () => {
   });
 
   it("re-arms an off-edge pill canceled while effects were disconnected", async () => {
-    // The real-LegendList lifecycle suite also covers this path. This existing
-    // measured double isolates MessageList from LegendList's bootstrap replay.
     const messages: ChatViewItem[] = [readCall(0, "/a")];
     const tree = (mode: "visible" | "hidden") => (
       <Activity mode={mode}><MessageList messages={messages} {...noopHandlers} /></Activity>
@@ -385,7 +354,7 @@ function genericReq(
     seq: 0,
     request_id: "req-g",
     turn_id: "turn-1",
-    request_kind: "mcp-tool-use", // hypothetical future kind
+    request_kind: "mcp-tool-use",
     payload: { tool_name: "SomeFutureTool" },
     tool_use_id: null,
     resolution: { state: "pending" },
@@ -451,7 +420,6 @@ describe("MessageList transcript continuity", () => {
     const view = renderList(messages, { streaming: true });
     expect(lastListProps.current?.maintainScrollAtEnd).toBe(false);
     view.rerender(<MessageList messages={messages} streaming={false} {...noopHandlers} />);
-    // The glide lingers past the turn so the settle's own growth eases too.
     expect(lastListProps.current?.maintainScrollAtEnd).toBe(false);
     await waitFor(() =>
       expect(lastListProps.current?.maintainScrollAtEnd).toMatchObject({ animated: false }),
@@ -478,14 +446,10 @@ describe("MessageList transcript continuity", () => {
     viewport.appendChild(toggle);
     act(() => toggle.click());
     expect(lastListProps.current?.maintainScrollAtEnd).toBe(false);
-    // The list leaving the end mid-settle is the row growing, not a reason
-    // to drag the reader to the tail.
     scrollToEndSpy.mockClear();
     act(() => emitIsAtEnd(false));
     await nextFrames(3);
     expect(scrollToEndSpy).not.toHaveBeenCalled();
-    // Still at the live edge once it settles (jsdom has no overflow), so the
-    // pin comes back and follow is kept.
     await waitFor(() =>
       expect(lastListProps.current?.maintainScrollAtEnd).toMatchObject({ animated: false }),
     );
@@ -524,14 +488,11 @@ describe("MessageList transcript continuity", () => {
     viewport.getBoundingClientRect = () => new DOMRect(0, 0, 800, 500);
     const toggle = document.createElement("button");
     toggle.setAttribute("aria-expanded", "false");
-    // The toggle sits 80px above the viewport's bottom, so its body opens
-    // almost entirely out of view.
     toggle.getBoundingClientRect = () => new DOMRect(0, 400, 100, 20);
     toggle.addEventListener("click", () => toggle.setAttribute("aria-expanded", "true"));
     viewport.appendChild(toggle);
     act(() => toggle.click());
     await waitFor(() => expect(scrollBy).toHaveBeenCalledTimes(1), { timeout: 2000 });
-    // 96px of body wanted, 80px already visible below the toggle.
     expect(scrollBy.mock.calls[0][0]).toMatchObject({ top: 16 });
   });
 
@@ -561,8 +522,6 @@ describe("MessageList transcript continuity", () => {
     const viewport = view.container.querySelector<HTMLElement>('[data-slot="transcript-list"]')!;
     Object.defineProperty(viewport, "scrollHeight", { configurable: true, value: 800 });
     Object.defineProperty(viewport, "clientHeight", { configurable: true, value: 500 });
-    // A footer notice (the stalled-run controls) grows the list with no row
-    // or data change, so only the footer size reports it.
     listState.isAtEnd = false;
     act(() => emitListEvent("footerSize", 120));
     await waitFor(() => expect(viewport.scrollTop).toBeGreaterThan(0));
@@ -673,8 +632,6 @@ describe("MessageList dispatch", () => {
     expect(screen.queryByText(/answer above the composer/)).toBeNull();
   });
 
-  // Skipped / Not answered / single-answer echo are UserInputAnswer's own
-  // tests; this proves the resolved request reaches it with every answer.
   it("labels each answer by its question header when several were asked", () => {
     renderList([
       askReq({
@@ -749,8 +706,6 @@ describe("MessageList dispatch", () => {
   });
 });
 
-// Pure grouping rules (lone calls, run breaks) live in transcript-slots.test.ts,
-// and the one-line log / live line in ActivityBlock.test.tsx.
 describe("MessageList activity blocks", () => {
   it("settles a completed turn to one fold plus its final answer", () => {
     renderList([
@@ -795,7 +750,6 @@ describe("MessageList activity blocks", () => {
     fireEvent.click(screen.getByRole("button", { name: "Worked for 5s" }));
     expect(screen.getByText("I’ll inspect the implementation first.")).toBeInTheDocument();
     expect(screen.getByText("src/components/chat/MessageList.tsx")).toBeInTheDocument();
-    // A read-only turn has nothing to review.
     expect(screen.queryByTestId("turn-changes-chip")).toBeNull();
   });
 
@@ -865,12 +819,10 @@ describe("MessageList activity blocks", () => {
     fireEvent.click(screen.getByTestId("turn-changes-chip"));
     expect(await screen.findByTestId("turn-diff-dialog")).toBeInTheDocument();
 
-    // Following the live edge can recycle the fold row out of the list.
     view.rerender(<MessageList messages={[turn[0]]} threadKey="t-diff" {...noopHandlers} />);
     expect(screen.queryByTestId("turn-changes-chip")).toBeNull();
     expect(screen.getByTestId("turn-diff-dialog")).toBeInTheDocument();
 
-    // A different thread's transcript does not inherit it.
     view.rerender(<MessageList messages={[turn[0]]} threadKey="t-other" {...noopHandlers} />);
     expect(screen.queryByTestId("turn-diff-dialog")).toBeNull();
   });
@@ -911,7 +863,6 @@ describe("MessageList activity blocks", () => {
     );
     expect(screen.getByText("/a")).toBeInTheDocument();
 
-    // Collapsing the fold releases the pin, and it stays collapsed.
     fireEvent.click(screen.getByRole("button", { name: "Worked for 5s" }));
     expect(screen.queryByText("/a")).toBeNull();
     expect(screen.getByRole("button", { name: "Worked for 5s" })).toHaveAttribute(
@@ -920,8 +871,6 @@ describe("MessageList activity blocks", () => {
     );
   });
 
-  // A live turn often reads: work, a short message, more work. Each log in
-  // that turn is the user's to keep open, not only the one with the live row.
   function multiStretchTurn(): { running: ChatViewItem[]; settled: ChatViewItem[] } {
     const running: ChatViewItem[] = [
       { kind: "user_message", id: "user-multi", seq: 0, text: "Check it", created_at: 1_000 },
@@ -964,8 +913,6 @@ describe("MessageList activity blocks", () => {
   it("keeps an earlier work log of a live turn open when the turn settles", () => {
     const { running, settled } = multiStretchTurn();
     const view = render(<MessageList messages={running} streaming {...noopHandlers} />);
-    // The first log sits above the intermediate message, away from the live
-    // row; collapsed, it shows its last step.
     fireEvent.click(screen.getByRole("button", { name: /\/b/ }));
     expect(screen.getByText("/a")).toBeInTheDocument();
 
@@ -979,12 +926,9 @@ describe("MessageList activity blocks", () => {
 
   it("collapses a fold pinned by two open logs in one click", () => {
     const { running, settled } = multiStretchTurn();
-    // Open the first log while it still holds the live row, then the second
-    // one once the agent has written a message and started more work.
     const view = render(
       <MessageList messages={running.slice(0, 3)} streaming {...noopHandlers} />,
     );
-    // Between steps the live line reads Thinking… rather than the last call.
     fireEvent.click(screen.getByRole("button", { name: /Thinking…/ }));
     expect(screen.getByText("/a")).toBeInTheDocument();
     view.rerender(<MessageList messages={running} streaming {...noopHandlers} />);
@@ -1027,8 +971,6 @@ describe("MessageList activity blocks", () => {
       resolution: { state: "pending" },
     };
     renderList([readCall(0, "/a"), readCall(1, "/b"), pending, approval]);
-    // Two completed reads stay in one compact log; the gated Bash call stays
-    // a standalone actionable card with its approval footer visible.
     expect(screen.getByText("2 tools")).toBeInTheDocument();
     expect(screen.getByText("Allow")).toBeInTheDocument();
     expect(screen.getByText("Deny")).toBeInTheDocument();
@@ -1126,8 +1068,6 @@ describe("MessageList workflow_run dispatch", () => {
     renderList([workflowRunItem(), req]);
     expect(screen.getByTestId("workflow-approval-card")).toBeInTheDocument();
     expect(screen.getByText("Run as a workflow?")).toBeInTheDocument();
-    // The generic PermissionRequestBlock fallback ("Approval requested…")
-    // must not also render for the request the workflow card owns.
     expect(screen.queryByText(/Approval requested/)).toBeNull();
   });
 
@@ -1148,15 +1088,12 @@ describe("MessageList workflow_run dispatch", () => {
     expect(screen.getByText(/Approval requested/)).toBeInTheDocument();
   });
 
-  // Per-status rendering (running / completed / failed) is WorkflowRunCard's.
   it("routes a running workflow to the inline progress row", () => {
     renderList([workflowRunItem({ status: "running", approvalRequestId: null })]);
     expect(screen.getByTestId("workflow-run-card")).toBeInTheDocument();
     expect(screen.getByText("Workflow running")).toBeInTheDocument();
   });
 });
-
-// ── GUI-mode background browser chip ──
 
 function makeWorkspace(overrides: Partial<WorkspaceSnapshot> = {}): WorkspaceSnapshot {
   return {
@@ -1262,7 +1199,6 @@ describe("MessageList dead-run detection (issue #154)", () => {
   };
 
   describe("stall notice", () => {
-    // 700s floors to 11m; a sub-minute silence clamps up to 1m, never "0m".
     it.each([
       [700, "No activity for 11m — the agent may have stopped."],
       [30, "No activity for 1m — the agent may have stopped."],
@@ -1296,7 +1232,6 @@ describe("MessageList dead-run detection (issue #154)", () => {
         />
       );
       const view = render(tree({ silentForSecs: 700 }));
-      // No stop handler (a read-only pane): only the snooze is offered.
       expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Keep waiting" }));
       expect(screen.queryByTestId("run-stalled-notice")).toBeNull();
@@ -1313,8 +1248,6 @@ describe("MessageList dead-run detection (issue #154)", () => {
     });
 
     it("does not render when the thread is not streaming", () => {
-      // A stale `stalled` value on a settled thread (e.g. the terminal
-      // event raced the sweep) must not show a mid-turn notice.
       renderList([userTurn], {
         streaming: false,
         stalled: { silentForSecs: 700 },
@@ -1329,9 +1262,6 @@ describe("MessageList dead-run detection (issue #154)", () => {
         stalled: { silentForSecs: 700 },
       });
       expect(screen.getByTestId("run-stalled-notice")).toBeInTheDocument();
-      // The shimmer marker would otherwise render for showThinking=true
-      // (see the "streaming marker" cases above) — the amber notice
-      // replaces it rather than stacking under it.
       expect(
         screen.queryByRole("status", { name: "Agent is working" }),
       ).toBeNull();
@@ -1342,7 +1272,6 @@ describe("MessageList dead-run detection (issue #154)", () => {
   it("shows the run-interrupted divider only when interrupted and not streaming", () => {
     const view = renderList([userTurn], { interrupted: true, streaming: false });
     expect(screen.getByTestId("run-interrupted-divider")).toHaveTextContent("Run interrupted");
-    // A live turn owns the tail.
     view.rerender(<MessageList messages={[userTurn]} interrupted streaming {...noopHandlers} />);
     expect(screen.queryByTestId("run-interrupted-divider")).toBeNull();
     view.rerender(<MessageList messages={[userTurn]} {...noopHandlers} />);
@@ -1384,7 +1313,6 @@ describe("MessageList usage limit", () => {
       "Usage limit reached · 5-hour limit · resets 23:40",
     );
     expect(record.querySelector("button")).toBeNull();
-    // The closing error is silent: the record already says it.
     expect(screen.queryByText(/Turn ended/)).toBeNull();
   });
 
@@ -1529,7 +1457,6 @@ describe("MessageList new-turn scroll contract", () => {
     seq: 0,
     text: "first prompt",
   };
-  /** The optimistic bubble a send appends, carrying its correlation token. */
   const sentTurn: ChatViewItem = {
     kind: "user_message",
     id: "um-2",
@@ -1537,8 +1464,6 @@ describe("MessageList new-turn scroll contract", () => {
     text: "second prompt",
     clientNonce: "nonce-send",
   };
-  /** A queued follow-up landing *after* the sent prompt — the reason the
-   *  anchor is resolved by nonce rather than by "the last row". */
   const queuedAfter: ChatViewItem = {
     kind: "user_message",
     id: "um-3",
@@ -1556,7 +1481,6 @@ describe("MessageList new-turn scroll contract", () => {
     streaming: true,
   };
 
-  /** Let the component's nested rAF chains run. */
   async function flushFrames(count = 4) {
     for (let i = 0; i < count; i++) {
       await act(
@@ -1569,8 +1493,6 @@ describe("MessageList new-turn scroll contract", () => {
     return document.querySelector<HTMLElement>('[data-slot="transcript-list"]')!;
   }
 
-  /** Press the scroller itself at `clientX`, laid out 600px wide with an
-   *  8px gutter reserved on each edge (`stable both-edges`). */
   function pressScroller(clientX: number) {
     const el = viewport();
     vi.spyOn(el, "getBoundingClientRect").mockReturnValue(
@@ -1586,7 +1508,6 @@ describe("MessageList new-turn scroll contract", () => {
     messages: ChatViewItem[] = [userTurn, sentTurn],
     extra: Partial<ComponentProps<typeof MessageList>> = {},
   ) => <MessageList messages={messages} sendAnchor={anchor(1)} {...extra} {...noopHandlers} />;
-  /** LegendList reports the anchored row measured and its end space sized. */
   const fireReady = () =>
     act(() => {
       lastListProps.current?.anchoredEndSpace?.onReady?.({ anchorIndex: 1, anchorKey: "um-2", size: 400 });
@@ -1595,9 +1516,6 @@ describe("MessageList new-turn scroll contract", () => {
     act(() => {
       lastListProps.current?.anchoredEndSpace?.onSizeChanged?.(size);
     });
-  /** The anchored turn grown past the viewport: 8 rows x 100px = 800 of
-   *  content against a 500px viewport, so the reveal target is
-   *  800 - (500 - 16) = 316. */
   const grownTurn = (): ChatViewItem[] => [
     userTurn,
     sentTurn,
@@ -1639,7 +1557,6 @@ describe("MessageList new-turn scroll contract", () => {
 
   it("anchors the exact prompt the send named, not the last row", () => {
     render(anchored([userTurn, sentTurn, queuedAfter]));
-    // Slot order is header-less: userTurn, sentTurn, queuedAfter.
     expect(lastListProps.current?.initialScrollAtEnd).toBe(true);
     expect(lastListProps.current?.anchoredEndSpace).toMatchObject({
       anchorIndex: 1,
@@ -1647,16 +1564,8 @@ describe("MessageList new-turn scroll contract", () => {
     });
   });
 
-  /** Offset the anchored row (slot index 1, 100px rows) is parked at: its
-   *  top, less the contract's 16px. This is what the glide is aiming for and
-   *  therefore what a genuine `scrollend` must report. */
   const ANCHOR_LANDING = 84;
 
-  /** The glide's settle handshake: the browser reports the smooth scroll
-   *  finished. Production listens for `scrollend` (with a timer fallback) and
-   *  only trusts an event whose landed offset matches the glide's target, so
-   *  the double places the viewport there first; jsdom never emits the event,
-   *  so tests drive it explicitly. */
   const settleGlide = (landedOffset = ANCHOR_LANDING) =>
     act(() => {
       listState.scroll = landedOffset;
@@ -1665,7 +1574,6 @@ describe("MessageList new-turn scroll contract", () => {
 
   it("glides the measured row to 16px below the transcript top", async () => {
     render(anchored());
-    // LegendList reports the row measured and the end space sized.
     fireReady();
     await flushFrames();
 
@@ -1677,8 +1585,6 @@ describe("MessageList new-turn scroll contract", () => {
       viewOffset: 16,
     });
 
-    // The settle handshake re-pins the landed offset instantly, killing any
-    // residual smooth-scroll momentum before stream-advance takes over.
     listState.scroll = 84;
     settleGlide();
     expect(scrollToOffsetSpy).toHaveBeenCalledWith({
@@ -1692,20 +1598,17 @@ describe("MessageList new-turn scroll contract", () => {
     listState.isNearEnd = true;
     const view = render(<MessageList messages={[userTurn]} {...noopHandlers} />);
     await flushFrames(2);
-    // Tall content, so the hold would end with the live edge out of view.
     Object.defineProperty(viewport(), "scrollHeight", { configurable: true, value: 1500 });
     Object.defineProperty(viewport(), "clientHeight", { configurable: true, value: 500 });
     const toggle = document.createElement("button");
     toggle.setAttribute("aria-expanded", "false");
     viewport().appendChild(toggle);
     act(() => toggle.click());
-    // A prepared follow-up goes out before the toggle settles.
     view.rerender(anchored());
     await act(() => new Promise<void>((r) => setTimeout(r, 450)));
     await flushFrames(2);
     fireReady();
     await flushFrames();
-    // The stale hold neither revoked the send's claim nor cleared its anchor.
     expect(scrollToIndexSpy).toHaveBeenCalledWith(expect.objectContaining({ index: 1 }));
   });
 
@@ -1737,7 +1640,6 @@ describe("MessageList new-turn scroll contract", () => {
     const { rerender } = render(anchored());
     fireReady();
     await flushFrames();
-    // Streaming content re-sizes the reserved space and re-fires onReady.
     rerender(anchored([userTurn, sentTurn, answer]));
     fireReady();
     await flushFrames();
@@ -1746,7 +1648,6 @@ describe("MessageList new-turn scroll contract", () => {
   });
 
   it("keeps the prompt parked while the turn still fits the viewport", async () => {
-    // 3 rows x 100px against a 500px viewport: nothing below the fold.
     render(anchored());
     fireReady();
     await flushFrames();
@@ -1763,13 +1664,11 @@ describe("MessageList new-turn scroll contract", () => {
     settleGlide();
     scrollToOffsetSpy.mockClear();
 
-    // The answer grows past the viewport: 8 rows x 100px = 800 content.
     listState.rowHeight = 100;
     listState.scroll = 84;
     rerender(anchored(grownTurn()));
     await flushFrames();
 
-    // lastBottom 800 - usable (500 - 16) = 316 target, from scroll 84.
     expect(scrollToOffsetSpy).toHaveBeenCalledWith({
       offset: 316,
       animated: false,
@@ -1780,7 +1679,6 @@ describe("MessageList new-turn scroll contract", () => {
     const { rerender } = render(
       <MessageList messages={[userTurn]} {...noopHandlers} />,
     );
-    // A real reader gesture drops live follow.
     await flushFrames(2);
     act(() => {
       fireEvent.wheel(viewport());
@@ -1788,7 +1686,6 @@ describe("MessageList new-turn scroll contract", () => {
     scrollToEndSpy.mockClear();
     scrollToOffsetSpy.mockClear();
 
-    // Tokens keep streaming in; the reader must not be yanked.
     listState.rowHeight = 300;
     rerender(
       <MessageList messages={[userTurn, answer]} {...noopHandlers} />,
@@ -1800,10 +1697,6 @@ describe("MessageList new-turn scroll contract", () => {
   });
 
   it("keeps following through a press on a row inside the transcript", async () => {
-    // Accepting a plan, answering an approval, expanding a tool card, or
-    // starting a text selection all land on a descendant of the scroller.
-    // While an anchor is mounted the built-in end pin is off, so treating
-    // those as navigation would freeze the viewport for the rest of the run.
     const { rerender } = render(anchored());
     fireReady();
     await flushFrames();
@@ -1826,7 +1719,6 @@ describe("MessageList new-turn scroll contract", () => {
   });
 
   it("releases follow for a press on the scroll container itself", async () => {
-    // A scrollbar drag targets the scroller, not a row — that IS navigation.
     const { rerender } = render(anchored());
     fireReady();
     await flushFrames();
@@ -1844,8 +1736,6 @@ describe("MessageList new-turn scroll contract", () => {
   });
 
   it("keeps following through a press in the empty left gutter", async () => {
-    // The gutter reserved on the left has no scrollbar, but a press there
-    // still targets the scroller itself.
     const { rerender } = render(anchored());
     fireReady();
     await flushFrames();
@@ -1870,10 +1760,6 @@ describe("MessageList new-turn scroll contract", () => {
     const { rerender } = render(anchored());
     expect(lastListProps.current?.maintainScrollAtEnd).toBe(false);
 
-    // The pane cleared the anchor (a rollback, or a thread switch handing
-    // this list fresh props). LegendList's own pin has to come back: it
-    // covers item/footer layout growth (a late-loading image) whenever no
-    // anchor is reserving space.
     rerender(
       <MessageList
         messages={[userTurn, sentTurn]}
@@ -1898,7 +1784,6 @@ describe("MessageList new-turn scroll contract", () => {
     fireReady();
     await flushFrames();
 
-    // The reader scrolls off into history mid-turn and gets their way back.
     act(() => {
       fireEvent.wheel(viewport());
       emitIsAtEnd(false);
@@ -1911,9 +1796,6 @@ describe("MessageList new-turn scroll contract", () => {
     scrollToEndSpy.mockClear();
     scrollToOffsetSpy.mockClear();
 
-    // The pane clears the anchor (rollback). That is a lifecycle event, not
-    // a navigation intent: re-claiming here would silently drop the
-    // reader's follow state and take away the pill they are still using.
     listState.rowHeight = 300;
     rerender(
       <MessageList
@@ -1936,23 +1818,17 @@ describe("MessageList new-turn scroll contract", () => {
     expect(lastListProps.current?.anchoredEndSpace).toBeDefined();
     expect(lastListProps.current?.maintainScrollAtEnd).toBe(false);
 
-    // Rollback: the optimistic bubble is removed and the anchor cleared.
     rerender(
       <MessageList messages={[userTurn]} sendAnchor={null} {...noopHandlers} />,
     );
 
     expect(lastListProps.current?.anchoredEndSpace).toBeUndefined();
-    // The built-in end pin takes over again — no phantom reserved space.
     expect(lastListProps.current?.maintainScrollAtEnd).toMatchObject({
       animated: false,
     });
   });
 
   it("does not re-run the positioning scroll on a remount under a still-live anchor", async () => {
-    // The anchor outlives the turn, so a MessageList remount (the subagent
-    // drill-in/out swap) sees it again. The pane-owned positioned record is
-    // what tells the fresh mount the prompt was already parked: the reserved
-    // space comes back, the scroll does not.
     const positioned = { current: null as number | null };
     const { unmount } = render(anchored([userTurn, sentTurn], { positionedNonceRef: positioned }));
     fireReady();
@@ -1962,20 +1838,13 @@ describe("MessageList new-turn scroll contract", () => {
     unmount();
 
     render(anchored([userTurn, sentTurn], { positionedNonceRef: positioned }));
-    // The space is reserved again…
     expect(lastListProps.current?.anchoredEndSpace).toBeDefined();
     fireReady();
     await flushFrames();
-    // …but the prompt is not re-parked.
     expect(scrollToIndexSpy).toHaveBeenCalledTimes(1);
   });
 
   it("still advances the stream after a remount under a still-live anchor", async () => {
-    // Regression guard. "Positioned" is pane-owned but "settled" is
-    // per-mount, so the fresh mount saw an already-positioned nonce with no
-    // settle handshake in flight — and the advance decision, which waits for
-    // the settle mark, then blocked every advance for the rest of the turn.
-    // The reply streamed on with the viewport frozen.
     const positioned = { current: null as number | null };
 
     const first = render(anchored([userTurn, sentTurn], { positionedNonceRef: positioned }));
@@ -1987,11 +1856,9 @@ describe("MessageList new-turn scroll contract", () => {
     const { rerender } = render(anchored([userTurn, sentTurn], { positionedNonceRef: positioned }));
     fireReady();
     await flushFrames();
-    // Still exactly one positioning scroll across both mounts.
     expect(scrollToIndexSpy).toHaveBeenCalledTimes(1);
     scrollToOffsetSpy.mockClear();
 
-    // The answer keeps streaming into the remounted list.
     listState.scroll = 84;
     rerender(anchored(grownTurn(), { positionedNonceRef: positioned }));
     await flushFrames();
@@ -2009,15 +1876,11 @@ describe("MessageList new-turn scroll contract", () => {
     expect(scrollToIndexSpy).toHaveBeenCalledTimes(1);
     scrollToOffsetSpy.mockClear();
 
-    // The first token arrives while the glide is still travelling. Advancing
-    // here would cut the animation to wherever it happened to be.
     listState.scroll = 40;
     rerender(anchored(grownTurn()));
     await flushFrames();
     expect(scrollToOffsetSpy).not.toHaveBeenCalled();
 
-    // The glide lands and the handshake re-pins it; from here the advance is
-    // armed again.
     settleGlide();
     scrollToOffsetSpy.mockClear();
     resizeSpacer(120);
@@ -2030,37 +1893,26 @@ describe("MessageList new-turn scroll contract", () => {
   });
 
   it("does not let the near-end signal cut the glide with a jump to the tail", async () => {
-    // `isNearEnd` is LegendList's half-a-viewport threshold, so it flips true
-    // partway through the glide. Promoting that to `following-end` would hand
-    // the next token the follow branch, whose instant `scrollToEnd` is a
-    // harder cut than an early anchored advance.
     const { rerender } = render(anchored());
     fireReady();
     await flushFrames();
     scrollToEndSpy.mockClear();
     scrollToOffsetSpy.mockClear();
 
-    // The reply grows to 800px of content against the 500px viewport while
-    // the glide is still travelling.
     rerender(anchored(grownTurn()));
     await flushFrames();
     expect(scrollToOffsetSpy).not.toHaveBeenCalled();
 
-    // Partway through the travel the viewport crosses the half-a-viewport
-    // threshold and the list starts reporting near-end — truthfully.
     act(() => scrollDoubleTo(40));
     expect(listState.isNearEnd).toBe(false);
     act(() => scrollDoubleTo(60));
     expect(listState.isNearEnd).toBe(true);
 
-    // The next token must still find the viewport under the glide's control.
     resizeSpacer(120);
     await flushFrames();
     expect(scrollToEndSpy).not.toHaveBeenCalled();
     expect(scrollToOffsetSpy).not.toHaveBeenCalled();
 
-    // Proof the turn is still anchored rather than following: growth after
-    // the settle advances by the measured delta, it does not snap to the end.
     settleGlide();
     scrollToOffsetSpy.mockClear();
     resizeSpacer(120);
@@ -2093,7 +1945,6 @@ describe("MessageList new-turn scroll contract", () => {
       scrollToIndexSpy.mockClear();
       scrollToOffsetSpy.mockClear();
 
-      // Mid-travel when the fallback fires.
       listState.scroll = 37;
       await act(async () => {
         vi.advanceTimersByTime(1000);
@@ -2107,7 +1958,6 @@ describe("MessageList new-turn scroll contract", () => {
         viewOffset: 16,
       });
 
-      // And the nonce is settled, so the stream advances again.
       scrollToOffsetSpy.mockClear();
       listState.scroll = 84;
       listState.data = new Array(8);
@@ -2144,8 +1994,6 @@ describe("MessageList new-turn scroll contract", () => {
         expect.any(Function),
       );
 
-      // Neither a late `scrollend` nor the fallback timer may drive a dead
-      // component's viewport.
       act(() => {
         node.dispatchEvent(new Event("scrollend"));
       });
@@ -2160,29 +2008,21 @@ describe("MessageList new-turn scroll contract", () => {
   });
 
   it("hands the built-in end pin back once the reserved space is spent", async () => {
-    // The anchor no longer expires, so "pin off while an anchor is mounted"
-    // would otherwise be permanent: once the reply outgrows the reserved
-    // space LegendList clamps the spacer at 0 and stops calling back, and
-    // late layout growth would never reveal the tail again.
     render(anchored());
     fireReady();
     await flushFrames();
     expect(lastListProps.current?.maintainScrollAtEnd).toBe(false);
 
-    // Settled, but the spacer is still holding room below the prompt: the pin
-    // must stay off, or re-engaging it would yank the parked prompt.
     settleGlide();
     resizeSpacer(120);
     await flushFrames();
     expect(lastListProps.current?.maintainScrollAtEnd).toBe(false);
 
-    // The reply has eaten the whole spacer — nothing left to yank.
     resizeSpacer(0);
     await flushFrames();
     expect(lastListProps.current?.maintainScrollAtEnd).toMatchObject({
       animated: false,
     });
-    // The anchor itself is untouched: it still outlives the turn.
     expect(lastListProps.current?.anchoredEndSpace).toBeDefined();
   });
 
@@ -2193,37 +2033,26 @@ describe("MessageList new-turn scroll contract", () => {
     settleGlide();
     resizeSpacer(0);
     await flushFrames();
-    // Spent anchor, but the streaming turn keeps the eased follower in
-    // place of the built-in pin.
     expect(lastListProps.current?.maintainScrollAtEnd).toBe(false);
     Object.defineProperty(viewport(), "scrollHeight", { configurable: true, value: 800 });
     Object.defineProperty(viewport(), "clientHeight", { configurable: true, value: 500 });
-    // A footer notice (the stalled-run controls) grows the list; rows, the
-    // spacer and the near-end signal are all unchanged.
     listState.isAtEnd = false;
     act(() => emitListEvent("footerSize", 120));
     await waitFor(() => expect(viewport().scrollTop).toBeGreaterThan(0));
   });
 
   it("re-runs the advance decision when the reserved space resizes with no data change", async () => {
-    // A late-loading image grows a row without any slot rebuild. While an
-    // anchor is mounted the built-in end pin is off, so the spacer's resize
-    // callback is the only signal left that the tail may have sunk below
-    // the fold.
     render(anchored());
     fireReady();
     await flushFrames();
     settleGlide();
     scrollToOffsetSpy.mockClear();
 
-    // Rows silently grew: 2 rows x 400px = 800 content against a 500px
-    // viewport, scroll still at 84.
     listState.rowHeight = 400;
     listState.scroll = 84;
     resizeSpacer(0);
     await flushFrames();
 
-    // lastBottom 800 - usable (500 - 16) = 316 target, from scroll 84.
     expect(scrollToOffsetSpy).toHaveBeenCalledWith({
       offset: 316,
       animated: false,
@@ -2233,13 +2062,11 @@ describe("MessageList new-turn scroll contract", () => {
   it("restores a hairline scroll drift from a spacer resize while free-scrolling", async () => {
     render(anchored());
     await flushFrames(2);
-    // The reader has gestured away — the resize must be imperceptible.
     act(() => {
       fireEvent.wheel(viewport());
     });
     listState.scroll = 100;
     resizeSpacer(120);
-    // The browser drifted the offset by a hair while the spacer resized.
     listState.scroll = 101;
     await flushFrames();
 
@@ -2250,8 +2077,6 @@ describe("MessageList new-turn scroll contract", () => {
   });
 
   it("keeps the anchor mounted after the turn settles", () => {
-    // Settling is invisible to this component now: the pane simply keeps
-    // the same anchor props, so the reserved space stays and nothing scrolls.
     const { rerender } = render(anchored([userTurn, sentTurn], { streaming: true }));
     expect(lastListProps.current?.anchoredEndSpace).toBeDefined();
     rerender(anchored([userTurn, sentTurn], { streaming: false }));
@@ -2315,7 +2140,6 @@ describe("MessageList jump-to-latest pill", () => {
   const pill = () => screen.queryByRole("button", { name: /jump to latest/i });
   const viewport = () =>
     document.querySelector<HTMLElement>('[data-slot="transcript-list"]')!;
-  /** A real reader gesture leaving the tail is what shows the pill. */
   async function showPill() {
     await flushFrames(2);
     act(() => {
@@ -2327,7 +2151,6 @@ describe("MessageList jump-to-latest pill", () => {
 
   it("stays hidden through mount and layout settling", async () => {
     render(<MessageList messages={[userTurn]} {...noopHandlers} />);
-    // The list reports isAtEnd=false while `initialScrollAtEnd` settles.
     act(() => emitIsAtEnd(false));
     await flushFrames();
     expect(pill()).toBeNull();
@@ -2339,9 +2162,6 @@ describe("MessageList jump-to-latest pill", () => {
     );
     await showPill();
 
-    // Sending from deep in history hides the pill in the same commit as the
-    // optimistic bubble, and anchoring keeps it hidden while the viewport
-    // moves under our control.
     rerender(
       <MessageList
         messages={[userTurn, sentTurn]}
@@ -2356,10 +2176,6 @@ describe("MessageList jump-to-latest pill", () => {
   });
 
   it("appears when a gesture interrupts an anchored stream", async () => {
-    // The list had already reported "not at end" while we were driving the
-    // anchored turn, so that value is edge-triggered *away* — no further
-    // event will fire when the reader takes over. The pill still has to
-    // show, or they are stranded in history with no way back.
     render(
       <MessageList
         messages={[userTurn, sentTurn]}
@@ -2397,12 +2213,11 @@ describe("MessageList jump-to-latest pill", () => {
     });
     await waitFor(() => expect(pill()).not.toBeNull());
 
-    // Back at the tail: follow resumes rather than staying released.
     act(() => emitIsAtEnd(true));
     expect(pill()).toBeNull();
 
     scrollToEndSpy.mockClear();
-    listState.rowHeight = 300; // real content now overflows the viewport
+    listState.rowHeight = 300;
     rerender(
       <MessageList
         messages={[userTurn, sentTurn, streamedAnswer]}
@@ -2411,8 +2226,6 @@ describe("MessageList jump-to-latest pill", () => {
       />,
     );
     await flushFrames();
-    // Proof the re-claim took: the next token drives the tail again instead
-    // of leaving the reader behind.
     expect(scrollToEndSpy).toHaveBeenCalledWith({ animated: false });
   });
 
@@ -2426,9 +2239,6 @@ describe("MessageList jump-to-latest pill", () => {
     scrollToEndSpy.mockClear();
     fireEvent.click(pill()!);
     expect(pill()).toBeNull();
-    // The eased follower glides to the live end, re-reading it every frame;
-    // the list's own animated scroll is not used (it defers corrections to
-    // the end of the glide and snaps).
     await waitFor(() => expect(node.scrollTop).toBe(300));
     expect(scrollToEndSpy).not.toHaveBeenCalled();
   });
@@ -2444,9 +2254,7 @@ describe("MessageList jump-to-latest pill", () => {
     scrollToOffsetSpy.mockClear();
 
     fireEvent.click(pill()!);
-    // end = 50_000 - 500; one viewport above it.
     expect(scrollToOffsetSpy).toHaveBeenCalledWith({ offset: 49_000, animated: false });
-    // The double mock does not move the viewport; land it where the cut would.
     node.scrollTop = 49_000;
     await waitFor(() => expect(node.scrollTop).toBe(49_500));
     expect(scrollToEndSpy).not.toHaveBeenCalled();
@@ -2471,7 +2279,6 @@ describe("MessageList jump-to-latest pill", () => {
     await showPill();
     const button = pill()!;
     fireEvent.click(button);
-    // Leaving: still painted, but out of reach.
     expect(button).toBeInTheDocument();
     expect(button).toHaveAttribute("data-state", "closed");
     expect(button).toHaveAttribute("aria-hidden", "true");
@@ -2486,16 +2293,10 @@ describe("MessageList viewport edge fade", () => {
     render(<MessageList messages={[message]} messageJumpRequest={{ itemId: message.id, nonce: 1 }} {...noopHandlers} />);
     expect(scrollToIndexSpy).toHaveBeenCalledWith({ index: 0, animated: true, viewPosition: 0, viewOffset: 28 });
   });
-  // A mask composites the element's whole rendering, and a scroll container
-  // renders its own scrollbar — so a single full-width fade dissolved the
-  // scrollbar's end stop along with the content, and a fully-scrolled
-  // transcript still looked like it had somewhere left to go. The fade must
-  // stop short of the bar's column and leave that strip opaque.
   it("dissolves text above the measured composer and title band, off the scrollbar's column", () => {
     render(<MessageList messages={[readCall(0, "/a")]} {...noopHandlers} />);
     const style = lastListProps.current?.style as Record<string, string>;
     for (const key of ["maskSize", "WebkitMaskSize"] as const) {
-      // The fade is inset by the measured bar width; the strip covers it.
       expect(style[key]).toBe(
         "calc(100% - var(--transcript-sbw, 0px)) 100%, var(--transcript-sbw, 0px) 100%",
       );
@@ -2504,10 +2305,7 @@ describe("MessageList viewport edge fade", () => {
       expect(style[key]).toBe("left top, right top");
     }
     for (const key of ["maskImage", "WebkitMaskImage"] as const) {
-      // Two layers: the vertical fade, then an opaque strip.
       expect(style[key]).toContain("linear-gradient(#000, #000)");
-      // An optional clear zone (set under the titlebar) before the fade, so
-      // text is gone before it reaches the titlebar's controls.
       expect(style[key]).toContain(
         "transparent 0, transparent var(--transcript-top-clear, 0px), #000 calc(var(--transcript-top-clear, 0px) + var(--transcript-top-fade, 26px))",
       );
@@ -2532,8 +2330,6 @@ describe("MessageList viewport edge fade", () => {
       </TranscriptTopInsetContext.Provider>,
     );
     const scrim = screen.getByTestId("transcript-titlebar-scrim");
-    // Same shape as the mask's top edge, from the same variables, and off
-    // the scrollbar's column.
     expect(scrim.style.right).toBe("var(--transcript-sbw, 0px)");
     expect(scrim.style.height).toContain("var(--transcript-top-clear, 0px)");
     expect(scrim.style.height).toContain("var(--transcript-top-fade, 26px)");
@@ -2549,9 +2345,6 @@ describe("MessageList viewport edge fade", () => {
     expect(lastListProps.current?.style).toBeDefined();
   });
   it("parks the thread top and jump targets below chrome floating over the viewport", () => {
-    // A lone chat runs under the 40px titlebar band. The viewport is not
-    // inset, so the text scrolls underneath; only rows the reader asked to
-    // see are offset clear of it.
     const message: ChatViewItem = { kind: "user_message", id: "jump-target", seq: 0, text: "Find this prompt" };
     render(
       <TranscriptTopInsetContext.Provider value={40}>
@@ -2567,13 +2360,7 @@ describe("MessageList viewport edge fade", () => {
     (mode) => {
       setRendererMode(mode);
       render(<MessageList messages={[readCall(0, "/a")]} {...noopHandlers} />);
-      // On the wrapper, so both the viewport's mask and its sibling scrim
-      // inherit it.
       const wrapper = document.querySelector<HTMLElement>("[data-transcript-edge-fade]")!;
-      // CSS cannot ask how wide a scrollbar is, so the mask depends on this
-      // variable existing. jsdom reports zero-size boxes, so the value is
-      // "0px" here — the assertion is that it is published at all, which is
-      // what keeps the mask from falling back to spanning the full width.
       expect(wrapper.style.getPropertyValue("--transcript-sbw")).toBe("0px");
     },
   );
@@ -2581,9 +2368,6 @@ describe("MessageList viewport edge fade", () => {
 
 describe("MessageList — live marker when the live tail row is not on screen", () => {
   it("reinstates the marker for a running tool hidden inside a settled fold", () => {
-    // `shouldShowThinkingIndicator` steps back for a running tool (it
-    // assumes the tool row shows its own spinner) — but this one is folded
-    // into a "Worked for …" turn, so nothing on screen would read as live.
     renderList(
       [
         { kind: "user_message", id: "um-1", seq: 0, text: "go", created_at: 1_000 },
@@ -2624,7 +2408,6 @@ describe("MessageList reading-back signal", () => {
     text: "scroll me",
   };
 
-  /** Point the double's scroll node at a given distance from the tail. */
   function setDistanceFromTail(distance: number) {
     const node = document.querySelector<HTMLElement>(
       '[data-slot="transcript-list"]',
@@ -2657,7 +2440,6 @@ describe("MessageList reading-back signal", () => {
       />,
     );
 
-    // Mount publishes the initial state once.
     expect(onReadingBackChange).toHaveBeenCalledTimes(1);
     expect(onReadingBackChange).toHaveBeenLastCalledWith(false);
 
@@ -2668,8 +2450,6 @@ describe("MessageList reading-back signal", () => {
     expect(onReadingBackChange).toHaveBeenLastCalledWith(true);
     const afterLeaving = onReadingBackChange.mock.calls.length;
 
-    // Scrolling further back is the same state — no repeat notifications, so
-    // the pane never re-stamps the attribute on every frame.
     setDistanceFromTail(4_000);
     await act(async () => {
       node.dispatchEvent(new Event("scroll"));
@@ -2749,8 +2529,6 @@ describe("MessageList plugin tool renderers", () => {
 
   it("switches a mounted card to and from a plugin renderer live", async () => {
     const { registry } = await import("@/contrib/registry");
-    // An approved call stays a standalone card (approval-gated calls never
-    // fold into the work log), and once approved a renderer may draw it.
     const approved = planReq({
       request_id: "req-ok",
       request_kind: "command",

@@ -19,9 +19,6 @@ vi.mock("@/tauri/commands", async (importActual) => {
     listGithubIssuesByPath: vi.fn().mockResolvedValue([]),
     getGithubIssueByPath: vi.fn(),
     listSkills: vi.fn().mockResolvedValue([]),
-    // Default to the "no image on clipboard" outcome so the fallback
-    // stays inert for the clipboardData/fast-path and plain-text tests.
-    // The fallback-specific tests override this per call.
     pasteClipboardImage: vi
       .fn()
       .mockRejectedValue(new Error("clipboard read_image failed")),
@@ -94,9 +91,6 @@ function renderControlled(
 
 afterEach(() => cleanup());
 
-// JSDOM's File doesn't implement arrayBuffer in older environments.
-// Force a stable polyfill so the Composer's await file.arrayBuffer()
-// path is exercised the same way it would be in the browser.
 beforeEach(() => {
   if (
     typeof File !== "undefined" &&
@@ -141,10 +135,7 @@ describe("Composer image attach (Step 8 Stage 6)", () => {
         },
       });
 
-      // The handler awaits each onAttachImage call serially; flush
-      // pending microtasks so all iterations land before the assert.
       await new Promise((resolve) => setTimeout(resolve, 0));
-      // Identity, not toEqual: jsdom Files compare equal regardless of order.
       expect(onAttachImage).toHaveBeenCalledTimes(2);
       expect(onAttachImage.mock.calls[0]?.[0]).toBe(a);
       expect(onAttachImage.mock.calls[1]?.[0]).toBe(svg);
@@ -152,10 +143,6 @@ describe("Composer image attach (Step 8 Stage 6)", () => {
     });
 
     it("does NOT intercept plain-text paste", () => {
-      // Regression check: pasting "hello world" into the composer
-      // must still type into the textarea. We assert this by
-      // verifying onAttachImage is never called for a non-image
-      // clipboard payload.
       const onAttachImage = vi.fn();
       const onDraftChange = vi.fn();
       const { container } = renderControlled({
@@ -186,14 +173,6 @@ describe("Composer image attach (Step 8 Stage 6)", () => {
 
   });
 
-  // ── Linux/WebKit2GTK fallback ─────────────────────────────────────
-  //
-  // WebKit2GTK strips image payloads from the JS paste event, so
-  // `clipboardData.items` is empty even when the OS clipboard holds a
-  // screenshot. When the fast path finds nothing, Composer reads the
-  // clipboard server-side via the `pasteClipboardImage` Rust command
-  // and wraps the returned PNG bytes in a File for onAttachImage —
-  // giving Ctrl+V the same end state as the "+" → Image… picker.
   describe("paste handler — Rust clipboard fallback", () => {
     it("reads the OS clipboard, attaches a File with the PNG bytes, and prevents the default paste", async () => {
       pasteClipboardImageMock.mockClear();
@@ -220,7 +199,6 @@ describe("Composer image attach (Step 8 Stage 6)", () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
       expect(pasteClipboardImageMock).toHaveBeenCalledTimes(1);
       expect(onAttachImage).toHaveBeenCalledTimes(1);
-      // Prevented, so the image bytes are not typed into the textarea.
       expect(event.defaultPrevented).toBe(true);
       const file = onAttachImage.mock.calls[0]?.[0] as File;
       expect(file).toBeInstanceOf(File);
@@ -236,9 +214,6 @@ describe("Composer image attach (Step 8 Stage 6)", () => {
     });
 
     it("stays silent and does not preventDefault when the clipboard has no image", async () => {
-      // The Rust command rejects when the clipboard holds no image
-      // (text-only). The handler must treat that as "let the default
-      // paste run" — no attach, no preventDefault, plain text unharmed.
       pasteClipboardImageMock.mockClear();
       pasteClipboardImageMock.mockRejectedValueOnce(
         new Error("clipboard read_image failed"),
@@ -264,7 +239,6 @@ describe("Composer image attach (Step 8 Stage 6)", () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
       expect(pasteClipboardImageMock).toHaveBeenCalledTimes(1);
       expect(onAttachImage).not.toHaveBeenCalled();
-      // Not prevented → the browser's default plain-text paste proceeds.
       expect(event.defaultPrevented).toBe(false);
     });
   });
@@ -273,14 +247,12 @@ describe("Composer image attach (Step 8 Stage 6)", () => {
     it("forwards image files dropped on the composer and ignores the rest", () => {
       const onAttachImage = vi.fn();
       const { getByTestId } = renderControlled({ onAttachImage });
-      // The handler is attached to the rounded composer card.
       const wrapper = getByTestId("composer-wrapper");
       const file = pngFile();
       const txtFile = new File(["hi"], "notes.txt", { type: "text/plain" });
       fireEvent.drop(wrapper, {
         dataTransfer: { files: [txtFile, file], types: ["Files"] },
       });
-      // Identity, not toEqual: jsdom Files compare equal to each other.
       expect(onAttachImage).toHaveBeenCalledTimes(1);
       expect(onAttachImage.mock.calls[0][0]).toBe(file);
     });
@@ -294,8 +266,6 @@ describe("Composer image attach (Step 8 Stage 6)", () => {
       const wrapper = textarea.closest('[data-testid="composer-wrapper"]')!;
 
       const event = new Event("dragover", { bubbles: true, cancelable: true });
-      // Pollute event with a synthetic dataTransfer so the handler
-      // can read .types.
       Object.defineProperty(event, "dataTransfer", {
         value: { types: ["Files"] },
       });
@@ -321,9 +291,6 @@ describe("Composer image attach (Step 8 Stage 6)", () => {
     });
 
     it("clicking the enabled entry triggers the hidden file input", () => {
-      // We can't open the OS file dialog under JSDOM; assert
-      // that the input's `.click()` was invoked instead. That's
-      // the contract the rest of the flow depends on.
       const onAttachImage = vi.fn();
       const { getByTestId } = renderControlled({
         modelSupportsImages: true,
@@ -335,8 +302,6 @@ describe("Composer image attach (Step 8 Stage 6)", () => {
       ) as HTMLInputElement;
       const clickSpy = vi.spyOn(fileInput, "click");
       fireEvent.click(getByTestId("slash-item-attach:image"));
-      // The actual click is dispatched in a requestAnimationFrame
-      // so the popup unmount completes first. Flush rAF.
       return new Promise<void>((resolve) => {
         requestAnimationFrame(() => {
           expect(clickSpy).toHaveBeenCalled();
@@ -353,12 +318,8 @@ describe("Composer image attach (Step 8 Stage 6)", () => {
       ) as HTMLInputElement;
       const a = pngFile("one.png");
       const b = pngFile("two.png");
-      // JSDOM doesn't allow direct assignment to .files; mock it
-      // with defineProperty so onChange sees the values.
       Object.defineProperty(input, "files", { value: [a, b] });
       fireEvent.change(input);
-      // The handler awaits each call; flush microtasks so both
-      // iterations land before the assert.
       await new Promise((resolve) => setTimeout(resolve, 0));
       expect(onAttachImage).toHaveBeenCalledTimes(2);
       expect(onAttachImage.mock.calls[0]?.[0]).toBe(a);
@@ -377,9 +338,6 @@ describe("Composer image attach (Step 8 Stage 6)", () => {
         metadata: { label: "x.png", bytes },
         resolvedImage: {
           mime: "image/png",
-          // Allocating a real 5MB Uint8Array makes the test slow on
-          // CI; use a length-only stub. The total-bytes computation
-          // reads `bytes.length` only.
           bytes: { length: bytes } as unknown as Uint8Array<ArrayBuffer>,
         },
       };

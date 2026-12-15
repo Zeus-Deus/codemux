@@ -214,7 +214,6 @@ describe("WorkflowRunCard — pending_approval", () => {
         onDecide={onDecide}
       />,
     );
-    // The send failed: the request is pending again.
     view.rerender(
       <WorkflowRunCard
         item={workflowItem()}
@@ -331,7 +330,6 @@ describe("formatCompactTokens", () => {
     [0, "0"],
     [42, "42"],
     [12000, "12K"],
-    // Millions drop a trailing .0.
     [2_900_000, "2.9M"],
     [3_000_000, "3M"],
   ])("formats %i as %s", (count, text) => {

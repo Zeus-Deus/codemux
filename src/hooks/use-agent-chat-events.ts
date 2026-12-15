@@ -14,32 +14,6 @@ import {
 } from "@/tauri/commands";
 import type { AgentChatEventPayload } from "@/tauri/events";
 
-/**
- * Subscribe to provider runtime events for one thread over a
- * per-thread Tauri `Channel`.
- *
- * The Rust side routes each thread's live events — including the
- * high-frequency streaming `content_delta` tokens — to the `Channel`
- * registered via `attach_agent_chat_output` (mirroring how PTY output
- * streams through `attach_pty_output`), instead of broadcasting every
- * thread's traffic on the global event bus. A pane therefore only
- * ever receives its own thread's events; the `thread_id` check below
- * is defense-in-depth, not the routing mechanism.
- *
- * The channel carries live events only. Transcript history for a
- * late-attaching / resumed pane comes from the DB hydrate
- * (`agentChatListMessages`) that `AgentChatPane` runs on mount —
- * same split as before this hook moved off the event bus.
- *
- * Passing a `null` thread id disables the subscription — useful for
- * panes that have not yet started a session.
- *
- * The handler is kept on a ref so a new handler identity does NOT
- * re-attach the backend channel; only a thread id change does, or a web
- * remote reconnect (the host drops a socket's channels with it, so the old
- * one is dead). The pane's hydrate re-runs on the same epoch to read what
- * the gap missed.
- */
 export function useAgentChatEvents(
   threadId: string | null,
   handler: (payload: AgentChatEventPayload) => void,
@@ -54,8 +28,6 @@ export function useAgentChatEvents(
     if (threadId == null) return;
     let cancelled = false;
     const channel = new Channel<AgentChatEventPayload>((payload) => {
-      // `cancelled` guards the gap between unmount and the async
-      // detach landing on the backend.
       if (cancelled) return;
       if (payload.thread_id !== threadId) return;
       if (payload.event.type === "session_state_changed" && payload.event.thread_id === threadId && useCustomAcp.getState().bindings[threadId]) {
@@ -65,10 +37,6 @@ export function useAgentChatEvents(
       handlerRef.current(payload);
     });
     const attached = attachAgentChatOutput(threadId, channel);
-    // Published so the cursor hydrate can read the persisted tail only
-    // AFTER this channel is live — a row persisted while the attach is in
-    // flight reaches no channel, and a tail read that preceded the attach
-    // would miss it for good (see lib/agent-chat/attach-registry.ts).
     registerAgentChatAttach(threadId, attached);
     attached.catch((error) => {
       if (!cancelled) releaseRemoteChannel(channel.id);
@@ -84,9 +52,7 @@ export function useAgentChatEvents(
       // re-attached this thread.
       void attached
         .then((generation) => detachAgentChatOutput(threadId, generation))
-        .catch(() => {
-          // Attach failed — nothing to detach.
-        });
+        .catch(() => {});
     };
   }, [threadId, reconnectEpoch]);
 }

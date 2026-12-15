@@ -100,7 +100,6 @@ describe("outside attribution", () => {
   it("keeps in-app agents, the owner and Codemux itself apart from outside assistants", () => {
     expect(messageAttribution({...outside,sender_thread_id:"sender"})).toBe("agent");
     expect(messageAttribution({...outside,creation_source:"provider"})).toBe("agent");
-    // The unnamed local owner (`codemux mcp` with no --client) stays unlabelled.
     expect(messageAttribution({...outside,created_by:"user"})).toBeNull();
     expect(messageAttribution({...outside,creation_source:"codemux"})).toBe("codemux");
     expect(messageAttribution({...outside,automation_id:"automation"})).toBe("automation");

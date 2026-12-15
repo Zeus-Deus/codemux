@@ -11,7 +11,6 @@ import type {
 } from "@/lib/agent-chat/types";
 import type { WorkspaceSnapshot } from "@/tauri/types";
 
-// Polyfill ResizeObserver for ScrollArea (not available in jsdom)
 globalThis.ResizeObserver = class {
   observe() {}
   unobserve() {}
@@ -23,7 +22,6 @@ const mocks = vi.hoisted(() => ({
   respondToRequest: vi.fn().mockResolvedValue(undefined),
   markRequestResponding: vi.fn(),
   markRequestPending: vi.fn(),
-  /** Thread messages the panel's store selector reads. */
   threads: {} as Record<string, { messages: unknown[] }>,
 }));
 vi.mock("@/tauri/commands", () => ({
@@ -56,8 +54,6 @@ function renderPanel(run: WorkflowRunItem = makeRun()) {
     </TooltipProvider>,
   );
 }
-
-// ── Fixtures ──
 
 function userMsg(text: string, seq = 0): UserMessageItem {
   return { kind: "user_message", id: `u-${seq}`, seq, text };
@@ -215,8 +211,6 @@ describe("OrchestrationPanel — phases level", () => {
     expect(within(rows[0]).getByText("12K · 0m 09s")).toBeInTheDocument();
 
     expect(within(rows[1]).getByText(/2 · Audit for missing auth/)).toBeInTheDocument();
-    // running phase defaults open — its running/done sub-line and agent
-    // rows should already be visible without clicking.
     expect(within(rows[1]).getByText("1 done · 2 running")).toBeInTheDocument();
     expect(within(rows[1]).getAllByTestId("workflow-agent-row")).toHaveLength(3);
   });
@@ -241,9 +235,6 @@ describe("OrchestrationPanel — phases level", () => {
     renderPanel();
     const cleanPhaseRow = screen.getAllByTestId("workflow-phase-row")[0];
 
-    // Phase A ("Discover route files") is collapsed by default (only the
-    // running phase auto-opens) — open it, then filter to "issues": its
-    // one agent is clean, so nothing should match.
     fireEvent.click(within(cleanPhaseRow).getByRole("button"));
     fireEvent.click(within(cleanPhaseRow).getByText("issues"));
     expect(within(cleanPhaseRow).getByText("No agents match.")).toBeInTheDocument();
@@ -266,7 +257,6 @@ describe("OrchestrationPanel — agent detail drill-in", () => {
     expect(
       within(detail).getByText(JSON.stringify({ findings: [{ n: 1 }, { n: 2 }] })),
     ).toBeInTheDocument();
-    // Phases level is gone while drilled in.
     expect(screen.queryByTestId("workflow-phase-row")).toBeNull();
     expect(screen.getByRole("button", { name: "Restart agent" })).toBeDisabled();
   });
@@ -298,7 +288,6 @@ describe("OrchestrationPanel — stopped run", () => {
         ],
       }),
     );
-    // A finished run has nothing to stop.
     expect(screen.queryByTestId("workflow-stop")).toBeNull();
     const statuses = screen
       .getAllByTestId("workflow-phase-status")
@@ -325,7 +314,6 @@ describe("OrchestrationPanel — stopped run", () => {
       }),
     );
     const row = screen.getAllByTestId("workflow-phase-row")[0];
-    // A finished run opens no phase; expand this one first.
     fireEvent.click(within(row).getAllByRole("button")[0]);
     fireEvent.click(within(row).getByText("routes/x.ts"));
     const detail = screen.getByTestId("workflow-agent-detail");

@@ -1,8 +1,6 @@
 import type { ChatViewItem, ChatWorkflowItem } from "@/lib/agent-chat/types";
 import type { ChatWorkflowLink } from "@/stores/workflow-ui-store";
 
-/** The newest persisted provider event in the transcript, used as the anchor
- *  for a run launched now. */
 export function latestTranscriptEventId(messages: readonly ChatViewItem[]): number | null {
   let latest: number | null = null;
   for (const item of messages) {
@@ -12,9 +10,6 @@ export function latestTranscriptEventId(messages: readonly ChatViewItem[]): numb
   return latest;
 }
 
-/** Place each `/workflow` card where it was launched: before the first event
- *  persisted after launch, or at the end when nothing newer has arrived.
- *  Rows without a persisted event id keep their place relative to the card. */
 export function projectChatWorkflows(messages: ChatViewItem[], links: readonly ChatWorkflowLink[], threadId: string | null): ChatViewItem[] {
   if (!threadId || !links.length) return messages;
   const ordered = [...messages].sort((a, b) => a.seq - b.seq);

@@ -31,8 +31,6 @@ import type { ToolCallItem } from "@/lib/agent-chat/types";
 import { openExternalUrl } from "@/lib/open-url";
 import { getActiveTheme, subscribeActiveTheme } from "@/lib/themes";
 
-// `applyTypography` writes the font stacks onto the root element's inline
-// style, so a change there is the signal that they may have moved.
 function subscribeRootStyle(listener: () => void): () => void {
   const observer = new MutationObserver(listener);
   observer.observe(document.documentElement, { attributes: true, attributeFilter: ["style"] });
@@ -47,8 +45,6 @@ function readFonts(): string {
 }
 
 function canonicalLinkRequest(value: string): string | null {
-  // Keep a page from making the confirmation itself unwieldy. The parent
-  // displays and opens the same browser-normalized address.
   if (value.length > 8192) return null;
   try {
     const url = new URL(value);
@@ -61,8 +57,6 @@ function canonicalLinkRequest(value: string): string | null {
   }
 }
 
-/** The active app theme and fonts, as handed to HTML renders. Stable until
- *  the theme or a font stack changes. */
 export function useHtmlRenderTheme(): HtmlRenderTheme {
   const theme = useSyncExternalStore(subscribeActiveTheme, getActiveTheme);
   const fonts = useSyncExternalStore(subscribeRootStyle, readFonts);
@@ -75,13 +69,6 @@ export function useHtmlRenderTheme(): HtmlRenderTheme {
   }, [theme, fonts]);
 }
 
-/**
- * An agent's `html_render` page inline in the thread: borderless on the
- * thread's own background, fitted to the page's reported height. The page
- * runs in a sandboxed frame with an opaque origin, so it cannot reach the
- * app, its IPC, or its storage. While the call is still in flight the row
- * holds a one-line placeholder.
- */
 export const HtmlRenderFrame = memo(function HtmlRenderFrame({ item }: { item: ToolCallItem }) {
   const render = useMemo(() => readHtmlRender(item), [item]);
   if (item.status === "running" || render === null) {
@@ -114,9 +101,6 @@ function HtmlRenderDocument({
   const [contentHeight, setContentHeight] = useState<number>();
   const [pendingUrl, setPendingUrl] = useState<string | null>(null);
   const pendingUrlRef = useRef<string | null>(null);
-  // The page is built with the theme it first mounts under; later changes
-  // are posted to it, so switching themes never reloads the page or resets
-  // its state.
   const [initialTheme] = useState(theme);
   const srcDoc = useMemo(() => buildHtmlRenderDocument(html, initialTheme), [html, initialTheme]);
 
@@ -125,7 +109,6 @@ function HtmlRenderDocument({
     setPendingUrl(null);
   };
 
-  // A new page must not inherit an open-link request from the previous one.
   useLayoutEffect(dismissLink, [srcDoc]);
 
   const postTheme = () => {
@@ -133,8 +116,6 @@ function HtmlRenderDocument({
   };
   useEffect(postTheme, [theme]);
 
-  // A page posts its height once per change, so listen from the commit that
-  // inserts the frame; a passive effect could miss a fast page's first post.
   useLayoutEffect(() => {
     const onMessage = (event: MessageEvent) => {
       const frame = frameRef.current;
@@ -146,9 +127,6 @@ function HtmlRenderDocument({
       }
       const requestedUrl = readHtmlRenderLinkRequest(event.data);
       const url = requestedUrl === undefined ? null : canonicalLinkRequest(requestedUrl);
-      // Frame scripts can forge open-link messages, even after an unrelated
-      // click. The parent owns the confirmation and keeps the first request
-      // until the reader chooses what to do with it.
       if (
         url !== null &&
         pendingUrlRef.current === null &&
@@ -173,17 +151,12 @@ function HtmlRenderDocument({
         ref={frameRef}
         srcDoc={srcDoc}
         title={title}
-        // Never allow-same-origin: the opaque origin keeps the page out of the app.
         sandbox="allow-scripts"
         referrerPolicy="no-referrer"
         className="block w-full border-0"
-        // A frame whose color scheme differs from its document's paints an
-        // opaque canvas, so the blank document a frame starts with would flash
-        // white on a dark theme. Once the page is in, the frame follows it.
         style={{ height, colorScheme: loaded ? theme.scheme : "light" }}
         onLoad={() => {
           setLoaded(true);
-          // Covers a theme change that landed while the page was loading.
           postTheme();
         }}
       />

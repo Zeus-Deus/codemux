@@ -8,14 +8,6 @@ import { CHAT_COLUMN } from "./chat-column";
 
 const SEPARATOR = <span aria-hidden className="text-subtle-foreground">·</span>;
 
-/**
- * One quiet line under the first-run landing: which agent new chats will
- * use, what still needs setting up, and a way to Settings → Providers.
- *
- * Its height is reserved from the first frame and the text fades in only
- * once every probe has answered, so nothing above it moves and no
- * half-checked state flashes by.
- */
 export function AgentStatusLine({
   agents,
   selected,
@@ -26,8 +18,6 @@ export function AgentStatusLine({
   const { providers, reports, known, ready, unverified } = agents;
   const openSettings = () => useUIStore.getState().setShowSettings(true, "providers");
 
-  // Lead with the agents known to run. Agents whose sign-in the probe can't
-  // check are only called installed, and only when nothing is known ready.
   const anyReady = ready.length > 0;
   const named = anyReady ? ready : unverified;
   let leadText: string | null = null;
@@ -40,12 +30,9 @@ export function AgentStatusLine({
           ? `${AGENT_NAME[lead]} and ${AGENT_NAME[named.find((p) => p !== lead)!]} are ${verb}`
           : `${AGENT_NAME[lead]} and ${named.length - 1} more are ${verb}`;
   }
-  // Installed but unable to run: usually signed out. A missing agent is
-  // not called out; most people never meant to install every one.
   const needSetup = providers.filter((p) => {
     const report = reports[p];
     return report?.installed &&
-      // Runs on a signed-in extra account despite the CLI's own login.
       !ready.includes(p) && !unverified.includes(p);
   });
   let setupText: string | null = null;

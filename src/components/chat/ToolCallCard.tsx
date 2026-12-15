@@ -49,9 +49,6 @@ import { safeStringify } from "@/lib/agent-chat/tool-fields";
 
 interface Props {
   item: ToolCallItem;
-  /** The call's turn is still running, so a `running` call really is. A
-   *  settled transcript can hold a call that never reported back (crash,
-   *  quit); its start time is no longer meaningful, so no timer counts. */
   turnLive?: boolean;
   /** Resolved from the slice by matching `item.approval_request_id`
    *  against the thread's permission requests. `null` when the tool
@@ -61,22 +58,6 @@ interface Props {
   onDecide: (decision: ApprovalDecision) => void;
 }
 
-/**
- * Stage 1 merged card — tool call header, result body, and inline
- * approval footer in one row. Replaces the two stacked rows that the
- * prior ToolCallStatus + ToolCallBlock + PermissionRequestBlock
- * arrangement produced.
- *
- * Six visual states driven by `(approval.resolution, item.status)`:
- *
- *   pending_approval  approval=pending           → header + expanded input + Allow/Deny
- *   responding        approval=responding        → header + "Submitting decision…"
- *   expired           approval=failed            → error header + expiry explanation
- *   denied            approval=resolved & deny   → header with strike-through + one-liner
- *   executing         no approval & status=running → header + spinner, body collapsed
- *   success           status=done                → header + check, body collapsed, expandable
- *   error             status=error               → header with muted-red target + X, body expanded
- */
 export const ToolCallCard = memo(function ToolCallCard({
   item,
   turnLive = false,
@@ -120,28 +101,16 @@ export const ToolCallCard = memo(function ToolCallCard({
     item.status === "running";
   const isSuccess = !isError && item.status === "done";
 
-  // Default collapsed behavior:
-  //  - pending_approval: expanded so user can see what they're approving.
-  //  - error: expanded (auto-expand on error).
-  //  - Edit/Write diffs: expanded so the diff card reads inline (design D7).
-  //  - everything else: collapsed; user can toggle.
   const presentedName = presentationToolName(displayItem);
   const isDiffTool =
     presentedName === "Edit" ||
     presentedName === "MultiEdit" ||
     presentedName === "Write";
-  // A result carrying an image (e.g. a screenshot) is a visual payload
-  // meant to be seen — expand it inline like a diff rather than hiding
-  // it behind a chevron.
   const hasImages = hasToolResultImages(item.result_content);
   const defaultExpanded = isPendingApproval || isError || isDiffTool || hasImages;
   const [expanded, setExpanded] = useState(defaultExpanded);
   const hasSeenImagesRef = useRef(hasImages);
 
-  // Tool cards usually mount while the call is still running, before
-  // `result_content` exists. Open once when a renderable image first arrives;
-  // tracking the transition prevents ordinary rerenders from undoing a user's
-  // later manual collapse.
   useEffect(() => {
     if (hasImages && !hasSeenImagesRef.current) {
       setExpanded(true);
@@ -149,7 +118,6 @@ export const ToolCallCard = memo(function ToolCallCard({
     }
   }, [hasImages]);
 
-  // A streamed Codex refusal arrives after the collapsed card has mounted.
   useEffect(() => {
     if (launchFailed) setExpanded(true);
   }, [launchFailed]);
@@ -168,21 +136,14 @@ export const ToolCallCard = memo(function ToolCallCard({
     ? safeStringify(displayItem.input)
     : null;
   const canExpand = hasResultBody || inputText !== null;
-  // The approval states own the card's body slot, so only a settled or
-  // executing call toggles.
   const toggleable =
     canExpand && !isPendingApproval && !isResponding && !isDenied;
   const showBody = expanded && toggleable;
   const bodyId = useId();
-  // An approval-gated call runs from the moment it was answered, not from
-  // when the request was raised.
   const timed =
     item.approved_at != null ? { ...item, started_at: item.approved_at } : item;
   const duration = stepDurationMs(timed);
 
-  // Pending: the call is a question to the person, drawn like every other
-  // ask. Keyed on the request id so a fresh approval remounts the footer and
-  // clears the deny textarea / dropdown state.
   if (isPendingApproval && approval) {
     const requestTool =
       provider === "antigravity" &&
@@ -234,8 +195,6 @@ export const ToolCallCard = memo(function ToolCallCard({
     );
   }
 
-  // One activity line: the tool's icon (a spinner while it runs, a cross
-  // when it failed), the plain verb and its target, how long it took.
   const leading = isExecuting || isResponding ? (
     <Spinner className="size-3 text-foreground" immediate label="Running" />
   ) : isError ? (
@@ -278,13 +237,10 @@ export const ToolCallCard = memo(function ToolCallCard({
 
   return (
     <div data-tool-call-line className="min-w-0">
-      {/* The whole line is the disclosure target, like a work-log row. It
-          stays plain text while an approval decides what it shows. */}
       {toggleable ? (
         <button
           type="button"
           aria-expanded={expanded}
-          // Collapse mounts the body on first open; point at it only then.
           aria-controls={expanded ? bodyId : undefined}
           onClick={() => setExpanded((v) => !v)}
           className={cn(
@@ -317,8 +273,6 @@ export const ToolCallCard = memo(function ToolCallCard({
         </AskResolvedLine>
       )}
 
-      {/* Result body when expanded — known tools get a polished
-          renderer, unknown tools fall back to the raw JSON dump. */}
       <Collapse open={showBody} id={bodyId} keepMounted>
         <div className="pb-1 pl-6.5 pt-2">
           <ToolCallBody item={item} />
@@ -331,10 +285,6 @@ export const ToolCallCard = memo(function ToolCallCard({
 const ELAPSED_CLASS =
   "shrink-0 whitespace-nowrap text-caption tabular-nums text-subtle-foreground";
 
-// ---------------------------------------------------------------------------
-// Approval footer
-// ---------------------------------------------------------------------------
-
 interface ApprovalFooterProps {
   requestId: string;
   inputText: string | null;
@@ -343,9 +293,6 @@ interface ApprovalFooterProps {
   onDecide: (decision: ApprovalDecision) => void;
 }
 
-/** Request ids whose Allow button already took focus once. A virtualized
- *  row remounts when it scrolls back into view and must not grab focus
- *  again then. */
 const autoFocusedRequests = new Set<string>();
 
 const SCOPE_ITEMS: ReadonlyArray<{
@@ -369,12 +316,6 @@ function ApprovalFooter({
   const [reason, setReason] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
   const allowRef = useRef<HTMLButtonElement | null>(null);
-  // Synchronous in-flight guard. The parent flips
-  // `approval.resolution` to `responding` after the IPC round-trips,
-  // but rapid double-clicks can fire `handleAllow` (or `confirmDeny`)
-  // in the same tick before React re-renders. Once we've dispatched
-  // a decision for this approval, all further clicks are dropped —
-  // the footer is about to unmount when `responding` lands.
   const dispatchedRef = useRef(false);
 
   const scopedRule = useMemo(
@@ -387,18 +328,11 @@ function ApprovalFooter({
   // they do support instead of rules that would silently do nothing.
   const provider = useChatProvider();
   const claudeRules = provider === null || provider === "claude";
-  // Antigravity's own "allow always" can outlive the chat, and Codemux
-  // answers a session-wide allow there as a single allow, so it only
-  // offers Allow and Deny.
   const offersAllowAlways = provider !== "antigravity";
 
-  // Take keyboard focus only when nothing else holds it. A focused
-  // composer, even an empty one, is where the user is about to type, and
-  // an Enter landing on Allow there would approve by accident.
   useEffect(() => {
     if (autoFocusedRequests.has(requestId)) return;
     autoFocusedRequests.add(requestId);
-    // Only recent requests can remount; keep the set bounded.
     if (autoFocusedRequests.size > 64) {
       const oldest = autoFocusedRequests.values().next().value;
       if (oldest !== undefined) autoFocusedRequests.delete(oldest);
@@ -415,11 +349,6 @@ function ApprovalFooter({
     if (dispatchedRef.current) return;
     const updatedPermissions = buildPermissionUpdate(scope, rule);
     if (scope !== "once" && !updatedPermissions) {
-      // Defensive: helper returned undefined for a persistent scope
-      // (currently only possible if `PermissionScope` gains a new
-      // member that the helper hasn't been taught). Drop to a
-      // one-shot allow rather than silently writing nothing or
-      // accidentally targeting `userSettings`.
       onDecide({ decision: "allow" });
       dispatchedRef.current = true;
       return;
@@ -429,10 +358,6 @@ function ApprovalFooter({
       decision: "allow",
       ...(updatedPermissions ? { updated_permissions: updatedPermissions } : {}),
     });
-    // Toast wording is action-oriented (not past-tense) because the
-    // SDK persists the rule asynchronously and the sidecar does not
-    // currently surface a write-failed signal. The exact rule and the
-    // settings-file path are shown so the user can verify both.
     const ruleText = formatPermissionRule(rule);
     if (scope === "session") {
       toast.success(`Allowing ${ruleText} for this session`, {
@@ -466,13 +391,7 @@ function ApprovalFooter({
     setReason("");
   };
 
-  // Single-key shortcuts while focus is inside the footer: Enter already
-  // activates the focused Allow button, A opens the Allow-always menu and
-  // D starts a denial.
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    // Keys typed in the open Allow-always menu bubble here through the
-    // React tree (the menu is portaled, not a DOM child). They belong to
-    // the menu's own navigation and typeahead.
     if (menuOpen || denying || e.metaKey || e.ctrlKey || e.altKey) return;
     const key = e.key.toLowerCase();
     if (key === "a" && offersAllowAlways) {
@@ -493,18 +412,6 @@ function ApprovalFooter({
         <ToolCallBlock content={null} text={inputText} />
       )}
       {!denying ? (
-        // Approval hierarchy:
-        //   • Allow         → primary affirmative (overlay-button token,
-        //                     same pattern as PlanProposalBlock's
-        //                     "Accept & execute" and PermissionRequest-
-        //                     Block's Allow).
-        //   • Allow always  → outline (still affirmative, but persistent
-        //                     scope; the dropdown caret signals the
-        //                     extra choice).
-        //   • Deny          → ghost-muted (passive; only takes focus if
-        //                     the user actively wants to refuse).
-        // No accent colour anywhere — the chat-ui skill keeps the
-        // conversation neutral.
         <AskActions>
           <Button
             ref={allowRef}
@@ -538,8 +445,6 @@ function ApprovalFooter({
                   For this session
                 </DropdownMenuItem>
               )}
-              {/* The narrow rule leads; the any-input rule sits last and
-                  says plainly how much it covers. */}
               {claudeRules && scopedRule && (
                 <>
                   <RuleScopeGroup
@@ -602,9 +507,6 @@ function ApprovalFooter({
   );
 }
 
-/** One rule and the three places it can live. The rule is printed exactly
- *  as it will be written, so "Allow always" never hides how much it
- *  allows. */
 function RuleScopeGroup({
   rule,
   anyInput = false,
@@ -649,10 +551,6 @@ function RuleScopeGroup({
   );
 }
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
 function denialLabel(decision: ApprovalDecision): string {
   switch (decision.decision) {
     case "provider_option":
@@ -661,10 +559,6 @@ function denialLabel(decision: ApprovalDecision): string {
       return `Denied${decision.message ? `: ${decision.message}` : ""}`;
     case "cancel":
       return "Cancelled";
-    // `allow` / `allow_for_session` would never land here because
-    // the caller checks for `decision !== "allow"` before rendering
-    // this branch — but the switch is exhaustive so TypeScript
-    // doesn't narrow against it.
     case "allow":
     case "allow_for_session":
       return "Allowed";
@@ -673,8 +567,6 @@ function denialLabel(decision: ApprovalDecision): string {
 
 function hasRenderableContent(content: unknown): boolean {
   if (content == null) return false;
-  // A lazily-stubbed body renders (preview + a fetch affordance), so the
-  // chevron must stay available.
   if (isLazyToolResultStub(content)) return true;
   if (typeof content === "string") return content.length > 0;
   if (Array.isArray(content)) return content.length > 0;

@@ -35,33 +35,14 @@ import {
   type PickerPlacement,
 } from "./footer-trigger";
 
-/**
- * Capability-driven permission-mode picker.
- *
- * - `modes` comes from the active provider's
- *   `ProviderChatCapabilities.permission_modes`. Hide the picker
- *   entirely when the array is empty (provider has no permission
- *   concept) or when capabilities haven't loaded yet (unavailable).
- * - `value` is the thread slice's `permissionMode`. Fallback to the
- *   provider's default when the value isn't in `modes`.
- * - `onChange` fires with the mode's machine `value` string. The
- *   caller decides whether to restart the session (per-session
- *   granularity) or let the next turn pick it up.
- */
 interface Props {
   modes: PermissionModeOption[] | null;
   value: string | null;
   onChange: (mode: string) => void;
   disabled?: boolean;
   openSignal?: number;
-  /** Render a leading hairline pipe. Lives inside the picker (not the
-   *  footer) so the pipe disappears together with the control when the
-   *  capability gate hides it — no orphaned separators. */
   withSeparator?: boolean;
-  /** Narrow composer: keep the lock icon, drop the text label (kept as
-   *  the tooltip and accessible name). */
   iconOnly?: boolean;
-  /** Footer row (default) or the context row under the composer. */
   placement?: PickerPlacement;
 }
 
@@ -89,8 +70,6 @@ export function PermissionModePicker({
     }
   }, [openSignal, disabled, modes]);
 
-  // Hide when capabilities aren't available or the provider has
-  // declared no permission modes.
   if (!modes || modes.length === 0) return null;
 
   const defaultValue = modes.find((m) => m.is_default)?.value ?? modes[0].value;
@@ -114,8 +93,6 @@ export function PermissionModePicker({
             aria-label={iconOnly || inContextRow ? `Access: ${label}` : undefined}
             title={iconOnly || inContextRow ? `Access: ${label}` : undefined}
           >
-            {/* The label names the access on its own; the lock stands in
-                for it once the toolbar is too narrow for words. */}
             {(iconOnly || inContextRow) && <Lock className="size-3.5" />}
             {inContextRow ? (
               <span className={cn("max-w-35 truncate", CONTEXT_ROW_HIDE_SECONDARY)}>

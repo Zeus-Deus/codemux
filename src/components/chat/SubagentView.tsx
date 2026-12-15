@@ -88,7 +88,6 @@ export function ThreadSubagentView({
   );
 }
 
-/** Read-only transcript for one provider child. The parent owns approvals. */
 export function SubagentView({
   subagent,
   requests = EMPTY_REQUESTS,
@@ -117,8 +116,6 @@ export function SubagentView({
     node?.focus({ preventScroll: true });
   }, []);
 
-  // Merge the sub-transcript with any bubbled approval requests, ordered
-  // by seq, then fold through the shared slot builder.
   const result = subagent.resultText && !subagent.items.some((item) => item.kind === "assistant_message")
     ? subagent.resultText
     : null;
@@ -197,8 +194,6 @@ export function SubagentView({
                   <ActivityBlock
                     items={slot.body.items}
                     working={slot.body.working}
-                    // The drill-in builds settled slots, so liveness comes from
-                    // the subagent itself: its running steps really are running.
                     turnLive={running}
                     workspaceId={workspaceId}
                   />
@@ -234,8 +229,6 @@ export function SubagentView({
   );
 }
 
-/** Render one sub-transcript item through the existing renderers.
- *  Tool cards are inert (read-only): approvals happen in the parent. */
 const SubItem = memo(function SubItem({
   item,
   live,
@@ -243,7 +236,6 @@ const SubItem = memo(function SubItem({
   cwd,
 }: {
   item: ChatViewItem;
-  /** The subagent is still running; gates a tool card's live timer. */
   live: boolean;
   workspaceId?: string | null;
   cwd?: string | null;
@@ -254,8 +246,6 @@ const SubItem = memo(function SubItem({
     case "assistant_message":
       return <AssistantMessage item={item} workspaceId={workspaceId} cwd={cwd} />;
     case "reasoning":
-      // A still-streaming thought stays a folded line; the live tail below
-      // already shows the run is working.
       return <ReasoningBlock item={item} />;
     case "tool_call":
       return isTaskSummaryTool(item as ToolCallItem) ? (

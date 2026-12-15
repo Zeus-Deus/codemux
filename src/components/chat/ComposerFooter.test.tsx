@@ -94,8 +94,6 @@ describe("ComposerFooter — Stage 3 refactor (unified + popup)", () => {
   });
 
   it("renders neither the legacy '+ Mode' dropdown nor the mode tab (it sits on the card's top edge)", () => {
-    // The Stage 3 refactor moved mode selection into the unified `+`
-    // popup; this guards against the dropdown creeping back.
     renderFooter({ mode: "plan" });
     expect(screen.queryByRole("button", { name: /Activate mode/i })).toBeNull();
     expect(screen.queryByRole("status", { name: /Plan mode active/i })).toBeNull();
@@ -108,7 +106,6 @@ describe("ComposerFooter — Stage 3 refactor (unified + popup)", () => {
     expect(send).not.toBeDisabled();
     expect(geometryFingerprint(attach)).not.toBe("");
     expect(attach).toHaveClass("size-6.5", "rounded-sm");
-    // A ghost control, with no resting fill.
     expect(attach.className.split(/\s+/).some((c) => c.startsWith("bg-"))).toBe(false);
     expect(send).toHaveClass("size-7", "rounded-control", "bg-foreground", "text-background");
   });
@@ -147,8 +144,6 @@ describe("ComposerFooter — Stage 3 refactor (unified + popup)", () => {
     expect(screen.queryByTestId("composer-attach-button")).toBeNull();
   });
 
-  // Plan / Ask / Debug commandeer permission mode at the SDK boundary; the
-  // picker stays on-screen for discoverability but can't override the pill.
   it.each([
     ["default", false],
     ["plan", true],
@@ -160,8 +155,6 @@ describe("ComposerFooter — Stage 3 refactor (unified + popup)", () => {
   });
 
   it("the Stop button replaces Send while streaming, taking the send slot's ink fill", () => {
-    // Send and stop are the one primary action of the toolbar; the square
-    // glyph, not a colour, says it stops.
     renderFooter({ streaming: true });
     const stop = screen.getByRole("button", { name: "Stop" });
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
@@ -205,10 +198,8 @@ describe("ComposerFooter — Stage 3 refactor (unified + popup)", () => {
 
 describe("ComposerFooter — nearly-full context warning", () => {
   it.each([
-    // Back-compat: every pre-existing call site omits these props.
     ["no usage snapshot", {}],
     ["usage explicitly null", { contextUsage: null }],
-    // The details card carries the meter while the window has room.
     ["a window with room", { contextUsage: { used_tokens: 44_000, max_tokens: 200_000 } }],
   ] as const)("renders no warning with %s", (_name, props) => {
     renderFooter(props);
@@ -224,7 +215,6 @@ describe("ComposerFooter — nearly-full context warning", () => {
     const send = screen.getByRole("button", { name: "Send" });
     expect(warning).toHaveAttribute("aria-label", "Context window 94% used");
     expect(warning).toHaveTextContent("Context 94% full");
-    // Inside the gap, so showing / hiding it never moves the controls.
     expect(gap.contains(warning)).toBe(true);
     expect(gap.contains(send)).toBe(false);
   });

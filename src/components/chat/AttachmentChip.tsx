@@ -28,9 +28,6 @@ import { utilitySummaryFallbackLabel } from "@/lib/agent-chat/session-handoff";
 import type { Attachment, AttachmentKind } from "@/stores/agent-chat-store";
 import { Eyebrow } from "@/components/ui/eyebrow";
 
-/** The named tint a chip wears. The name is the contract — the classes
- *  are the current expression of it — so a chip's identity survives a
- *  token migration and is assertable without reading a class string. */
 type ChipTint =
   | "neutral"
   | "muted"
@@ -42,16 +39,10 @@ type ChipTint =
 
 interface KindConfig {
   icon: LucideIcon;
-  /** Named tint, surfaced on the chip as `data-tint`. */
   tint: ChipTint;
-  /** Tailwind classes — fill + ink. Neutral chips take the soft
-   *  selected fill; an open issue or PR takes the open (done) tone. */
   className: string;
 }
 
-/** Per-kind visual config. Issue/PR colors are deliberately *open*
- *  state — closed/merged variants are computed at render time so the
- *  same component handles both. */
 const KIND_CONFIG: Record<AttachmentKind, KindConfig> = {
   file: {
     icon: FileIcon,
@@ -85,12 +76,6 @@ const KIND_CONFIG: Record<AttachmentKind, KindConfig> = {
   },
 };
 
-/** State-aware tint resolution. Open issues + open non-draft PRs use
- *  their accent; everything else (closed, merged, draft) gets a
- *  muted treatment so the chip strip doesn't look like a status
- *  billboard. Merged PRs get a one-off purple fallback so a merged
- *  ref is still visually distinct from a closed/draft one — matches
- *  the picker's GitMerge tint. */
 function tintForAttachment(attachment: Attachment): {
   tint: ChipTint;
   className: string;
@@ -134,13 +119,6 @@ function tintForAttachment(attachment: Attachment): {
   return { tint: config.tint, className: config.className };
 }
 
-/** Step 8 Stage 7 — rough token estimate for the tooltip preview.
- *  Heuristic: bytes/4 for code, bytes/5 for prose. Image gets a flat
- *  ~255 token estimate (3 tiles at ~85 tokens/tile per Claude's
- *  formula) — exact tile count is provider-specific so the number
- *  is intentionally a ballpark, not authoritative. Returns 0 when
- *  the attachment hasn't resolved yet so the tooltip can swap in a
- *  loading message. */
 function estimateTokens(att: Attachment): number {
   if (att.kind === "image" && att.resolvedImage) {
     return 255;
@@ -168,16 +146,6 @@ function estimateTokens(att: Attachment): number {
   return 0;
 }
 
-/** Object URL for a staged image's in-memory bytes, so an image chip can
- *  show the actual picture instead of a generic icon — two pasted
- *  screenshots are otherwise indistinguishable in the strip.
- *
- *  The bytes already live on the attachment (`resolvedImage`, kept in
- *  memory for the optimistic user bubble), so this costs no IPC. Returns
- *  null when the bytes haven't resolved yet, the attachment isn't an
- *  image, or the environment has no object-URL support (jsdom under
- *  vitest) — callers fall back to the icon. The URL is revoked on
- *  unmount / bytes change so removing a chip doesn't leak it. */
 function useImagePreviewUrl(attachment: Attachment): string | null {
   const image =
     attachment.kind === "image" ? attachment.resolvedImage : undefined;
@@ -210,18 +178,9 @@ function useImagePreviewUrl(attachment: Attachment): string | null {
 interface AttachmentChipProps {
   attachment: Attachment;
   onRemove: (id: string) => void;
-  /** Step 8 Stage 7 — PR-only: toggle the full-diff flag on the
-   *  attachment. Wired by AgentChatPane.tsx; the chip just renders
-   *  the affordance. Optional so non-PR call sites stay terse. */
   onToggleExpand?: (id: string) => void;
 }
 
-/** Compact chip rendered in the strip above the composer textarea
- *  when an attachment is staged: a tinted chip with an × to remove it.
- *
- *  Stage 1 only exercises `kind: "file"` end-to-end — the other kinds
- *  render via the same component so Stages 2–6 can flip their flows
- *  on without touching this file. */
 export function AttachmentChip({
   attachment,
   onRemove,
@@ -254,14 +213,9 @@ export function AttachmentChip({
   const expandActive = metadata.expandFullDiff === true;
   const expandTooltip = expandActive ? "Show filenames only" : "Show full diff";
 
-  // Image chips lead with a live thumbnail of the pasted/picked image.
-  // `previewFailed` covers a decode error on an otherwise-valid blob so a
-  // bad image degrades to the icon rather than a broken-image glyph.
   const previewUrl = useImagePreviewUrl(attachment);
   const [previewFailed, setPreviewFailed] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
-  // Controlled so the hover preview can be forced shut while the lightbox
-  // is up — otherwise the tooltip floats over the expanded image.
   const [tooltipOpen, setTooltipOpen] = useState(false);
   const showPreview =
     previewUrl !== null && !previewFailed && !metadata.isLoading;
@@ -271,10 +225,7 @@ export function AttachmentChip({
   const chip = (
     <div
       className={cn(
-        // A soft-filled chip; the per-kind tint below sets fill and ink.
         "inline-flex h-6 items-center rounded-sm text-label",
-        // With a thumbnail the preview is inset by 2px, so it reads as a
-        // picture inside the chip.
         showPreview ? "h-7 gap-2 py-0.5 pr-2 pl-0.5" : "gap-1.5 px-2",
         tintClassName,
       )}
@@ -293,10 +244,6 @@ export function AttachmentChip({
           data-testid="attachment-chip-spinner"
         />
       ) : showPreview ? (
-        // A staged image is inspectable before it is sent: thumbnail and
-        // label together are one zoom target that opens the same lightbox
-        // the transcript uses, so a paste can be checked without sending it
-        // first. The 30px thumbnail alone would be too small a hit area.
         <button
           type="button"
           onClick={(e) => {
@@ -384,7 +331,6 @@ export function AttachmentChip({
       >
         <X className="size-3" />
       </button>
-      {/* Portals its content, so it costs the chip row no layout. */}
       {showPreview && previewUrl && (
         <ImageLightbox
           open={lightboxOpen}
@@ -413,8 +359,6 @@ export function AttachmentChip({
         data-testid="attachment-chip-tooltip"
         className="flex-col items-start gap-0.5 py-2"
       >
-        {/* The 30px chip thumbnail only carries colour/shape; hover
-            gives a preview big enough to actually read. */}
         {showPreview && (
           <img
             src={previewUrl}

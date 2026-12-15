@@ -1,9 +1,6 @@
 import type { ChatViewItem, RemoteTaskItem } from "@/lib/agent-chat/types";
 import type { LocalTask } from "@/lib/delegation";
 
-/** Native row IDs and renderer sequence numbers are different namespaces.
- * Receipts live after their last visible persisted event, never in the reducer.
- * An anchor outside the loaded history stays before that visible slice. */
 export function projectRemoteTasks(messages: ChatViewItem[], tasks: readonly LocalTask[]): ChatViewItem[] {
   if (!tasks.length) return messages;
   const floor = messages.length ? Math.min(...messages.map(item => item.seq)) - 1 : -1;

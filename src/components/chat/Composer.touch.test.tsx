@@ -84,7 +84,6 @@ describe("Composer on a touch keyboard", () => {
     keyboard.open = true;
     const onSubmit = vi.fn();
     const textarea = renderComposer({ draft: "hello", onSubmit });
-    // Not cancelled: the browser inserts the newline itself.
     expect(fireEvent.keyDown(textarea, { key: "Enter" })).toBe(true);
     expect(onSubmit).not.toHaveBeenCalled();
   });

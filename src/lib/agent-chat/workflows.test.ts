@@ -139,7 +139,6 @@ describe("mergeWorkflowSnapshot", () => {
       status: "running",
       phases: [{ title: "Explore", detail: "scan" }],
     });
-    // Planned phases were already set — a later phases payload is ignored.
     expect(next.plannedPhases).toEqual([{ title: "Run", detail: null }]);
     expect(next.phases[0].agents).toEqual([existingAgent]);
   });
@@ -184,12 +183,12 @@ describe("workflowPhaseStats", () => {
   it("computes elapsedMs as the span from earliest start to latest end", () => {
     const p = phase({
       agents: [
-        agent({ startedAt: 1000, durationMs: 2000 }), // ends at 3000
-        agent({ startedAt: 1500, durationMs: 500 }), // ends at 2000
+        agent({ startedAt: 1000, durationMs: 2000 }),
+        agent({ startedAt: 1500, durationMs: 500 }),
       ],
     });
     const stats = workflowPhaseStats(p, 9999);
-    expect(stats.elapsedMs).toBe(2000); // 3000 - 1000
+    expect(stats.elapsedMs).toBe(2000);
   });
 
   it("returns zero elapsed for a phase with no timed agents", () => {

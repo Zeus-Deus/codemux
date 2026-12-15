@@ -3,8 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
-// ── Module mocks ──
-
 const workflowLaunch = vi.hoisted(() => vi.fn());
 vi.mock("@/components/workflows/launch-chat-workflow", () => ({ launchChatWorkflow: workflowLaunch }));
 
@@ -13,20 +11,11 @@ vi.mock("@/tauri/commands", () => ({
   listChatSlashCommands: vi.fn().mockResolvedValue([]),
   startSkillsWatcher: vi.fn().mockResolvedValue(0),
   getHomeDir: vi.fn().mockResolvedValue("/home/user"),
-  // ProjectPicker reads these when its popover opens. Render-only
-  // tests never trigger the popover, so these stay quiet.
   dbGetRecentProjects: vi.fn().mockResolvedValue([]),
   dbGetUiState: vi.fn().mockResolvedValue(null),
-  // Post-"New worktree" dispatch: activateWorkspace fires after the
-  // helper resolves. create_pane + start_session are called inside
-  // `materializeAndSend`; assertions below verify both ran with the
-  // workspace's real cwd (NOT null), closing the session_not_found
-  // race.
   activateWorkspace: vi.fn().mockResolvedValue(undefined),
   agentChatCreatePane: vi.fn().mockResolvedValue("pane-new"),
   agentChatStartSession: vi.fn().mockResolvedValue("thread-echo"),
-  // A send checks provider readiness before creating anything; report a
-  // healthy provider so the submit flow proceeds unless a test says not.
   agentChatProviderHealth: vi.fn().mockResolvedValue({
     provider: "claude",
     status: "ready",
@@ -36,9 +25,6 @@ vi.mock("@/tauri/commands", () => ({
   }),
   openProviderLoginTerminal: vi.fn().mockResolvedValue(undefined),
   getOrCreateHomeWorkspace: vi.fn().mockResolvedValue("ws-home"),
-  // MCP warmup fired on the draft surface mount; no-op in tests. Image
-  // staging commands are imported by the image-staging helper but only
-  // invoked when a test stages an image (none here).
   primeChatMcp: vi.fn().mockResolvedValue(undefined),
   stageChatImage: vi
     .fn()
@@ -49,11 +35,6 @@ vi.mock("@/tauri/commands", () => ({
     .mockResolvedValue({ bytes: new Uint8Array(), media_type: "image/png" }),
   agentChatListSessionMentions: vi.fn().mockResolvedValue([]),
   agentChatGetSessionContext: vi.fn(),
-  // Step 8 Stage 2 — Composer's mention popup useEffect calls
-  // `listProjectFiles` whenever `@` is open; default to an empty
-  // resolution so the popup-not-opened tests don't flap.
-  // `readFileForAttachment` is exercised by the attachment-wiring
-  // regression below.
   listProjectFiles: vi.fn().mockResolvedValue([]),
   readFileForAttachment: vi.fn().mockResolvedValue({
     absolutePath: "/repo/src/components/chat/Composer.tsx",
@@ -66,19 +47,14 @@ vi.mock("@/tauri/commands", () => ({
     truncated: false,
     outline: null,
   }),
-  // Step 9 Stage 4 — Composer mounts `useMcpRuntime` and the `+`
-  // popup MCP submode reads `listMcpServers`. Stub both as no-ops
-  // so render-only tests don't reach into a broken Tauri shim.
   getMcpRuntimeStatus: vi.fn().mockResolvedValue([]),
   setMcpDisabledIds: vi.fn().mockResolvedValue(undefined),
   listMcpServers: vi.fn().mockResolvedValue([]),
   MCP_STATUS_CHANGED_EVENT: "mcp-status-changed",
   MCP_CODEMUX_SELF_ID: "codemux-self",
-  // The device list; tests that drive a reload override it.
   hostsList: vi.fn().mockResolvedValue([]),
 }));
 
-// The empty home's "Open project" button; resolved per test.
 const { openProjectMock } = vi.hoisted(() => ({ openProjectMock: vi.fn() }));
 vi.mock("@/hooks/use-project-actions", () => ({
   useProjectActions: () => ({ openProject: openProjectMock, openCloneDialog: vi.fn() }),
@@ -96,19 +72,12 @@ vi.mock("@/lib/toast", () => ({
   },
 }));
 
-// Interaction-trace pane markers — spy on markPaneReady so the draft
-// surface's readiness mark is assertable without a live trace harness.
 vi.mock("@/lib/perf/interaction-trace", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/lib/perf/interaction-trace")>();
   return { ...actual, markPaneReady: vi.fn() };
 });
 
-// Provider capabilities — minimal stub. Selectors pull null when the
-// store has no entry, which renders a disabled "unavailable" state on
-// the pickers; that's fine for these tests. The hook is invoked two
-// ways: with a selector function (legacy callers) and bare (the new
-// `MultiProviderModelPicker` reads the full state). Handle both.
 const STUB_CAP_STATE = {
   claude: null,
   codex: null,
@@ -128,9 +97,6 @@ vi.mock("@/stores/provider-capabilities-store", () => ({
     vi.fn((selector?: (s: unknown) => unknown) =>
       typeof selector === "function" ? selector(STUB_CAP_STATE) : STUB_CAP_STATE,
     ),
-    // `capability-defaults` reads the store synchronously via
-    // `.getState()`. Return the same null-capability shape the hook
-    // selector returns, so downstream fallbacks kick in.
     { getState: () => STUB_CAP_STATE },
   ),
   selectCapabilities: () => null,
@@ -140,9 +106,6 @@ vi.mock("@/stores/provider-capabilities-store", () => ({
     refreshCapabilitiesForIntent(...args),
 }));
 
-// Picker favorites store — drafts now use the multi-provider picker
-// which subscribes to the favorites list. Empty array keeps the
-// picker's sort path on the fallback branch.
 vi.mock("@/stores/picker-favorites-store", () => ({
   pickerFavoriteKey: (provider: string, modelId: string) =>
     `${provider}::${modelId}`,
@@ -167,13 +130,6 @@ vi.mock("@/stores/picker-favorites-store", () => ({
   ),
 }));
 
-// Stub ThreadScopeRow — the real one owns three popovers (device /
-// checkout / branch) each with their own store subscriptions and
-// Tauri round-trips; DraftChatSurface tests care about DISPATCH (what
-// gets wired to the draft store / materializeAndSend), not about the
-// popovers' own rendering — that lives in ThreadScopeRow.test.tsx. The
-// stub records the most recently passed props so individual tests can
-// invoke the callbacks directly to exercise the dispatch logic.
 type ThreadScopeRowStubProps = import("./pickers/ThreadScopeRow").ThreadScopeRowProps;
 const lastThreadScopeRowProps: { current: ThreadScopeRowStubProps | null } = {
   current: null,
@@ -196,9 +152,6 @@ vi.mock("@/components/chat/pickers/ThreadScopeRow", () => ({
   },
 }));
 
-// The toolbar project picker — the real popover's project list is
-// covered by ProjectScopePopover.test.tsx. The stub renders the trigger
-// and records the wiring.
 type ProjectScopePopoverStubProps = {
   trigger: import("react").ReactElement;
   onChangeTarget: (t: import("@/stores/chat-draft-store").DraftTarget) => void;
@@ -278,19 +231,11 @@ function resetStores() {
   });
   vi.mocked(listSkills).mockReset().mockResolvedValue({ skills: [], errors: [] });
   vi.mocked(listChatSlashCommands).mockClear();
-  // homeDir is normally hydrated at App mount; seed it here so the
-  // DraftChatSurface's seed effect and submit-time home-cwd resolver
-  // see a populated value straight away (they no longer roundtrip via
-  // getHomeDir()).
   useAppStore.setState({ appState: null, homeDir: "/home/user" });
   useUIStore.setState({
     showNewWorkspaceDialog: false,
     newWorkspaceProjectDir: null,
   });
-  // These cases exercise the legacy (CLI opt-out) chrome, where the
-  // surface renders its own pane-header band. The store now boots
-  // with the flag ON to match the backend default, so pin it OFF
-  // here; the one GUI-chrome case below opts back in explicitly.
   useFeatureFlags.setState({
     enableAgentChat: false,
     enableLazyWorkspaceCreation: false,
@@ -308,24 +253,9 @@ function renderSurface() {
   );
 }
 
-/**
- * Utility classes that would narrow or shift the composer column if they
- * showed up on an ancestor of the composer's own rails. Guards against:
- *   - `max-w-*` (including arbitrary values like `max-w-[760px]`)
- *   - horizontal padding: `px|pl|pr|ps|pe-*`
- *   - horizontal margins: `mx|ml|mr|ms|me-*` (incl. negative)
- *   - any explicit width other than `w-full` / `w-auto` — `w-96`,
- *     `w-[760px]`, `w-fit`, …
- *   - `basis-*` other than `basis-full` / `basis-auto`
- * Only `w-full`/`w-auto`, vertical spacing, and layout classes
- * (`flex`, `min-h-0`, `overflow-*`, `bg-*`, …) are allowed through.
- */
 const HORIZONTAL_INSET_CLASS = /^-?[pm](?:x|l|r|s|e)-/;
 
 function narrowsComposerColumn(token: string): boolean {
-  // Strip variant prefixes (`md:`, `dark:`, `group-hover:`) so
-  // `md:max-w-lg` is caught too. Arbitrary values (`[a:b]`) start with
-  // `[` and are left alone.
   const cls = token.replace(/^(?:[a-z][\w-]*:)+/, "");
   if (HORIZONTAL_INSET_CLASS.test(cls)) return true;
   if (cls.startsWith("max-w-")) return true;
@@ -336,15 +266,12 @@ function narrowsComposerColumn(token: string): boolean {
   return false;
 }
 
-/** The pending view's inset mirroring the live pane's frame. */
 const PANE_FRAME_INSET = new Set(["p-0.5", "p-px"]);
 
 function columnNarrowingClasses(className: string): string[] {
   return className.split(/\s+/).filter(Boolean).filter(narrowsComposerColumn);
 }
 
-/** An active, project-rooted sidebar workspace — the context the home-draft
- *  seed effect and submit salvage re-target to. */
 function seedActiveProjectWorkspace(overrides: Record<string, unknown> = {}) {
   useAppStore.setState({
     appState: {
@@ -429,7 +356,6 @@ describe("DraftChatSurface", () => {
       const view = renderSurface();
       const textarea = view.container.querySelector("textarea")!;
       fireEvent.change(textarea, { target: { value: text } });
-      // A leading-slash message waits for the provider's command catalog.
       await vi.waitFor(() => expect(listChatSlashCommands).toHaveBeenCalled());
       await act(async () => {});
       return { draft, textarea };
@@ -442,7 +368,6 @@ describe("DraftChatSurface", () => {
       fireEvent.keyDown(textarea, { key: "Enter" });
       await vi.waitFor(() => expect(materializeAndSend).toHaveBeenCalledOnce());
       const call = vi.mocked(materializeAndSend).mock.calls[0];
-      // The goal names the new workspace; the command prefix does not.
       expect(call[1]).toBe("review the auth module");
       const firstTurn = call[10]?.firstTurn;
       expect(firstTurn).toBeTypeOf("function");
@@ -465,7 +390,6 @@ describe("DraftChatSurface", () => {
     });
 
     it("asks for a goal without creating anything", async () => {
-      // A trailing space closes the slash popup, as after picking the row.
       const { textarea } = await projectDraft("/workflow ");
       fireEvent.keyDown(textarea, { key: "Enter" });
       await act(async () => {});
@@ -493,10 +417,6 @@ describe("DraftChatSurface", () => {
       expect(getByRole("button", { name: "Copy prompt" })).toBeInTheDocument();
     });
 
-    // The draft surface has no transcript to hydrate: it is ready as soon as
-    // it mounts. Without this mark a switch that lands on the draft view
-    // would close its trace only via the post-paint grace timer. A home
-    // draft has no workspace identity yet, so its mark is untargeted.
     it.each([
       ["home", undefined],
       ["existing_workspace", "ws-1"],
@@ -525,11 +445,6 @@ describe("DraftChatSurface", () => {
     });
 
     it("renders a pane-header band above the home landing + composer so the draft is not missing chrome", () => {
-      // Regression guard for the "Image 53" bug: a freshly opened
-      // project landed on the draft chat-home with no pane header
-      // at all, while Images 54/55 showed an "Agent Chat" band.
-      // The draft surface borrows that silhouette (h-7, bottom
-      // border) so the two views match.
       const draft = useChatDraftStore.getState().getOrCreateHomeDraft();
       useChatDraftStore.getState().setActiveDraft(draft.draftId);
       const { container, getByTestId, getByRole } = renderSurface();
@@ -537,13 +452,8 @@ describe("DraftChatSurface", () => {
       expect(container.querySelector("textarea")).not.toBeNull();
       const header = getByTestId("draft-surface-header");
       expect(header.textContent).toContain("Agent Chat");
-      // The band is the shared primitive's in-flow variant — same height
-      // and same rule as the materialized pane's header, which is the
-      // whole point of borrowing the silhouette.
       expect(header).toHaveAttribute("data-slot", "panel-header");
       expect(header).toHaveAttribute("data-variant", "inline");
-      // Visual hierarchy: if these flipped, the header would render under
-      // the centered headline.
       expect(header.compareDocumentPosition(headline)).toBe(
         Node.DOCUMENT_POSITION_FOLLOWING,
       );
@@ -557,27 +467,15 @@ describe("DraftChatSurface", () => {
         useChatDraftStore.getState().setActiveDraft(draft.draftId);
         const { queryByTestId, getByRole } = renderSurface();
         expect(queryByTestId("draft-surface-header")).toBeNull();
-        // The landing itself still renders.
         expect(getByRole("heading", { name: "What should we work on?" })).toBeInTheDocument();
       } finally {
         useFeatureFlags.setState({ enableAgentChat: false });
       }
     });
 
-    // Step 8 Stage 2.1 — regression for the bug where DraftChatSurface
-    // forgot to forward `stagedAttachments` / `onAttachFile` to its
-    // Composer. Symptom was: typing `@filename` and picking a row
-    // closed the popup but no chip appeared. Stage 2.1 moved file
-    // chips INSIDE the textarea (mirror overlay), so the regression
-    // assertion now checks the inline token rendering rather than
-    // the (now image-only) strip above the textarea. If the surface
-    // ever drops the prop again, this test catches it.
     it("renders the inline mirror chip when a file token is in the draft and matches a staged attachment", () => {
       const draft = useChatDraftStore.getState().getOrCreateHomeDraft();
       useChatDraftStore.getState().setActiveDraft(draft.draftId);
-      // Seed the textarea text with a `@<basename>` token AND stage
-      // the matching attachment on the pre-minted threadId — same key
-      // the surface uses internally.
       useChatDraftStore
         .getState()
         .updateDraftInput(draft.draftId, "look at @Composer.tsx please");
@@ -654,25 +552,13 @@ describe("DraftChatSurface", () => {
     });
 
     it("home draft seeds its target to the active sidebar workspace (so send reuses it instead of spawning a duplicate worktree)", async () => {
-      // Reproduces the exact screenshot bug AND the follow-up bug:
-      // the picker needs to show the project, AND the draft must
-      // submit into the existing workspace — seeding to `project`
-      // would make send spawn a fresh worktree, doubling the
-      // workspace.
       seedActiveProjectWorkspace();
 
       const draft = useChatDraftStore.getState().getOrCreateHomeDraft();
       useChatDraftStore.getState().setActiveDraft(draft.draftId);
       const { findByTestId } = renderSurface();
-      // Seeding effect reads the hydrated appHomeDir from useAppStore
-      // (set via resetStores) and flips target home → existing_workspace
-      // on the first effect pass. The ThreadScopeRow stub now reports
-      // the resolved project path instead of no project.
       const stub = await findByTestId("thread-scope-row-stub");
       expect(stub.dataset.projectPath).toBe("/projects/active");
-      // Store is persistently flipped to existing_workspace so the
-      // send path reuses the active workspace rather than creating a
-      // new one.
       const after = useChatDraftStore.getState().draftsById[draft.draftId];
       expect(after?.target).toEqual({
         kind: "existing_workspace",
@@ -681,15 +567,11 @@ describe("DraftChatSurface", () => {
     });
 
     it("home draft does NOT seed when the active workspace is home-rooted (no real project)", async () => {
-      // Active workspace's project_root IS the home directory — this
-      // is the "bare Home landing" case, not a real project context.
-      // getHomeDir is mocked to "/home/user" at the top of the file.
       seedActiveProjectWorkspace({ cwd: "/home/user", project_root: "/home/user", git_branch: "" });
 
       const draft = useChatDraftStore.getState().getOrCreateHomeDraft();
       useChatDraftStore.getState().setActiveDraft(draft.draftId);
       const { findByTestId } = renderSurface();
-      // Stub stays without a project — the draft remains home.
       const stub = await findByTestId("thread-scope-row-stub");
       expect(stub.dataset.projectPath).toBe("");
       const after = useChatDraftStore.getState().draftsById[draft.draftId];
@@ -704,8 +586,6 @@ describe("DraftChatSurface", () => {
       const { getByTestId } = renderSurface();
       const stub = getByTestId("thread-scope-row-stub");
       expect(stub.dataset.projectPath).toBe("/projects/foo");
-      // checkoutMode / baseBranch default from `makeDraft` — the row
-      // reads them straight off the draft, no local component state.
       expect(stub.dataset.checkoutMode).toBe("worktree");
       expect(stub.dataset.baseBranch).toBe("");
     });
@@ -727,10 +607,6 @@ describe("DraftChatSurface", () => {
   });
 
   describe("submit flow (§7 + §9)", () => {
-    // Most submit tests use project drafts because the project path
-    // resolves synchronously (no `getHomeDir()` round-trip). One
-    // dedicated home-target test at the bottom covers the async home
-    // cwd resolution.
     function seedProjectDraft(input = "hello") {
       const draft = useChatDraftStore
         .getState()
@@ -790,14 +666,11 @@ describe("DraftChatSurface", () => {
       expect(container.querySelector("textarea")).toHaveValue("fix the login page");
       expect(useChatDraftStore.getState().draftsById[draft.draftId].promoting).toBe(false);
 
-      // No workspace is in view, so the sign-in terminal opens in Home.
       fireEvent.click(getByRole("button", { name: "Sign in" }));
       await vi.waitFor(() =>
         expect(openProviderLoginTerminal).toHaveBeenCalledWith("ws-home", "claude"),
       );
 
-      // The cached failure is re-probed on the next send, so signing in is
-      // enough: a stale answer never blocks the retry.
       vi.mocked(agentChatProviderHealth).mockResolvedValueOnce({
         ...signedOut,
         status: "ready",
@@ -817,8 +690,6 @@ describe("DraftChatSurface", () => {
       };
       const draft = seedProjectDraft("try after signing in");
       const { container } = renderSurface();
-      // Seed after mount so a recovery poll cannot consume the failed probe
-      // intended for this submit's readiness gate.
       act(() => useProviderHealth.setState((state) => ({ slots: {
         ...state.slots, claude: { ...emptyHealthSlot(), report: signedOut, fetchedAt: Date.now() },
       } })));
@@ -864,7 +735,6 @@ describe("DraftChatSurface", () => {
 
       act(() => useDraftComposerFocusStore.getState().requestFocus(draft.draftId));
       expect(document.activeElement).toBe(textarea);
-      // Consumed: a later visit must not steal focus again.
       expect(useDraftComposerFocusStore.getState().request).toBeNull();
     });
 
@@ -975,8 +845,6 @@ describe("DraftChatSurface", () => {
       expect(passedDraft.draftId).toBe(draft.draftId);
       expect(text).toBe("hello");
       expect(cwd).toBe("/projects/foo");
-      // (draft, text, cwd, actions, skillBodies, attachmentBlock,
-      //  imagePayloads, imageDisplaySources, worktreeProjectPath)
       expect(vi.mocked(materializeAndSend).mock.calls[0][8]).toBe("/projects/foo");
     });
 
@@ -1132,10 +1000,6 @@ describe("DraftChatSurface", () => {
       await vi.waitFor(() => {
         expect(useChatDraftStore.getState().activeDraftId).toBeNull();
       });
-      // The draft entry is still present — the 5s grace is the
-      // sweeper. We verify the setTimeout was scheduled with the
-      // expected delay and then run its callback directly so we do
-      // not have to actually sleep in the test.
       expect(
         useChatDraftStore.getState().draftsById[draft.draftId],
       ).toBeDefined();
@@ -1174,15 +1038,11 @@ describe("DraftChatSurface", () => {
       const { container } = renderSurface();
       const ta = container.querySelector("textarea") as HTMLTextAreaElement;
       fireEvent.keyDown(ta, { key: "Enter" });
-      // Allow a generous tick for the flow to have fired if it were
-      // going to.
       await new Promise((r) => setTimeout(r, 20));
       expect(materializeAndSend).not.toHaveBeenCalled();
     });
 
     it("resolves home cwd via useAppStore.homeDir for home-target drafts (no active project workspace)", async () => {
-      // Home draft with no active sidebar workspace → stays as "home"
-      // target, materialize gets the hydrated homeDir as cwd.
       vi.mocked(materializeAndSend).mockResolvedValueOnce({
         success: true,
         workspaceId: "ws-home",
@@ -1203,17 +1063,6 @@ describe("DraftChatSurface", () => {
     });
 
     it("docks the sent composer the way the live pane rests it, keeping focus and the shared column rails", async () => {
-      // The pane mounts the composer as its one box with no scope row
-      // under it, inside a 2px frame (pane container padding + pane
-      // border). The pending view matches all of it, so the hand-off to the
-      // pane moves the composer 0px.
-      //
-      // Regression guard: the pending view used to wrap the composer in
-      // its own `max-w-[760px] px-7` box, so the composer's own rails
-      // resolved INSIDE it — the card shrank to 672px for the seconds
-      // the workspace was being created, then snapped back to 760px
-      // when the real pane took over. The wrapper may only add vertical
-      // spacing; the rails belong to the composer (see chat-column.ts).
       vi.mocked(materializeAndSend).mockImplementation(
         () => new Promise(() => {}),
       );
@@ -1244,9 +1093,6 @@ describe("DraftChatSurface", () => {
       const outer = inner.parentElement as HTMLElement;
       expect(inner.className).toContain("max-w-[47.5rem]");
       expect(outer.className).toContain("px-4");
-      // Nothing between the composer's own rails and the surface root
-      // may constrain width or add a horizontal gutter — except the inset
-      // that mirrors the live pane's frame, which the pane has too.
       for (
         let node = outer.parentElement;
         node && node !== container;
@@ -1334,8 +1180,6 @@ describe("DraftChatSurface", () => {
     });
 
     it("existing_workspace draft → ThreadScopeRow scope uses the targeted workspace's project_root, NOT its cwd", () => {
-      // Seed a workspace whose cwd differs from its project_root, so a
-      // bug that uses cwd by mistake would fail this assertion.
       seedActiveProjectWorkspace({ cwd: "/projects/foo-feat-x", project_root: "/projects/foo" });
       const draft = useChatDraftStore
         .getState()
@@ -1349,15 +1193,12 @@ describe("DraftChatSurface", () => {
       useChatDraftStore.getState().setActiveDraft(draft.draftId);
       renderSurface();
       expect(lastThreadScopeRowProps.current).not.toBeNull();
-      // Scoped to the workspace's project_root — /projects/foo, not
-      // /projects/foo-feat-x (the cwd).
       expect(lastThreadScopeRowProps.current!.projectPath).toBe(
         "/projects/foo",
       );
     });
 
     it("existing_workspace draft whose target workspace is not in app-state still renders the row with projectPath=null", () => {
-      // Without a resolved root, the toolbar offers project and device only.
       const draft = useChatDraftStore
         .getState()
         .getOrCreateProjectDraft("/projects/foo");
@@ -1563,7 +1404,6 @@ describe("DraftChatSurface", () => {
       expect(sent.target).toEqual({ kind: "project", projectPath: "/projects/active" });
       expect(sent.hostId).toBe(3);
       expect(await findByText("Setting up on the device…")).toBeInTheDocument();
-      // The stored draft keeps its target, so a retry takes the same path.
       expect(useChatDraftStore.getState().draftsById[draft.draftId].target).toEqual({
         kind: "existing_workspace",
         workspaceId: "ws-active",
@@ -1597,7 +1437,6 @@ describe("DraftChatSurface", () => {
         version: "2.1.0",
         login_command: "claude auth login",
       };
-      // Mount recovery must not consume the submit-time health probe.
       act(() => useProviderHealth.setState((state) => ({ slots: {
         ...state.slots,
         claude: { ...emptyHealthSlot(), report: signedOut, fetchedAt: Date.now() },
@@ -1664,7 +1503,6 @@ describe("DraftChatSurface", () => {
       expect(sent.target).toEqual({ kind: "home" });
       expect(sent.hostId).toBe(2);
       expect(agentChatProviderHealth).not.toHaveBeenCalled();
-      // No device list loaded, so the status line falls back to a generic name.
       expect(await findByText("Setting up on the device…")).toBeInTheDocument();
     });
 
@@ -1711,8 +1549,6 @@ describe("DraftChatSurface", () => {
       renderSurface();
       expect(useChatDraftStore.getState().draftsById[draft.draftId].hostId).toBe(9);
 
-      // The retry clears the error but still holds the failed load's
-      // empty list.
       let retry: Promise<void> = Promise.resolve();
       act(() => {
         retry = useHostsStore.getState().refresh();

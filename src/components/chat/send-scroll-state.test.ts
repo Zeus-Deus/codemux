@@ -9,8 +9,6 @@ import {
   type TranscriptMeasurementState,
 } from "./send-scroll-state";
 
-/** A measured LegendList snapshot: rows are laid out top-to-bottom with the
- *  given heights, so positions are their running sum. */
 function measured({
   heights,
   scroll = 0,
@@ -50,15 +48,11 @@ describe("resolveSendAnchorIndex", () => {
   });
 
   it("does not fall back to the last index when rows follow the prompt", () => {
-    // The regression this guards: a queued follow-up bubble or a control row
-    // landing after the prompt would make "last index" anchor the wrong row.
     expect(resolveSendAnchorIndex(rows, "n-2", get)).toBe(3);
     expect(resolveSendAnchorIndex(rows, "n-2", get)).not.toBe(rows.length - 1);
   });
 
   it("returns the newest match when a nonce appears twice", () => {
-    // A hydrate replay can reintroduce an older bubble carrying the same
-    // token; the one the reader just sent is the later one.
     const duplicated = [{ nonce: "dup" }, { nonce: null }, { nonce: "dup" }];
     expect(resolveSendAnchorIndex(duplicated, "dup", get)).toBe(2);
   });
@@ -76,7 +70,6 @@ describe("getRowBottom", () => {
   });
 
   it("floors an unmeasured (zero-height) row at 1px", () => {
-    // A row that has not laid out yet must not read as "no row at all".
     expect(getRowBottom(measured({ heights: [100, 0] }), 1)).toBe(101);
   });
 
@@ -91,8 +84,6 @@ describe("getRowBottom", () => {
 
 describe("getAnchoredTurnMetrics", () => {
   it("does not move while the turn still fits the viewport", () => {
-    // Prompt at index 2 (top 200) + a short answer: everything from the
-    // prompt down fits, so the prompt stays parked near the top.
     const state = measured({
       heights: [100, 100, 40, 120],
       scroll: 200 - SEND_ANCHOR_OFFSET,
@@ -113,13 +104,11 @@ describe("getAnchoredTurnMetrics", () => {
     });
     const metrics = getAnchoredTurnMetrics({ state, anchorIndex: 2 })!;
     expect(metrics.overflowsUsableViewport).toBe(true);
-    // lastBottom 1140 - usable (500 - 16) = 656 target; from scroll 184.
     expect(metrics.targetScrollToRevealEnd).toBe(656);
     expect(metrics.scrollDeltaToRevealEnd).toBe(656 - 184);
   });
 
   it("never scrolls backwards", () => {
-    // The reader (or a previous advance) is already past the tail target.
     const state = measured({
       heights: [100, 100, 40, 900],
       scroll: 5000,
@@ -150,8 +139,6 @@ describe("getAnchoredTurnMetrics", () => {
 
 describe("realContentOverflowsViewport", () => {
   it("is false while the real rows fit, so following never targets blank space", () => {
-    // The anchored end space is reserved emptiness below the last row;
-    // following-end must not treat it as somewhere to scroll to.
     expect(
       realContentOverflowsViewport(
         measured({ heights: [100, 100], scrollLength: 500 }),

@@ -17,8 +17,6 @@ import type { TerminalPreset } from "@/tauri/types";
 const { invoke, listen } = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn<(name: string, callback: any) => Promise<() => void>>(async () => () => {}) }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke, convertFileSrc: (p: string) => p, Channel: class { id = 1; constructor(public onmessage: (payload: unknown) => void) {} } }));
 vi.mock("@tauri-apps/api/event", () => ({ listen, emit: vi.fn() }));
-// Replace only virtual layout; the pane, Composer, picker, stores, history
-// actions, command wrappers and native-event wrappers are production code.
 vi.mock("@legendapp/list/react", async () => {
   const React = await import("react");
   return { LegendList: React.forwardRef(function List(props: Record<string, any>, ref) {
@@ -33,8 +31,6 @@ const rawSessionId = " raw/session:opaque ";
 const sdkSessionId = JSON.stringify(["acp", agent.id, agent.revision, rawSessionId]);
 const record: AgentChatSessionRecord = { thread_id: "history-thread", sdk_session_id: sdkSessionId, workspace_id: "ws", cwd: "/repo", provider: "acp", title: "History", created_at: "2026-01-01", last_active_at: "2026-01-01", model: null, effort: "ultrathink", context_window: null, permission_mode: null };
 const binding = { thread_id: record.thread_id, agent_id: agent.id, revision: agent.revision, cwd: "/repo", session_id: rawSessionId, catalog, config_values: { " raw thought ID ": "ultrathink" } };
-// Native transport seam only: validate the real cursor and advertised opaque
-// effort contract. These checks do not execute or certify the Rust backend.
 function validateEffort(value: unknown, current: AcpCatalog = catalog) {
   if (value == null) return;
   const option = current.config_options.find(o => o.category === "thought_level");
@@ -101,8 +97,6 @@ it("keeps the ACP composer usable when optional task and saved queue commands ar
   expect(screen.getByRole("textbox")).toHaveValue("Retain draft without optional context");
 });
 it.each(["ultrathink", null])("sends unchanged ACP text and attachments after native-contract history restores effort %s", async effort => {
-  // Null is valid startup intent; native readback still reports the harness's
-  // accepted thought-level default in its history row and catalog.
   const actions = renderHook(() => useAgentChatSessionActions({ ...pane, thread_id: null }));
   await act(async () => actions.result.current.handleSelect({ ...record, effort }));
   expect(invoke).toHaveBeenCalledWith("agent_chat_start_session", expect.objectContaining({ provider: "acp", input: expect.objectContaining({ model: null, effort, resume_cursor: { resume: sdkSessionId }, extra: { acp_agent_id: agent.id } }) }));
@@ -222,7 +216,6 @@ it.each([false, true])("F4: synchronously blocks duplicate model clicks and Ente
   await waitFor(() => expect(choice).not.toBeDisabled());
   const textarea = container.querySelector("textarea")!;
   act(() => {
-    // No await or React commit between setter admission and keyboard submit.
     fireEvent.click(choice);
     fireEvent.keyDown(textarea, { key: "Enter", ctrlKey });
     fireEvent.click(choice);
@@ -316,7 +309,6 @@ it.each((["model", "config"] as const).flatMap(kind => [false, true].flatMap(ctr
   useAgentChatStore.getState().ensureThread(record.thread_id);
   useAgentChatStore.getState().setInputDraft(record.thread_id, "retain racing draft");
   const { container } = render(<TooltipProvider><AgentChatPane pane={pane} /></TooltipProvider>);
-  // The pane swaps its composer in once history loads; open the picker after that.
   await waitFor(() => expect(screen.queryByTestId("transcript-skeleton")).toBeNull());
   await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).not.toBeDisabled());
   fireEvent.click(screen.getByTestId("multi-provider-model-picker-trigger"));

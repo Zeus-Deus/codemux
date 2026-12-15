@@ -5,12 +5,6 @@ import { Spinner } from "@/components/ui/spinner";
 import { StatusSymbol } from "@/components/ui/status-indicator";
 import { cn } from "@/lib/utils";
 
-/**
- * One pattern for everything the agent asks the person: a permission
- * request, a plan to accept, a question. A title with the needs-you
- * symbol, whatever the person must read, then the choices. Once it is
- * answered the whole thing shrinks to a single quiet line.
- */
 export function AskSection({
   className,
   ...props
@@ -24,7 +18,6 @@ export function AskSection({
   );
 }
 
-/** The small line above a title: what kind of ask, and progress through a set. */
 export function AskEyebrow({
   children,
   trailing,
@@ -47,7 +40,6 @@ export function AskEyebrow({
   );
 }
 
-/** The question itself: the needs-you symbol and a lead-sized line. */
 export function AskTitle({
   children,
   className,
@@ -72,7 +64,6 @@ export function AskTitle({
   );
 }
 
-/** The row of choices under an ask. */
 export function AskActions({
   className,
   ...props
@@ -94,10 +85,6 @@ const OUTCOME_ICON: Record<Exclude<AskOutcome, "pending" | "info" | "needs-you">
   cancelled: <Ban className="size-3 text-subtle-foreground" aria-hidden />,
 };
 
-/**
- * What an answered ask leaves behind: one quiet line, icon and words. The
- * outcome decides the icon; the words always say it too.
- */
 export function AskResolvedLine({
   outcome,
   children,
@@ -130,7 +117,6 @@ export function AskResolvedLine({
   );
 }
 
-/** The optional reason a denial carries back to the agent. */
 export function DenyReasonField({
   value,
   onChange,

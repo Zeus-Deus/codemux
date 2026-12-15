@@ -44,15 +44,6 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
       type="button"
       title={meta.filePath + location}
       onClick={async () => {
-        // Stat before opening: a parsed chip target is a guess, and opening
-        // a tab for a missing file shows a dead viewer with no explanation.
-        // Fallback candidates come from the turn's tool calls — the agent
-        // that linked a bare filename usually wrote the real absolute path
-        // into a command moments earlier.
-        // The resolver decides what a failing probe means: an unavailable
-        // stat (e.g. an older remote backend) keeps the pre-existing
-        // open-directly behavior, while a path the probe confirmed missing
-        // is never opened.
         const target = await resolveExistingFileTarget(
           meta,
           referencePaths ?? [],

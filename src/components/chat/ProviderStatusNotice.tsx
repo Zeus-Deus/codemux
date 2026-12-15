@@ -26,25 +26,6 @@ const PROVIDER_LABEL: Record<AgentChatProviderKind, string> = {
 const ACTION_CLASS =
   "shrink-0 rounded-sm px-1.5 py-0.5 text-label font-medium text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground disabled:text-subtle-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring";
 
-/**
- * Probe-backed provider status banner for chat surfaces.
- *
- * Renders nothing while the active provider's local runtime is healthy
- * (or not yet probed); renders a dismissible red/amber banner when the
- * provider CANNOT run a session (CLI missing, broken install, not
- * authenticated) so the user learns before sending a message into a
- * spinner that can never answer. Mounting this component only schedules
- * recovery polling for an already-known failure; provider intent and
- * start/send outcomes own initial probes.
- *
- * Dismissal is per failure identity: closing the banner hides THIS
- * status+message; a different failure — or the same one after a
- * recovery — banners again.
- *
- * A signed-out CLI gets a Sign in action that opens its login command in a
- * terminal tab of `workspaceId` (the home workspace when null), and every
- * failure gets Re-check, so fixing the cause never means waiting out a poll.
- */
 export function ProviderStatusNotice({
   provider,
   workspaceId = null,
@@ -60,8 +41,6 @@ export function ProviderStatusNotice({
   const refresh = useProviderHealth((s) => s.refresh);
   const checking = useProviderHealth((s) => !!s.slots[provider].inFlight);
   const [signingIn, setSigningIn] = useState(false);
-  // Hermes health is profile-scoped and displayed by its picker. A provider-wide
-  // setup banner remains stale after selecting a healthy profile.
   if (!report || provider === "hermes") return null;
   const label = PROVIDER_LABEL[report.provider];
   const isError = report.status === "error";
@@ -75,8 +54,6 @@ export function ProviderStatusNotice({
         role="alert"
         data-testid="provider-status-notice"
         className={cn(
-          // Shrinks to its content (capped) rather than filling the
-          // column — a compact floating chip, not a full-width slab.
           "pointer-events-auto max-w-110 rounded-lg bg-popover text-body-sm text-foreground shadow-float",
         )}
       >

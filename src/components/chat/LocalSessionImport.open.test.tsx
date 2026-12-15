@@ -16,13 +16,9 @@ vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
   ...await importOriginal<typeof import("@tauri-apps/api/core")>(),
   invoke: api.invoke,
 }));
-// Native event subscriptions are outside this renderer test. Keep the real
-// command wrappers, stores, empty-state hook, pane, hydration and transcript.
 vi.mock("@/hooks/use-agent-chat-events", () => ({ useAgentChatEvents: () => {} }));
 vi.mock("@/hooks/use-tauri-event", () => ({ useTauriEvent: () => {} }));
 vi.mock("./Composer", () => ({ Composer: () => <textarea aria-label="Writable composer" /> }));
-// jsdom has no measured viewport. Render the real transcript rows instead of
-// making LegendList's layout-dependent window hide every row.
 vi.mock("@legendapp/list/react", async () => {
   const React = await import("react");
   return { LegendList: React.forwardRef(function TestList(
@@ -73,8 +69,6 @@ const rows = [
   { type: "turn_completed", thread_id: pane.thread_id, turn_id: "imported-turn", status: { kind: "success" }, usage: null },
 ].map((payload, i) => ({ id: i + 1, payload: JSON.stringify(payload) }));
 
-// Mirrors WorkspaceMain's draft-before-workspace dispatch without mounting
-// unrelated terminal, browser, sidebar and right-panel infrastructure.
 function NavigationSurface() {
   useEnsureDraftWhenEmpty();
   const activeDraftId = useChatDraftStore((s) => s.activeDraftId);
@@ -216,8 +210,6 @@ it("reveals the saved transcript and composer when Open returns before its app-s
   fireEvent.click(await screen.findByRole("checkbox", { name: /Fix the parser/ }));
   fireEvent.click(screen.getByRole("button", { name: "Import selected (1)" }));
   fireEvent.click(await screen.findByRole("button", { name: "Open Fix the parser" }));
-  // No emitted app-state has arrived yet. Open must obtain/apply a real
-  // selection receipt before removing the draft overlay.
   await act(async () => {});
   expect(useChatDraftStore.getState().activeDraftId).toBeNull();
   expect(await screen.findByRole("textbox")).not.toHaveAttribute("readonly");
@@ -226,7 +218,6 @@ it("reveals the saved transcript and composer when Open returns before its app-s
   expect(useChatDraftStore.getState().draftsById).toBe(preserved);
   expect(useUIStore.getState().showLocalSessionImport).toBe(false);
   expect(useUIStore.getState().showSettings).toBe(false);
-  // The later event must not put a draft back over the imported pane.
   act(() => useAppStore.getState().setAppState({ ...opened, snapshot_revision: 3 }));
   expect(useChatDraftStore.getState().activeDraftId).toBeNull();
   expect(useChatDraftStore.getState().draftsById).toBe(preserved);

@@ -77,8 +77,6 @@ export function useWorkflowRuntime(workspaceId: string) {
       if (payload.kind === "created") refreshHistory = true;
       if (payload.run_id === null) {
         refreshRun = !!selectedId;
-        // Host-wide notifications can describe another run finishing while
-        // the selected terminal run has stopped polling.
         refreshHistory = true;
       }
       if (payload.run_id !== null && payload.run_id === selectedId) {
@@ -86,9 +84,7 @@ export function useWorkflowRuntime(workspaceId: string) {
         if (!cached || payload.revision === null || payload.revision > cached.revision) refreshRun = true;
       }
       if (refreshHistory || refreshRun) queue();
-    }).then((stop) => { if (disposed) stop(); else unlisten = stop; }).catch(() => {
-      // Polling remains available if this runtime cannot deliver events.
-    });
+    }).then((stop) => { if (disposed) stop(); else unlisten = stop; }).catch(() => {});
     return () => { disposed = true; if (pending) clearTimeout(pending); unlisten?.(); };
   }, [client, workspaceId, selectedId]);
   const capabilities = useQuery({ queryKey: ["workflow-capabilities"], queryFn: workflowCapabilities, staleTime: 60_000 });
@@ -123,8 +119,6 @@ export function useWorkflowRuntime(workspaceId: string) {
     onSuccess: () => { void client.invalidateQueries({ queryKey: [...key, "scripts"] }); },
   });
   useEffect(() => {
-    // Mutation feedback belongs to the selected run/setup, including selection
-    // changes made through the pane toolbar rather than this hook's helper.
     launch.reset();
     control.reset();
     save.reset();

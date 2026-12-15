@@ -69,8 +69,6 @@ describe("buildTrailEntries", () => {
       userMsg(0, "  First question here  "),
       assistantMsg(1, "First reply body"),
       userMsg(2, "Second question"),
-      // Two groupable reads fold into one toolGroup slot between the user
-      // turn and its assistant reply — the snippet skips it.
       tool(3),
       tool(4),
       assistantMsg(5, "Second reply body"),
@@ -83,16 +81,15 @@ describe("buildTrailEntries", () => {
       messageId: "um-0",
       slotIndex: 0,
       turnIndex: 0,
-      userText: "First question here", // trimmed
+      userText: "First question here",
       replySnippet: "First reply body",
     });
     expect(entries[1]).toMatchObject({
       messageId: "um-2",
       turnIndex: 1,
       userText: "Second question",
-      replySnippet: "Second reply body", // found past the folded tool group
+      replySnippet: "Second reply body",
     });
-    // Second turn's slot index is 2 (user), reply lives at slot 4.
     expect(entries[1].slotIndex).toBe(2);
   });
 
@@ -130,7 +127,7 @@ describe("buildTrailEntries", () => {
       assistantMsg(2, "reply to q2"),
     ]);
     const entries = buildTrailEntries(slots);
-    expect(entries[0].replySnippet).toBe(""); // q1 has no reply before q2
+    expect(entries[0].replySnippet).toBe("");
     expect(entries[1].replySnippet).toBe("reply to q2");
   });
 });

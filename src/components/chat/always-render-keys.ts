@@ -5,10 +5,6 @@ import type {
 
 import type { TranscriptSlot } from "./transcript-slots";
 
-/**
- * Resolve a gated row's approval request in O(1) from the request id the
- * reducer stamped onto the tool call / workflow run.
- */
 export function lookupApproval(
   item: ChatViewItem,
   requestsById: Map<string, PermissionRequestItem>,
@@ -22,23 +18,6 @@ export function lookupApproval(
   return null;
 }
 
-/**
- * Keys of the transcript rows the virtualizer must keep mounted regardless of
- * the visible window.
- *
- * Windowing unmounts off-screen rows, which would discard transient local
- * interaction state: a queued turn's cancel / send-now controls and any
- * approval form the user has already started answering. Those rows opt out of
- * recycling by key. The set is naturally tiny even in a very long thread —
- * only rows with *live* controls qualify, so this never degrades back into
- * mounting the whole transcript.
- *
- * Qualifying rows:
- * - queued `user_message` rows (cancel / send now),
- * - `permission_request` rows still `pending` or `responding`,
- * - `tool_call` / `workflow_run` rows whose linked approval is `pending` or
- *   `responding`.
- */
 export function deriveAlwaysRenderKeys(
   slots: readonly TranscriptSlot[],
   requestsById: Map<string, PermissionRequestItem>,

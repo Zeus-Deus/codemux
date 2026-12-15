@@ -10,11 +10,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 
-/**
- * Shared image viewer for every image source in chat. The dialog shrink-wraps
- * the rendered media instead of occupying most of the viewport, so every
- * visible area around the image remains a clickable dismiss target.
- */
 export function ImageLightbox({
   open,
   onOpenChange,
@@ -29,9 +24,6 @@ export function ImageLightbox({
   children: ReactNode;
 }) {
   useDismissOnDisconnect(open, onOpenChange);
-  // The dialog has no Trigger, so it records its opener itself. On close the
-  // opener gets focus back without scrolling; if virtualization unmounted it
-  // meanwhile, the transcript it lived in takes focus instead of the page.
   const openerRef = useRef<{ opener: HTMLElement; scroller: HTMLElement | null } | null>(null);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -41,7 +33,6 @@ export function ImageLightbox({
         className="w-fit max-w-[calc(100vw-2rem)] gap-0 border-0 bg-transparent p-0 ring-0 shadow-none sm:max-w-[calc(100vw-2rem)]"
         data-image-lightbox
         onOpenAutoFocus={() => {
-          // Runs before focus moves in, so the opener still holds it.
           const opener = document.activeElement;
           openerRef.current =
             opener instanceof HTMLElement && opener !== document.body
@@ -75,13 +66,6 @@ export function ImageLightbox({
 
         <div className="relative w-fit max-w-full">
           <DialogClose asChild>
-            {/* The lightbox is a dark stage in BOTH schemes, deliberately.
-                Everything here — the matte, the white hairline, the close
-                chip — sits on this component's own `bg-black/75` scrim, not
-                on the app surface, so it is judged against that scrim rather
-                than against the theme. The matte is lifted a hair off pure
-                black so a fully black PNG still reads as an image rather than
-                as a hole in the backdrop. */}
             <button
               type="button"
               aria-label="Close expanded image"
@@ -108,10 +92,8 @@ export function ImageLightbox({
   );
 }
 
-/** Viewport-safe sizing shared by all full-size chat images. */
 export const IMAGE_LIGHTBOX_MEDIA_CLASS =
   "block h-auto w-auto max-h-[calc(100vh-2rem)] max-w-[calc(100vw-2rem)] object-contain select-none";
 
-/** Stable dimensions for the error state when there is no image to size to. */
 export const IMAGE_LIGHTBOX_FALLBACK_CLASS =
   "flex h-[min(60vh,28rem)] w-[calc(100vw-2rem)] max-w-xl flex-col items-center justify-center gap-2 bg-muted text-muted-foreground";

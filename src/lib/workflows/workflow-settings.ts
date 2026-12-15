@@ -3,7 +3,6 @@ import { useSettingsStore, SETTINGS_DEFAULTS } from "@/stores/settings-store";
 import type { AgentChatProviderKind } from "@/tauri/types";
 import { DEFAULT_WORKFLOW_LIMITS, type WorkflowCapability, type WorkflowLimits, type WorkflowRoute } from "@/tauri/workflows";
 
-/** Providers the workflow engine can route to, in Settings order. */
 export const WORKFLOW_PROVIDERS = ["claude", "codex", "opencode", "cursor", "hermes", "grok"] as const;
 export type WorkflowProviderKind = (typeof WORKFLOW_PROVIDERS)[number];
 
@@ -21,7 +20,6 @@ export type WorkflowSize = "small" | "standard" | "large";
 
 export interface WorkflowProviderPreference {
   enabled: boolean;
-  /** Default worker model; empty means the provider's own default. */
   model: string;
 }
 
@@ -34,8 +32,6 @@ export interface WorkflowSettings {
   composerButton: boolean;
 }
 
-/** Run size presets. `workers` caps how many subtasks a planned workflow may
- *  create; `concurrency` caps how many run at once. */
 export const WORKFLOW_SIZES: Record<WorkflowSize, { label: string; workers: number; concurrency: number; minutes: number }> = {
   small: { label: "Small", workers: 3, concurrency: 2, minutes: 15 },
   standard: { label: "Standard", workers: 5, concurrency: 4, minutes: 30 },
@@ -53,9 +49,7 @@ function parseProviders(raw: string): WorkflowSettings["providers"] {
   try {
     const parsed: unknown = raw ? JSON.parse(raw) : {};
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) stored = parsed as typeof stored;
-  } catch {
-    // A corrupt value falls back to the defaults rather than blocking workflows.
-  }
+  } catch {}
   return Object.fromEntries(WORKFLOW_PROVIDERS.map((provider) => {
     const entry = stored[provider];
     return [provider, {
@@ -116,14 +110,11 @@ export interface WorkflowChatContext {
 
 export interface WorkflowRoutePlan {
   routes: WorkflowRoute[];
-  /** Human labels for each route id, shown to the planner and in the UI. */
   labels: Record<string, string>;
-  /** Why no workflow can start, phrased for the user. */
   problem: string | null;
 }
 
 const OPENCODE_MODEL = /^[A-Za-z0-9._-]+\/\S+$/;
-/** Extra same-provider models offered to the planner beside the chat's own. */
 const SAME_PROVIDER_EXTRA_MODELS = 2;
 
 export function workflowRouteId(provider: string, model: string | null | undefined): string {
@@ -143,15 +134,6 @@ function unavailableReason(provider: WorkflowProviderKind, capability: WorkflowC
   return capability.reason ? `${label} can't run workflows here: ${capability.reason}` : `${label} can't run workflows yet.`;
 }
 
-/**
- * Choose the provider/model routes for a run.
- *
- * With a chat context and the default "same provider" policy, the run stays on
- * the chat's provider: the chat's model plus a couple of the provider's other
- * models, so the planner can give narrow subtasks to lighter models without
- * any setup. "Mix providers" (and runs started outside a chat) add every
- * provider enabled in Settings that can run live.
- */
 export function buildWorkflowRoutes({
   settings,
   capabilities,
@@ -162,7 +144,6 @@ export function buildWorkflowRoutes({
   settings: WorkflowSettings;
   capabilities: readonly WorkflowCapability[];
   chat: WorkflowChatContext | null;
-  /** The provider's model catalog, flagship first. */
   models: (provider: WorkflowProviderKind) => readonly WorkflowModelOption[];
   modelLabel?: (provider: WorkflowProviderKind, model: string) => string;
 }): WorkflowRoutePlan {
@@ -218,14 +199,12 @@ export function buildWorkflowRoutes({
   return { routes, labels, problem: null };
 }
 
-/** A short run name from the user's goal. */
 export function workflowTitleFromGoal(goal: string): string {
   const line = goal.trim().split(/\r?\n/)[0]?.replace(/\s+/g, " ").trim() ?? "";
   if (!line) return "Workflow";
   return line.length > 72 ? `${line.slice(0, 71).trimEnd()}…` : line;
 }
 
-/** `/workflow <goal>` → the goal, or null when the text is not a workflow command. */
 export function parseWorkflowCommand(text: string): { goal: string } | null {
   const match = /^\/workflow(?:\s+([\s\S]*))?$/.exec(text.trim());
   if (!match) return null;

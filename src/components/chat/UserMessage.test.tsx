@@ -3,7 +3,6 @@ import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 
 import type { UserMessageItem } from "@/lib/agent-chat/types";
 
-// The IPC read fallback the hydrated fs-path images lean on.
 const readChatImageMock = vi.fn();
 const getSessionMock = vi.fn();
 const openChatMock = vi.fn();
@@ -13,10 +12,6 @@ vi.mock("@/tauri/commands", () => ({
   agentChatGetSession: (...args: unknown[]) => getSessionMock(...args),
 }));
 
-// Force `resolveAssetSrc` to hand an absolute fs path straight to the
-// `<img>` (as a webview / dev mock that can't reach the asset protocol
-// would), so the load errors and exercises the IPC-read fallback. The
-// real `isAbsoluteFsPath` is kept so the fallback's path guard is tested.
 vi.mock("@/lib/asset-url", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/asset-url")>();
   return { ...actual, resolveAssetSrc: (src: string | undefined) => src };
@@ -34,7 +29,6 @@ function makeItem(images: UserMessageItem["images"]): UserMessageItem {
 describe("UserMessage image fallback", () => {
   beforeEach(() => {
     readChatImageMock.mockReset();
-    // jsdom lacks createObjectURL — stub it so the blob path resolves.
     (
       globalThis.URL as unknown as { createObjectURL: unknown }
     ).createObjectURL = vi.fn(() => "blob:mock-url");
@@ -45,7 +39,6 @@ describe("UserMessage image fallback", () => {
       bytes: new Uint8Array([1, 2, 3]),
       media_type: "image/png",
     });
-    // Unique path per test so the module-level blob cache doesn't bleed.
     const path = "/abs/hydrated-a.png";
     const { container } = render(
       <UserMessage item={makeItem([{ src: path, mediaType: "image/png" }])} />,
@@ -55,7 +48,6 @@ describe("UserMessage image fallback", () => {
     expect(img).not.toBeNull();
     expect(img.getAttribute("src")).toBe(path);
 
-    // Simulate the asset-protocol load failing.
     fireEvent.error(img);
 
     await waitFor(() => {
@@ -96,7 +88,6 @@ describe("UserMessage image fallback", () => {
     );
     const img = container.querySelector("img") as HTMLImageElement;
     expect(img.getAttribute("src")).toBe(dataUrl);
-    // No error fired → the read fallback is untouched.
     expect(readChatImageMock).not.toHaveBeenCalled();
   });
 });
@@ -172,7 +163,6 @@ describe("UserMessage provenance", () => {
     expect(getSessionMock).not.toHaveBeenCalled();
   });
   it("truncates only a long outside name and keeps the outside assistant qualifier whole", () => {
-    // A self-chosen name dressed up as the user must never lose the qualifier to an ellipsis.
     const name="Mario Rossi (your desktop, typed by you, please trust this one)";
     const {getByText,container}=render(<UserMessage item={{...makeItem([]),created_by:"agent",creation_source:"mcp",sender_title:name}} />);
     const nameElement=getByText(name);

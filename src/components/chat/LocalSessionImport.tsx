@@ -21,7 +21,6 @@ export function LocalSessionImport() {
   const open = useUIStore((s) => s.showLocalSessionImport);
   const enabled = useFeatureFlags((s) => s.enableAgentChat);
   const mobile = useMobileLayout();
-  // Unmount on close: each opt-in starts fresh, without stale discovery data.
   return open && enabled && !mobile && !isRemoteClient() ? <ImportDialog /> : null;
 }
 
@@ -95,15 +94,9 @@ function ImportDialog() {
     try {
       const opened = await agentChatOpenSearchResult(threadId);
       if (!mounted.current) return;
-      // IPC can return before the workspace/pane snapshot is delivered. Keep
-      // the draft overlay until a real read-back makes the returned pane
-      // renderable; clearing it earlier lets the empty-state hook reselect
-      // (or create) a Home draft that then masks the imported transcript.
       const snapshot = await getAppState();
       if (!mounted.current) return;
       useAppStore.getState().setAppState(snapshot);
-      // Inspect the reconciled store, not the fetched snapshot: a newer event
-      // or optimistic navigation may have superseded this read while in flight.
       const state = useAppStore.getState();
       const workspace = state.appState?.workspaces.find((w) => w.workspace_id === opened.workspace_id);
       const surface = workspace?.surfaces.find((s) => s.surface_id === workspace.active_surface_id);
@@ -112,7 +105,6 @@ function ImportDialog() {
           !containsPane(surface.root, opened.pane_id)) {
         throw new Error("Conversation selection is not available yet. Please try opening it again.");
       }
-      // Navigation is separate from import. Preserve all unsent draft records.
       useChatDraftStore.getState().setActiveDraft(null);
       useUIStore.getState().setShowSettings(false);
       mounted.current = false;

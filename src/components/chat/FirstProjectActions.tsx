@@ -14,12 +14,6 @@ import { isRemoteClient } from "@/components/remote/is-remote-client";
 import { useUIStore } from "@/stores/ui-store";
 import { CHAT_COLUMN } from "./chat-column";
 
-/**
- * The first-run ways to get a project: three actions under the composer
- * (Open folder, Clone repository, New project), each an icon, a title and
- * one quiet line, then recent projects once there are some. A folder
- * dropped anywhere on the window opens it.
- */
 export function FirstProjectActions({
   onProjectOpened,
 }: {
@@ -28,7 +22,6 @@ export function FirstProjectActions({
   const { openProject, openAddProject } = useProjectActions();
   const recentProjects = useRecentProjects(true);
   const dragging = useFolderDrop((path) => {
-    // The Add project sheet takes drops itself while it is open.
     if (useUIStore.getState().addProjectSheet) return;
     void openDroppedFolder(path).then((opened) => {
       if (opened) onProjectOpened?.(path);

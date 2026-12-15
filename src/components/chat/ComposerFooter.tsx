@@ -46,14 +46,8 @@ const DELIVERY_SEND_TITLE: Record<MessageDelivery, string> = {
   interrupt: "Stop current work and send",
 };
 
-/** The `+` menu adds context (files, folders, issues, images) and switches
- *  modes; its name and tooltip say both, on every device. */
 const ATTACH_LABEL = "Add context or change mode";
 
-/** The footer's tooltip, placed like the context meter's. The app Tooltip
- *  rather than a native `title`, so sweeping along the row opens each label
- *  at once after the first instead of waiting out the OS delay on every
- *  button. */
 function FooterTooltip({ label, children }: { label: string; children: ReactNode }) {
   return (
     <Tooltip>
@@ -81,20 +75,12 @@ interface Props {
   ultrathinkInBodyText: boolean;
   streaming: boolean;
   canSubmit: boolean;
-  /** The draft holds text to send. While a turn runs this swaps the Stop
-   *  button for the queue/steer/interrupt send button — one slot, never
-   *  both. Defaults to `canSubmit`. */
   hasDraft?: boolean;
   delivery?: MessageDelivery;
   supportsSteering?: boolean;
   onDeliveryChange?: (value: MessageDelivery) => void;
   showProviderPicker: boolean;
-  /** When false, hides the Stop button even while streaming. Used by
-   *  the draft surface to avoid exposing a no-op Stop affordance
-   *  mid-materialise. Defaults to true (existing behaviour). */
   showStopButton?: boolean;
-  /** Active composer mode. Needed here to disable the permission picker
-   *  when a mode pill commandeers permissions. */
   mode: ChatMode;
   onProviderModelChange: (
     provider: AgentChatProviderKind,
@@ -109,51 +95,26 @@ interface Props {
   onBackgroundSubmit?: () => void;
   onStop: () => void;
   controlsDisabled: boolean;
-  /** Disables provider/model/runtime configuration without disabling the
-   *  attachment affordance. This lets an active provider turn keep accepting
-   *  queued follow-ups while its native session configuration is frozen. */
   configurationDisabled?: boolean;
-  /** Toggles the attach popup. When omitted the `+` button is hidden. */
   onAttachClick?: () => void;
-  /** Disables the `+` button. Defaults to `controlsDisabled`; the menu can
-   *  stay reachable for entries that don't need a ready session. */
   attachDisabled?: boolean;
-  /** Whether the attach popup is currently open. */
   attachOpen?: boolean;
-  /** Imperative model-picker open request from `/model`. */
   modelPickerOpenSignal?: number;
   permissionPickerOpenSignal?: number;
-  /** Latest context-window occupancy for the thread. Shown only as a
-   *  warning once the window is nearly full. */
   contextUsage?: ContextUsageSnapshot | null;
   contextUsageSeedMaxTokens?: number | null;
   contextUsageProviderLabel?: string | null;
   onWorkflowsClick?: () => void;
   workflowsOpen?: boolean;
-  /** Content for the flexible gap between the leading controls and the
-   *  right-pinned ones, e.g. "Enter to queue". */
   gap?: ReactNode;
-  /** The gap element, measured by the composer to fit the row. */
   gapRef?: Ref<HTMLDivElement>;
-  /** Width ladder: model label shortens to its leaf name. */
   modelLeafLabel?: boolean;
-  /** Width ladder: provider/model control keeps only its provider mark. */
   modelIconOnly?: boolean;
-  /** Width ladder: the model button drops the effort beside the model. */
   effortIconOnly?: boolean;
-  /** Width ladder: access and delivery drop their text labels. */
   accessIconOnly?: boolean;
-  /** Width ladder: access leaves the row for the `+` menu. */
   configInMenu?: boolean;
 }
 
-/**
- * The composer's toolbar, inside the box under the text: `+`, the model
- * button (provider, model, effort, speed and context in one picker) and
- * access lead on the left; the workflows toggle, delivery choice and send /
- * stop close on the right. The gap between them carries short hints and the
- * nearly-full context warning.
- */
 export function ComposerFooter({
   hermesThreadId, hermesProjectPath, customAgentsAllowed = true,
   provider,
@@ -282,8 +243,6 @@ export function ComposerFooter({
         )}
         {streaming && onDeliveryChange && <MessageDeliveryPicker value={delivery} supportsSteering={supportsSteering} disabled={controlsDisabled} onChange={onDeliveryChange} iconOnly={accessIconOnly} />}
         {streaming && onDeliveryChange && hasDraft ? (
-          // One action slot: with a draft, the slot sends it (queue /
-          // steer / interrupt); otherwise it's Stop.
           <FooterTooltip label={DELIVERY_SEND_TITLE[delivery]}>
           <button
             type="button"
@@ -379,10 +338,6 @@ type ComposerSettingsProps = Pick<
   | "configInMenu"
 > & { placement: PickerPlacement };
 
-/**
- * The model button (provider, model, effort, speed and context in one
- * picker) and the access picker.
- */
 export function ComposerSettings({
   hermesThreadId,
   hermesProjectPath,
@@ -460,8 +415,6 @@ export function ComposerSettings({
           reasoning={reasoning}
         />
       )}
-      {/* Stays visible while a mode is active (discoverability) but
-          disabled, so it can't fight the mode's setting. */}
       {!configInMenu && provider !== "acp" && (
         <PermissionModePicker
           openSignal={permissionPickerOpenSignal}

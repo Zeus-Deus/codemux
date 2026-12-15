@@ -26,21 +26,15 @@ import {
 
 type ImageReader = typeof readLocalChatImage;
 
-/** One place an image may load from, with the IPC reader that serves it
- *  where the asset protocol cannot. */
 interface ImageCandidate {
   path: string;
   read: ImageReader;
-  /** The reply's kept copy, which may still be landing. */
   kept?: boolean;
 }
 
-/** Cards waiting for a kept copy to land, by the copy's path. */
 const keptCopyWaiters = new Map<string, Set<() => void>>();
 let keptCopyListener: Promise<unknown> | null = null;
 
-/** Call `onLanded` when the backend records the copy at `path`. One
- *  app-wide listener serves every waiting card. */
 function whenKeptCopyLands(path: string, onLanded: () => void): () => void {
   keptCopyListener ??= onAgentChatReplyImagesKept((paths) => {
     for (const landed of paths) {
@@ -58,7 +52,6 @@ function whenKeptCopyLands(path: string, onLanded: () => void): () => void {
 
 const blobUrlCache = new Map<string, string>();
 const blobRequestCache = new Map<string, Promise<string>>();
-/** Blob URLs whose bytes the browser failed to decode. */
 const undecodableBlobs = new Set<string>();
 const BLOB_CACHE_MAX = 64;
 
@@ -103,20 +96,15 @@ function requestBlobUrl({ path, read }: ImageCandidate): Promise<string> {
   return request;
 }
 
-/** A read that starts after any read already in flight settles, so a copy
- *  announced mid-read is not judged by that earlier attempt. */
 async function settledBlobUrl(candidate: ImageCandidate): Promise<string> {
   await blobRequestCache.get(candidate.path)?.catch(() => undefined);
   return requestBlobUrl(candidate);
 }
 
-/** Conversation-owned copies of a reply's linked images, by the path the
- *  reply wrote. */
 const RetainedImagesContext = createContext<ReadonlyMap<string, string> | null>(
   null,
 );
 
-/** Let the local-image cards inside one reply load its kept copies. */
 export function RetainedImagesProvider({
   images,
   children,
@@ -124,9 +112,6 @@ export function RetainedImagesProvider({
   images: readonly RetainedReplyImage[] | undefined;
   children: ReactNode;
 }) {
-  // Matched by the exact path only: the backend decodes a link's path the
-  // way the transcript does, and two spellings may name two different
-  // files, so a near match is never taken for the same image.
   const retained = useMemo(
     () =>
       images?.length
@@ -141,8 +126,6 @@ export function RetainedImagesProvider({
   );
 }
 
-/** Kept copies are app-owned. An agent-authored original enters this list
- *  only after the reader explicitly asks to load it. */
 function useImageCandidates(path: string, loadOriginal: boolean): readonly ImageCandidate[] {
   const retained = useContext(RetainedImagesContext)?.get(path);
   return useMemo(
@@ -161,7 +144,6 @@ interface SourceState {
   index: number;
   blob: string | null;
   failed: boolean;
-  /** The one immediate kept-copy read after a failure has been made. */
   caughtUp: boolean;
 }
 
@@ -179,18 +161,11 @@ function firstSource(
   };
 }
 
-/**
- * App-owned copies may use the asset protocol and fall back to bounded IPC.
- * Agent-authored originals use bounded IPC only, after an explicit click;
- * merely rendering their path must never start an asset or filesystem read.
- */
 function useLocalImageSource(candidates: readonly ImageCandidate[]) {
-  // Unambiguous for any paths, NUL included.
   const key = JSON.stringify(candidates.map((candidate) => candidate.path));
   const currentKey = useRef(key);
   currentKey.current = key;
   const [stored, setStored] = useState(() => firstSource(key, candidates));
-  // A new source list starts over rather than inheriting another's outcome.
   if (stored.key !== key) setStored(firstSource(key, candidates));
   const state = stored.key === key ? stored : firstSource(key, candidates);
   const candidate = candidates[state.index];
@@ -211,8 +186,6 @@ function useLocalImageSource(candidates: readonly ImageCandidate[]) {
       );
     };
     if (state.blob) {
-      // The bytes arrived but the browser could not decode them. A blob the
-      // cache already evicted (and revoked) is not marked.
       if (blobUrlCache.get(candidate.path) === state.blob) {
         undecodableBlobs.add(state.blob);
       }
@@ -251,11 +224,6 @@ function useLocalImageSource(candidates: readonly ImageCandidate[]) {
     return () => { cancelled = true; };
   }, [candidate, key, state.blob, state.failed, state.index]);
 
-  // Every source failed, but the kept copy may only have been landing (its
-  // background copy can hold the bytes after the original is gone): load it
-  // when the backend records it, and read it once more right away in case
-  // it landed before this card started waiting. A blob another view of the
-  // same copy already holds is reused, unless the browser rejected it.
   useEffect(() => {
     const kept = candidates[0];
     if (!state.failed || !kept?.kept) return;
@@ -290,7 +258,6 @@ function useLocalImageSource(candidates: readonly ImageCandidate[]) {
   };
 }
 
-/** Test seam for the module-level blob cache. */
 export function resetLocalImageBlobCache() {
   for (const url of blobUrlCache.values()) revokeBlobUrl(url);
   blobUrlCache.clear();
@@ -298,11 +265,6 @@ export function resetLocalImageBlobCache() {
   undecodableBlobs.clear();
 }
 
-/**
- * Inline visual proof card for agent-authored local screenshot links. It uses
- * only phrasing elements so it remains valid when Markdown places it inside a
- * paragraph or list item; the dialog itself portals outside that structure.
- */
 export function MarkdownLocalImage({
   path: rawPath,
   caption: rawCaption,

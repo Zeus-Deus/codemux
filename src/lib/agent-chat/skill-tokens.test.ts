@@ -54,13 +54,10 @@ describe("parseSkillTokens", () => {
     ["trailing punctuation as a boundary", "Run /omarchy.", ["omarchy"]],
     ["hyphenated skill names", "/codemux-release", ["codemux-release"]],
     ["multiple tokens in order", "first /omarchy then /codemux-release end", ["omarchy", "codemux-release"]],
-    // No dedupe at the parse layer.
     ["the same token twice", "/omarchy and /omarchy again", ["omarchy", "omarchy"]],
     ["a token on its own line", "line one\n/omarchy\nline three", ["omarchy"]],
     ["no slash inside a word", "text/omarchy a/b/omarchy", []],
-    // Silent miss, not error.
     ["no unregistered name", "/unknown", []],
-    // Case-sensitive, to avoid surprising substitutions.
     ["no case-variant name", "/Omarchy", []],
     ["nothing in empty text", "", []],
   ])("matches %s", (_name, text, names) => {
@@ -158,7 +155,6 @@ describe("popup / send-time agreement", () => {
   });
 
   it("keeps case-variant names reachable from both surfaces", () => {
-    // The dedupe must not fold case, because the resolver does not.
     const variants = [
       { ...makeSkill("Deploy", "UPPER BODY"), id: "id-Deploy" },
       { ...makeSkill("deploy", "lower body"), id: "id-deploy" },
@@ -170,8 +166,6 @@ describe("popup / send-time agreement", () => {
   });
 
   it("gives every popup row a unique id so menu keys cannot collide", () => {
-    // Symlinked copies share a canonical path, hence the same skill id
-    // — duplicate React keys / menu values before the dedupe.
     const symlinked = [
       makeSkill("omarchy", "BODY"),
       makeSkill("omarchy", "BODY"),
@@ -195,7 +189,6 @@ describe("segmentForHighlight", () => {
     ["/omarchy", [skill]],
     ["text /omarchy", [{ kind: "plain", text: "text " }, skill]],
     ["hi /omarchy bye", [{ kind: "plain", text: "hi " }, skill, { kind: "plain", text: " bye" }]],
-    // Whitespace runs and newlines survive verbatim.
     ["  /omarchy\n\nmore", [{ kind: "plain", text: "  " }, skill, { kind: "plain", text: "\n\nmore" }]],
   ])("segments %j", (text, expected) => {
     expect(segmentForHighlight(text, REGISTRY)).toEqual(expected);

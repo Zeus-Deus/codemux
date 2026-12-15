@@ -33,8 +33,6 @@ function runEvents(
   initial: ChatThreadState = createEmptyThreadState(),
   now?: Clock,
 ): ChatThreadState {
-  // NOTE: apply via an arrow, not `reduce(applyEvent)` — Array.reduce would
-  // pass the element index as applyEvent's third (clock) argument.
   return events.reduce<ChatThreadState>(
     (state, event) => applyEvent(state, event, now),
     initial,
@@ -101,9 +99,7 @@ describe("agent-chat reducer", () => {
     it.each(["", "   \n\t"])("a blank first delta %j creates no assistant item", (text) => {
       const state = runEvents([textDelta(text)]);
       expect(assistants(state)).toHaveLength(0);
-      // Nothing appended → nextSeq untouched.
       expect(state.nextSeq).toBe(0);
-      // The delta still marks the turn streaming (session-owned flag path).
       expect(state.streaming).toBe(true);
     });
 
@@ -122,15 +118,10 @@ describe("agent-chat reducer", () => {
       const list = assistants(after);
       expect(list).toHaveLength(1);
       expect(list[0].text).toBe("Hi");
-      // Reference-stable: the empty merge cloned nothing.
       expect(after.messages[after.messages.length - 1]).toBe(before);
     });
 
     it("an empty delta between tool steps keeps the run contiguous (no phantom item to break it)", () => {
-      // Reproduces the settle-mid-run bug: a Read runs, then Claude opens a
-      // new text block with an empty delta, then another Read runs. The
-      // empty delta must NOT land an assistant_message between the two
-      // tools (which would flush the live Activity run as settled).
       const state = runEvents([
         {
           type: "item_completed",
@@ -185,18 +176,12 @@ describe("agent-chat reducer", () => {
           usage: null,
         },
       ]);
-      // No orphaned/blank assistant row, no crash, turn settled.
       expect(assistants(state)).toHaveLength(0);
       expect(state.streaming).toBe(false);
     });
   });
 
   it("accumulates text deltas, then item_completed(assistant_text) seals with the full final text (no duplication, no truncation)", () => {
-    // The Rust producer emits content_delta chunks during streaming,
-    // then a single item_completed(assistant_text) carrying the FULL
-    // turn text (not just the last chunk). The reducer must REPLACE
-    // the accumulated text with item.text — concatenating would
-    // duplicate, dropping item.text would truncate.
     const streamed = runEvents([
       {
         type: "session_state_changed",
@@ -244,7 +229,6 @@ describe("agent-chat reducer", () => {
         (m): m is AssistantMessageItem => m.kind === "assistant_message",
       );
 
-    // Live: the copies ride beside the event and seal onto the streamed row.
     const live = runEvents([
       {
         type: "content_delta",
@@ -266,7 +250,6 @@ describe("agent-chat reducer", () => {
     ]);
     expect(assistant(live)?.retained_images).toEqual(kept);
 
-    // Replay: the stored row carries them on its item.
     const replayed = replayPayloads([
       JSON.stringify({
         type: "item_completed",
@@ -280,7 +263,6 @@ describe("agent-chat reducer", () => {
   });
 
   it("stamps started_at on tool_use and completed_at on tool_result from the injected clock", () => {
-    // Clock ticks 100 → 100 → 200: use lands at 100, result at 200.
     const ticks = [100, 200];
     let i = 0;
     const clock: Clock = () => ticks[Math.min(i++, ticks.length - 1)];
@@ -354,7 +336,6 @@ describe("agent-chat reducer", () => {
     expect(tool.tool_name).toBe("Bash");
     expect(tool.status).toBe("done");
     expect(tool.result_content).toBe("42");
-    // Result landed first (500), then the use stamped its own start (900).
     expect(tool?.completed_at).toBe(500);
     expect(tool?.started_at).toBe(900);
   });
@@ -445,8 +426,6 @@ describe("agent-chat reducer", () => {
     expect(tool?.started_at).toBe(1_000);
     expect(tool?.approved_at).toBe(121_000);
 
-    // A second window re-delivers the same answer later; the call has been
-    // running since the first one.
     t = 300_000;
     state = applyEvent(
       state,
@@ -515,8 +494,6 @@ describe("agent-chat reducer", () => {
       state: "resolved",
       decision: { decision: "allow" },
     });
-    // The allowed tool keeps running — the failure belongs to a duplicate
-    // reply, not to the tool call the user approved.
     const tool = state.messages.find(
       (m) => m.kind === "tool_call" && m.tool_use_id === "tool-dup",
     );
@@ -583,7 +560,6 @@ describe("agent-chat reducer", () => {
     const after = applyEvent(base, weird);
 
     expect(after).toEqual(base);
-    // Second call with same variant shouldn't double-warn.
     applyEvent(base, weird);
     expect(warn).toHaveBeenCalledTimes(1);
 
@@ -619,7 +595,6 @@ describe("agent-chat reducer", () => {
       message: "Session error: claude-agent sidecar exited unexpectedly",
     });
     expect(after.streaming).toBe(false);
-    // Errored mid-stream → the Continue affordance must appear.
     expect(after.interrupted).toBe(true);
   });
 
@@ -685,8 +660,6 @@ describe("agent-chat reducer", () => {
   });
 
   it("appendUserMessage omits `images` entirely for a text-only turn", () => {
-    // Empty / undefined image lists must not stamp an `images` key, so
-    // a text-only bubble stays byte-identical to the pre-images shape.
     const withUndefined = appendUserMessage(createEmptyThreadState(), "hi");
     const withEmpty = appendUserMessage(
       createEmptyThreadState(),
@@ -711,9 +684,6 @@ describe("agent-chat reducer", () => {
   });
 
   it("seq increases monotonically across alternating user + assistant items", () => {
-    // Sequence: user submits -> assistant streams via content_delta ->
-    // user submits again -> assistant streams again. Each new item
-    // should receive a strictly-greater seq, matching insertion order.
     let state = createEmptyThreadState();
     state = appendUserMessage(state, "first user");
     state = applyEvent(state, {
@@ -733,21 +703,16 @@ describe("agent-chat reducer", () => {
     expect(state.messages).toHaveLength(4);
     const seqs = state.messages.map((m) => m.seq);
     expect(seqs).toEqual([0, 1, 2, 3]);
-    // Kinds in insertion order: user, assistant, user, assistant.
     expect(state.messages.map((m) => m.kind)).toEqual([
       "user_message",
       "assistant_message",
       "user_message",
       "assistant_message",
     ]);
-    // nextSeq keeps advancing for the next append.
     expect(state.nextSeq).toBe(4);
   });
 
   it("mutating an existing assistant message does not change its seq", () => {
-    // A user message followed by two content_deltas on the same turn.
-    // The first delta CREATES the assistant item (assigns seq); the
-    // second delta MUTATES it (text += delta) and must preserve seq.
     let state = createEmptyThreadState();
     state = appendUserMessage(state, "hello");
     const userSeq = state.messages[0].seq;
@@ -767,9 +732,7 @@ describe("agent-chat reducer", () => {
     expect(state.messages).toHaveLength(2);
     const assistantItem = state.messages[1] as AssistantMessageItem;
     expect(assistantItem.text).toBe("Hi there");
-    // seq is the same before and after the second delta.
     expect(assistantItem.seq).toBe(assistantSeqFirst);
-    // And strictly greater than the user's seq.
     expect(assistantItem.seq).toBeGreaterThan(userSeq);
     // nextSeq bumped exactly once across both deltas (first created,
     // second mutated).
@@ -777,10 +740,6 @@ describe("agent-chat reducer", () => {
   });
 
   it("links a permission_request to an existing tool_call when tool_use_id matches", () => {
-    // Stage 1 wire change: request_opened carries tool_use_id so the
-    // reducer can stamp the corresponding ToolCallItem with
-    // approval_request_id, which the ToolCallCard renderer reads to
-    // show its inline approval footer.
     let state = runEvents([
       {
         type: "item_completed",
@@ -815,9 +774,6 @@ describe("agent-chat reducer", () => {
   });
 
   it("links a tool_call to a permission_request that arrived first", () => {
-    // Defensive path: if request_opened lands before the assistant's
-    // tool_use block (uncommon but possible), the reducer stamps the
-    // link when the tool_use eventually arrives.
     let state = applyEvent(createEmptyThreadState(), {
       type: "request_opened",
       thread_id: "t1",
@@ -846,10 +802,6 @@ describe("agent-chat reducer", () => {
   });
 
   it("leaves approval_request_id null when no tool_use_id matches", () => {
-    // Standalone permission requests (plan, user-input, or tool
-    // requests where the tool_use hasn't been seen) don't stamp any
-    // ToolCallItem — the row continues to render via the generic
-    // PermissionRequestBlock fallback.
     const state = applyEvent(createEmptyThreadState(), {
       type: "request_opened",
       thread_id: "t1",
@@ -871,14 +823,11 @@ describe("agent-chat reducer", () => {
 
   describe("Stage 3 fix — specialized tools do not create ToolCallItems", () => {
     it.each([
-      // The sidecar uses the tool_use_id as request_id for plans.
       { tool: "ExitPlanMode", requestId: "tu-x", kind: "plan" },
       { tool: "AskUserQuestion", requestId: "req-x", kind: "user-input" },
     ])(
       "$tool tool_use followed by request_opened($kind) leaves only the PermissionRequestItem",
       ({ tool, requestId, kind }) => {
-        // Matches the real sidecar ordering: assistant tool_use block
-        // lands first, then the request notification.
         const afterUse = runEvents([
           {
             type: "item_completed",
@@ -887,7 +836,6 @@ describe("agent-chat reducer", () => {
             item: { kind: "tool_use", tool_use_id: "tu-x", tool_name: tool, input: {} },
           },
         ]);
-        // nextSeq untouched because no item was appended.
         expect(afterUse.nextSeq).toBe(0);
         const state = applyEvent(afterUse, {
           type: "request_opened",
@@ -905,17 +853,11 @@ describe("agent-chat reducer", () => {
           (m): m is PermissionRequestItem => m.kind === "permission_request",
         );
         expect(req?.request_kind).toBe(kind);
-        // Nothing should have claimed ownership of this request — the
-        // mergedRequestIds selector in MessageList would otherwise
-        // swallow it into a phantom ToolCallCard.
         expect(req?.tool_use_id).toBe("tu-x");
       },
     );
 
     it("request_opened(plan) before the ExitPlanMode tool_use still yields only the PermissionRequestItem", () => {
-      // Reverse ordering — tests both guards (tool_use skip AND the
-      // tool_use branch's priorRequest association skipping for the
-      // specialized path).
       const state = runEvents([
         {
           type: "request_opened",
@@ -947,11 +889,6 @@ describe("agent-chat reducer", () => {
     });
 
     it("ExitPlanMode tool_result that somehow lands does NOT create a ghost placeholder when a plan request is pending", () => {
-      // Defensive: in practice the sidecar denies ExitPlanMode before
-      // a tool_result is emitted. But if a future SDK change leaks
-      // one through, the tool_use_id will match a pending plan
-      // request — skip the placeholder so the PlanProposalBlock
-      // stays clean.
       const state = runEvents([
         {
           type: "request_opened",
@@ -980,8 +917,6 @@ describe("agent-chat reducer", () => {
     });
 
     it("regression guard — Bash tool_use still creates a ToolCallItem", () => {
-      // Ensures the allowlist is strict (not a blanket skip) and
-      // regular tools keep flowing through the Stage 1 merge path.
       const state = runEvents([
         {
           type: "item_completed",
@@ -1071,20 +1006,12 @@ describe("agent-chat reducer", () => {
   });
 
   it("content_delta that follows a sealed assistant + tool_call starts a NEW assistant block at a fresh seq (AskUserQuestion position bug)", () => {
-    // Reproduces the AskUserQuestion "Answered above older tool calls"
-    // bug. Timeline: assistant emits a preamble, a tool runs, the user
-    // answers an AskUserQuestion, and then the assistant continues
-    // with a new text block. That continuation must land AFTER the
-    // tool call, not get merged back into the first (sealed) assistant
-    // at its lower seq — otherwise the new prose visually leapfrogs
-    // every intervening tool/approval marker.
     const state = runEvents([
       {
         type: "session_state_changed",
         thread_id: "t1",
         status: { status: "running", active_turn: "turn-1" },
       },
-      // Preamble: stream a text delta then seal it.
       {
         type: "content_delta",
         thread_id: "t1",
@@ -1097,7 +1024,6 @@ describe("agent-chat reducer", () => {
         turn_id: "turn-1",
         item: { kind: "assistant_text", text: "Checking the repo" },
       },
-      // A tool call.
       {
         type: "item_completed",
         thread_id: "t1",
@@ -1120,7 +1046,6 @@ describe("agent-chat reducer", () => {
           is_error: false,
         },
       },
-      // An AskUserQuestion approval, resolved by the user's answer.
       {
         type: "request_opened",
         thread_id: "t1",
@@ -1136,8 +1061,6 @@ describe("agent-chat reducer", () => {
         request_id: "req-uq-1",
         decision: { decision: "allow" },
       },
-      // Assistant continues with a brand-new text block after the
-      // answer. This is where the bug used to bite.
       {
         type: "content_delta",
         thread_id: "t1",
@@ -1155,7 +1078,6 @@ describe("agent-chat reducer", () => {
     expect(assistants[1].text).toBe("Got it — writing the README.");
     expect(assistants[1].streaming).toBe(true);
 
-    // Chronological render order: preamble → tool → Answered → new prose.
     const kinds = state.messages
       .slice()
       .sort((a, b) => a.seq - b.seq)
@@ -1166,8 +1088,6 @@ describe("agent-chat reducer", () => {
       "permission_request",
       "assistant_message",
     ]);
-    // And the new block must sit at a seq STRICTLY GREATER than every
-    // prior item, not back-merged onto the sealed preamble.
     expect(assistants[1].seq).toBeGreaterThan(assistants[0].seq);
     const permReq = state.messages.find(
       (m) => m.kind === "permission_request",
@@ -1176,20 +1096,12 @@ describe("agent-chat reducer", () => {
   });
 
   it("caps message history once the thread quiets between turns", () => {
-    // Long-running threads accumulate transcript items forever. Without
-    // a cap, every reducer event spreads into a growing array and the
-    // React fan-out scales with item count, eventually stalling the
-    // main thread. The cap kicks in only between turns (not streaming,
-    // no pending requests) so mid-turn correlation lookups against
-    // earlier `tool_use_id` / `request_id` rows can't be orphaned.
     let state = createEmptyThreadState();
-    // 5500 sealed user/assistant pairs — well beyond MAX_MESSAGES_PER_THREAD.
     for (let i = 0; i < 5500; i += 1) {
       state = appendUserMessage(state, `msg-${i}`);
     }
 
     expect(state.messages.length).toBeLessThanOrEqual(5_000);
-    // Trim should drop the oldest items, not the most recent ones.
     const lastFive = state.messages.slice(-5).map((m) => {
       if (m.kind !== "user_message") {
         throw new Error("expected user_message");
@@ -1206,9 +1118,6 @@ describe("agent-chat reducer", () => {
   });
 
   it("does not trim mid-stream or while approvals are pending", () => {
-    // Mid-turn drops would orphan tool_use_id / request_id correlation
-    // (`findToolCallByUseId`, `findPermissionRequest`) that scan the
-    // full array — the guard must hold even when the array is huge.
     let state: ChatThreadState = {
       ...createEmptyThreadState(),
       streaming: true,
@@ -1286,7 +1195,6 @@ describe("agent-chat reducer", () => {
       expect(reasoning[0].started_at).toBe(1234);
       expect(reasoning[0].duration_ms).toBeUndefined();
       expect(state.streaming).toBe(true);
-      // The second delta MUTATED the row, so only one seq was handed out.
       expect(state.nextSeq).toBe(1);
     });
 
@@ -1296,13 +1204,13 @@ describe("agent-chat reducer", () => {
       let state = createEmptyThreadState();
       t = 1000;
       state = applyEvent(state, thinkingDelta("turn-1", "Let me "), clock);
-      t = 3000; // second delta appends — must NOT reset started_at
+      t = 3000;
       state = applyEvent(
         state,
         thinkingDelta("turn-1", "inspect the file."),
         clock,
       );
-      t = 7000; // completion → duration = 7000 - 1000
+      t = 7000;
       state = applyEvent(
         state,
         thinkingDone("turn-1", "Let me inspect the file."),
@@ -1331,7 +1239,7 @@ describe("agent-chat reducer", () => {
       const clock: Clock = () => t;
       let state = createEmptyThreadState();
       state = applyEvent(state, thinkingDelta("turn-1", "pondering"), clock);
-      t = 900; // tool_use boundary → duration = 900 - 100
+      t = 900;
       state = applyEvent(state, toolUse("turn-1", "tu-1"), clock);
       const reasoning = reasoningItems(state);
       expect(reasoning).toHaveLength(1);
@@ -1451,7 +1359,6 @@ describe("agent-chat reducer — follow-up queueing", () => {
     s.messages.filter((m): m is UserMessageItem => m.kind === "user_message");
 
   it("turn_queued reconciles the optimistic bubble by client nonce (no duplicate)", () => {
-    // Composer optimistically appended a bubble carrying a nonce.
     let state = appendUserMessage(
       createEmptyThreadState(),
       "second message",
@@ -1470,7 +1377,7 @@ describe("agent-chat reducer — follow-up queueing", () => {
     });
 
     const list = users(state);
-    expect(list).toHaveLength(1); // reconciled, not duplicated
+    expect(list).toHaveLength(1);
     expect(list[0].queued).toEqual({ queuedId: "q-1" });
     expect(list[0].text).toBe("second message");
   });
@@ -1503,7 +1410,6 @@ describe("agent-chat reducer — follow-up queueing", () => {
       client_nonce: "n1",
       text: "queued one",
     });
-    // An assistant message streams in AFTER the enqueue.
     state = applyEvent(state, {
       type: "content_delta",
       thread_id: "t1",
@@ -1545,10 +1451,10 @@ describe("agent-chat reducer — follow-up queueing", () => {
     );
     const list = users(state);
     expect(list).toHaveLength(1);
-    expect(list[0].queued).toBeUndefined(); // promoted to normal
-    expect(list[0].seq).toBeLessThan(queuedSeq); // re-seq'd out of the queued band
+    expect(list[0].queued).toBeUndefined();
+    expect(list[0].seq).toBeLessThan(queuedSeq);
     expect(list[0].text).toBe("hello");
-    expect(list[0].created_at).toBe(5_000); // queue wait is not work time
+    expect(list[0].created_at).toBe(5_000);
   });
 
   it("a persisted user row promotes a matching queued bubble after a missed dispatch event", () => {
@@ -1567,8 +1473,6 @@ describe("agent-chat reducer — follow-up queueing", () => {
     });
     const queuedSeq = users(state)[0].seq;
 
-    // `user_message` is durable at dispatch time. A remount can replay it
-    // without ever receiving the live-only `queued_turn_dispatched` event.
     state = applyEvent(
       state,
       {
@@ -1632,7 +1536,6 @@ describe("agent-chat reducer — follow-up queueing", () => {
     expect(users(state)).toHaveLength(1);
     const rolledBack = removeUserMessageByNonce(state, "nonce-err");
     expect(users(rolledBack)).toHaveLength(0);
-    // Unknown nonce is a no-op.
     expect(removeUserMessageByNonce(state, "other").messages).toEqual(
       state.messages,
     );
@@ -1686,9 +1589,6 @@ describe("agent-chat reducer — subagents", () => {
   });
 
   it("freezes a settled row's elapsed at the moment its terminal snapshot landed", () => {
-    // The provider reported no `duration_ms`, so the pane derives elapsed.
-    // The reducer's clock has to stamp `finishedAt` on the settle, or the
-    // row keeps counting from `startedAt` for as long as the thread is open.
     let clockMs = 1_000;
     const clock: Clock = () => clockMs;
     let state = applyEvent(
@@ -1706,7 +1606,6 @@ describe("agent-chat reducer — subagents", () => {
     expect(row.startedAt).toBe(1_000);
     expect(row.finishedAt).toBe(4_000);
     expect(subagentElapsedMs(row, 4_000)).toBe(3_000);
-    // Hours later the readout is still the run's real length.
     expect(subagentElapsedMs(row, 9e12)).toBe(3_000);
   });
 
@@ -1757,7 +1656,6 @@ describe("agent-chat reducer — subagents", () => {
   it("opens a NEW card when a parent item interrupts the spawn group", () => {
     const state = runEvents([
       subagentUpdated({ subagent_id: "a", status: "running", name: "A" }),
-      // A parent-flow assistant message breaks contiguity.
       {
         type: "item_completed",
         thread_id: "t1",
@@ -1779,7 +1677,6 @@ describe("agent-chat reducer — subagents", () => {
         result_text: "All done",
         tool_use_count: 28,
       }),
-      // A stray default-pending update must not revive a finished row.
       subagentUpdated({ subagent_id: "a", status: "pending" }),
     ]);
     const sub = cards(state)[0].subagents[0];
@@ -1804,7 +1701,6 @@ describe("agent-chat reducer — subagents", () => {
       subItem("a", { kind: "tool_result", tool_use_id: "x", content: "ok", is_error: false }),
       subItem("a", { kind: "assistant_text", text: "child says hi" }),
     ]);
-    // The parent transcript holds ONLY the card (no leaked child rows).
     expect(state.messages).toHaveLength(1);
     const sub = cards(state)[0].subagents[0];
     const childTool = sub.items.find((i) => i.kind === "tool_call");
@@ -1837,8 +1733,6 @@ describe("agent-chat reducer — subagents", () => {
     const sub = cards(state)[0].subagents[0];
     const msg = sub.items.find((i) => i.kind === "assistant_message");
     expect(msg).toMatchObject({ text: "Hello" });
-    // The parent thread's streaming flag is owned by session_state, not
-    // by child deltas.
     expect(state.streaming).toBe(false);
   });
 
@@ -1860,7 +1754,6 @@ describe("agent-chat reducer — subagents", () => {
       (m): m is PermissionRequestItem => m.kind === "permission_request",
     );
     expect(req?.subagent_id).toBe("a");
-    // Bubbles into the parent flow so the turn can't stall invisibly.
     expect(state.pendingRequestIds).toContain("req-1");
   });
 
@@ -1890,8 +1783,6 @@ describe("agent-chat reducer — subagents", () => {
     expect(sub.items[1_599]).toMatchObject({ text: "m2000" });
   });
 
-  // ── Run-state settlement (issue #153) ──
-
   it.each([
     { is_error: false, expected: "completed" },
     { is_error: true, expected: "failed" },
@@ -1905,9 +1796,6 @@ describe("agent-chat reducer — subagents", () => {
           name: "Explore",
           parent_item_id: "spawn-1",
         }),
-        // The raw spawning tool_result flows through the PARENT flow (no
-        // subagent_id) because the adapter's demux lost track — and no
-        // terminal snapshot ever follows.
         {
           type: "item_completed",
           thread_id: "t1",
@@ -1925,8 +1813,6 @@ describe("agent-chat reducer — subagents", () => {
     const state = runEvents([
       subagentUpdated({ subagent_id: "s1", status: "running", parent_item_id: "spawn-1" }),
       subItem("s1", { kind: "tool_use", tool_name: "Bash", tool_use_id: "child-1", input: {} }),
-      // Tagged with subagent_id → routes into the sub-transcript, never
-      // the parent settle path.
       subItem("s1", { kind: "tool_result", tool_use_id: "child-1", content: "ok", is_error: false }),
     ]);
     const sub = cards(state)[0].subagents[0];
@@ -2073,7 +1959,6 @@ describe("agent-chat reducer — workflows", () => {
     const state = runEvents([
       workflowUpdated({ workflow_id: "wf1", status: "running", name: "Bug Hunt" }),
       workflowUpdated({ workflow_id: "wf1", status: "completed", result_text: "done", total_tokens: 500 }),
-      // A stray duplicate "running" snapshot must not revive a finished run.
       workflowUpdated({ workflow_id: "wf1", status: "running" }),
     ]);
     const wf = workflows(state)[0];
@@ -2094,7 +1979,6 @@ describe("agent-chat reducer — workflows", () => {
         phase: "Explore",
       }),
     ]);
-    // No generic subagent_run card — the agent lives inside the workflow.
     expect(state.messages.filter((m) => m.kind === "subagent_run")).toHaveLength(0);
     const wf = workflows(state)[0];
     const explorePhase = wf.phases.find((p) => p.title === "Explore")!;
@@ -2140,7 +2024,6 @@ describe("agent-chat reducer — workflows", () => {
         (i) => i.kind === "assistant_message" && i.text === "child says hi",
       ),
     ).toBe(true);
-    // The parent transcript holds only the workflow item — no leaked rows.
     expect(state.messages).toHaveLength(1);
   });
 
@@ -2172,7 +2055,6 @@ describe("agent-chat reducer — workflows", () => {
         request_id: "req-wf",
         request_kind: "other",
         payload: {},
-        // Linked through tool_use_id == workflow_id.
         tool_use_id: "wf1",
       },
     ]);
@@ -2192,8 +2074,6 @@ describe("agent-chat reducer — workflows", () => {
       )[0];
     const allowed = resolve({ decision: "allow" });
     expect(allowed.status).toBe("running");
-    // Stays linked after resolution so transcript-slots keeps suppressing
-    // the standalone resolved permission block (no stray "Allowed" row).
     expect(allowed.approvalRequestId).toBe("req-wf");
     expect(resolve({ decision: "deny", message: "no" }).status).toBe("stopped");
   });
@@ -2267,8 +2147,6 @@ describe("agent-chat reducer — workflows", () => {
           workflow_id: "wf1",
           phase: "Explore",
         }),
-        // The Workflow tool's own tool_result (tool_use_id == workflow_id)
-        // leaks through the parent flow with no terminal workflow snapshot.
         {
           type: "item_completed",
           thread_id: "t1",
@@ -2362,10 +2240,6 @@ describe("dead-run detection (issue #154)", () => {
   });
 
   it("a success completion after a child_exited completion clears interrupted (settle-race)", () => {
-    // The stdout-reader / exit-watchdog race can persist BOTH a synthetic
-    // child_exited completion and the real success completion for the same
-    // turn. Replaying them in that order must end up NOT interrupted so a
-    // genuinely-finished run is never mislabelled after a restart.
     const state = runEvents([
       running,
       childExited,
@@ -2375,16 +2249,11 @@ describe("dead-run detection (issue #154)", () => {
   });
 
   it("rolling back a failed resume send restores the interrupted flag", () => {
-    // A Continue send optimistically clears `interrupted`; if the send RPC
-    // then fails, the rollback must re-arm it (passing the pre-append value)
-    // so the "Run interrupted" divider + Continue chip survive one failed
-    // click instead of vanishing with no recovery affordance.
     const interrupted = runEvents([running, childExited]);
     const optimistic = appendUserMessage(interrupted, "Continue", undefined, "nonce-1");
     expect(optimistic.interrupted).toBe(false);
     const rolledBack = removeUserMessageByNonce(optimistic, "nonce-1", true);
     expect(rolledBack.interrupted).toBe(true);
-    // The optimistic bubble is gone (no orphan left behind).
     expect(
       rolledBack.messages.some(
         (m) => m.kind === "user_message" && m.text === "Continue",
@@ -2447,7 +2316,6 @@ describe("context-window usage", () => {
       expect(after).toBe(good);
       expect(after.contextUsage?.used_tokens).toBe(44_000);
     }
-    // …and a malformed first reading never establishes a snapshot.
     const empty = createEmptyThreadState();
     expect(
       applyEvent(empty, usage("t1", { used_tokens: Number.NaN })).contextUsage,
@@ -2455,8 +2323,6 @@ describe("context-window usage", () => {
   });
 
   it("never lets the lifetime processed total regress", () => {
-    // Omitted on the follow-up (the provider only sends it when it
-    // exceeds live usage) — the known value must survive.
     const omitted = runEvents([
       usage("t1", { used_tokens: 30_000, total_processed_tokens: 91_000 }),
       usage("t1", { used_tokens: 40_000 }),
@@ -2471,7 +2337,6 @@ describe("context-window usage", () => {
     );
     expect(smaller.contextUsage?.total_processed_tokens).toBe(91_000);
 
-    // Genuinely larger — climbs.
     const larger = applyEvent(
       smaller,
       usage("t1", { used_tokens: 42_000, total_processed_tokens: 120_000 }),
@@ -2554,8 +2419,6 @@ describe("agent-chat reducer — interim turn ends (provider yields on backgroun
     expect(state.streaming).toBe(false);
     expect(turnEnds(state)[0]).not.toHaveProperty("interim");
 
-    // Task notifications woke the model: a completed item lands in the
-    // same session with no user message in between.
     state = applyEvent(state, text("The report is in."));
     expect(state.streaming).toBe(true);
     expect(turnEnds(state)).toHaveLength(1);
@@ -2566,7 +2429,6 @@ describe("agent-chat reducer — interim turn ends (provider yields on backgroun
     let state = runEvents([
       running(),
       completed(),
-      // The notifications that woke the model arrive right after the result.
       subagent({ subagent_id: "bg", status: "completed", background_task: true }),
     ]);
     expect(state.streaming).toBe(false);
@@ -2647,11 +2509,6 @@ describe("agent-chat reducer — interim turn ends (provider yields on backgroun
   });
 
   it("ignores a stale running subagent row from an earlier prompt", () => {
-    // An old turn leaked a `running` row (sidecar restart / resume, an
-    // unresolvable task notification) that no terminal snapshot will ever
-    // settle: here a late `running` snapshot revives the row the new
-    // prompt had already interrupted, in place, in the earlier segment.
-    // Only the current prompt's own work may hold a turn open.
     let state = runEvents([
       running(),
       text("spawning"),
@@ -2708,8 +2565,6 @@ describe("agent-chat reducer — interim turn ends (provider yields on backgroun
     expect(turnEnds(state)[0]).toMatchObject({ interim: true });
     expect(state.streaming).toBe(true);
 
-    // The provider has no active turn, so the backend dispatches this
-    // immediately: the previous turn ended at that boundary after all.
     state = appendUserMessage(state, "new prompt");
     expect(turnEnds(state)).toHaveLength(1);
     expect(turnEnds(state)[0]).not.toHaveProperty("interim");
@@ -2721,8 +2576,6 @@ describe("agent-chat reducer — interim turn ends (provider yields on backgroun
   });
 
   it("a resume that opens with a tool call flips streaming after a cold hydrate", () => {
-    // Hydrated mid-wait: the trailing marker is interim but the persisted
-    // thread state does not carry `streaming`.
     const state = runEvents([
       running(),
       subagent({ subagent_id: "catalog", name: "Report", status: "running" }),
@@ -2745,8 +2598,6 @@ describe("agent-chat reducer — interim turn ends (provider yields on backgroun
     expect(afterTool.streaming).toBe(true);
     expect(turnEnds(afterTool)[0]).toMatchObject({ interim: true });
 
-    // The streamed tool input that precedes the completed tool_use is
-    // enough on its own, even though it renders nothing.
     const afterDelta = applyEvent(hydrated, {
       type: "content_delta",
       thread_id: "t1",
@@ -2771,7 +2622,6 @@ describe("agent-chat reducer — interim turn ends (provider yields on backgroun
     expect(state.streaming).toBe(false);
     expect(turnEnds(state)[0]).not.toHaveProperty("interim");
 
-    // Also when `streaming` was already false (a cold hydrate mid-wait).
     const hydrated: ChatThreadState = {
       ...runEvents([
         running(),
@@ -2872,7 +2722,6 @@ describe("usage limit", () => {
   });
 
   it("a manual dispatch failure lands after the disarm that preceded it", () => {
-    // Manual Resume: the backend disarms first, then reports the failure.
     const disarmed = runEvents([
       limitEvent(),
       { type: "usage_resume_cancelled", thread_id: "t1", reason: "cancelled" },
@@ -2889,7 +2738,6 @@ describe("usage limit", () => {
       at: disarmed.usageLimit?.at,
     });
 
-    // Disarming an unarmed limit keeps its own explanation.
     const unknown = runEvents([
       limitEvent({ resets_at_ms: null, auto_resume_at_ms: null, auto_resume_blocked_reason: "unknown_reset" }),
     ]);

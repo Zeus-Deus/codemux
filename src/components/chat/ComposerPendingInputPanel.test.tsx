@@ -14,12 +14,6 @@ import { ComposerPendingInputPanel } from "./ComposerPendingInputPanel";
 
 afterEach(() => cleanup());
 
-/**
- * The Questionnaire primitive mounts *every* question at once and hides
- * the inactive ones (`hidden` + `inert`), so "is Q2 in the document" no
- * longer proves navigation happened. Read the active page off the one
- * un-hidden fieldset instead.
- */
 function activeQuestion(container: HTMLElement): string | null {
   const active = container.querySelector(
     "[data-slot=questionnaire-item][data-active]:not([hidden])",
@@ -57,7 +51,6 @@ function makeAskItem(
   };
 }
 
-/** Two single-select questions, one option each. */
 const TWO_QUESTIONS = {
   questions: [
     { header: "A", question: "Q1?", multiSelect: false, options: [{ label: "A1", description: "" }] },
@@ -72,7 +65,6 @@ describe("ComposerPendingInputPanel", () => {
     expect(screen.getByTestId("pending-input-panel")).toHaveClass("animate-in");
     first.unmount();
 
-    // Switching tabs away and back remounts the panel for the same request.
     render(<ComposerPendingInputPanel item={item} onSubmit={vi.fn()} />);
     expect(screen.getByTestId("pending-input-panel")).not.toHaveClass("animate-in");
   });
@@ -86,18 +78,14 @@ describe("ComposerPendingInputPanel", () => {
     for (const label of ["React", "Vue", "Svelte"]) {
       expect(screen.getByText(label)).toBeInTheDocument();
     }
-    // Always-visible free-text row.
     expect(screen.getByPlaceholderText("Something else…")).toBeInTheDocument();
-    // Single question ⇒ `1 of 1` pagination pill.
     expect(screen.getByText(/1 of 1/)).toBeInTheDocument();
 
-    // Send is disabled until a pick or free-text answer exists.
     const send = screen.getByText("Send") as HTMLButtonElement;
     expect(send).toBeDisabled();
     fireEvent.click(screen.getByText("Vue"));
     expect(send).not.toBeDisabled();
     fireEvent.click(send);
-    // Echoes the original questions alongside the answers.
     expect(onSubmit).toHaveBeenCalledWith({
       questions: (item.payload as { questions: unknown }).questions,
       answers: { "Which framework should we use?": "Vue" },
@@ -140,7 +128,6 @@ describe("ComposerPendingInputPanel", () => {
     );
     const free = screen.getByPlaceholderText("Something else…");
     fireEvent.change(free, { target: { value: "SolidJS" } });
-    // Free-text alone enables Send; no explicit radio click needed.
     const send = screen.getByText("Send") as HTMLButtonElement;
     expect(send).not.toBeDisabled();
     fireEvent.click(send);
@@ -200,23 +187,18 @@ describe("ComposerPendingInputPanel", () => {
     const { container } = render(
       <ComposerPendingInputPanel item={item} onSubmit={onSubmit} />,
     );
-    // Every question is mounted at once, each with its own free-text row;
-    // only the active one is visible.
     expect(container.querySelectorAll("[data-slot=questionnaire-item]")).toHaveLength(2);
     expect(screen.getByTestId("aq-other-0")).toBeInTheDocument();
     expect(screen.getByTestId("aq-other-1")).toBeInTheDocument();
     expect(activeQuestion(container)).toBe("Q1?");
     expect(screen.getByText(/1 of 2/)).toBeInTheDocument();
-    // Next is disabled until Q1 is answered.
     const next = screen.getByText("Next") as HTMLButtonElement;
     expect(next).toBeDisabled();
     fireEvent.click(screen.getByText("A1"));
     expect(next).not.toBeDisabled();
-    // Advance.
     fireEvent.click(next);
     expect(activeQuestion(container)).toBe("Q2?");
     expect(screen.getByText(/2 of 2/)).toBeInTheDocument();
-    // Primary action is now Send.
     const send = screen.getByText("Send") as HTMLButtonElement;
     expect(send).toBeDisabled();
     fireEvent.click(screen.getByText("B1"));
@@ -257,10 +239,8 @@ describe("ComposerPendingInputPanel", () => {
     fireEvent.click(screen.getByText("A1"));
     fireEvent.click(screen.getByText("Next"));
     expect(activeQuestion(container)).toBe("Q2?");
-    // Prev button (aria-label) goes back.
     fireEvent.click(screen.getByLabelText("Previous question"));
     expect(activeQuestion(container)).toBe("Q1?");
-    // A1 is still the selected pick — Next remains enabled immediately.
     const next = screen.getByText("Next") as HTMLButtonElement;
     expect(next).not.toBeDisabled();
   });
@@ -270,9 +250,6 @@ describe("ComposerPendingInputPanel", () => {
     render(
       <ComposerPendingInputPanel item={makeAskItem()} onSubmit={onSubmit} />,
     );
-    // No input focus → the digit key lands on the document-level
-    // handler (the primitive's own shortcut handling only sees events
-    // that originate inside its form).
     act(() => {
       document.dispatchEvent(
         new KeyboardEvent("keydown", { key: "2", bubbles: true }),
@@ -280,7 +257,6 @@ describe("ComposerPendingInputPanel", () => {
     });
     const send = screen.getByText("Send") as HTMLButtonElement;
     expect(send).not.toBeDisabled();
-    // Option 2 (Vue) is the pick, so it is what gets submitted.
     fireEvent.click(send);
     expect(onSubmit).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -322,7 +298,6 @@ describe("ComposerPendingInputPanel", () => {
           new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
         );
       });
-    // Unanswered → Enter is inert (gated forward navigation).
     enter();
     expect(activeQuestion(container)).toBe("Q1?");
     fireEvent.click(screen.getByText("A1"));
@@ -345,8 +320,6 @@ describe("ComposerPendingInputPanel", () => {
     const send = screen.getByText("Send") as HTMLButtonElement;
     fireEvent.click(send);
     expect(onSubmit).toHaveBeenCalledTimes(1);
-    // The button is disabled while the request is in flight, and the
-    // ref guard covers the keyboard path too.
     expect(send).toBeDisabled();
     fireEvent.click(send);
     expect(onSubmit).toHaveBeenCalledTimes(1);
@@ -373,11 +346,7 @@ describe("ComposerPendingInputPanel", () => {
     const { container } = render(
       <ComposerPendingInputPanel item={makeAskItem()} onSubmit={vi.fn()} />,
     );
-    // Single-select ⇒ radios grouped under the item name.
     expect(screen.getAllByRole("radio")).toHaveLength(3);
-    // Root.items advertises the option labels as choice values, which is
-    // what the primitive keys its 1-9 shortcut map off — a mismatch
-    // would silently drop the chips.
     expect(
       [
         ...container.querySelectorAll(
@@ -434,9 +403,6 @@ describe("ComposerPendingInputPanel", () => {
       },
     });
     render(<ComposerPendingInputPanel item={item} onSubmit={vi.fn()} />);
-    // The primitive validates Root.items against the rendered tree in a
-    // microtask and warns on any drift (missing item, wrong choice value
-    // or order, required/disabled mismatch).
     await act(async () => {
       await Promise.resolve();
     });
@@ -463,15 +429,11 @@ describe("ComposerPendingInputPanel", () => {
       "Something else…",
     ) as HTMLInputElement;
     free.focus();
-    // Dispatch a "2" keydown from inside the input — the guard should
-    // bail out so no option toggle happens.
     act(() => {
       free.dispatchEvent(
         new KeyboardEvent("keydown", { key: "2", bubbles: true }),
       );
     });
-    // No pick means Send stays disabled — free-text is still empty so
-    // the question remains unanswered.
     const send = screen.getByText("Send") as HTMLButtonElement;
     expect(send).toBeDisabled();
   });
@@ -484,15 +446,12 @@ describe("ComposerPendingInputPanel", () => {
     );
     const free = screen.getByTestId("aq-other-0") as HTMLInputElement;
     fireEvent.change(free, { target: { value: "my own answer" } });
-    // Shift+Enter must not reach the primitive's form-level Enter branch.
     fireEvent.keyDown(free, { key: "Enter", shiftKey: true });
     expect(activeQuestion(container)).toBe("Q1?");
     expect(onSubmit).not.toHaveBeenCalled();
-    // Plain Enter still advances, so the guard is narrow.
     fireEvent.keyDown(free, { key: "Enter" });
     expect(activeQuestion(container)).toBe("Q2?");
     expect(onSubmit).not.toHaveBeenCalled();
-    // ...and Shift+Enter on the last question does not submit either.
     const lastFree = screen.getByTestId("aq-other-1") as HTMLInputElement;
     fireEvent.change(lastFree, { target: { value: "another" } });
     fireEvent.keyDown(lastFree, { key: "Enter", shiftKey: true });
@@ -506,11 +465,9 @@ describe("ComposerPendingInputPanel", () => {
     expect(hints).toBeInTheDocument();
     expect(hints).toHaveTextContent("navigate");
     expect(hints).toHaveTextContent("next");
-    // The arrow keys the hint advertises are real <kbd> chips.
     expect(
       [...hints.querySelectorAll("kbd")].map((k) => k.textContent),
     ).toEqual(["←", "→", "Enter"]);
-    // Last question: the Enter hint tracks the primary action.
     fireEvent.click(screen.getByText("A1"));
     fireEvent.click(screen.getByText("Next"));
     expect(screen.getByTestId("aq-hints")).toHaveTextContent("send");
@@ -520,8 +477,6 @@ describe("ComposerPendingInputPanel", () => {
     const { container } = render(
       <ComposerPendingInputPanel item={makeAskItem()} onSubmit={vi.fn()} />,
     );
-    // The indicator / shortcut alignment classes key off this slot, so the
-    // description must not be a plain span.
     const described = container.querySelectorAll(
       "[data-slot=questionnaire-choice-description]",
     );
@@ -535,7 +490,6 @@ describe("ComposerPendingInputPanel", () => {
         .getByTestId("aq-option-0-0")
         .querySelector("[data-slot=questionnaire-choice-description]"),
     ).toHaveTextContent("Most popular");
-    // Options without a description render no slot node at all.
     const { container: bare } = render(
       <ComposerPendingInputPanel
         item={makeAskItem({
@@ -570,7 +524,6 @@ describe("ComposerPendingInputPanel", () => {
               { label: "main", description: "primary", preview: "diff: 12 files changed" },
               { label: "draft", description: "wip" },
               { label: "blank", description: "", preview: "" },
-              // Non-string previews must be coerced to null.
               { label: "num", description: "", preview: 42 },
               { label: "obj", description: "", preview: { nested: "yo" } },
             ],
@@ -602,8 +555,6 @@ describe("ComposerPendingInputPanel", () => {
         onSubmit={vi.fn()}
       />,
     );
-    // The panel should render nothing — the transcript marker in
-    // MessageList owns the resolved state.
     expect(container.firstChild).toBeNull();
   });
 
@@ -635,16 +586,13 @@ describe("ComposerPendingInputPanel", () => {
     const { container } = render(
       <ComposerPendingInputPanel item={item} onSubmit={vi.fn()} />,
     );
-    // Q1 page: option 0 has preview, option 1 does not.
     expect(screen.getByTestId("aq-option-0-0")).toHaveAttribute("data-state");
     expect(screen.getByTestId("aq-option-0-1")).not.toHaveAttribute(
       "data-state",
     );
-    // Advance to Q2.
     fireEvent.click(screen.getByText("A1"));
     fireEvent.click(screen.getByText("Next"));
     expect(activeQuestion(container)).toBe("Q2?");
-    // Q2 page: option 0 has no preview, option 1 has the preview.
     expect(screen.getByTestId("aq-option-1-0")).not.toHaveAttribute(
       "data-state",
     );
@@ -752,8 +700,6 @@ describe("ComposerPendingInputPanel", () => {
           onSkip={onSkip}
         />,
       );
-      // The native radio covering the row carries the option label as its
-      // value; that must not read as typed text.
       fireEvent.keyDown(screen.getByRole("radio", { name: /React/ }), {
         key: "Escape",
       });
@@ -772,7 +718,6 @@ describe("ComposerPendingInputPanel", () => {
       const free = screen.getByPlaceholderText("Something else…");
       fireEvent.change(free, { target: { value: "neither" } });
       fireEvent.keyDown(free, { key: "Escape" });
-      // Focus elsewhere in the form must not discard the text either.
       fireEvent.keyDown(screen.getByRole("radio", { name: /React/ }), {
         key: "Escape",
       });

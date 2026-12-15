@@ -5,10 +5,6 @@ import { accountName } from "@/stores/provider-accounts-store";
 import type { ProviderAccount } from "@/tauri/commands";
 import { accountInitials, type ThreadAccountView } from "../use-thread-account";
 
-/**
- * Initials on the bottom-right of a provider logo, telling accounts of one
- * provider apart. `current` marks the account the chat uses.
- */
 export function AccountBadge({
   account,
   current = false,
@@ -35,8 +31,6 @@ export function AccountBadge({
   );
 }
 
-/** Above the model list: the account the chat uses on this provider. Its
- *  tooltip says what choosing another account does. */
 export function AccountListHeader({ view, providerLabel }: { view: ThreadAccountView; providerLabel: string }) {
   const account = view.current;
   if (!account) return null;
@@ -70,7 +64,6 @@ export function AccountListHeader({ view, providerLabel }: { view: ThreadAccount
             <span className="shrink-0 rounded-sm bg-sel px-1.5 text-caption text-muted-foreground">
               {providerLabel}
             </span>
-            {/* The tooltip is hover-only; screen readers get it here. */}
             <span className="sr-only">{explainer}</span>
           </div>
         </TooltipTrigger>

@@ -31,16 +31,11 @@ import { COMPOSER_STRIP_SURFACE } from "../composer-surface";
 import { DeviceControl, WorkspaceControl, SCOPE_TRIGGER } from "./RunContextControl";
 import { Eyebrow } from "@/components/ui/eyebrow";
 
-// Module-scoped stable empty array — returning a fresh `[]` literal
-// from a Zustand selector triggers React's "getSnapshot should be
-// cached" warning and re-render loops.
 const EMPTY_WORKSPACES: WorkspaceSnapshot[] = [];
 
 export interface ThreadScopeRowProps {
   projectPicker: ReactNode;
-  /** No Git controls until the draft has a project root. */
   projectPath: string | null;
-  /** Device the thread runs on (`HostView.id`); `null` = this device. */
   hostId: number | null;
   onChangeHostId: (hostId: number | null) => void;
   checkoutMode: "current" | "worktree";
@@ -52,8 +47,6 @@ export interface ThreadScopeRowProps {
   onChangeBaseBranch: (branch: string) => void;
 }
 
-/** Only drafts can change where the first send will run. Bound chats
- *  display the workspace's read-only ComposerContextRow instead. */
 export function ThreadScopeRow({
   projectPicker,
   projectPath,
@@ -67,23 +60,6 @@ export function ThreadScopeRow({
   onChangeWorktreeName,
   onChangeBaseBranch,
 }: ThreadScopeRowProps) {
-  // Non-git projects can't have worktrees or base branches — hide the
-  // checkout + branch controls instead of letting a "New worktree" send
-  // die on the backend's `Not a git repository` error.
-  //
-  // Two-tier source for "is this project a git repo?":
-  //  1. Snapshot first — the matching workspace row's `is_git` flag
-  //     (optimistic `true` when the flag is unknown/undefined). This is
-  //     the common case: most targeted projects already have a live
-  //     workspace carrying the flag.
-  //  2. Async probe fallback — when NO workspace row matches
-  //     `projectPath` (a fresh draft targeting a just-opened project
-  //     before app-state hydrates, or a recent project with no live
-  //     workspace), the snapshot can't answer, so fall back to a live
-  //     `check_is_git_repo` probe cached per path. While the probe is in
-  //     flight (or if it returns a non-boolean — the dev mock's default
-  //     fallback, or an IPC failure) we stay optimistic `true` so the
-  //     controls never flash off.
   const workspaces = useAppStore(
     (s) => s.appState?.workspaces ?? EMPTY_WORKSPACES,
   );
@@ -92,19 +68,14 @@ export function ThreadScopeRow({
     return workspaces.find((w) => (w.project_root ?? w.cwd) === projectPath);
   }, [workspaces, projectPath]);
 
-  // Per-path probe cache for projects with no live workspace row.
   const [gitProbe, setGitProbe] = useState<Record<string, boolean>>({});
   useEffect(() => {
-    // Only probe when a project is targeted AND the snapshot can't answer
-    // (no workspace row matches). Skip once we already have a result.
     if (!projectPath || matchedWorkspace) return;
     if (projectPath in gitProbe) return;
     let cancelled = false;
     checkIsGitRepo(projectPath)
       .then((res) => {
         if (cancelled) return;
-        // A non-boolean (null/undefined from the dev mock's default
-        // fallback) stays optimistic-true, matching the snapshot default.
         setGitProbe((prev) => ({
           ...prev,
           [projectPath]: typeof res === "boolean" ? res : true,
@@ -123,14 +94,10 @@ export function ThreadScopeRow({
   const projectIsGit = useMemo(() => {
     if (!projectPath) return true;
     if (matchedWorkspace) return matchedWorkspace.is_git !== false;
-    // No workspace row — defer to the probe cache, staying optimistic
-    // (true) until it resolves.
     const probed = gitProbe[projectPath];
     return probed === undefined ? true : probed;
   }, [projectPath, matchedWorkspace, gitProbe]);
 
-  // A stale draft (or a project switch) can arrive with "worktree" mode
-  // already picked — snap it back so first send can't hit the error.
   useEffect(() => {
     if (!projectIsGit && checkoutMode === "worktree") {
       onChangeCheckoutMode("current");
@@ -181,8 +148,6 @@ export function ThreadScopeRow({
   );
 }
 
-// ── Device checkout label ──
-
 /** Stands in for the branch pill when the thread works in a device's
  *  current checkout. The branch there is whatever the device has checked
  *  out, which this machine can't read before the thread starts; the local
@@ -206,8 +171,6 @@ function DeviceCheckoutLabel({ hostId }: { hostId: number }) {
     </span>
   );
 }
-
-// ── Branch control ──
 
 type FilterMode = "all" | "worktrees";
 
@@ -245,16 +208,10 @@ function BranchControl({
     return set;
   }, [groups, projectPath]);
 
-  // Switching the thread's project invalidates the list — otherwise the
-  // fetch below sees a non-null `branches` and keeps serving the previous
-  // project's branches, including its checked-out one.
   useEffect(() => {
     setBranches(null);
   }, [projectPath]);
 
-  // Fetch eagerly on mount (not just on open) so the current/worktree
-  // mode's displayed branch corrects itself before the user opens the
-  // popover.
   useEffect(() => {
     if (!projectPath) return;
     if (branches !== null) return;
@@ -275,18 +232,11 @@ function BranchControl({
     };
   }, [projectPath, branches]);
 
-  // The branch actually checked out in the project directory, if the
-  // backend could resolve one (detached HEAD reports none).
   const headBranch = useMemo(
     () => branches?.find((b) => b.is_head)?.name ?? null,
     [branches],
   );
 
-  // Seed / auto-correct the base branch once the branch list loads. The
-  // checked-out branch wins: in "current checkout" mode that IS the branch
-  // the agent will work in, so showing anything else would promise a base
-  // the thread never gets. Only when no branch is flagged (detached HEAD)
-  // do we fall back to the main/master/first-branch guess.
   useEffect(() => {
     if (!branches || branches.length === 0) return;
     if (baseBranch && branches.some((b) => b.name === baseBranch)) return;
@@ -318,10 +268,6 @@ function BranchControl({
   const handleSelect = (name: string) => {
     noteChoice();
     setOpen(false);
-    // Picking a DIFFERENT branch while on "current checkout" can't
-    // silently repoint the user's real checkout — it means "branch
-    // off from there instead," so flip to a deferred worktree with
-    // the picked branch as its base.
     if (checkoutMode === "current" && name !== baseBranch) {
       onChangeCheckoutMode("worktree");
     }

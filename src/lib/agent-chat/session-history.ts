@@ -34,10 +34,6 @@ const BUCKET_LABELS: Record<SessionBucketKey, string> = {
   older: "Older",
 };
 
-// SQLite stores timestamps in UTC (`datetime('now')`), so we bucket
-// by UTC-day boundaries. This also makes the grouping deterministic
-// regardless of the machine's local timezone — important for tests
-// and consistent behaviour across a user's devices.
 function startOfUtcDay(date: Date): number {
   return Date.UTC(
     date.getUTCFullYear(),
@@ -66,16 +62,10 @@ function bucketForTimestamp(
  * rather than crashing.
  */
 export function parseSqliteTimestamp(value: string): number {
-  // Treat the raw timestamp as UTC by appending 'Z'.
   const iso = value.includes("T") ? value : value.replace(" ", "T") + "Z";
   return new Date(iso).getTime();
 }
 
-/**
- * Group a flat list of session records into date buckets suitable
- * for the header dropdown. Expects the input to be pre-ordered
- * `last_active_at DESC`; empty buckets are omitted.
- */
 export function groupSessionsByDate(
   sessions: AgentChatSessionRecord[],
   nowMs: number = Date.now(),
@@ -110,9 +100,6 @@ export function groupSessionsByDate(
     .filter((bucket) => bucket.sessions.length > 0);
 }
 
-/** Human-facing label for a session row. Falls back to a short
- *  suffix of the thread id when the auto-title hasn't landed yet
- *  (first user turn hasn't happened). */
 export function sessionDisplayTitle(session: AgentChatSessionRecord): string {
   if (session.title && session.title.trim().length > 0) {
     return session.title;

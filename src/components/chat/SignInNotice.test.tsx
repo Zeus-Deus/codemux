@@ -21,9 +21,6 @@ vi.mock("@/tauri/commands", () => ({
   activateWorkspace: () => Promise.resolve(),
 }));
 
-// The pane's mount probe leaves a `ready` report with no expiry, and a
-// signed-out run does not re-probe, so this is the state the card usually
-// renders against.
 function seedReadyClaude() {
   act(() => {
     useProviderHealth.setState({

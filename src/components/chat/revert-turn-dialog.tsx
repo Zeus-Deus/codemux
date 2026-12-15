@@ -13,7 +13,6 @@ import type { AgentChatTurnCheckpointRecord } from "@/tauri/commands";
 
 interface RevertTurnDialogProps {
   checkpoint: AgentChatTurnCheckpointRecord | null;
-  /** This turn plus every later one the revert removes. */
   turnCount: number;
   reverting: boolean;
   onOpenChange: (open: boolean) => void;

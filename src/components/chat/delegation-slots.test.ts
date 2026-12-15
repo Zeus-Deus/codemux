@@ -100,7 +100,6 @@ describe("delegation slots", () => {
     expect(groups[0]).toHaveLength(1);
     expect(groups[0][0].call?.id).toBe("tc-2");
     expect(groups[0][0].view).toBe(view);
-    // Neither the call nor the card leaks into the work log.
     expect(slots.some((slot) => slot.body.kind === "activity")).toBe(false);
   });
 
@@ -168,7 +167,6 @@ describe("delegation slots", () => {
     ]);
     const kinds = slots.map((slot) => slot.body.kind);
     expect(kinds).toEqual(["item", "turn_fold", "delegation", "item"]);
-    // A finished delegation stays put too.
     const done = buildTranscriptSlots([
       user(0),
       delegateCall(1, "c1"),
@@ -180,7 +178,6 @@ describe("delegation slots", () => {
   });
 
   it("does not split the work log at a card whose rows a call already shows", () => {
-    // One message: delegate_task and a Bash call, then the row's snapshot.
     const slots = buildTranscriptSlots(
       [user(0), delegateCall(1, "c1"), readTool(2), card(3, [row("c1")]), readTool(4)],
       true,
@@ -232,7 +229,6 @@ describe("delegation slots", () => {
   });
 
   it("keeps a gated call's approval prompt beside the card", () => {
-    // The card has no approval footer, so the standalone prompt must stay.
     const gated: ToolCallItem = { ...delegateCall(1, null), approval_request_id: "req-1" };
     const request: ChatViewItem = {
       kind: "permission_request",

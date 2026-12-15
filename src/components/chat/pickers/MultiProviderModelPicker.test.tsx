@@ -41,10 +41,7 @@ import { useAgentChatStore } from "@/stores/agent-chat-store";
 import { MultiProviderModelPicker } from "./MultiProviderModelPicker";
 import type { ReasoningControls } from "./reasoning-strip";
 
-// The app mounts one TooltipProvider at the root; tests supply it the same way.
 const render = (ui: ReactElement) => rtlRender(ui, { wrapper: TooltipProvider });
-
-// ── Fixtures ───────────────────────────────────────────────────────
 
 function makeModel(overrides: Partial<ChatModelInfo>): ChatModelInfo {
   return {
@@ -77,9 +74,6 @@ function makeCaps(models: ChatModelInfo[]): ProviderChatCapabilities {
 }
 
 const CLAUDE_CAPS = makeCaps([
-  // Opus carries the resolved-version + blurb the backend now serves
-  // for Claude rows; Haiku keeps `description: null` so we still cover
-  // the unchanged (subtitle == driver label) rendering.
   makeModel({
     id: "claude-opus-4-7",
     label: "Claude Opus 4.7",
@@ -177,8 +171,6 @@ beforeEach(() => {
     opencode: OPENCODE_CAPS,
   });
   useProviderCapabilities.setState({ refresh: originalCapabilitiesRefresh });
-  // Clear any favorites from a previous test so the search-boost
-  // assertions start from a known sort order.
   localStorage.clear();
   usePickerFavorites.setState({ favorites: [] });
   useCustomAcp.setState({ agents: null, bindings: {} });
@@ -191,8 +183,6 @@ afterEach(() => {
   localStorage.clear();
   usePickerFavorites.setState({ favorites: [] });
 });
-
-// ── Helpers ────────────────────────────────────────────────────────
 
 type Props = Parameters<typeof MultiProviderModelPicker>[0];
 
@@ -211,25 +201,19 @@ function renderPicker(overrides: Partial<Props> = {}) {
 
 async function openPicker(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByTestId("multi-provider-model-picker-trigger"));
-  // Wait for the popover content to mount.
   await screen.findByPlaceholderText("Search every provider's models…");
 }
 
-/** Focus opens the trigger's tooltip at once (hover waits out a delay);
- *  its accessible copy carries the full one-line text. */
 function triggerTooltip() {
   fireEvent.focus(screen.getByTestId("multi-provider-model-picker-trigger"));
   return screen.getByRole("tooltip");
 }
-
-// ── Tests ──────────────────────────────────────────────────────────
 
 describe("MultiProviderModelPicker — trigger", () => {
   it("keeps the OpenCode sub_provider in a hover reveal beside the model name", () => {
     renderPicker({ provider: "opencode", model: "openai/gpt-5" });
     const reveal = screen.getByTestId("multi-provider-model-picker-reveal");
     expect(reveal).toHaveTextContent(/^openai·$/);
-    // Collapsed until the pill is hovered or focused.
     expect(reveal).toHaveClass("w-0", "opacity-0");
     expect(screen.getByTestId("multi-provider-model-picker-trigger"))
       .toHaveTextContent(/GPT-5$/);
@@ -256,9 +240,6 @@ describe("MultiProviderModelPicker — trigger", () => {
   });
 
   it("reveals beside a neighbour only when the row's gap can absorb it", () => {
-    // Beside the access chip the reveal grows in flow (never over the
-    // chip), so it needs room in the row's flexible gap; without it the
-    // tooltip names the model instead.
     const row = (gapWidth: number) => (
       <div style={{ display: "flex" }}>
         <div>
@@ -280,7 +261,6 @@ describe("MultiProviderModelPicker — trigger", () => {
     );
     const { rerender } = render(row(20));
     const trigger = screen.getByTestId("multi-provider-model-picker-trigger");
-    // The footprint-keeping overlay is for a pill alone in its row only.
     expect(trigger.className).not.toMatch(/(^|\s)(?!only:)[\w:-]*-m[lr]-\(--model-reveal-w\)/);
     fireEvent.focus(trigger);
     expect(screen.getByRole("tooltip")).toBeInTheDocument();
@@ -308,8 +288,6 @@ describe("MultiProviderModelPicker — trigger", () => {
   });
 
   it("names the provider's default model when none is chosen", () => {
-    // The session starts on the catalog's leading model, so the pill
-    // names it rather than reading as a required step.
     renderPicker({ provider: "codex", model: null });
     const trigger = screen.getByTestId("multi-provider-model-picker-trigger");
     expect(trigger).toHaveTextContent("GPT-5.4 (Codex)");
@@ -322,19 +300,12 @@ describe("MultiProviderModelPicker — trigger", () => {
     await openPicker(user);
     const popup = screen.getByRole("dialog", { name: "Choose model" });
     expect(popup).toBeInTheDocument();
-    // A short window caps the popup and lets it scroll, so the effort and
-    // speed strip under the lists is never cut off.
     expect(popup.className).toContain("max-h-(--radix-popover-content-available-height)");
     expect(popup.className).toContain("overflow-y-auto");
     expect(screen.getByRole("combobox", { name: "Search models" })).toBeInTheDocument();
   });
 
   it("resolves a dangling stored 'default' id to the first roster model", () => {
-    // Persisted drafts/threads from before the backend folded the
-    // "default" alias row out of the roster still carry that id. When
-    // the alias is absent, models[0] is the concrete model it resolved
-    // to — the trigger must show that model's label (and description
-    // tooltip), not the raw "default" string.
     renderPicker({ provider: "claude", model: "default" });
     const trigger = screen.getByTestId("multi-provider-model-picker-trigger");
     expect(trigger).toHaveTextContent("Claude Opus 4.7");
@@ -422,7 +393,6 @@ describe("MultiProviderModelPicker — effort, speed and context", () => {
       within(within(strip).getByRole("group", { name: "Context window" })).getByRole("radio", { name: "200k" }),
     );
     expect(controls.onContextWindowChange).toHaveBeenCalledWith("200k");
-    // Still open: the three are set together.
     expect(screen.getByTestId("reasoning-strip")).toBeInTheDocument();
   });
 
@@ -462,8 +432,6 @@ describe("MultiProviderModelPicker — model descriptions", () => {
 
     const rows = screen.getAllByTestId("multi-provider-model-row");
     const opusRow = rows.find((r) => r.textContent?.includes("Claude Opus 4.7"))!;
-    // The row's quiet detail is the description on the same line; the
-    // full line, led by the driver label, is the row's tooltip.
     expect(within(opusRow).getByTestId("multi-provider-model-row-detail"))
       .toHaveTextContent("Opus 4.8 with 1M context · Best for everyday, complex tasks");
     expect(opusRow).toHaveAttribute(
@@ -477,7 +445,6 @@ describe("MultiProviderModelPicker — model descriptions", () => {
 
   it.each([
     ["claude-opus-4-7", /^Claude Opus 4\.7 · Opus 4\.8 with 1M context · Best for everyday, complex tasks/],
-    // Just the label when the active model has no description.
     ["claude-haiku-4-5", /^Claude Haiku 4\.5$/],
   ])("icon-only tooltip for %s carries the description when there is one", (model, text) => {
     renderPicker({ provider: "claude", model, iconOnly: true });
@@ -489,8 +456,6 @@ describe("MultiProviderModelPicker — model descriptions", () => {
     renderPicker({ provider: "opencode", model: "openai/gpt-5" });
     await openPicker(user);
     expect(screen.getByPlaceholderText("Search every provider's models…")).toHaveFocus();
-    // The reveal and open styling key on the popover's `data-state`; the
-    // tooltip around the same button must not overwrite it.
     expect(screen.getByTestId("multi-provider-model-picker-trigger"))
       .toHaveAttribute("data-state", "open");
   });
@@ -538,8 +503,6 @@ describe("MultiProviderModelPicker — provider rail", () => {
     const user = userEvent.setup();
     renderPicker();
     await openPicker(user);
-    // Seeded after opening, so the picker's own health refresh cannot
-    // replace it.
     act(() => {
       useProviderHealth.setState((state) => ({
         slots: {
@@ -595,7 +558,6 @@ describe("MultiProviderModelPicker — provider rail", () => {
     expect(screen.getByTestId("provider-rail-acp-a1")).toHaveAccessibleName("Agent One");
     expect(screen.getByTestId("provider-rail-acp-a2")).toHaveAccessibleName("Agent Two");
     expect(screen.queryByTestId("provider-rail-acp-off")).not.toBeInTheDocument();
-    // Each agent adds an entry, so the rail must scroll inside the fixed-height popup.
     expect(screen.getByTestId("multi-provider-rail")).toHaveClass("min-h-0", "overflow-y-auto");
     await user.click(screen.getByTestId("provider-rail-acp-a2"));
     expect(screen.getByTestId("custom-acp-models")).toHaveTextContent("Agent Two");
@@ -627,9 +589,6 @@ describe("MultiProviderModelPicker — provider rail", () => {
     renderPicker();
     await openPicker(user);
 
-    // Sanity: Claude is selected, Claude models present, Codex models absent.
-    // Use `getAllByText` because the trigger label also reads "Claude
-    // Opus 4.7"; we scope to model rows by `data-testid`.
     const initialRows = screen.getAllByTestId("multi-provider-model-row");
     expect(
       initialRows.some((r) => r.textContent?.includes("Claude Opus 4.7")),
@@ -640,7 +599,6 @@ describe("MultiProviderModelPicker — provider rail", () => {
 
     await user.click(screen.getByTestId("provider-rail-codex"));
 
-    // After switch: Codex models present, Claude gone.
     await waitFor(() => {
       const rows = screen.getAllByTestId("multi-provider-model-row");
       expect(rows.some((r) => r.textContent?.includes("GPT-5.4 (Codex)"))).toBe(
@@ -664,12 +622,8 @@ describe("MultiProviderModelPicker — provider rail", () => {
     await openPicker(user);
 
     const opencodeBtn = screen.getByTestId("provider-rail-opencode");
-    // Visual cue: `data-unavailable="true"` is the test-stable hook
-    // for the dimmed-icon styling. The Tailwind opacity-40 class is
-    // applied via the same gate.
     expect(opencodeBtn).toHaveAttribute("data-unavailable", "true");
 
-    // Sanity: Claude & Codex rail icons stay un-dimmed.
     expect(
       screen
         .getByTestId("provider-rail-claude")
@@ -681,8 +635,6 @@ describe("MultiProviderModelPicker — provider rail", () => {
         .getAttribute("data-unavailable"),
     ).toBeNull();
 
-    // The rail entry is still clickable so the user can see the
-    // empty-state install hint.
     await user.click(opencodeBtn);
     expect(
       await screen.findByText("OpenCode not detected on your system"),
@@ -701,10 +653,6 @@ describe("MultiProviderModelPicker — provider rail", () => {
     await openPicker(user);
 
     const codexBtn = screen.getByTestId("provider-rail-codex");
-    // The harvest returns a prefixed string with a colon + hint; the
-    // rail must still recognise the prefix and dim the icon (the old
-    // implementation only special-cased the bare `opencode_not_installed`
-    // token and let Codex fall through to a no-op).
     expect(codexBtn).toHaveAttribute("data-unavailable", "true");
   });
 
@@ -714,8 +662,6 @@ describe("MultiProviderModelPicker — provider rail", () => {
     await openPicker(user);
     await user.click(screen.getByTestId("provider-rail-opencode"));
 
-    // Each OpenCode row names its upstream in its detail, and its tooltip
-    // reads "OpenCode · {sub_provider}".
     await waitFor(() => {
       const titles = screen
         .getAllByTestId("multi-provider-model-row")
@@ -738,17 +684,11 @@ describe("MultiProviderModelPicker — search", () => {
     renderPicker({ provider: "claude" });
     await openPicker(user);
 
-    // The provider rail's buttons precede the input in the DOM, so a
-    // default first-tabbable autofocus would land on the rail — the
-    // open-autofocus handler must aim at the input itself.
     const input = screen.getByPlaceholderText("Search every provider's models…");
     expect(input).toHaveFocus();
 
-    // Deliberately NO click — keystrokes go wherever focus already is.
     await user.keyboard("gpt");
     expect(input).toHaveValue("gpt");
-    // Codex AND OpenCode/openai-namespaced models appear even though the
-    // Claude rail is active; Claude rows are filtered out.
     await waitFor(() => {
       const rows = screen.getAllByTestId("multi-provider-model-row");
       expect(rows.some((r) => r.textContent?.includes("GPT-5.4 (Codex)"))).toBe(true);
@@ -762,8 +702,6 @@ describe("MultiProviderModelPicker — search", () => {
     renderPicker();
     await openPicker(user);
 
-    // Match by sub_provider name only — "openrouter" lives in
-    // sub_provider, not in the label or id.
     await user.type(
       screen.getByPlaceholderText("Search every provider's models…"),
       "openrouter",
@@ -830,8 +768,6 @@ describe("MultiProviderModelPicker — empty + error states", () => {
   });
 
   it("keeps harvested Grok models visible when the health probe is failing", async () => {
-    // Every failed send force-re-probes health, so a transient probe error
-    // must not blank the rail — the running session's own model is in there.
     useProviderHealth.setState((state) => ({
       slots: {
         ...state.slots,
@@ -871,9 +807,6 @@ describe("MultiProviderModelPicker — empty + error states", () => {
           finishHealthRefresh = () => resolve(null);
         }),
     );
-    // Opening the picker is itself an intent to discover, so the store
-    // harvests once before the click. That first harvest still can't reach
-    // the signed-out CLI; the rail click is the recovery that succeeds.
     let grokHarvests = 0;
     const refreshCapabilities = vi
       .fn()
@@ -901,7 +834,6 @@ describe("MultiProviderModelPicker — empty + error states", () => {
     expect(screen.queryByText("Grok is not signed in")).not.toBeInTheDocument();
   });
 
-  // ("OpenCode not detected" is covered by the dimmed-rail test above.)
   it.each([
     ["Grok sign-in guidance for a live discovery auth error", "grok",
       { grok: null, grokError: "grok_not_authenticated: cached token expired" },
@@ -915,7 +847,6 @@ describe("MultiProviderModelPicker — empty + error states", () => {
     ["'Codex not detected' when codex_not_installed", "codex",
       { codex: null, codexError: "codex_not_installed: Install Codex CLI from https://github.com/openai/codex and ensure `codex` is on PATH." },
       ["Codex not detected on your system"]],
-    // The hint surfaces the actual command the user has to run.
     ["'Codex is not signed in' when codex_not_authenticated", "codex",
       { codex: null, codexError: "codex_not_authenticated: Run `codex login` and try again." },
       ["Codex is not signed in", "codex login"]],
@@ -982,9 +913,6 @@ describe("MultiProviderModelPicker — selection", () => {
   });
 
   it("highlights the first roster row when the stored id is a dangling 'default'", async () => {
-    // Same alias-fold scenario as the trigger test: the active-row
-    // comparison must run against the RESOLVED id, so the row for
-    // models[0] carries data-active instead of nothing highlighting.
     const user = userEvent.setup();
     renderPicker({ provider: "claude", model: "default" });
     await openPicker(user);
@@ -998,8 +926,6 @@ describe("MultiProviderModelPicker — selection", () => {
   });
 
   it("does not highlight any row for a genuinely unknown stored id", async () => {
-    // The resolution fallback is scoped to the literal "default"
-    // alias — an unknown id must not silently claim models[0].
     const user = userEvent.setup();
     renderPicker({ provider: "claude", model: "claude-future-9000" });
     await openPicker(user);
@@ -1025,18 +951,13 @@ describe("MultiProviderModelPicker — selection", () => {
   });
 });
 
-// ── Stage 6 — favorites ────────────────────────────────────────────
-
 describe("MultiProviderModelPicker — favorites", () => {
   it("renders a star on every row, fills favorited ones, and bubbles them to the top of the rail's list", async () => {
     const user = userEvent.setup();
-    // Favorite the SECOND row (Haiku) so its insertion-order spot is
-    // the bottom; the favorites sort must lift it above Opus.
     usePickerFavorites.getState().toggle("claude", "claude-haiku-4-5");
     renderPicker();
     await openPicker(user);
 
-    // Only Claude is on the rail by default.
     const stars = screen.getAllByTestId("model-row-favorite-toggle");
     expect(stars).toHaveLength(CLAUDE_CAPS.models.length);
     const rows = screen.getAllByTestId("multi-provider-model-row");
@@ -1054,8 +975,6 @@ describe("MultiProviderModelPicker — favorites", () => {
     });
     await openPicker(user);
 
-    // Click the star on the *non-active* row (Haiku) so we can
-    // confirm the click didn't trigger a selection.
     const rows = screen.getAllByTestId("multi-provider-model-row");
     const haikuRow = rows.find((r) =>
       r.textContent?.includes("Claude Haiku 4.5"),
@@ -1071,9 +990,7 @@ describe("MultiProviderModelPicker — favorites", () => {
     expect(
       usePickerFavorites.getState().isFavorite("claude", "claude-haiku-4-5"),
     ).toBe(true);
-    // The selection handler must NOT have fired.
     expect(onProviderModelChange).not.toHaveBeenCalled();
-    // Picker must still be open (selection would have closed it).
     expect(
       screen.getByPlaceholderText("Search every provider's models…"),
     ).toBeInTheDocument();
@@ -1081,10 +998,6 @@ describe("MultiProviderModelPicker — favorites", () => {
 
   it("favorites bubble to the top of search results across providers", async () => {
     const user = userEvent.setup();
-    // Cross-provider favorites: a Codex one + an OpenCode one. A
-    // generic search ("5") matches all of {GPT-5.4, GPT-5.4 Mini,
-    // GPT-5.3 Codex, GPT-5, Sonnet 4.6, Haiku 4.5}; the favorites
-    // must surface ABOVE the non-favorites.
     usePickerFavorites.getState().toggle("codex", "gpt-5.3-codex");
     usePickerFavorites.getState().toggle("opencode", "openai/gpt-5");
     renderPicker();
@@ -1095,16 +1008,10 @@ describe("MultiProviderModelPicker — favorites", () => {
     await waitFor(() => {
       const rows = screen.getAllByTestId("multi-provider-model-row");
       const order = rows.map((r) => r.textContent ?? "");
-      // First two rows should be the favorites — order between them
-      // is undefined (insertion order, not provider rail order), so
-      // assert membership not exact slot.
       const top2 = order.slice(0, 2).join("|");
       expect(top2).toMatch(/GPT-5.3 Codex|GPT-5\b/);
       expect(top2.match(/GPT-5\b/)).not.toBeNull();
       expect(top2.match(/GPT-5.3 Codex/)).not.toBeNull();
-      // A non-favorite that also matches the query must come AFTER
-      // both favorites. Haiku 4.5 matches the "5" query and is not
-      // favorited; pin it as a non-favorite floor.
       const haikuIdx = order.findIndex((t) =>
         t.includes("Claude Haiku 4.5"),
       );
@@ -1122,17 +1029,14 @@ describe("MultiProviderModelPicker — favorites", () => {
     renderPicker();
     await openPicker(user);
 
-    // Initial state: Haiku at top.
     let rows = screen.getAllByTestId("multi-provider-model-row");
     expect(rows[0]?.textContent).toContain("Claude Haiku 4.5");
 
-    // Click the star on the (now-favorited) top row.
     const haikuStar = rows[0]!.querySelector(
       '[data-testid="model-row-favorite-toggle"]',
     ) as HTMLElement;
     await user.click(haikuStar);
 
-    // Sort should rerun: Opus moves to top, Haiku to bottom.
     await waitFor(() => {
       rows = screen.getAllByTestId("multi-provider-model-row");
       expect(rows[0]?.textContent).toContain("Claude Opus 4.7");
@@ -1156,9 +1060,6 @@ describe("MultiProviderModelPicker — favorites", () => {
 
   it("favorites tab appears once a favorite exists and shows cross-driver favorited rows", async () => {
     const user = userEvent.setup();
-    // Cross-driver: one Claude favorite + one OpenCode favorite. The
-    // favorites tab should bundle both regardless of which rail is
-    // active.
     usePickerFavorites
       .getState()
       .toggle("claude", "claude-haiku-4-5");
@@ -1168,7 +1069,6 @@ describe("MultiProviderModelPicker — favorites", () => {
     renderPicker({ provider: "codex", model: "gpt-5.4" });
     await openPicker(user);
 
-    // Tab is now rendered.
     const favTab = screen.getByTestId("provider-rail-favorites");
     expect(favTab).toBeInTheDocument();
 
@@ -1176,7 +1076,6 @@ describe("MultiProviderModelPicker — favorites", () => {
     await waitFor(() => {
       const rows = screen.getAllByTestId("multi-provider-model-row");
       const labels = rows.map((r) => r.textContent ?? "");
-      // Both favorited rows surface; non-favorited rows do not.
       expect(labels.some((l) => l.includes("Claude Haiku 4.5"))).toBe(true);
       expect(labels.some((l) => l.includes("Grok 2"))).toBe(true);
       expect(labels.some((l) => l.includes("GPT-5.4 (Codex)"))).toBe(false);
@@ -1185,16 +1084,9 @@ describe("MultiProviderModelPicker — favorites", () => {
   });
 
   it("renders a FREE badge on free-tier rows and sorts them above paid ones", async () => {
-    // Reseed the OpenCode caps so two of three rows are free-tier.
-    // Sort behaviour:
-    //   1. favorites first (none here)
-    //   2. free models bubble above paid
-    //   3. insertion order preserved within each tier
     const FREE_OPENCODE_CAPS: ProviderChatCapabilities = {
       ...OPENCODE_CAPS,
       models: [
-        // Insertion order: paid, free, paid, free. After sort the
-        // two free rows must precede the two paid rows.
         makeModel({
           id: "openai/gpt-5",
           label: "GPT-5",
@@ -1234,21 +1126,15 @@ describe("MultiProviderModelPicker — favorites", () => {
 
     const rows = await screen.findAllByTestId("multi-provider-model-row");
     const labels = rows.map((r) => r.textContent ?? "");
-    // Free rows occupy the top two slots regardless of insertion
-    // order.
     expect(labels[0]).toMatch(/Grok 2|Llama 3\.3/);
     expect(labels[1]).toMatch(/Grok 2|Llama 3\.3/);
-    // Paid rows follow.
     expect(labels[2]).not.toMatch(/Grok 2|Llama 3\.3/);
 
-    // FREE badges render only on the two free rows.
     const badges = screen.getAllByTestId("model-row-free-badge");
     expect(badges).toHaveLength(2);
   });
 
   it("favorites still beat free-tier in sort order", async () => {
-    // A favorited paid model must outrank a non-favorited free
-    // model — the favorites tier is the strongest sort signal.
     const MIXED_OPENCODE_CAPS: ProviderChatCapabilities = {
       ...OPENCODE_CAPS,
       models: [
@@ -1279,8 +1165,8 @@ describe("MultiProviderModelPicker — favorites", () => {
     await user.click(screen.getByTestId("provider-rail-opencode"));
 
     const rows = await screen.findAllByTestId("multi-provider-model-row");
-    expect(rows[0]?.textContent).toContain("GPT-5"); // favorited paid
-    expect(rows[1]?.textContent).toContain("Llama 3.3"); // free, no favorite
+    expect(rows[0]?.textContent).toContain("GPT-5");
+    expect(rows[1]?.textContent).toContain("Llama 3.3");
   });
 
 });
@@ -1301,13 +1187,9 @@ describe("MultiProviderModelPicker — openSignal", () => {
     screen.queryByPlaceholderText("Search every provider's models…") !== null;
 
   it("consumes the signal once — re-enabling after a consumed signal does not reopen", async () => {
-    // Signal arrives while the picker is disabled → stays closed.
     const { rerender } = renderSignal(1, true);
     expect(isOpen()).toBe(false);
 
-    // Session becomes ready (`disabled` → false) WITHOUT a new signal.
-    // The old effect reopened on every `disabled` transition; consuming
-    // the signal via a ref keeps the picker closed here.
     rerender(
       <MultiProviderModelPicker
         provider="claude"
@@ -1319,7 +1201,6 @@ describe("MultiProviderModelPicker — openSignal", () => {
     );
     expect(isOpen()).toBe(false);
 
-    // A genuine new `/model` press (incremented signal) still opens it.
     rerender(
       <MultiProviderModelPicker
         provider="claude"
@@ -1335,15 +1216,8 @@ describe("MultiProviderModelPicker — openSignal", () => {
 });
 
 describe("MultiProviderModelPicker — jump shortcuts", () => {
-  // The handler is a window capture-phase listener, so we dispatch
-  // raw keydown events at the window. Digit detection is based on
-  // `event.code` (physical key), which lets us simulate layouts
-  // where the digit row is shifted: the produced `key` is then a
-  // non-digit character even though `code` is still "Digit1".
   it.each([
     ["Ctrl+digit via event.code", { key: "2", code: "Digit2" }, "claude-haiku-4-5"],
-    // Layouts with a shifted digit row emit e.g. "&" for the physical 1
-    // key when Shift is up; only `code` identifies the digit.
     ["a non-digit produced key (shifted-digit layouts)", { key: "&", code: "Digit1" }, "claude-opus-4-7"],
     ["numpad digits", { key: "2", code: "Numpad2" }, "claude-haiku-4-5"],
   ])("selects the Nth row for %s", async (_name, keys, model) => {
@@ -1377,7 +1251,6 @@ describe("MultiProviderModelPicker — jump shortcuts", () => {
       ctrlKey: true,
       altKey: true,
     });
-    // No modifier at all: plain digit typing must reach the search box.
     fireEvent.keyDown(window, { key: "1", code: "Digit1" });
 
     expect(onProviderModelChange).not.toHaveBeenCalled();

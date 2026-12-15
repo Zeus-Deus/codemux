@@ -77,35 +77,6 @@ import {
   type ReasoningControls,
 } from "./reasoning-strip";
 
-/**
- * Step 12 Stage 4 — unified provider + model picker.
- *
- * Replaces the side-by-side `ProviderPicker + ModelPicker` pair with a
- * single 2-column popover: a provider rail on the left + a searchable
- * model list on the right. Federates OpenCode's per-`sub_provider`
- * model catalogue under one rail entry whose row subtitles read as
- * `OpenCode · {sub_provider}`. Codex is finally surfaced too — the
- * old picker's `ENABLE_PROVIDER_PICKER` flag gated it out of the UI
- * even though the backend has shipped 4 Codex models since Step 6-9.
- *
- * Locked decisions for v1:
- *
- * * No favorites (Stage 6).
- * * No keyboard shortcuts beyond cmdk's arrow + enter (Ctrl+1..9
- *   collides with workspace switching).
- * * Single instance per driver (Stage 5 — no per-instance accent
- *   badges yet; the `sub_provider` row subtitle is the only
- *   federation hint).
- * * Search collapses provider grouping into a flat result list across
- *   ALL providers; clearing the search snaps back to "show only the
- *   rail-selected provider's models".
- *
- * The entire surface is keyed off `provider-capabilities-store`, so
- * loading / error / connected states are live and refresh independently
- * per provider — an OpenCode harvest failure cannot block Claude/Codex
- * from rendering.
- */
-
 const ALL_PROVIDERS: ReadonlyArray<{
   kind: AgentChatProviderKind;
   label: string;
@@ -137,19 +108,11 @@ function filterProviders(
   return ALL_PROVIDERS.filter((p) => allowedSet.has(p.kind));
 }
 
-/** Discriminated shape for the prefixed error strings the capability
- *  harvest emits. The OpenCode adapter ships bare tokens
- *  (`opencode_not_installed`); the Codex adapter ships
- *  `codex_<kind>: <hint>` so each failure mode can render distinct UX
- *  without re-querying the backend. Anything we can't classify lands
- *  in `unknown` and falls through to the generic "Unavailable" copy. */
 type ProviderErrorKind =
   "not_installed" | "not_authenticated" | "harvest_failed" | "unknown";
 
 interface ParsedProviderError {
   kind: ProviderErrorKind;
-  /** Backend-supplied hint (the bit after the colon). Null for the
-   *  bare-token OpenCode case where no hint was attached. */
   detail: string | null;
 }
 
@@ -183,8 +146,6 @@ function parseProviderError(error: string | null): ParsedProviderError | null {
   }
 }
 
-/** Turn an ACP provider's failed health probe into the prefixed
- *  capability-error vocabulary, so the rail can say why it is empty. */
 function healthCapabilityError(
   provider: "grok" | "antigravity",
   report: ProviderHealthReport | null,
@@ -221,46 +182,19 @@ interface Props {
     model: string | null,
   ) => void;
   disabled?: boolean;
-  /**
-   * Optional allowlist of providers. When omitted (chat usage), every
-   * provider is shown. When set (settings → commit messages), only
-   * those providers render in the rail and only their models appear in
-   * cross-provider search. Used by surfaces whose backend supports a
-   * subset of the providers — e.g. commit messages is claude-only on
-   * the Rust side, so passing `["claude"]` here keeps the picker
-   * visually consistent with the resolver picker while preventing the
-   * user from choosing a model the backend will reject.
-   */
   allowedProviders?: ReadonlyArray<AgentChatProviderKind>;
-  /** Imperative open request — increments each time the composer's
-   *  `/model` slash command fires. `0` / `undefined` means "no
-   *  request yet"; any increment pops the picker open. */
   openSignal?: number;
-  /** Narrow composer: show only the model's leaf name, without a
-   *  path or brand prefix. */
   leafLabel?: boolean;
-  /** Tight composer: only the provider mark; the model name moves to the
-   *  tooltip and accessible name. */
   iconOnly?: boolean;
-  /** Footer row (default) or the context row under the composer. */
   placement?: PickerPlacement;
-  /** The current model's effort, speed and context choices. When given,
-   *  the trigger names them beside the model and the popup sets them in a
-   *  strip under the list, so one picker does both jobs. */
   reasoning?: ReasoningControls;
 }
 
 interface ResolvedRow {
   model: ChatModelInfo;
-  /** Driver kind the model came from. Drives the provider icon
-   *  rendered next to the secondary subtitle line. */
   provider: AgentChatProviderKind;
 }
 
-/** Pseudo-provider for the "favorites" rail entry. Renders all
- *  favorited rows across drivers in one list. Kept as a string union
- *  with `AgentChatProviderKind` so the rest of the rail logic stays
- *  uniform. */
 type RailKey = AgentChatProviderKind | "favorites";
 
 interface AcpRailEntry {
@@ -268,19 +202,10 @@ interface AcpRailEntry {
   name: string;
 }
 
-/** The jump-shortcut modifier's chip label ("⌘1" on macOS, "Ctrl+1"
- *  elsewhere). */
 const JUMP_MOD_LABEL = IS_MAC ? "⌘" : "Ctrl+";
 
-/** Room the composer row's flexible gap keeps once the reveal has taken its
- *  share: the footer's minimum gap, so its fit ladder never steps. */
 const REVEAL_GAP_FLOOR_PX = 96;
 
-/** Whether the pill's hover reveal can open without covering or squeezing
- *  a neighbour. Alone in its row it overlays the free space beside it;
- *  with neighbours it grows in flow, which the row's nearest flexible gap
- *  (a following sibling of the pill or of one of its wrappers) must
- *  absorb. */
 function revealFits(trigger: HTMLElement, revealWidth: number): boolean {
   if (trigger.parentElement?.childElementCount === 1) return true;
   let el: HTMLElement | null = trigger;
@@ -315,14 +240,10 @@ export function MultiProviderModelPicker({
   const activeAcpAgentId = provider === "acp" ? acpBinding?.agent_id ?? acpSelection ?? null : null;
   const [open, setOpen] = useState(false);
   const [railKey, setRailKey] = useState<RailKey>(provider);
-  // Which custom agent the "acp" rail key points at — each agent is its
-  // own rail entry, so the kind alone doesn't identify the selection.
   const [railAcpAgentId, setRailAcpAgentId] = useState<string | null>(activeAcpAgentId);
   const [query, setQuery] = useState("");
   const switchHint = useSwitchHint(hermesThreadId, provider, railKey);
 
-  // A provider signed in more than once shows each account as its own
-  // rail entry; the chat's account rides on the trigger's logo.
   const claudeAccount = useThreadAccount("claude", hermesThreadId);
   const codexAccount = useThreadAccount("codex", hermesThreadId);
   const accountView = (kind: RailKey): ThreadAccountView | null =>
@@ -332,8 +253,6 @@ export function MultiProviderModelPicker({
         ? codexAccount
         : null;
   const currentAccount = accountView(provider)?.current ?? null;
-  // The usage-limit notice's "Choose account…" opens the picker on the
-  // limited provider.
   const pickerRequest = useProviderAccounts((s) => s.pickerRequest);
   const lastPickerRequest = useRef(pickerRequest?.seq);
   const requestedRail = useRef<RailKey | null>(null);
@@ -348,7 +267,6 @@ export function MultiProviderModelPicker({
     if (!open) return;
     if (claudeAccount.multi) claudeAccount.refreshIdentities();
     if (codexAccount.multi) codexAccount.refreshIdentities();
-    // Once per opening; the views re-render as answers arrive.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
@@ -364,11 +282,6 @@ export function MultiProviderModelPicker({
       if (!disabled) setOpen(true);
     }
   }, [openSignal, disabled]);
-  // Filter the providers list once per render. Memoized via the
-  // identity of `allowedProviders` so consumers passing a stable
-  // array reference (the common case) don't churn the rail.
-  // Providers turned off in Settings → Providers leave the rail, except the
-  // one this chat already runs on, so its current model stays visible.
   const disabledProviders = useDisabledProviders();
   const visibleProviders = useMemo(
     () => filterProviders(provider === "acp" && acpFixed ? ["acp"] : allowedProviders)
@@ -426,10 +339,6 @@ export function MultiProviderModelPicker({
     const profile = hermesThreadId ? s.selections[hermesThreadId] : undefined;
     return profile ? s.catalogs[hermesProfileKey(profile)]?.value?.session.models?.availableModels.find(m => m.modelId === model)?.name : undefined;
   });
-  // An extra Codex account signs in on its own, so it lists its own models
-  // (and its own sign-in errors), refreshed whenever it becomes the choice.
-  // The account badge can use cached data. The open effect below owns
-  // discovery, including when another provider's picker is mounted.
   const codexCatalog = useNativeCapabilities("codex", hermesThreadId, false);
   const codexAccountId = codexCatalog.accountId;
   useEffect(() => {
@@ -454,33 +363,15 @@ export function MultiProviderModelPicker({
   const antigravityHealthReport = useProviderHealth(
     (state) => state.slots.antigravity.report,
   );
-  // Grok and Antigravity have live health probes feeding the picker,
-  // so a probe failure can describe WHY discovery is empty (not installed /
-  // not signed in) more precisely than the cached capability error. It only
-  // changes the message shown next to an empty rail — it never withdraws
-  // models we already harvested: an unhealthy probe is often transient (a
-  // slow ACP handshake re-probed after any failed send) and blanking the
-  // rail would also hide the model the session is currently running.
   const grokAvailabilityError =
     allCaps.grokError ?? healthCapabilityError("grok", grokHealthReport);
   const antigravityAvailabilityError =
     allCaps.antigravityError ??
     healthCapabilityError("antigravity", antigravityHealthReport);
 
-  // Subscribe to the favorites array so toggling a star while the
-  // popover is open re-sorts the visible rows immediately. Reading
-  // the whole array (rather than calling `isFavorite` lazily) is
-  // what tells zustand to re-render this component on every toggle.
   const favoritesArray = usePickerFavorites((s) => s.favorites);
   const favoritesSet = useMemo(() => new Set(favoritesArray), [favoritesArray]);
 
-  // The favorites pseudo-tab in the rail must be gated on favorites
-  // FOR THE CURRENTLY VISIBLE PROVIDERS, not on the unfiltered total.
-  // Without this filter, a picker with `allowedProviders=["claude"]`
-  // and only Codex/OpenCode favorites would show an empty favorites
-  // tab — which looks like the favorites silently disappeared. Each
-  // favorites key is `${provider}::${id}`, so we filter by the
-  // provider prefix.
   const visibleFavoritesCount = useMemo(() => {
     if (!allowedProviders || allowedProviders.length === 0) {
       return favoritesArray.length;
@@ -493,9 +384,6 @@ export function MultiProviderModelPicker({
     }).length;
   }, [favoritesArray, allowedProviders]);
 
-  // Provider model rows, organised so we can switch between
-  // "single-provider list" and "all-providers flat list" without
-  // re-iterating the whole capabilities store on every keystroke.
   const rowsByProvider = useMemo<
     Record<AgentChatProviderKind, ResolvedRow[]>
   >(() => {
@@ -513,23 +401,14 @@ export function MultiProviderModelPicker({
 
   const visibleRows = useMemo<ResolvedRow[]>(() => {
     const trimmed = query.trim().toLowerCase();
-    // Cross-provider search only ever flattens the providers we've been
-    // allowed to show — passing an `allowedProviders` allowlist must
-    // keep restricted models out of search results too, not just the
-    // rail.
     const allRows = visibleProviders.flatMap(
       (p) => rowsByProvider[p.kind] ?? [],
     );
     const base = trimmed
-      ? // Search collapses both rail entries and provider grouping —
-        // flatten all rows then filter. Order: claude, codex, opencode
-        // (rail order). Favorites filter is implicit (favorited rows
-        // still appear if they match the query).
+      ?
         allRows.filter((row) => matchesQuery(row, trimmed))
       : railKey === "favorites"
-        ? // Favorites tab: every starred row across drivers, in
-          // rail-order (claude → codex → opencode) so the layout
-          // stays predictable as the user adds/removes stars.
+        ?
           allRows.filter((row) =>
             favoritesSet.has(pickerFavoriteKey(row.provider, row.model.id)),
           )
@@ -557,12 +436,6 @@ export function MultiProviderModelPicker({
     });
   }, [query, railKey, rowsByProvider, favoritesSet, visibleProviders]);
 
-  // mod+1..9 jump shortcuts — bound to the first nine rows of the
-  // CURRENT list (search filter, rail tab, and favorites sort all
-  // respected, since `visibleRows` is the exact array the list
-  // renders). Window capture-phase listener so the shortcut fires
-  // even while the search input holds focus; registered only while
-  // the popover is open. Selecting closes the picker, same as a click.
   const jumpRowsRef = useRef<ResolvedRow[]>([]);
   jumpRowsRef.current = visibleRows.slice(0, 9);
   useEffect(() => {
@@ -573,12 +446,6 @@ export function MultiProviderModelPicker({
         ? event.metaKey && !event.ctrlKey
         : event.ctrlKey && !event.metaKey;
       if (!mod || event.shiftKey || event.altKey) return;
-      // Detect digits via `event.code` (physical key), not `event.key`
-      // (produced character): on layouts where the digit row is
-      // shifted, the unshifted keys emit non-digit characters — and
-      // Shift is rejected above — so a character-based check made the
-      // shortcut unreachable. `Digit1`..`Digit9` / `Numpad1`..`Numpad9`
-      // name the physical keys regardless of layout.
       const digitMatch = /^(?:Digit|Numpad)([1-9])$/.exec(event.code);
       if (!digitMatch) return;
       const row = jumpRowsRef.current[Number(digitMatch[1]) - 1];
@@ -595,13 +462,6 @@ export function MultiProviderModelPicker({
 
   const selectedKey = `${provider}::${model ?? ""}`;
 
-  // Caps bundle for the active provider, then a single roster
-  // resolution of the stored model id. Routed through `selectModel`
-  // (rather than a raw `find`) so a persisted `"default"` alias id —
-  // written back when the roster still led with that row, now folded
-  // out by the backend — resolves to the concrete `models[0]` row.
-  // The trigger label/subtitle/tooltip and the active-row highlight
-  // all derive from this one resolution so they can't disagree.
   const capsForCurrentProvider = provider === "codex" ? codexCaps : selectCapabilities(allCaps, provider);
   const resolvedModel = useMemo(
     () => selectModel(capsForCurrentProvider, model),
@@ -616,46 +476,27 @@ export function MultiProviderModelPicker({
     if (!capsForCurrentProvider && !model) return "Loading…";
     if (resolvedModel) return resolvedModel.label;
     if (model) return fallbackModelLabel(model);
-    // No model chosen: the session starts on the provider's default, so
-    // name that rather than reading as a step still to take.
     return capsForCurrentProvider?.models[0]?.label ?? "Select model";
   }, [capsForCurrentProvider, model, resolvedModel, provider, hermesModelLabel, acpCatalog]);
 
-  // The pill rests on the provider mark and model name. Hovering or
-  // focusing it slides in the upstream provider an OpenCode model routes
-  // through and the account ("openrouter · Work · GLM-5.3-Flash").
   const triggerReveal = [
     resolvedModel?.sub_provider,
     currentAccount ? accountName(currentAccount) : null,
   ]
     .filter(Boolean)
     .join(" · ");
-  // Any pill without that reveal (icon-only, narrow, or a model with
-  // nothing to reveal) gets a tooltip naming the model over
-  // a second line with the provider, account, and resolved-version blurb.
   const triggerDetails = useMemo(() => {
     const via = resolvedModel?.sub_provider ? `via ${resolvedModel.sub_provider}` : null;
-    // Signed in more than once: name the account, never its email.
     const tail = currentAccount
       ? [providerDisplayLabel(provider), accountName(currentAccount)]
       : [resolvedModel?.description ?? null];
     return [via, ...tail].filter(Boolean).join(" · ");
   }, [resolvedModel, currentAccount, provider]);
   const triggerTitle = triggerDetails ? `${triggerLabel} · ${triggerDetails}` : triggerLabel;
-  // Held closed while the picker is open so it never sits over the popup.
   const [tooltipOpen, setTooltipOpen] = useState(false);
-  // The list mounts a commit after the popover opens, unmounts on close, and
-  // gives way to the Hermes and custom-agent panes: follow the element.
   const [listNode, setListNode] = useState<HTMLDivElement | null>(null);
   const listEdges = useScrollEdges(listNode);
   const showReveal = !iconOnly && !leafLabel && triggerReveal !== "";
-  // The reveal's natural width. Alone in its row (the chin) the pill grows
-  // right by exactly this and pulls its margin in by the same amount, so
-  // its footprint never changes and it opens over the free space beside
-  // it. With neighbours it grows in flow instead, so they slide along
-  // rather than being covered — and only when the row's flexible gap can
-  // absorb it, so the fit ladders never re-fit under the pointer. Without
-  // room there is no reveal; the tooltip names the model instead.
   const revealRef = useRef<HTMLSpanElement | null>(null);
   const [revealWidth, setRevealWidth] = useState(0);
   useLayoutEffect(() => {
@@ -692,10 +533,6 @@ export function MultiProviderModelPicker({
   return (
     <Popover open={open} onOpenChange={(v) => !disabled && setOpen(v)}>
       <Tooltip open={!revealing && tooltipOpen && !open} onOpenChange={setTooltipOpen}>
-        {/* Popover outside the tooltip: Radix spreads incoming props
-            after its own `data-state`, so the outer trigger's state is the
-            one the button keeps, and the reveal and open styling key on
-            the popover's. */}
         <PopoverTrigger asChild>
           <TooltipTrigger asChild>
             <button
@@ -792,21 +629,12 @@ export function MultiProviderModelPicker({
         </TooltipContent>
       </Tooltip>
       <PopoverContent
-        // A provider rail and model list of a set height (they scroll on
-        // their own instead of growing the popup) over the strip that sets
-        // the current model's effort, speed and context. In a short window
-        // the lists give up height first, and past that the popup itself
-        // scrolls, so the strip is never cut off.
         className="thin-scrollbar flex max-h-(--radix-popover-content-available-height) w-145 max-w-[calc(100vw-2rem)] flex-col overflow-x-hidden overflow-y-auto rounded-xl p-0"
         aria-label="Choose model"
         {...(inContextRow ? CONTEXT_ROW_POPOVER : { align: "start" as const })}
-        // Keep the popup inside the chat column's gutter on phones.
         collisionPadding={16}
         onOpenAutoFocus={focusCmdkOnOpen}
       >
-        {/* `minmax(0,…)` (not bare `fr`): grid items default to min-width
-            auto, so a long unbreakable label would otherwise force the
-            list column past the popup width. */}
         <div className="grid h-80 min-h-40 shrink grid-cols-[minmax(0,2fr)_minmax(0,5fr)] grid-rows-[minmax(0,1fr)] gap-x-1.5 overflow-hidden">
           <ProviderRail
             providers={railProviders}
@@ -844,10 +672,6 @@ export function MultiProviderModelPicker({
                 (next === "grok" && grokAvailabilityError) ||
                 (next === "antigravity" && antigravityAvailabilityError)
               ) {
-                // An explicit rail click is also the recovery path after the
-                // user installs/signs in out-of-band. Refresh health first,
-                // then re-harvest the live ACP catalogue so a stale discovery
-                // error cannot keep every model hidden until the timer fires.
                 void (async () => {
                   try {
                     await useProviderHealth
@@ -874,9 +698,6 @@ export function MultiProviderModelPicker({
                 ) : null;
               })()}
               <div className="relative flex min-h-0 flex-1 flex-col">
-                {/* Override cmdk's default `max-h-72` so the list fills the
-                    popover and scrolls: OpenCode federates ~150 models on
-                    a fully configured machine. */}
                 <CommandList
                   ref={setListNode}
                   data-testid="multi-provider-model-list"
@@ -915,9 +736,6 @@ export function MultiProviderModelPicker({
                     />
                   ) : (
                     visibleRows.map((row, index) => {
-                      // Compare against the resolved id (not the raw
-                      // stored one) so a persisted "default" alias
-                      // highlights the concrete row it resolved to.
                       const isActive =
                         row.provider === provider &&
                         row.model.id === resolvedModelId;
@@ -928,8 +746,6 @@ export function MultiProviderModelPicker({
                           row={row}
                           isActive={isActive}
                           isFavorite={favoritesSet.has(key)}
-                          // Across providers (search, favorites) each row
-                          // says whose model it is.
                           showProvider={query.trim() !== "" || railKey === "favorites"}
                           jumpLabel={
                             index < 9 ? `${JUMP_MOD_LABEL}${index + 1}` : null
@@ -949,7 +765,6 @@ export function MultiProviderModelPicker({
                     })
                   )}
                 </CommandList>
-                {/* Short of the scrollbar, so it stays crisp. */}
                 <ScrollEdgeFade edge="top" visible={listEdges.top} style={{ right: "0.5rem" }} data-testid="multi-provider-model-list-top-fade" />
                 <ScrollEdgeFade edge="bottom" visible={listEdges.bottom} style={{ right: "0.5rem" }} data-testid="multi-provider-model-list-bottom-fade" />
               </div>
@@ -967,7 +782,6 @@ export function MultiProviderModelPicker({
             }
           />
         ) : switchHint ? (
-          // A switch to another provider says so under the list it lands on.
           <div
             data-testid="provider-switch-hint"
             className="shrink-0 border-t border-line bg-background px-3.5 py-2.5 text-label text-subtle-foreground"
@@ -975,17 +789,12 @@ export function MultiProviderModelPicker({
             {switchHint}
           </div>
         ) : null}
-        {/* Defensive: keep the cmdk-required outer Command wrapper out of
-            the visible flow when no rows pass the filter. The `selectedKey`
-            data attr is a smoke surface for tests. */}
         <span className="sr-only" data-active-key={selectedKey} />
       </PopoverContent>
     </Popover>
   );
 }
 
-/** Shared look of one rail entry: logo and name on a 30px row, the soft
- *  fill and weight 600 when selected. */
 const RAIL_ROW =
   "flex h-7.5 w-full min-w-0 items-center gap-2.5 rounded-sm px-2 text-left text-body-sm text-foreground transition-[color,background-color] duration-100 hover:bg-sel data-[selected=true]:bg-sel data-[selected=true]:font-semibold";
 
@@ -1010,14 +819,10 @@ function ProviderRail({
   selectedAcpAgentId: string | null;
   onSelectAcp: (agentId: string) => void;
   selected: RailKey;
-  /** The provider the chat runs on, marked "in use" while another is
-   *  selected. */
   current?: AgentChatProviderKind;
   currentAcpAgentId?: string | null;
-  /** Accounts of a provider signed in more than once, one entry each. */
   accountView?: (kind: RailKey) => ThreadAccountView | null;
   onChooseAccount?: (kind: AgentChatProviderKind, account: ProviderAccount) => void;
-  /** Opens Settings → Providers; the button is left out without it. */
   onManageAccounts?: () => void;
   favoritesCount: number;
   getCount: (kind: AgentChatProviderKind) => number;
@@ -1033,16 +838,11 @@ function ProviderRail({
         <div className="relative flex min-h-0 flex-1 flex-col">
           <div
             ref={railRef}
-            // Accounts and custom agents add one entry each, so the rail
-            // scrolls (the edge fades show there is more) once it outgrows
-            // the fixed-height popup.
             className="no-scrollbar flex min-h-0 flex-1 flex-col gap-px overflow-y-auto overflow-x-hidden overscroll-contain"
             data-testid="multi-provider-rail"
             role="group"
             aria-label="Providers"
           >
-            {/* Favorites — every starred row across providers. Hidden with
-                zero favorites so a fresh install shows no empty entry. */}
             {favoritesCount > 0 ? (
               <button
                 type="button"
@@ -1062,12 +862,8 @@ function ProviderRail({
               const isSelected = selected === p.kind;
               const count = getCount(p.kind);
               const error = getError(p.kind);
-              // A provider whose capabilities harvest failed stays
-              // clickable, so the list can show the install / sign-in hint;
-              // its name goes quiet as a rail-level heads-up.
               const parsedError = parseProviderError(error);
               const isUnavailable = parsedError !== null;
-              // How the CLI signs in ("Claude Max", "Custom endpoint · …").
               const authLabel = healthSlots[p.kind]?.report?.auth_label ?? null;
               const view = accountView(p.kind);
               if (view) {
@@ -1181,8 +977,6 @@ function ProviderRail({
   );
 }
 
-/** One account of a provider signed in more than once. Choosing it is a
- *  draft's pick, or moves a started chat there with its conversation. */
 function AccountRailEntry({
   kind,
   label,
@@ -1199,9 +993,6 @@ function AccountRailEntry({
   onChoose: () => void;
 }) {
   const isCurrent = account.id === view.current?.id;
-  // Nothing is chosen before the chat's binding is known: a started chat
-  // must move rather than record a pick. Moving needs a signed-in account
-  // and an idle chat.
   const waitsForTurn = !isCurrent && view.bound && view.busy;
   const blocked =
     !view.ready ||
@@ -1211,8 +1002,6 @@ function AccountRailEntry({
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        {/* `aria-disabled`, not `disabled`: a disabled button gets no
-            pointer events, and its tooltip says why it can't be chosen. */}
         <button
           type="button"
           onClick={blocked ? undefined : onChoose}
@@ -1246,10 +1035,6 @@ function AccountRailEntry({
   );
 }
 
-/** Resolve the right-column caps bundle for a rail key. The
- *  `favorites` rail is cross-driver, so it has no single
- *  capabilities source — return `null` and let the empty-state path
- *  short-circuit when there are zero favorites. */
 function capsForRail(
   rail: RailKey,
   claudeCaps: ProviderChatCapabilities | null,
@@ -1299,20 +1084,13 @@ function ModelRow({
   row: ResolvedRow;
   isActive: boolean;
   isFavorite: boolean;
-  /** Lead with the provider's logo (lists that mix providers). */
   showProvider?: boolean;
-  /** "⌘N" / "Ctrl+N" key for the first nine rows of the current list,
-   *  `null` beyond them. */
   jumpLabel?: string | null;
   onSelect: () => void;
   onToggleFavorite: () => void;
 }) {
   const { model, provider } = row;
   const driverLabel = providerDisplayLabel(provider);
-  // The quiet text after the name: the upstream an OpenCode model routes
-  // through, then the backend's own blurb ("Opus 4.8 with 1M context ·
-  // Best for everyday, complex tasks"). The full line, with the provider,
-  // is the row's tooltip.
   const detail = [model.sub_provider, model.description].filter(Boolean).join(" · ");
   const title = [driverLabel, detail].filter(Boolean).join(" · ");
   return (
@@ -1356,8 +1134,6 @@ function ModelRow({
         <Kbd
           aria-hidden
           data-testid="model-row-jump-chip"
-          // A key is a reminder for the row the keyboard is on; a touch
-          // screen has no use for it.
           className="hidden group-data-[selected=true]:inline-flex pointer-coarse:hidden!"
         >
           {jumpLabel}
@@ -1366,26 +1142,18 @@ function ModelRow({
       <button
         type="button"
         onClick={(e) => {
-          // Starring is orthogonal to choosing a model: don't let the click
-          // reach the row's `onSelect`, which would close the popover. The
-          // pointer-down is stopped too so cmdk's mouse-down → select
-          // pipeline doesn't fire.
           e.stopPropagation();
           onToggleFavorite();
         }}
         onPointerDown={(e) => e.stopPropagation()}
         onMouseDown={(e) => e.stopPropagation()}
         data-testid="model-row-favorite-toggle"
-        // The base CommandItem appends an invisible trailing check unless
-        // the row carries its own trailing UI, detected via this slot.
         data-slot="command-shortcut"
         data-favorite={isFavorite || undefined}
         aria-pressed={isFavorite}
         aria-label={isFavorite ? "Remove from favorites" : "Add to favorites"}
         className={cn(
           "-mr-1 inline-flex size-6 shrink-0 items-center justify-center rounded-sm transition-[color,opacity] duration-100 hover:text-foreground",
-          // A starred row keeps its star; the others show it on the row the
-          // pointer or keyboard is on, so the list stays quiet.
           isFavorite
             ? "text-foreground"
             : "text-subtle-foreground opacity-0 group-hover:opacity-100 group-data-[selected=true]:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100",
@@ -1421,9 +1189,6 @@ function ModelListEmptyState({
     );
   }
   if (railKey === "favorites") {
-    // The favorites rail is only rendered when `favoritesCount > 0`,
-    // so an empty state here means the user just removed their last
-    // favorite while the popover was open. Show a friendly cue.
     return (
       <div className="px-4 py-6 text-center text-label text-muted-foreground">
         <p className="font-medium text-foreground">No favorites yet</p>
@@ -1628,14 +1393,7 @@ function LoadingFallback({
   error: string | null;
   query: string;
 }) {
-  // Suppress the skeleton when an empty-state already covers the
-  // intent (search-no-match / OpenCode-not-installed / etc.). We do
-  // that by deferring to `ModelListEmptyState` for those cases and
-  // only render skeletons for the genuine "still loading" branch.
   const trimmed = query.trim();
-  // The favorites pseudo-rail has no caps to load — defer to the
-  // empty-state path entirely (which renders "No favorites yet" or
-  // the search-no-match message above).
   if (railKey === "favorites") {
     return null;
   }
@@ -1646,7 +1404,6 @@ function LoadingFallback({
   if (hasEmptyState) {
     return null;
   }
-  // Genuine "still loading": caps is still null with no error.
   return (
     <div
       className="space-y-2 px-3 py-2"

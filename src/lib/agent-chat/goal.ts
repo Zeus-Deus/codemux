@@ -1,34 +1,12 @@
 import type { ChatThreadState, ChatViewItem, UserMessageItem } from "./types";
 import { withTimeFormat } from "@/lib/time-format";
 
-/**
- * A goal the user set in this thread with `/goal <text>`.
- *
- * `/goal` is a provider command: Codemux forwards the text and the runtime
- * owns whatever loop it drives. The frontend only records that a goal was
- * set, so the composer strip can keep it in view. Codemux cannot see turn
- * counts, caps or completion, so nothing here pretends to.
- *
- * Durability comes from the transcript. The recording user turn is a
- * persisted row, and hydrate replays it through the reducer, so the goal
- * survives an app restart the same way the task snapshot does.
- */
 export interface GoalSnapshot {
-  /** Everything after `/goal`, trimmed. */
   text: string;
-  /** Epoch ms of the recording user turn. */
   setAt: number;
-  /** Transcript id of the user turn that set the goal. */
   sourceMessageId: string;
 }
 
-/**
- * `standing`: a goal exists. It says nothing about progress.
- * `interrupted`: the last run was cut off mid-turn (app quit, crash, or the
- * provider process died). A goal whose turn simply finished stays
- * `standing`, because a finished goal and an idle one look the same from
- * here, and offering Resume on finished work is worse than not offering it.
- */
 export type GoalStatus = "standing" | "interrupted";
 
 export interface ThreadGoal extends GoalSnapshot {
@@ -38,17 +16,12 @@ export interface ThreadGoal extends GoalSnapshot {
 export type GoalCommand =
   | { kind: "set"; text: string }
   | { kind: "clear" }
-  /** `/goal`, `/goal status`, `/goal pause`, `/goal resume`: the provider
-   *  acts on these, but they don't change which goal is standing. */
   | { kind: "control" };
 
 type GoalFields = Pick<ChatThreadState, "goal" | "goalHistory">;
 
-/** `/goal` subcommands that act on the goal without replacing it. */
 export const GOAL_CONTROL_WORDS = ["status", "pause", "resume"] as const;
-/** The `/goal` subcommand that drops the standing goal. */
 export const GOAL_CLEAR_WORD = "clear";
-/** Every word `/goal` reads as a subcommand rather than as goal text. */
 export type GoalSubcommandWord =
   | (typeof GOAL_CONTROL_WORDS)[number]
   | typeof GOAL_CLEAR_WORD;
@@ -56,7 +29,6 @@ export type GoalSubcommandWord =
 const GOAL_COMMAND =/^\/goal(?:\s+([\s\S]*))?$/i;
 const CONTROL_ARGS = new Set<string>(["", ...GOAL_CONTROL_WORDS]);
 
-/** Parse a user turn as a `/goal` command, or `null` when it isn't one. */
 export function parseGoalCommand(text: string): GoalCommand | null {
   const match = GOAL_COMMAND.exec(text.trim());
   if (!match) return null;
@@ -67,11 +39,6 @@ export function parseGoalCommand(text: string): GoalCommand | null {
   return { kind: "set", text: arg };
 }
 
-/**
- * Fold one new user turn into the thread's goal. Idempotent per item: a
- * queued turn that later promotes carries the same id, so it never records
- * twice or pushes a duplicate into history.
- */
 export function applyGoalFromUserMessage<S extends GoalFields>(
   state: S,
   item: UserMessageItem,
@@ -98,11 +65,6 @@ export function applyGoalFromUserMessage<S extends GoalFields>(
   };
 }
 
-/**
- * Rebuild goal state from the transcript alone. Only used to undo a
- * rolled-back send, where the removed turn may have been the one that set
- * or cleared the goal.
- */
 export function goalStateFromMessages(
   messages: readonly ChatViewItem[],
 ): GoalFields {
@@ -114,11 +76,6 @@ export function goalStateFromMessages(
   return state;
 }
 
-/**
- * Keep `sourceMessageId` pointing at a live row after hydrate re-keys
- * replayed items onto the ids already on screen (`adoptItemIds` keeps array
- * positions, so the index carries over).
- */
 export function remapGoalSource(
   goal: GoalSnapshot | null,
   replayed: readonly ChatViewItem[],
@@ -132,8 +89,6 @@ export function remapGoalSource(
     : goal;
 }
 
-/** The goal as the strip shows it. `interrupted` is the thread's own
- *  mid-flight-cutoff flag, which hydrate derives from persisted history. */
 export function resolveThreadGoal(
   goal: GoalSnapshot | null,
   interrupted: boolean,
@@ -142,7 +97,6 @@ export function resolveThreadGoal(
   return { ...goal, status: interrupted ? "interrupted" : "standing" };
 }
 
-/** Compact age for the strip: `<1m`, `4m`, `3h`, `2d`. */
 export function formatGoalAge(ms: number): string {
   const minutes = Math.floor(Math.max(0, ms) / 60_000);
   if (minutes < 1) return "<1m";
@@ -152,7 +106,6 @@ export function formatGoalAge(ms: number): string {
   return `${Math.floor(hours / 24)}d`;
 }
 
-/** Wall-clock time for the opened row's meta line, e.g. `12:21`. */
 export function formatClockTime(ms: number): string {
   return new Date(ms).toLocaleTimeString(
     [],
@@ -160,12 +113,8 @@ export function formatClockTime(ms: number): string {
   );
 }
 
-/** Where an interrupted run stopped, as far as the transcript can say. */
 export interface GoalLastActivity {
-  /** Timestamp of the newest row that carries one. */
   at: number | null;
-  /** The last assistant message: the Jump target and the source of the
-   *  "stopped after" snippet. */
   itemId: string | null;
   turnId: string | null;
   snippet: string | null;
@@ -173,10 +122,6 @@ export interface GoalLastActivity {
 
 const SNIPPET_MAX = 48;
 
-/**
- * Read the interrupted run's last activity off the transcript. Only called
- * while a goal is interrupted, so the backwards scan never runs per token.
- */
 export function goalLastActivity(
   messages: readonly ChatViewItem[],
 ): GoalLastActivity | null {
@@ -209,7 +154,6 @@ function itemTime(m: ChatViewItem): number | null {
   return stamped.completed_at ?? stamped.created_at ?? stamped.started_at ?? null;
 }
 
-/** First sentence of the reply, markdown punctuation dropped, kept short. */
 function activitySnippet(text: string): string | null {
   const plain = text.replace(/[`*_#>]/g, "").replace(/\s+/g, " ").trim();
   const sentence = (plain.split(/(?<=[.!?])\s/)[0] ?? "").replace(/[.!?]$/, "");

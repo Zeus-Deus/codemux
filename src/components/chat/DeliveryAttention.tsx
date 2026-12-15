@@ -4,7 +4,6 @@ import { onAgentChatDeliveryChanged } from "@/tauri/events";
 import { useTranscriptTopInset } from "./transcript-top-inset";
 import { InlineButton } from "@/components/ui/button";
 
-/** The database snapshot survives startup before any pane subscribes. */
 export function DeliveryAttention({threadId}: {threadId: string}) {
   const topInset = useTranscriptTopInset();
   const [rows, setRows] = useState<MessageDeliveryAttention[]>([]);

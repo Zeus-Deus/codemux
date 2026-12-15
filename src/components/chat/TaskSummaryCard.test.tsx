@@ -78,7 +78,6 @@ describe("TaskSummaryCard", () => {
     const receipt = screen.getByTestId("task-receipt");
     expect(receipt).toHaveTextContent("Task list created");
     expect(receipt).toHaveTextContent("3 items");
-    // The thread no longer duplicates the panel's row list.
     expect(screen.queryByText("Branch off origin/main")).toBeNull();
   });
 

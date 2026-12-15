@@ -20,12 +20,6 @@ import { isWorkspaceLaunchToolName } from "@/lib/agent-chat/workspace-launch";
 import { isDelegateToolName } from "@/lib/agent-chat/delegation";
 import { isSuggestToolName } from "@/lib/agent-chat/follow-ups";
 
-/**
- * Shared tool → icon / category-tint mapping (design D6). One source of
- * truth for both the single tool card and the tool group card so their
- * chips stay consistent.
- */
-
 export type ToolCategory =
   | "search"
   | "file"
@@ -45,18 +39,11 @@ const CATEGORY_BY_TOOL: Record<string, ToolCategory> = {
   NotebookEdit: "file",
   Bash: "terminal",
   WebFetch: "web",
-  // Subagent-spawn tools. Normally suppressed by the adapter (the
-  // orchestration card replaces them), but a stray occurrence still
-  // reads as an agent hand-off (ember, Bot glyph). "Task" is the
-  // pre-v2.1.63 name; "Agent" the current one — map both.
   Task: "agent",
   Agent: "agent",
 };
 
 export function toolCategory(toolName: string): ToolCategory {
-  // `delegate_task` hands work to another agent. It normally renders as the
-  // delegation card; anywhere it shows up as a plain tool row (whatever the
-  // adapter's prefix), it is an agent hand-off.
   if (codemuxToolPresentation(toolName) || isDelegateToolName(toolName) || isSuggestToolName(toolName) || isWorkspaceLaunchToolName(toolName)) return "agent";
   return CATEGORY_BY_TOOL[toolName] ?? "other";
 }

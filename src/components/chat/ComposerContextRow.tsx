@@ -20,16 +20,6 @@ interface Props {
   branch: string | null;
 }
 
-/**
- * The strip tucked under a new chat's composer: where the first message
- * will run (project · branch) and the branch's pull request, if any.
- *
- * Orientation only, so it is shown until the chat starts and then goes
- * away. Everything a running chat needs about its workspace (git state,
- * PR watch, issue, live browser) lives in the title bar's Workspace
- * details card instead, and the composer's own controls row keeps the
- * model, effort and access pickers.
- */
 export function ComposerContextRow({ projectRoot, isHomeWorkspace, branch }: Props) {
   return (
     <div className="w-full px-0.5 pt-1.5">
@@ -76,7 +66,6 @@ export function ComposerContextRow({ projectRoot, isHomeWorkspace, branch }: Pro
   );
 }
 
-/** The branch's change request, opened on its hosting product. */
 function PullRequestChip() {
   const workspace = useActiveWorkspace();
   const prState = normalizePrState(workspace?.pr_state);

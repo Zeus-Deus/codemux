@@ -36,14 +36,6 @@ import {
 } from "./reasoning-strip";
 import { refreshProviderCapabilitiesForIntent } from "@/stores/provider-capabilities-store";
 
-// The model list + default-model / label helpers moved to
-// `@/lib/agent-chat/capability-defaults` in the Stage C Effort-lock
-// fix. This file used to carry a hand-maintained `CLAUDE_MODELS` /
-// `CODEX_MODELS` table that diverged from Rust's
-// `provider-capabilities-store` truth (3 vs 5 Claude models). Re-
-// export the capability-driven helpers here so existing callers
-// (AgentChatPane, chat-draft-store, etc.) don't need an import path
-// change.
 import {
   capabilityDefaults,
   defaultModelId,
@@ -70,9 +62,6 @@ export function modelLabel(
   return modelLabelFromCaps(provider, id);
 }
 
-// Re-exported for call sites that want the full seed (model + effort
-// + contextWindow + permissionMode). Kept here so imports can come
-// from a single picker module.
 export { capabilityDefaults };
 
 interface Props {
@@ -80,19 +69,10 @@ interface Props {
   value: string | null;
   onChange: (model: string) => void;
   disabled?: boolean;
-  /** Imperative open request — increments each time the composer's
-   *  `/model` slash command fires. `0` / `undefined` means "no
-   *  request yet"; any increment pops the picker open. */
   openSignal?: number;
-  /** Narrow composer: show only the model's leaf name. */
   leafLabel?: boolean;
-  /** Tight composer: only the provider mark; the model name moves to the
-   *  tooltip and accessible name. */
   iconOnly?: boolean;
-  /** Footer row (default) or the context row under the composer. */
   placement?: PickerPlacement;
-  /** The current model's effort, speed and context choices, set in a strip
-   *  under the list and named beside the model on the trigger. */
   reasoning?: ReasoningControls;
 }
 
@@ -186,8 +166,6 @@ export function ModelPicker({
         </button>
       </PopoverTrigger>
       <PopoverContent
-        // In a short window the popup scrolls, so the strip under the list
-        // is never cut off.
         className="thin-scrollbar flex max-h-(--radix-popover-content-available-height) w-90 max-w-[calc(100vw-2rem)] flex-col overflow-x-hidden overflow-y-auto p-0"
         aria-label="Choose model"
         {...(inContextRow ? CONTEXT_ROW_POPOVER : { align: "start" as const })}

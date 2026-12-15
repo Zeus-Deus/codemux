@@ -18,30 +18,19 @@ import { eyebrowVariants } from "@/components/ui/eyebrow";
 const LIST_LIMIT = 50;
 
 export interface UseSessionHistoryArgs {
-  /** Whether the surrounding menu is open — the fetch only fires while
-   *  open so a closed dropdown never hits the backend. */
   open: boolean;
   workspaceId: string;
   cwd: string | null;
-  /** Test seam — render the given sessions synchronously and skip the
-   *  `agent_chat_list_sessions` invoke. */
   sessionsOverride?: AgentChatSessionRecord[];
-  /** Test seam — skip the delete invoke. */
   onDeleteOverride?: (threadId: string) => void;
 }
 
 export interface UseSessionHistory {
   sessions: AgentChatSessionRecord[];
   loading: boolean;
-  /** Optimistically drop a row and fire the delete (or the override). */
   handleDelete: (threadId: string) => void;
 }
 
-/**
- * Fetch + delete state for the session-history dropdown. Shared by the
- * legacy per-pane {@link SessionSelector} and the GUI-chrome title-bar
- * chat tab so both drive the same list off one implementation.
- */
 export function useSessionHistory({
   open,
   workspaceId,
@@ -98,20 +87,10 @@ export interface SessionHistoryListProps {
   onSelect: (record: AgentChatSessionRecord) => void;
   onNewChat: () => void;
   onDelete: (threadId: string) => void;
-  /** Close the surrounding menu after an action. */
   closeMenu: () => void;
-  /** Optional item (e.g. "Restore checkpoint") rendered at the top of the
-   *  menu, just below the New chat row and above the history separator.
-   *  Provide a full `DropdownMenuItem` node. */
   footerItem?: React.ReactNode;
 }
 
-/**
- * The New chat row + grouped session list. Renders INSIDE a
- * `DropdownMenuContent`, so both consumers wrap it in their own
- * `DropdownMenu`. One source of truth for the list markup + row
- * behavior (delete-on-hover, current indicator, resume-on-click).
- */
 export function SessionHistoryList({
   sessions,
   loading,
@@ -186,7 +165,6 @@ function SessionRow({ session, isActive, onSelect, onDelete }: SessionRowProps) 
   return (
     <DropdownMenuItem
       onSelect={(e) => {
-        // Prevent the trash-icon path from bubbling into a row select.
         if ((e.target as HTMLElement)?.closest("[data-session-delete]")) {
           e.preventDefault();
           return;
@@ -197,8 +175,6 @@ function SessionRow({ session, isActive, onSelect, onDelete }: SessionRowProps) 
         "group/row flex items-center justify-between gap-2 pr-1",
         isActive && "font-medium text-foreground",
       )}
-      // The check marks the session this chat is showing; the radio role
-      // exposes that as the menu's checked row.
       role="menuitemradio"
       aria-checked={isActive}
       data-testid={`session-row-${session.thread_id}`}

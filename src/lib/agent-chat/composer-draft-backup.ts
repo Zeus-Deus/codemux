@@ -21,7 +21,6 @@ function storage(): Storage | null {
   try {
     return typeof window !== "undefined" ? window.sessionStorage : null;
   } catch {
-    // Access can throw when storage is disabled.
     return null;
   }
 }
@@ -42,9 +41,7 @@ function readAll(): Drafts {
   }
 }
 
-/** Drafts saved by the previous page, read once. */
 let restored: Drafts | null = null;
-/** What this page has written, applied on top of `restored`. */
 let current: Drafts | null = null;
 let timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -56,7 +53,6 @@ function drafts(): Drafts {
   return current;
 }
 
-/** Unsent text the previous page left for `threadId`, or "". */
 export function restoredComposerDraft(threadId: string): string {
   drafts();
   return restored?.[threadId] ?? "";
@@ -73,18 +69,15 @@ function flush() {
     if (Object.keys(current).length === 0) store.removeItem(STORAGE_KEY);
     else store.setItem(STORAGE_KEY, JSON.stringify(current));
   } catch (err) {
-    // Quota or disabled storage: the draft stays in memory as before.
     console.warn("[composer-draft-backup] could not save drafts:", err);
   }
 }
 
-/** Record `text` as the unsent draft for `threadId`. Writes are debounced. */
 export function saveComposerDraft(threadId: string, text: string) {
   const all = drafts();
   if ((all[threadId] ?? "") === text) return;
   if (text.length > 0) all[threadId] = text;
   else delete all[threadId];
-  // Once the new page has a live value, the old one must not be offered again.
   if (restored) delete restored[threadId];
   if (timer === null) timer = setTimeout(flush, WRITE_DEBOUNCE_MS);
 }
@@ -99,11 +92,6 @@ type DraftSource = {
   ) => () => void;
 };
 
-/**
- * Mirror every thread's `inputDraft` from `store` into session storage.
- * Evicted slices never held a draft (a slice with unsent text is never
- * evicted), so a thread missing from the store leaves its entry alone.
- */
 export function installComposerDraftBackup(store: DraftSource): () => void {
   const unsubscribe = store.subscribe((state, prev) => {
     if (state.threads === prev.threads) return;
@@ -126,7 +114,6 @@ export function installComposerDraftBackup(store: DraftSource): () => void {
   };
 }
 
-/** Test-only: forget cached state so the next read goes to storage. */
 export function resetComposerDraftBackupForTests() {
   if (timer !== null) clearTimeout(timer);
   timer = null;
@@ -134,7 +121,6 @@ export function resetComposerDraftBackupForTests() {
   current = null;
 }
 
-/** Test-only: write pending drafts now. */
 export function flushComposerDraftBackupForTests() {
   flush();
 }

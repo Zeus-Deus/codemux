@@ -38,7 +38,6 @@ describe("usageResumeExplanation", () => {
     const note = usageResumeExplanation(limit({ autoResumeBlockedReason: reason }), 0);
     expect(note).toContain(text);
     expect(note).toContain("The agent won’t continue on its own.");
-    // The same note sits beside Try now before the reset and Resume after.
     expect(note).not.toMatch(/\bResume\b|Try now/);
   });
 
@@ -48,11 +47,9 @@ describe("usageResumeExplanation", () => {
       const resetsAtMs = reason === "reset_too_far" ? 27 * 60 * MIN : -MIN;
       const l = limit({ resetsAtMs, autoResumeBlockedReason: reason });
       const before = usageResumeExplanation(l, 0);
-      // Hydrated long after the reset, the phase has moved on; the note still holds.
       const after = usageResumeExplanation(l, resetsAtMs + 60 * MIN);
       expect(usageLimitPhase(l, resetsAtMs + 60 * MIN).kind).toBe("reset");
       expect(after).toBe(before);
-      // Past tense: never "is … away" or "after it resets" once it has.
       expect(after).toMatch(/\b(was|had already)\b/);
       expect(after).not.toMatch(/\bis more than|after it resets/);
     },

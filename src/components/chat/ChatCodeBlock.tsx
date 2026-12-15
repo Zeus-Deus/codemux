@@ -82,10 +82,6 @@ const FENCE_TITLE_ATTR_REGEX =
 // captioning the block "1.5" / "v2.0". A leading dot is allowed for dotfiles
 // (`.env.local`).
 const FENCE_FILENAME_TOKEN_REGEX = /^[\w@.][\w@./-]*\.[A-Za-z][A-Za-z0-9]*$/;
-// ...and only when what precedes that extension isn't itself a version number:
-// `2.0.x` clears the extension test, and `2.tsx` is far likelier to be a
-// version or a line range than a path. Tested against the basename alone, so
-// real files that merely start with a version (`v2.config.js`) still caption.
 const VERSION_LIKE_BASENAME_REGEX = /^v?\d+(?:\.\d+)*$/i;
 
 function isFenceFilenameToken(candidate: string): boolean {
@@ -167,10 +163,6 @@ function rawHighlightResult(code: string): HighlightResult {
   };
 }
 
-/**
- * Previously highlighted tokens plus the tail Shiki has not tokenized yet,
- * carried uncolored so streamed text is on screen the frame it arrives.
- */
 function withPlainTail(result: HighlightResult, tail: string): HighlightResult {
   if (!tail) return result;
   const [firstLine, ...restLines] = tail.split("\n");
@@ -193,10 +185,6 @@ type HighlightedEntry = {
   result: HighlightResult;
 };
 
-// The plugin caches tokens, but reading them only in an effect still commits
-// raw spans first on every virtualized remount. Retain completed results for
-// the first render without starting highlighting (or registering callbacks)
-// during render. No token arrays are copied; plugin lifetimes remain weak.
 const MAX_REMOUNT_HIGHLIGHTS = 64;
 const MAX_REMOUNT_KEY_CHARS = 256 * 1024;
 type RemountHighlights = {
@@ -271,8 +259,6 @@ function useHighlightedCode(
   const [highlighted, setHighlighted] = useState<HighlightedEntry | null>(
     () => cached ?? null,
   );
-  // This block's last finished highlight pass, whether one is still in
-  // flight, and the latest streaming request deferred until it lands.
   const pass = useRef<{
     endedAt: number;
     ms: number;
@@ -497,17 +483,12 @@ function ChatFencedCode({
 }: ComponentProps<"code"> & ExtraProps) {
   const { defaultWrap, highlighter } = useChatCodeRenderer();
   const isIncomplete = useIsCodeFenceIncomplete();
-  // The message's own streaming flag throttles highlighting for every fence in
-  // a live message, not just the open one Streamdown reports as incomplete.
   const streaming = useChatMarkdownStreaming();
   const language = extractFenceLanguage(className);
   const meta = node?.properties?.metastring;
   const fenceTitle = extractFenceTitle(
     typeof meta === "string" ? meta : undefined,
   );
-  // mdast terminates a fence's value with exactly one newline; strip that one
-  // and no more, so a snippet that genuinely ends in blank lines keeps them in
-  // both the render and the clipboard.
   const code = nodeToPlainText(children).replace(/\n$/, "");
   const [wrapOverride, setWrapOverride] = useState<boolean | null>(null);
   const wrapped = wrapOverride ?? defaultWrap;
@@ -522,12 +503,7 @@ function ChatFencedCode({
   );
 
   async function copyCode() {
-    // Ignore repeat clicks while the check is up; restarting the timer makes
-    // the confirmation feel stuck.
     if (copied) return;
-    // Goes through the shared helper rather than `navigator.clipboard` so the
-    // remote web client on a plain-HTTP origin — where that is undefined —
-    // still copies, and says so when even the fallback is blocked.
     if (!(await copyToClipboard(code))) {
       toast.error(COPY_FAILED_MESSAGE);
       return;

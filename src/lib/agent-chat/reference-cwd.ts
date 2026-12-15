@@ -10,14 +10,6 @@ const DIRECTORY_KEYS = new Set([
   "working_directory",
 ]);
 
-/**
- * Keys whose values are payloads the agent *authored* rather than context it
- * ran in: file contents, subagent prompts, patch bodies. A written
- * `launch.json` or a quoted prompt can contain the literal text
- * `"cwd": "/somewhere"`, and treating that as the turn's working directory
- * silently repoints every relative link in the answer at another tree.
- * Directory context is only read from the call's own fields.
- */
 const CONTENT_KEYS = new Set([
   "content",
   "contents",
@@ -43,8 +35,6 @@ function isAbsoluteDirectory(value: unknown): value is string {
   );
 }
 
-/** Declared directory fields, at any nesting depth (`exec_command` nests the
- *  real call one level down), skipping authored payloads. */
 function directoryFromStructuredInput(input: unknown): string | null {
   if (Array.isArray(input)) {
     for (let index = input.length - 1; index >= 0; index -= 1) {
@@ -67,12 +57,6 @@ function directoryFromStructuredInput(input: unknown): string | null {
   return null;
 }
 
-/**
- * Codex may persist a freeform orchestration call rather than the nested
- * `exec_command` object. Recognise the JSON/JavaScript property spelling in
- * that source too. This is intentionally narrow: only an explicitly absolute
- * directory is trusted as link context.
- */
 function directoryFromFreeformInput(input: unknown): string | null {
   if (typeof input !== "string") return null;
   const matches = [
@@ -87,13 +71,6 @@ function directoryFromFreeformInput(input: unknown): string | null {
   return null;
 }
 
-/**
- * The freeform scan is deliberately shallow: the whole input when it is a
- * string, or a top-level field of the call (a command line, an argv array,
- * the serialized orchestration `source`). It never descends into nested
- * objects or authored payloads, so a Write whose `content` happens to spell
- * `"cwd": "/tmp/elsewhere"` cannot repoint link resolution.
- */
 function directoryFromShallowFreeform(input: unknown): string | null {
   if (typeof input === "string") return directoryFromFreeformInput(input);
   if (Array.isArray(input)) return directoryFromFreeformList(input);
@@ -123,16 +100,8 @@ export function toolCallReferenceCwd(input: unknown): string | null {
   return directoryFromStructuredInput(input) ?? directoryFromShallowFreeform(input);
 }
 
-/** Newest-last, deduped, and bounded: fallback resolution walks from the
- *  end, so the most recent mention of a basename wins. */
 const MAX_REFERENCE_PATHS = 32;
 
-// Absolute file-path tokens embedded in freeform text (command lines,
-// prompts). Segment charset mirrors `FILE_BASENAME` in `file-links.ts`
-// minus whitespace — a spaced path inside a command line is ambiguous, and
-// these tokens are only ever *candidates* that a stat must confirm. The
-// lookbehind guards keep a mid-token slash from starting a match, so
-// `notes/todo.txt` and `https://host/x.png` contribute nothing.
 const POSIX_PATH_TOKEN =
   /(?<![\w@+~.:\\/-])\/(?:[\w@+~.-]+\/)*[\w@+~.-]+\.[a-zA-Z][a-zA-Z\d]{0,11}(?![\w.])/g;
 const WINDOWS_PATH_TOKEN =
@@ -163,24 +132,18 @@ function pathsFromStructuredInput(input: unknown, into: string[]) {
   for (const value of Object.values(input)) pathsFromStructuredInput(value, into);
 }
 
-/** Every absolute file path a tool call's input mentions, newest last. */
 export function toolCallReferencePaths(input: unknown): string[] {
   const paths: string[] = [];
   pathsFromStructuredInput(input, paths);
   return paths;
 }
 
-/** Every absolute file path spelled out in prose, in reading order. */
 export function textReferencePaths(text: string): string[] {
   const paths: string[] = [];
   pathsFromString(text, paths);
   return paths;
 }
 
-// Per-call memo. Both scans are regex-heavy and the transcript is rebuilt on
-// every streaming delta, so re-deriving history each frame is pure waste; the
-// reducer keeps unchanged items object-identical (the same property the
-// transcript-slot reuse relies on), which makes the item a sound cache key.
 const cwdByToolCall = new WeakMap<ToolCallItem, string | null>();
 const pathsByToolCall = new WeakMap<ToolCallItem, readonly string[]>();
 
@@ -200,13 +163,6 @@ function cachedReferencePaths(item: ToolCallItem): readonly string[] {
   return value;
 }
 
-/**
- * A tool call gated behind an approval that was denied, cancelled, or is
- * still undecided never executed, so its working directory and the paths in
- * its arguments describe nothing on disk. A call that ran and *failed* stays
- * in: it may well have created the file before erroring, and every candidate
- * it contributes is stat-verified before use anyway.
- */
 function neverRanRequestIds(
   orderedItems: readonly ChatViewItem[],
 ): ReadonlySet<string> {
@@ -219,7 +175,6 @@ function neverRanRequestIds(
       if (decision === "deny" || decision === "cancel") ids.add(item.request_id);
       continue;
     }
-    // Pending / responding / failed: the call has not been let through.
     ids.add(item.request_id);
   }
   return ids;
@@ -229,15 +184,6 @@ function ranAsGated(item: ToolCallItem, blocked: ReadonlySet<string>): boolean {
   return !item.approval_request_id || !blocked.has(item.approval_request_id);
 }
 
-/**
- * Associate assistant prose with the most recent explicit tool working
- * directory in the same turn. A Home workspace can run tools in any project;
- * relative paths in the resulting summary belong to that project, not Home.
- *
- * `previous` is the last result: when nothing changed it is returned as-is so
- * the map keeps its object identity across a streaming delta and the
- * memoized transcript rows can skip (issue #129).
- */
 export function assistantReferenceCwds(
   orderedItems: readonly ChatViewItem[],
   previous?: ReadonlyMap<string, string>,
@@ -277,13 +223,6 @@ export function assistantReferenceCwds(
   return byMessageId;
 }
 
-/**
- * Associate assistant prose with every absolute file path the same turn's
- * tool calls touched. When a chip's resolved path does not exist on disk
- * (the agent linked a bare filename for a file living elsewhere — commonly
- * a screenshot written to a temp directory), a basename match against these
- * is the fallback candidate set. Stat-verified before use, never trusted.
- */
 export function assistantReferencePaths(
   orderedItems: readonly ChatViewItem[],
   previous?: ReadonlyMap<string, readonly string[]>,
@@ -309,8 +248,6 @@ export function assistantReferencePaths(
       continue;
     }
     if (item.kind === "assistant_message" && turnPaths.length > 0) {
-      // Reuse the previous array whenever the contents match: the prop
-      // identity is what lets the memoized row skip re-rendering.
       const prior = previous?.get(item.id);
       if (prior && sameStrings(prior, turnPaths)) {
         byMessageId.set(item.id, prior);

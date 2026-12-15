@@ -1,25 +1,4 @@
 import { attributionText, messageProvenance } from "@/lib/agent-chat/message-provenance";
-/**
- * The follow-up queue, shown as a list in the composer's top chin.
- *
- * Queued turns stay out of the transcript (see `withoutQueuedTurns`); each
- * shows up as a normal user message once it dispatches. The list sits in
- * the composer strip's shell (`ComposerStrip`'s `queue` slot): a header row
- * that collapses it, then one row per turn in dispatch order with a drag
- * grip (arrow keys move a focused grip), a one-line preview, and its
- * actions: edit, steer where the provider can, interrupt, remove.
- *
- * Edit loads the turn's text into the main composer. While it is loaded,
- * the row is highlighted and offers only Cancel; submitting the composer
- * saves the text onto the queued turn instead of sending a new one, and
- * Escape or Cancel puts the previous draft back. The turn keeps its
- * attachments: an edit changes only its words.
- *
- * A *saved* turn (`queued.saved`) was queued before the app restarted. No
- * provider holds it, so its row offers Send, which goes through the normal
- * send path, instead of Steer and Interrupt. Nothing sends it until the
- * user does.
- */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
@@ -56,17 +35,11 @@ import type { AgentChatProviderKind } from "@/tauri/types";
 
 import { STRIP_ROW_HEIGHT } from "./ComposerStrip";
 
-// ── Editing in the composer ────────────────────────────────────────────
-
 export interface QueuedTurnEditor {
-  /** The queued turn whose text is loaded in the composer. */
   editingId: string | null;
-  /** It keeps images, so its words may be cleared. */
   editingHasImages: boolean;
   begin: (item: UserMessageItem) => void;
-  /** Put the draft from before the edit back. */
   cancel: () => void;
-  /** Save `text` onto the turn being edited (the composer's submit). */
   save: (text: string) => Promise<void>;
 }
 
@@ -74,15 +47,12 @@ function draftOf(threadId: string): string {
   return useAgentChatStore.getState().threads[threadId]?.inputDraft ?? "";
 }
 
-/** Two drafts in one composer, the way a cancelled turn's text joins one. */
 function joinDrafts(first: string, second: string): string {
   if (!first.trim()) return second;
   if (!second.trim()) return first;
   return `${first}\n${second}`;
 }
 
-/** The composer region the queue list belongs to: its nearest ancestor
- *  holding a composer input. */
 function composerRegionOf(element: HTMLElement | null): HTMLElement | null {
   let node = element;
   while (node && !node.querySelector("[data-composer-input]")) node = node.parentElement;
@@ -104,8 +74,6 @@ export function useQueuedTurnEditor({
   const messages = useAgentChatStore((s) => (threadId ? s.threads[threadId]?.messages : undefined));
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingHasImages, setEditingHasImages] = useState(false);
-  // The draft the edit displaced, the turn's bubble and the text it loaded,
-  // and the text a save in flight submitted.
   const editRef = useRef<{
     threadId: string;
     queuedId: string;
@@ -113,13 +81,9 @@ export function useQueuedTurnEditor({
     draft: string;
     original: string;
     saving?: string;
-    /** The turn was cancelled while being edited. */
     cancelled?: boolean;
   } | null>(null);
 
-  /** End the edit. `restore` puts the displaced draft back; `keep` leaves
-   *  the composer's words and adds the displaced draft above them, so
-   *  neither is lost. */
   const finish = useCallback(
     (mode: "restore" | "keep") => {
       const edit = editRef.current;
@@ -136,10 +100,6 @@ export function useQueuedTurnEditor({
     [setInputDraft],
   );
 
-  // While editing, a cancelled turn's text comes here instead of into the
-  // composer (see `setQueuedEditDraftOwner`): the composer holds the edit.
-  // The edited turn's own words are already in the composer; another
-  // turn's join the displaced draft.
   const ownDraft = useCallback((queuedId: string, text: string) => {
     const edit = editRef.current;
     if (!edit) return;
@@ -178,14 +138,10 @@ export function useQueuedTurnEditor({
       try {
         const still = await agentChatEditQueuedTurn(provider, edit.threadId, edit.queuedId, text);
         if (editRef.current !== edit) return;
-        // Cancelled while saving, whichever won: its words come back once.
         if (edit.cancelled) return finish("keep");
         if (still) {
-          // Anything typed while the save was in flight is not the saved
-          // text, so it stays in the composer.
           return finish(draftOf(edit.threadId) === text ? "restore" : "keep");
         }
-        // It dispatched first; the words stay in the composer as a draft.
         toast.error("That message was sent before the edit was saved.", {
           description: "Your edit is still in the composer.",
         });
@@ -198,10 +154,6 @@ export function useQueuedTurnEditor({
     [provider, finish],
   );
 
-  // The edited turn left the queue: a save in flight settles the edit
-  // itself; a cancellation keeps the composer's words (the original or the
-  // edit), below the displaced draft; a dispatch keeps a changed draft and
-  // otherwise puts the earlier one back.
   useEffect(() => {
     const edit = editRef.current;
     if (!edit || !messages) return;
@@ -213,14 +165,11 @@ export function useQueuedTurnEditor({
     finish(draftOf(edit.threadId).trim() === edit.original.trim() ? "restore" : "keep");
   }, [messages, finish]);
 
-  // A different thread is a different composer.
   useEffect(() => {
     const edit = editRef.current;
     if (edit && edit.threadId !== threadId) finish("restore");
   }, [threadId, finish]);
 
-  // Leaving (a closed pane, another tab) ends the edit: the displaced draft
-  // comes back, so the queued text is never left to be sent again.
   useEffect(
     () => () => {
       const edit = editRef.current;
@@ -238,19 +187,12 @@ export function useQueuedTurnEditor({
   );
 }
 
-// ── The list ───────────────────────────────────────────────────────────
-
 const ACTION =
   "inline-flex h-5.5 shrink-0 items-center justify-center gap-1 rounded-sm px-1.5 text-label font-semibold text-muted-foreground outline-none transition-colors duration-150 hover:bg-sel hover:text-foreground focus-visible:ring-2 focus-visible:ring-focus-ring disabled:pointer-events-none disabled:text-subtle-foreground";
 const ICON_ACTION = cn(ACTION, "w-5.5 px-0");
-/** The grip, pencil and × wait for intent: at rest a queued row shows its
- *  text and its one send verb. Keyboard focus anywhere in the row and coarse
- *  pointers (no hover) keep them visible; editing and dragging keep the row
- *  "in use" through `focus-within`. */
 const REVEAL_ON_INTENT =
   "opacity-0 transition-[color,background-color,opacity] duration-100 group-hover/queued:opacity-100 group-focus-within/queued:opacity-100 pointer-coarse:opacity-100";
 
-/** Where a drop lands: before `index` in the dragged turn's group. */
 interface DragState {
   queuedId: string;
   insertIndex: number | null;
@@ -259,10 +201,8 @@ interface DragState {
 export interface QueuedTurnsListProps {
   threadId: string;
   provider: AgentChatProviderKind;
-  /** Queued turns in dispatch order (`queuedMessages`). */
   queued: UserMessageItem[];
   editor: QueuedTurnEditor;
-  /** A turn is running, so steer and interrupt have something to act on. */
   streaming: boolean;
   canSteer: boolean;
   onSteer: (queuedId: string) => void;
@@ -272,7 +212,6 @@ export interface QueuedTurnsListProps {
   clearSendAnchor: (clientNonce: string) => void;
 }
 
-/** Saved and live turns are separate queues; each reorders on its own. */
 function groupOf(queued: UserMessageItem[], saved: boolean): string[] {
   return queued.filter((m) => !!m.queued?.saved === saved).map((m) => m.queued!.queuedId);
 }
@@ -293,13 +232,9 @@ export function QueuedTurnsList({
   const listId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
   const [expanded, setExpanded] = useState(true);
-  // A turn being edited (by its pencil or the shortcut) is always in view.
   useEffect(() => {
     if (editor.editingId) setExpanded(true);
   }, [editor.editingId]);
-  // Escape from this composer puts the previous draft back. Claiming it
-  // keeps the composer's Escape-to-stop from stopping the run. Another
-  // pane's composer, or this one under an inert page, is left alone.
   const { editingId, cancel } = editor;
   useEffect(() => {
     if (!editingId) return;
@@ -316,10 +251,7 @@ export function QueuedTurnsList({
     return () => window.removeEventListener("keydown", onKey);
   }, [editingId, cancel]);
   const [drag, setDrag] = useState<DragState | null>(null);
-  // Drags start from the grip only: it arms its row on pointerdown and
-  // dragstart checks it, so selecting preview text never drags the row.
   const armedRef = useRef<string | null>(null);
-  // A grip moved by keyboard keeps focus once its row lands in place.
   const refocusRef = useRef<string | null>(null);
   useEffect(() => {
     const queuedId = refocusRef.current;
@@ -370,7 +302,6 @@ export function QueuedTurnsList({
     if (!item) return;
     const ids = groupOf(queued, !!item.queued?.saved);
     const from = ids.indexOf(state.queuedId);
-    // Dropping right before or after itself changes nothing.
     if (from < 0 || state.insertIndex === from || state.insertIndex === from + 1) return;
     move(state.queuedId, ids[state.insertIndex] ?? null);
   };
@@ -442,7 +373,6 @@ export function QueuedTurnsList({
                 onDragOver={(event) => {
                   if (!drag) return;
                   const dragged = queued.find((m) => m.queued?.queuedId === drag.queuedId);
-                  // A turn moves only within its own queue.
                   if (!dragged || !!dragged.queued?.saved !== saved) return;
                   event.preventDefault();
                   event.dataTransfer.dropEffect = "move";
@@ -602,11 +532,7 @@ export function QueuedTurnsList({
   );
 }
 
-// ── Queue reconcile ────────────────────────────────────────────────
 
-
-/** What the queued bubbles currently say, to tell whether a queue event
- *  arrived meanwhile. */
 function queuedSignature(messages: ChatThreadState["messages"]): string {
   return messages
     .filter((m): m is UserMessageItem => m.kind === "user_message" && !!m.queued)
@@ -619,11 +545,6 @@ function imagesOf(row: QueuedTurnView) {
   return row.images.map((image) => ({ src: image.path, mediaType: image.media_type }));
 }
 
-/** Match the thread's queued bubbles to the backend's queue: add the
- *  missing ones (a client attaching mid-queue), update text and the saved
- *  flag, drop ones no longer queued, and take its order. Events missed
- *  while detached (an edit or move by another client) are repaired here. A
- *  turn already sent under its nonce is left alone. */
 export function reconcileQueuedTurns(
   state: ChatThreadState,
   threadId: string,
@@ -648,9 +569,6 @@ export function reconcileQueuedTurns(
         queued_id: row.queued_id,
         text: row.text,
       });
-      // A bubble kept from before the backend restarted is saved now, and a
-      // bubble built from another client's event has no images yet. An
-      // optimistic preview of the same images stays.
       const item = next.messages[index];
       if (item.kind !== "user_message") continue;
       const savedChanged = !!item.queued?.saved !== row.saved;
@@ -700,20 +618,14 @@ export function reconcileQueuedTurns(
     thread_id: threadId,
     queued_ids: rows.map((row) => row.queued_id),
   });
-  // Adding goes through the reducer, which would clear a stall notice.
   return next === state || next.stalled === state.stalled ? next : { ...next, stalled: state.stalled };
 }
 
-/** After every transcript replay of the thread (hydration, including a
- *  remote reconnect's, and a revert) and whenever saved rows are rehomed
- *  onto it, match its queued bubbles to the backend's queue
- *  (`reconcileQueuedTurns`). Between those, queue events keep them in step. */
 export function useSavedQueueRestore(
   threadId: string | null,
   hydrated: boolean,
   hydrationPass: number,
 ) {
-  // The backend rehomed saved rows onto this thread after it was listed.
   const [rehomed, setRehomed] = useState(0);
   useTauriEvent<string>(
     onAgentChatQueuedTurnsChanged,
@@ -728,8 +640,6 @@ export function useSavedQueueRestore(
     const queuedNow = () =>
       queuedSignature(useAgentChatStore.getState().threads[threadId]?.messages ?? []);
     void (async () => {
-      // A queue event that lands while the list is in flight makes the
-      // answer stale (it could bring back a cancelled turn): ask again.
       for (let attempt = 0; attempt < 3 && !cancelled; attempt++) {
         const before = queuedNow();
         const rows = await agentChatListQueuedTurns(threadId);

@@ -67,9 +67,6 @@ function resetHealth() {
   });
 }
 
-/** Cache a probe answer for each provider: "ready", "signed-out",
- *  "unverified" (installed, sign-in can't be checked), "missing", or
- *  "failed" (the probe itself failed at the IPC layer). */
 function probed(
   answers: Partial<
     Record<AgentChatProviderKind, "ready" | "signed-out" | "unverified" | "missing" | "failed">
@@ -178,14 +175,12 @@ describe("resolveNewChatModelDefaults", () => {
   it("never starts a new chat on a provider turned off in Settings → Providers", () => {
     choose({ "chat.default_provider": "codex", "chat.default_model": "gpt-a", "providers.disabled": "codex" });
     expect(resolveNewChatModelDefaults().provider).toBe("claude");
-    // Automatic skips a connected ChatGPT plan when Codex is off.
     useChatGptStore.setState({ status: {
       phase: "connected", attemptId: null, email: null, error: null,
       profiles: [], activeProfileId: "plan", welcomePending: false, installed: true,
     } });
     choose({ "providers.disabled": "codex" });
     expect(resolveNewChatModelDefaults().provider).toBe("claude");
-    // With Claude off too, the next enabled provider takes over.
     choose({ "providers.disabled": "claude,codex" });
     expect(resolveNewChatModelDefaults().provider).toBe("cursor");
   });
@@ -223,7 +218,6 @@ describe("resolveNewChatModelDefaults", () => {
       expect(resolveNewChatModelDefaults()).toEqual({ provider: "opencode", model: null, effort: null });
       useProviderCapabilities.setState({ opencode: caps([model("opencode/big-pickle")]) });
       expect(resolveNewChatModelDefaults().model).toBe("opencode/big-pickle");
-      // Codex has no provider-native alias either; Claude keeps "default".
       probed({ codex: "ready" });
       expect(resolveNewChatModelDefaults()).toEqual({ provider: "codex", model: null, effort: null });
       probed({ claude: "ready" });
@@ -249,7 +243,6 @@ describe("resolveNewChatModelDefaults", () => {
 
     it("counts a signed-out CLI whose default extra account is signed in", () => {
       probed({ claude: "signed-out", codex: "ready" });
-      // Until the account list loads, the probe's answer stands.
       expect(firstUsableProvider()).toBe("codex");
       const account = (signedIn: boolean | null) => ({
         id: "work", provider: "claude" as const, label: "Work", home: "/a/work",
@@ -258,12 +251,10 @@ describe("resolveNewChatModelDefaults", () => {
       });
       useProviderAccounts.setState({ accounts: [account(true)], defaults: { claude: "work" } });
       expect(firstUsableProvider()).toBe("claude");
-      // The CLI's own login as the default, or a signed-out extra account, don't count.
       useProviderAccounts.setState({ defaults: {} });
       expect(firstUsableProvider()).toBe("codex");
       useProviderAccounts.setState({ accounts: [account(false)], defaults: { claude: "work" } });
       expect(firstUsableProvider()).toBe("codex");
-      // An account whose sign-in couldn't be told is likely fine, but not ready.
       useProviderAccounts.setState({ accounts: [account(null)] });
       probed({ codex: "missing" });
       expect(firstUsableProvider()).toBe("claude");
@@ -291,7 +282,6 @@ describe("resolveNewChatModelDefaults", () => {
       expect(firstUsableProvider()).toBe("opencode");
       useProviderAccounts.setState({ accounts: [account(true)] });
       expect(firstUsableProvider()).toBe(provider);
-      // Removed or CLI-default accounts fall back to the CLI's own sign-in.
       useProviderAccounts.setState({ accounts: [], defaults: { [provider]: "removed" } });
       expect(firstUsableProvider()).toBe(provider);
       useProviderAccounts.setState({ accounts: null, defaults: {} });
