@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 import { invoke } from "@tauri-apps/api/core";
@@ -86,13 +87,29 @@ describe("loadProfiles", () => {
     await expect(stale).resolves.toEqual([profile("new")]);
     expect(useHermes.getState().profiles).toEqual([profile("new")]);
   });
-  it("discards a failed old listing while a replacement is still loading", async () => {
+  it.each(["success", "failure"])("waits for the replacement when the old listing settles first (%s)", async outcome => {
+    let finishOld!: (profiles: HermesProfile[]) => void;
     let rejectOld!: (reason: Error) => void;
-    const old = new Promise<HermesProfile[]>((_, reject) => { rejectOld = reject; });
-    vi.mocked(invoke).mockReturnValueOnce(old).mockResolvedValueOnce([profile("new")]);
+    let finishNew!: (profiles: HermesProfile[]) => void;
+    const old = new Promise<HermesProfile[]>((resolve, reject) => {
+      finishOld = resolve;
+      rejectOld = reject;
+    });
+    const fresh = new Promise<HermesProfile[]>(resolve => { finishNew = resolve; });
+    vi.mocked(invoke).mockReturnValueOnce(old).mockReturnValueOnce(fresh);
     const first = useHermes.getState().loadProfiles();
     const replacement = useHermes.getState().loadProfiles(true);
-    rejectOld(new Error("superseded"));
-    await expect(first).resolves.toEqual(await replacement);
+    const settled = vi.fn();
+    void first.then(settled, settled);
+    if (outcome === "success") finishOld([profile("old")]);
+    else rejectOld(new Error("superseded"));
+    await setImmediate();
+    expect(settled).not.toHaveBeenCalled();
+    expect(useHermes.getState().profiles).toBeNull();
+    expect(useHermes.getState().loadProfiles()).toBe(replacement);
+    const profiles = [profile("new")];
+    finishNew(profiles);
+    await expect(Promise.all([first, replacement])).resolves.toEqual([profiles, profiles]);
+    expect(useHermes.getState().profiles).toBe(profiles);
   });
 });
