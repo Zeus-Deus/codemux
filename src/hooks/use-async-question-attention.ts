@@ -6,7 +6,6 @@ import {
   type QuestionAttention,
 } from "@/stores/async-question-attention-store";
 
-/** Low-frequency durable attention, independent of running/permission status. */
 export function useAsyncQuestionAttention() {
   useEffect(() => {
     let disposed = false;

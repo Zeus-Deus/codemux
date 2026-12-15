@@ -18,7 +18,6 @@ interface AccountResponse {
   body: unknown;
 }
 
-/** A `fetch` for `DeviceRegistry` that proxies the account device endpoints. */
 export const nativeAccountFetch = (async (
   input: RequestInfo | URL,
   init?: RequestInit,
@@ -35,7 +34,6 @@ export const nativeAccountFetch = (async (
   });
 }) as typeof fetch;
 
-/** End marker the backend sends after the last chunk. */
 interface StreamEnd {
   t: "end";
   error: string | null;
@@ -54,9 +52,6 @@ interface Waiter {
   reject(error: Error): void;
 }
 
-/** One native bi-stream. Chunks pushed by the backend wait in a queue until
- *  `read` pulls them; the end marker resolves pending and later reads with
- *  `null` (clean end) or rejects them (read error). */
 export class NativeByteStream implements IrohByteStream {
   private readonly chunks: Uint8Array[] = [];
   private readonly waiters: Waiter[] = [];
@@ -64,7 +59,6 @@ export class NativeByteStream implements IrohByteStream {
   private closed = false;
   id: number | null = null;
 
-  /** Feed a channel message from the backend. */
   push(message: unknown): void {
     if (this.ended) return;
     if (isStreamEnd(message)) {

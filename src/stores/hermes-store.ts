@@ -19,7 +19,6 @@ export interface HermesCatalog {
 }
 export const hermesProfileKey = (p: HermesProfile) => JSON.stringify([p.host, p.installation, p.root, p.home, p.identity]);
 export const HERMES_DEFAULT_PROFILE_SETTING = "hermes.default_profile";
-/** Last explicit pick in this project, then the Settings default, then the only installed profile. */
 export function pickHermesProfile(profiles: HermesProfile[], project: string): HermesProfile | null {
   const preferred = useHermes.getState().preferred[project];
   const remembered = preferred && profiles.find(p => hermesProfileKey(p) === hermesProfileKey(preferred));
@@ -37,10 +36,8 @@ interface HermesStore {
   fixed: Record<string, boolean>;
   modes: Record<string, string>;
   catalogs: Record<string, CatalogSlot>;
-  /** Installed profiles as last listed by Settings; not persisted. */
   profiles: HermesProfile[] | null;
   loadProfiles: (force?: boolean) => Promise<HermesProfile[]>;
-  /** `remember: false` keeps automatic picks from overriding later default changes. */
   select: (thread: string, project: string, profile: HermesProfile, remember?: boolean) => void;
   restore: (thread: string) => Promise<void>;
   refresh: (profile: HermesProfile) => Promise<void>;
@@ -51,8 +48,6 @@ let profilesGeneration = 0;
 export const useHermes = create<HermesStore>()(persist((set, get) => ({
   selections: {}, preferred: {}, fixed: {}, modes: {}, catalogs: {}, profiles: null,
   loadProfiles(force = false) {
-    // Settings mounts two readers at once; share one listing between them. An explicit
-    // refresh follows changed settings, so it starts a new listing that older ones cannot overwrite.
     if (pendingProfiles && !force) return pendingProfiles;
     const generation = ++profilesGeneration;
     const request = invoke<HermesProfile[]>("hermes_profiles")

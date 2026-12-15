@@ -60,7 +60,6 @@ export interface DurableTaskContext {
 }
 const EMPTY: DurableTaskContext = { tasks: [], origin: null };
 
-/** Read-only UI inspection never acknowledges a terminal task result. */
 export function useDurableTasks(
   threadId: string | null | undefined,
 ): DurableTaskContext {

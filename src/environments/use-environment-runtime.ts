@@ -9,14 +9,8 @@ import { NativeIrohDialer, nativeAccountFetch } from "./native";
 import { startEnvironmentRuntime, type EnvironmentRuntime } from "./runtime";
 import { useEnvironmentsStore, type EnvironmentDescriptor } from "./store";
 
-/** `nativeAccountFetch` forwards only the path; the host is never contacted. */
 const ACCOUNT_PROXY_BASE = "https://account.codemux.invalid";
 
-/**
- * Desktop: while signed into an account, keep live connections to the
- * account's other machines. Web remote clients drive one desktop and have no
- * account token of their own, so they skip this.
- */
 export function useEnvironmentRuntime(signedIn: boolean): void {
   const userId = useAuthStore((state) => state.user?.id);
   useEffect(() => {

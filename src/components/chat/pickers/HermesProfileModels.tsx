@@ -8,7 +8,6 @@ import { cn } from "@/lib/utils";
 import { useHermes, hermesProfileKey, hermesModelUnavailable, pickHermesProfile, type HermesProfile } from "@/stores/hermes-store";
 import { ScrollEdgeFade, useScrollEdges } from "@/components/ui/scroll-edge-fade";
 
-/** One selectable model row, on the same row recipe as the provider picker's model list. */
 function HermesModelRow({ title, subtitle, selected, disabled, tooltip, onClick }: {
   title: string; subtitle: string; selected: boolean; disabled?: boolean; tooltip?: string; onClick: () => void;
 }) {
@@ -22,7 +21,6 @@ function HermesModelRow({ title, subtitle, selected, disabled, tooltip, onClick 
   </button>;
 }
 
-/** Lives inside the existing provider picker; only native layout metadata is displayed. */
 export function HermesProfileModels({ threadId, projectPath, model, onSelect, onProfileChange }: {
   threadId?: string | null; projectPath?: string | null; model: string | null; onSelect: (model: string) => void; onProfileChange?: () => void;
 }) {
@@ -65,12 +63,9 @@ export function HermesProfileModels({ threadId, projectPath, model, onSelect, on
   }
   const unavailable = missing || slot?.value?.state === "unsupported";
   const modes = slot?.value?.session.modes;
-  // `model` is null unless Hermes is the active provider, so no row checks then.
   const usingDefault = model === "profile_default";
   const listRef = useRef<HTMLDivElement | null>(null);
   const listEdges = useScrollEdges(listRef);
-  // In a short window the column scrolls as a whole rather than squeezing
-  // the model list under the profile controls down to nothing.
   return <div className="thin-scrollbar flex min-h-0 flex-1 flex-col overflow-y-auto py-2.5 pr-2.5 text-label" data-testid="hermes-profile-models">
     <div className="mb-3 flex items-center justify-between"><strong className="text-body font-semibold">Hermes</strong><span className="text-subtle-foreground">Experimental</span></div>
     <label className="mb-1 text-muted-foreground" htmlFor="hermes-profile">Profile {fixed ? "· fixed for this chat" : ""}</label>

@@ -36,12 +36,9 @@ export async function loadRendererMode(): Promise<void> {
     const mode = await invoke<string>("get_renderer_mode");
     setRendererMode(mode === "compatibility" ? "compatibility" : "accelerated");
   } catch {
-    // No handler (dev mock) — the accelerated default already applies.
   }
 }
 
-/** Boot hook: run the probe once per app session. Desktop only — a remote
- *  client's browser is composited regardless of what the host reports. */
 export function useRendererModeInit(): void {
   useEffect(() => {
     if (isRemoteClient()) return;

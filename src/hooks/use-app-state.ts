@@ -30,8 +30,6 @@ export function confirmsPendingActivation(
   );
 }
 
-// Desktop tabs are selected by the backend. The remote viewer keeps its
-// own selection, so a change on the host isn't a navigation event there.
 function changesVisibleTab(current: AppStateSnapshot | null, next: AppStateSnapshot): boolean {
   const id = next.active_workspace_id;
   if (!id || current?.active_workspace_id !== id || isRemoteClient()) return false;
@@ -40,9 +38,6 @@ function changesVisibleTab(current: AppStateSnapshot | null, next: AppStateSnaps
   return !!before && !!after && before.active_tab_id !== after.active_tab_id;
 }
 
-/** Cheap cardinality only. Full payload bytes are computed on demand by the
- * copy-diagnostics report; serializing here would add a full-snapshot
- * JSON.stringify to the exact state-event/commit hot path being measured. */
 function tracedPayloadMeta(payload: AppStateSnapshot): Record<string, number> | undefined {
   if (!isInteractionTraceEnabled()) return undefined;
   return { workspaceCount: payload.workspaces.length };
@@ -69,12 +64,6 @@ export function useAppStateInit(skip = false) {
     pendingCommitRef.current = null;
   }, [skip]);
 
-  // Run a snapshot that is still sitting in the coalescing window, now.
-  //
-  // It was delivered BEFORE whatever prompted the flush and carries a lower
-  // revision, so committing it afterwards would leave `lastSeenRevision`
-  // behind the stream and make the next delta look like a gap. The debounce
-  // is a render-cost optimization; it must never reorder the revision stream.
   const flushPendingSnapshot = useCallback(() => {
     if (debounceRef.current) {
       clearTimeout(debounceRef.current);
@@ -85,15 +74,11 @@ export function useAppStateInit(skip = false) {
     pending?.commit();
   }, []);
 
-  // Deltas and heartbeats require a baseline. Keep trying after a transient
-  // startup failure until the fetch or a pushed snapshot supplies one.
   useEffect(() => {
     if (skip) return;
     let cancelled = false;
     let receivedSnapshot = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    // Sign-out retains the old workspace. Only a full snapshot accepted during
-    // this session completes startup, whether it was fetched or pushed.
     const unsubscribe = useAppStore.subscribe((state, previous) => {
       if (state.fullSnapshotCount === previous.fullSnapshotCount || !state.appState) return;
       receivedSnapshot = true;
@@ -104,7 +89,6 @@ export function useAppStateInit(skip = false) {
     const fetchInitial = async (retryDelay: number) => {
       try {
         const snapshot = await getAppState();
-        // An unrevisioned reply cannot be ordered against a snapshot already received.
         if (cancelled || (!snapshot.snapshot_revision && receivedSnapshot)) return;
         setAppState(snapshot, receivedSnapshot ? undefined : "bootstrap");
       } catch (err) {
@@ -148,8 +132,6 @@ export function useAppStateInit(skip = false) {
   // A stream of background updates can otherwise reset the timer indefinitely.
   const handleStateChanged = useCallback(
     (payload: AppStateSnapshot) => {
-      // The store can only reject snapshots older than a committed revision.
-      // A late tab selection must not supersede a newer one still in the timer.
       const queued = pendingCommitRef.current?.payload;
       if (
         queued?.snapshot_revision &&
@@ -168,10 +150,6 @@ export function useAppStateInit(skip = false) {
         debounceRef.current = null;
         pendingCommitRef.current = null;
         setAppState(payload);
-        // Stamp with what actually committed, not what the payload said: a
-        // buffered `active_workspace` delta drained on top of this snapshot
-        // moves the active id past the payload's own, and the trace waiting
-        // on that target closes here — there is no later message for it.
         const committedTarget =
           useAppStore.getState().appState?.active_workspace_id ?? target;
         markOpenInteraction("state-committed", { target: committedTarget });
@@ -228,22 +206,12 @@ export function useAppStateInit(skip = false) {
     [applyAppStateDelta, flushPendingSnapshot],
   );
 
-  // The heartbeat carries no state — only "the backend is at revision N". If
-  // we are behind it, an emit never reached us (a dropped event, or a mutation
-  // path that stamped without emitting) and only a full snapshot can say by
-  // how much.
   const handleRevision = useCallback(
     (payload: RevisionHeartbeat) => {
       flushPendingSnapshot();
       const { appState, lastSeenRevision, backendInstance, requestResync } =
         useAppStore.getState();
-      if (appState === null) return; // the boot fetch is the baseline
-      // A heartbeat from a DIFFERENT backend process means the counter
-      // restarted, so `payload.revision > lastSeenRevision` is the wrong
-      // question — after a restart it is almost always false, which is
-      // precisely why a reconnected page used to sit frozen with a heartbeat
-      // arriving every minute and never triggering the resync that would have
-      // healed it. Any instance change is a resync, whatever the numbers say.
+      if (appState === null) return;
       if (
         payload.instance &&
         backendInstance !== null &&
@@ -271,10 +239,6 @@ export function useAppStateInit(skip = false) {
     return () => clearTimeout(timer);
   }, [gapWindowId, skip]);
 
-  // Single-flight full resync. `resyncRequestId` only moves when the store
-  // opens a resync window (gap or heartbeat-behind), and `endResync` closes it
-  // whether the fetch resolved or rejected — a rejected one must not wedge the
-  // delta path permanently shut.
   useEffect(() => {
     if (skip || resyncRequestId === 0) return;
     let cancelled = false;
@@ -292,8 +256,6 @@ export function useAppStateInit(skip = false) {
       });
     return () => {
       cancelled = true;
-      // A retired fetch no longer owns the baseline. Release its window so
-      // a resumed listener can retry, without closing a newer request's window.
       endOwnedResync();
     };
   }, [resyncRequestId, setAppState, skip]);

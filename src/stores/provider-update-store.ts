@@ -43,7 +43,6 @@ export const useProviderUpdates = create<Store>((set, get) => {
         const report = await invoke<ProviderUpdateReport>("agent_chat_provider_update_check", { ...target });
         patch(key, { report, checkedAt: Date.now() });
       } catch {
-        // Offline/unsupported remote commands must not produce update toasts.
         patch(key, { checkedAt: Date.now() });
       } finally { patch(key, { checking: false }); }
     },

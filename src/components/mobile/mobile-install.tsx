@@ -117,7 +117,6 @@ export function MobileInstall({ compact = false }: { compact?: boolean }) {
                   try {
                     localStorage.setItem("codemux.install.dismissed", "true");
                   } catch {
-                    /* optional */
                   }
                 }}
               >

@@ -40,7 +40,6 @@ it("asks for a profile when several exist and no default is set", async () => {
 });
 it("selects an existing profile, groups its native catalog and gates the known resume route", async () => {
   const onSelect=vi.fn(), onProfileChange=vi.fn();
-  // Two profiles and no default, so nothing is picked until the user chooses.
   vi.mocked(invoke).mockImplementation(async command => command === "hermes_binding" ? null : command === "hermes_profiles" ? [profile, {...profile, id:"research", home:"/hermes/profiles/research", identity:"2"}] : catalog);
   render(<HermesProfileModels threadId="draft" projectPath="/project" model={null} onSelect={onSelect} onProfileChange={onProfileChange}/>);
   const trigger = screen.getByRole("combobox",{name:"Hermes profile"});

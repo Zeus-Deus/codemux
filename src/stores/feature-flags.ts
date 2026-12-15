@@ -5,29 +5,13 @@ import { create } from "zustand";
 import type { FeatureFlags } from "@/tauri/types";
 
 interface FeatureFlagsStore {
-  /** Whether the agent-chat pane kind and provider registry are enabled. */
   enableAgentChat: boolean;
-  /** Whether sidebar-plus and boot-into-Home open a client-side chat
-   *  draft instead of eagerly materialising a workspace. The draft is
-   *  promoted to a real workspace on first message send. */
   enableLazyWorkspaceCreation: boolean;
   /** True once the initial Tauri call has resolved. Consumers should
    *  guard against rendering flag-dependent affordances until `loaded`
    *  flips, so a flash-of-content doesn't appear on startup. */
   loaded: boolean;
-  /** Fetch the current flags from the backend. Safe to call more than
-   *  once — later calls overwrite the in-memory state with whatever
-   *  the backend currently reports. */
   refresh: () => Promise<void>;
-  /** Atomic toggle for the Agent Chat GUI (default on; off = classic
-   *  CLI interface). Flips `enableAgentChat` and
-   *  `enableLazyWorkspaceCreation` together through the
-   *  `set_agent_chat_enabled` Tauri command (which writes both fields
-   *  under one mutex acquisition on the backend), then mirrors the
-   *  new state into the store. The two flags must always move
-   *  together — every production read site pairs them with `&&`, and
-   *  the user-facing toggle in Settings → Interface is a single
-   *  Switch. */
   setAgentChatEnabled: (enabled: boolean) => Promise<void>;
 }
 

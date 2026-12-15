@@ -84,8 +84,6 @@ import type {
   NativePerformanceDiagnostics,
 } from "./types";
 
-// ── Outside-assistant MCP connector ──
-
 async function invokeAgentConnector<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   if (isRemoteClient()) throw new Error("Manage connections from the desktop.");
   return args ? invoke<T>(command, args) : invoke<T>(command);
@@ -94,7 +92,6 @@ async function invokeAgentConnector<T>(command: string, args?: Record<string, un
 export const agentConnectorStatus = () =>
   invokeAgentConnector<import("./types").AgentConnectorStatus>("agent_connector_status");
 
-/** `port` is sent only when given, so the backend keeps the configured one. */
 export const agentConnectorSetConfig = (config: { enabled: boolean; publicOrigin: string | null; port?: number }) =>
   invokeAgentConnector<import("./types").AgentConnectorStatus>("agent_connector_set_config", {
     enabled: config.enabled,
@@ -102,7 +99,6 @@ export const agentConnectorSetConfig = (config: { enabled: boolean; publicOrigin
     ...(config.port === undefined ? {} : { port: config.port }),
   });
 
-/** Issue (or, for a label already in use, rotate) a personal token. */
 export const agentConnectorIssue = (request: {
   label: string;
   access: import("./types").AgentConnectorAccess;
@@ -114,7 +110,6 @@ export const agentConnectorIssue = (request: {
     ...(request.expiresInHours === undefined ? {} : { expiresInHours: request.expiresInHours }),
   });
 
-/** Revoke every network grant: OAuth sign-ins and personal tokens. */
 export const agentConnectorRevokeAll = () =>
   invokeAgentConnector<void>("agent_connector_revoke_all");
 
@@ -127,15 +122,9 @@ export const agentConnectorDeny = (requestId: string) =>
 export const agentConnectorRevoke = (clientId: string) =>
   invokeAgentConnector<void>("agent_connector_revoke", { clientId });
 
-/** Bounded, identifier-free native latency summaries for support reports. */
 export const getPerformanceDiagnostics = () =>
   invoke<NativePerformanceDiagnostics>("get_performance_diagnostics");
 
-// ── Project files (Step 8 — attachments) ──
-
-/** Fuzzy-ranked list of project files for the chat composer's `@`
- *  mention popup. Walks `cwd` respecting `.gitignore` (60s in-process
- *  cache). Empty / null `query` returns alphabetical paths. */
 export const listProjectFiles = (
   cwd: string,
   query: string | null,
@@ -143,10 +132,6 @@ export const listProjectFiles = (
 ) =>
   invoke<FileMatch[]>("list_project_files", { cwd, query, limit });
 
-/** Read a file for attachment — full content for small files, first
- *  50 lines + outline for large ones. Used when the user picks a file
- *  in the `@` popup; the resulting body becomes
- *  `attachment.resolvedContent` and is injected at send time. */
 export const readFileForAttachment = (
   absolutePath: string,
   cwd: string | null,
@@ -156,9 +141,6 @@ export const readFileForAttachment = (
     cwd,
   });
 
-/** Distinct project folders derived from the same walk cache as
- *  `listProjectFiles`. Used by the `+ → Folder…` picker (Step 8
- *  Stage 3). Empty / null `query` returns alphabetical paths. */
 export const listProjectFolders = (
   cwd: string,
   query: string | null,
@@ -180,8 +162,6 @@ export const readFolderForAttachment = (
     maxDepth,
   });
 
-// ── Auth ──
-
 export const startOauthFlow = () =>
   invoke<void>("start_oauth_flow");
 
@@ -197,43 +177,21 @@ export const forgotPassword = (email: string) =>
 export const resendVerificationEmail = (email: string) =>
   invoke<void>("resend_verification_email", { email });
 
-/** Local-only auth/settings bootstrap; never waits on the network. */
 export const bootstrapSession = () =>
   invoke<SessionBootstrap>("bootstrap_session");
 
-/** Bounded after-paint remote verification and settings reconciliation. */
 export const refreshSession = () =>
   invoke<SessionRefresh>("refresh_session");
 
 export const signOut = () =>
   invoke<void>("sign_out");
 
-// ── Skills Sync (Step 10) ──
-//
-// Skills sync is stored server-side (no client-held key), so
-// `syncAvailable` is simply "the user is signed in." `authMethod`
-// is reported so the UI can tailor copy. There's no password to set
-// up and no device-local key to repair.
-
 export interface SyncStatus {
   syncAvailable: boolean;
   authMethod: "email" | "github" | null;
 }
 
-/// Read the current sync state. Cheap; no API roundtrip. Use this
-/// on Settings → Sync mount.
 export const getSyncStatus = () => invoke<SyncStatus>("get_sync_status");
-
-// ── Skills sync engine ──
-//
-// `skills_sync_now` pulls every skill from /api/skills, writes them
-// to ~/.codemux/skills/, then walks every syncable user-scope skill
-// path and pushes anything that's changed. Idempotent; safe to call
-// back-to-back.
-//
-// `skills_sync_status` is a cheap status read for UI rendering.
-// The engine's state is also broadcast over the Tauri
-// `sync-state-changed` event after every cycle.
 
 export interface SkillsSyncResult {
   pushedCount: number;
@@ -242,10 +200,6 @@ export interface SkillsSyncResult {
   errorCount: number;
 }
 
-/// Discriminated union mirroring Rust's `SyncStateSnapshot`.
-/// `state="idle"` carries `lastSyncAtMillis` (number | null);
-/// `state="syncing"` carries `startedAtMillis`; `state="error"`
-/// carries `lastError` and `atMillis`.
 export type SkillsSyncStateSnapshot =
   | { state: "idle"; lastSyncAtMillis: number | null }
   | { state: "syncing"; startedAtMillis: number }
@@ -256,17 +210,6 @@ export const skillsSyncNow = () =>
 
 export const skillsSyncStatus = () =>
   invoke<SkillsSyncStateSnapshot>("skills_sync_status");
-
-// ── Skills sync — local export / import ──
-//
-// `exportSkillsToFile` pulls every synced skill and writes a
-// plaintext JSON file at the path the user picked via the OS
-// save-dialog.
-//
-// `importSkillsFromFile` is the inverse: read a JSON backup and
-// re-push every skill to the server. Use `mismatchedEmail` to
-// surface a soft warning when the backup belongs to a different
-// account.
 
 export interface ExportSummary {
   path: string;
@@ -290,8 +233,6 @@ export const exportSkillsToFile = (filePath: string) =>
 export const importSkillsFromFile = (filePath: string) =>
   invoke<ImportSummary>("import_skills_from_file", { filePath });
 
-// ── Settings Sync ──
-
 export const getSyncedSettings = () =>
   invoke<SettingsPersistence>("get_synced_settings");
 
@@ -304,20 +245,11 @@ export const updateSetting = (section: string, key: string, value: unknown) =>
 export const resetSyncedSettings = () =>
   invoke<SettingsPersistence>("reset_synced_settings");
 
-// ── Resource Monitor ──
-
-/** `detail: false` serves a cached summary with fresh host totals, skipping
- *  the process-table walk + per-PID `smaps_rollup` reads. Used by the slow
- *  poll that runs while the monitor popover is closed. */
 export const getResourceMetrics = (detail = true) =>
   invoke<ResourceMetricsSnapshot>("get_resource_metrics", { detail });
 
-// ── Core ──
-
 export const getAppState = () =>
   invoke<AppStateSnapshot>("get_app_state");
-
-// ── Workspace ──
 
 export const activateTerminalSession = async (sessionId: string) => {
   await invoke("activate_terminal_session", { sessionId });
@@ -334,18 +266,6 @@ export const restartTerminalSession = (sessionId: string, expectedRestartToken: 
 export const createWorkspace = (cwd: string | null = null) =>
   invoke<string>("create_workspace", { cwd });
 
-/** Normalized result of a workspace-create command. The backend now
- *  returns the freshly-created workspace's absolute `cwd` alongside its
- *  id so first-send paths can skip the `waitForWorkspaceCwd` poll; older
- *  backends (and other code paths) may still return a bare id string, in
- *  which case `cwd` is `null` and the caller falls back to the poll.
- *
- *  `adopted` is true when no workspace was created: a live workspace
- *  already claimed the target worktree path, so the backend focused it and
- *  returned its id instead — dropping any `initialPrompt`/`agentPresetId`
- *  rather than injecting into the in-flight session. Callers use it to
- *  tell the user their prompt wasn't sent. Missing on older backends,
- *  which never adopt — normalized to `false`. */
 export interface WorkspaceCreateResult {
   workspaceId: string;
   cwd: string | null;
@@ -353,11 +273,6 @@ export interface WorkspaceCreateResult {
   initialTabId?: string | null;
 }
 
-/** Coerce the create_* response, which is either the legacy bare
- *  workspace-id string or the additive `{ workspace_id, cwd, adopted }`
- *  object, into a stable {@link WorkspaceCreateResult}. Tolerant of either
- *  shape so the frontend never breaks on the sibling backend's rollout
- *  order. */
 function normalizeWorkspaceCreate(raw: unknown): WorkspaceCreateResult {
   if (typeof raw === "string") return { workspaceId: raw, cwd: null, adopted: false, initialTabId: null };
   const obj = (raw ?? {}) as {
@@ -381,8 +296,6 @@ export interface InitialChatPane {
   thread_id: string;
 }
 
-/** Create an empty workspace, returning both its id and (when the
- *  backend supplies it) its resolved cwd. */
 export const createEmptyWorkspaceResult = (
   cwd: string,
   opts?: { skipSetup?: boolean; initialChat?: InitialChatPane; select?: boolean },
@@ -406,7 +319,6 @@ export const getOrCreateHomeWorkspace = () =>
 export const listChatProviderCapabilities = (
   provider: AgentChatProviderKind,
   force?: boolean,
-  /** An extra account's own catalog (Codex); omitted for the CLI sign-in. */
   accountId?: string,
 ) =>
   invoke<ProviderChatCapabilities>("list_chat_provider_capabilities", {
@@ -415,16 +327,9 @@ export const listChatProviderCapabilities = (
     accountId,
   });
 
-/** Probe the health of a chat provider's local runtime (installed /
- *  runnable / authenticated). Infallible on the backend — a failed
- *  probe is folded into the report. May take a few seconds for Claude
- *  (spawns the sidecar), so callers cache via the provider-health
- *  store rather than invoking per render. */
 export const agentChatProviderHealth = (provider: AgentChatProviderKind) =>
   invoke<ProviderHealthReport>("agent_chat_provider_health", { provider });
 
-/** Open a terminal tab in `workspaceId` running `provider`'s sign-in
- *  command. The backend picks the command; callers only name the provider. */
 export const openProviderLoginTerminal = (
   workspaceId: string,
   provider: AgentChatProviderKind,
@@ -437,19 +342,10 @@ export const openProviderInstallTerminal = (
   provider: AgentChatProviderKind,
 ) => invoke("open_provider_install_terminal", { workspaceId, provider });
 
-/** Gemini launch-time model list. Backend serves a live harvest when
- *  `GEMINI_API_KEY` is set, otherwise the maintained fallback. Either
- *  way it returns quickly; failure inside the live path is caught by
- *  the backend and returns the maintained list. */
 export const listLaunchGeminiModels = () =>
   invoke<Array<{ id: string; label: string }>>("list_launch_gemini_models");
 
-/** Reload the desktop window's page from the app process, the same native
- *  reload as Ctrl+Alt+R. The backend, terminals, and agents keep running. */
 export const reloadInterface = () => invoke<void>("reload_interface");
-
-/** Navigate this client. Desktop activation owns the shared selection; remote
- * clients commit their local selection after hydration succeeds. */
 
 
 export const activateWorkspace = async (workspaceId: string) => {
@@ -476,14 +372,6 @@ export const setWorkspaceMuted = (workspaceId: string, muted: boolean) =>
 export const setWorkspacePinned = (workspaceId: string, pinned: boolean) =>
   invoke<void>("set_workspace_pinned", { workspaceId, pinned });
 
-/** Close a workspace. Resolves with the workspace the backend fell back
- *  to (empty when nothing is left).
- *
- *  Removing the active workspace makes the BACKEND pick the next one, so
- *  no `activateWorkspace` records it. Marking the fallback here — before
- *  the invoke, so the app-state event can't arrive first — keeps the
- *  workspace we land on counted as ours to fill. Same for the archive and
- *  worktree variants below, which route through the same close impl. */
 export const closeWorkspace = (workspaceId: string, forceDelete: boolean) => {
   noteLocalActivationFallback();
   return invoke<string>("close_workspace", { workspaceId, forceDelete });
@@ -512,7 +400,6 @@ export const cyclePane = (step: number) =>
 export const closePane = (paneId: string) =>
   invoke<string | null>("close_pane", { paneId });
 
-/** Capture and shut down the provider session before removing its pane. */
 export const agentChatClosePane = (paneId: string) =>
   invoke<void>("agent_chat_close_pane", { paneId });
 
@@ -525,17 +412,9 @@ export const resizeSplit = (paneId: string, childSizes: number[]) =>
 export const createBrowserPane = (paneId: string, url?: string) =>
   invoke<string>("create_browser_pane", { paneId, url: url ?? null });
 
-/** Host this workspace's agent browser session in the right-panel deck.
- *  Returns the session so the caller can mount `BrowserPane` against the
- *  canonical `cli_session_name` — the same daemon key the `codemux browser`
- *  CLI and MCP tools resolve to. Adopts (and closes) an existing main-area
- *  browser pane for the session rather than showing it twice. */
 export const dockBrowserInRightPanel = (workspaceId: string) =>
   invoke<AgentBrowserSession>("dock_browser_in_right_panel", { workspaceId });
 
-/** Remove the workspace's agent browser session from the right-panel deck.
- *  `dismissed` marks an explicit user close (the tab's ×), which stops the
- *  agent re-surfacing the browser on its next command. */
 export const undockBrowserFromRightPanel = (
   workspaceId: string,
   dismissed: boolean,
@@ -557,7 +436,6 @@ async function refreshRemoteWorkspaceView(workspaceId: string, tabId: string | u
   if (!isCurrentRemoteNavigation(sequence)) return;
   rememberRemotePane(workspaceId, tabId ?? tab?.tab_id ?? workspace.active_tab_id, paneId);
   useAppStore.getState().setAppState(snapshot);
-  // An event may already have applied this revision; still publish the view selection.
   useAppStore.setState(s => s.appState ? { appState: projectRemotePanes(s.appState) } : {});
 }
 
@@ -588,9 +466,6 @@ export const detectEditors = () =>
 export const openInEditor = (editorId: string, path: string) =>
   invoke<void>("open_in_editor", { editorId, path });
 
-/** Create a worktree workspace, returning both its id and (when the
- *  backend supplies it) its resolved cwd — the deferred-worktree
- *  first-send path uses the cwd to skip the `waitForWorkspaceCwd` poll. */
 export const createWorktreeWorkspaceResult = (
   repoPath: string,
   branch: string,
@@ -641,9 +516,6 @@ export const createWorktreeWorkspace = (
     modelSelection,
   ).then((r) => r.workspaceId);
 
-/** Naming runs on the Utility agent's model only. Pass
- *  `utilitySelectionFromStores()`; `null` yields a random branch name rather
- *  than a provider's default (possibly expensive) model. */
 export const generateBranchName = (
   prompt: string,
   projectPath: string,
@@ -651,8 +523,6 @@ export const generateBranchName = (
 ) =>
   invoke<string>("generate_branch_name", { prompt, projectPath, utilitySelection });
 
-/** Human-readable sidebar title from a workspace's first message, on the
- *  Utility agent's model. `null` when no model resolves or generation fails. */
 export const generateWorkspaceTitle = (
   prompt: string,
   utilitySelection: UtilityModelSelection | null,
@@ -679,21 +549,11 @@ export const closeWorkspaceWithWorktree = (
   return invoke<void>("close_workspace_with_worktree", { workspaceId, removeWorktree, deleteBranch, forceDelete });
 };
 
-// ── Workspace archive ──
-//
-// Archiving removes a workspace from the sidebar and records an entry in
-// `archived_workspaces`; the files, branch, and worktree on disk are left
-// untouched. Works for every workspace kind, including the protected repo
-// root. Rejects with a message for attach-in-place workspaces.
-
-/** Archive a workspace. Resolves with the new archive entry's id, which
- *  `unarchiveWorkspace` accepts to restore it. */
 export const archiveWorkspace = (workspaceId: string) => {
   noteLocalActivationFallback();
   return invoke<string>("archive_workspace", { workspaceId });
 };
 
-/** Archive on the desktop after the user explicitly chooses to skip teardown. */
 export const archiveWorkspaceWithoutTeardown = (workspaceId: string) => {
   if (isRemoteClient()) {
     return Promise.reject(new Error("Archiving without teardown requires the desktop app."));
@@ -702,10 +562,6 @@ export const archiveWorkspaceWithoutTeardown = (workspaceId: string) => {
   return invoke<string>("archive_workspace_without_teardown", { workspaceId });
 };
 
-/** Restore an archived workspace. Resolves with the restored workspace id;
- *  the backend also activates it unless `select` is false (an Undo of an
- *  archive the user wasn't looking at). Rejects (entry kept) when nothing is
- *  left on disk to restore. */
 export const unarchiveWorkspace = async (
   archiveId: string,
   { select = true }: { select?: boolean } = {},
@@ -772,31 +628,15 @@ export const detectPackageManager = (projectPath: string) =>
 export const detectRunCandidates = (projectPath: string) =>
   invoke<RunCandidate[]>("detect_run_candidates", { projectPath });
 
-// Switch a primary workspace's repo to its default branch. Returns the
-// branch name on success. Rejects with git's stderr when the checkout is
-// refused (dirty conflicts, rebase in progress, etc.) so the caller can
-// toast the message verbatim. The backend refreshes git info synchronously
-// before returning, so the sidebar label updates without waiting for the
-// 5s polling tick.
 export const checkoutDefaultBranchInWorkspace = (workspaceId: string) =>
   invoke<string>("checkout_default_branch_in_workspace", { workspaceId });
-
-// ── GitHub ──
 
 export const checkGithubRepo = (path: string) =>
   invoke<boolean>("check_github_repo", { path });
 
-/** Probe every hosting product's CLI for the Settings → Source Control
- *  pane. Never rejects: a wedged or missing CLI shows up as a
- *  not-installed row rather than an error. */
 export const discoverSourceControl = () =>
   invoke<ProviderDiagnostic[]>("discover_source_control");
 
-/** Host-scoped readiness for one checkout: which product serves it, and
- *  whether that product's CLI is installed and signed in *to that
- *  instance*. Never rejects — a wedged probe answers "nothing usable".
- *  Prefer `fetchProviderAuth` in `@/lib/provider-auth`, which adds the
- *  short-TTL cache every gate shares. */
 export const checkProviderAuth = (path: string) =>
   invoke<ProviderAuthStatus>("check_provider_auth", { path });
 
@@ -815,15 +655,9 @@ export const createPullRequest = (
 export const listPullRequests = (path: string, state: string) =>
   invoke<PullRequestInfo[]>("list_pull_requests", { path, state });
 
-/** Stage 5 — single PR detail (body + first 20 comments) by repo
- *  path. Cached: 5 min TTL. Path-based so the chat composer can
- *  call before a workspace exists. */
 export const getGithubPrByPath = (path: string, prNumber: number) =>
   invoke<PullRequestInfo>("get_github_pr_by_path", { path, prNumber });
 
-/** Stage 5 — PR diff body. `full=false` → `--name-only` (cheap,
- *  fits in a chip preview); `full=true` → unified diff capped at
- *  100 KB. Cached separately per (number, full). */
 export const getGithubPrDiffByPath = (
   path: string,
   prNumber: number,
@@ -834,13 +668,6 @@ export const getGithubPrDiffByPath = (
 export const listIncomingPrs = (path: string, baseBranch: string) =>
   invoke<IncomingPrItem[]>("list_incoming_prs", { path, baseBranch });
 
-/** Every open pull request in one repository, with the viewer relation
- *  and the grouping fields — the Pull Requests page's row data, and the
- *  call whose latency the user watches. One per project root; the page
- *  fans out across the roots the user has open and merges the answers.
- *
- *  Deliberately without the CI rollup and the line counts: see
- *  `listPrsOverviewStats`. */
 export const listPrsOverview = (path: string) =>
   invoke<PrsOverview>("list_prs_overview", { path });
 
@@ -850,23 +677,12 @@ export const listPrsOverview = (path: string) =>
 export const listPrsOverviewStats = (path: string) =>
   invoke<PrOverviewStats[]>("list_prs_overview_stats", { path });
 
-/** Explicit refresh forgets cached GitHub reads while retaining quota protection. */
 export const refreshGithubReadCache = (path: string) =>
   invoke<void>("refresh_github_read_cache", { path });
 
-/** What is left of the GitHub budget, and when it refills.
- *
- *  Asked only after a call has come back refused for exceeding it —
- *  GitHub does not charge for this endpoint, so it is the one request
- *  still safe to make when there is nothing left to spend. `path` is
- *  only a working directory for `gh`: the reply is the budget of the
- *  host `gh` treats as its default, and the gate it feeds is one gate
- *  for every root `gh` serves. */
 export const githubRateLimit = (path: string) =>
   invoke<GhRateLimit>("github_rate_limit", { path });
 
-/** Merge a PR. `deleteBranch` defaults to true on the backend, matching
- *  the behaviour before the merge sheet made it a question. */
 export const mergePullRequest = (
   path: string,
   prNumber: number,
@@ -890,11 +706,9 @@ export const closePullRequest = (path: string, prNumber: number) =>
 export const reopenPullRequest = (path: string, prNumber: number) =>
   invoke("reopen_pull_request", { path, prNumber });
 
-/** Flip draft ↔ ready-for-review. */
 export const setPrReady = (path: string, prNumber: number, ready: boolean) =>
   invoke("set_pr_ready", { path, prNumber, ready });
 
-/** Edit title and/or body; an omitted field is left untouched. */
 export const updatePullRequest = (
   path: string,
   prNumber: number,
@@ -905,39 +719,21 @@ export const updatePullRequest = (
 export const requestPrReview = (path: string, prNumber: number, reviewer: string) =>
   invoke("request_pr_review", { path, prNumber, reviewer });
 
-/** Best-effort log tail for a failing check. Empty string means "no
- *  excerpt available" — the failing-check card renders without one. */
 export const getCheckLogExcerpt = (path: string, prNumber: number, checkName: string) =>
   invoke<string>("get_check_log_excerpt", { path, prNumber, checkName });
 
-/** Checks for a pull request. Omit `prNumber` for "whatever PR this
- *  checkout's branch has" — the panel's case; the page passes the
- *  selected PR, which is usually not the checked-out one. */
 export const getPullRequestChecks = (path: string, prNumber?: number) =>
   invoke<CheckInfo[]>("get_pull_request_checks", { path, prNumber });
 
-/** Conversation-level reviews. Omit `prNumber` for the current
- *  branch's PR. */
 export const getPrReviewComments = (path: string, prNumber?: number) =>
   invoke<ReviewComment[]>("get_pr_review_comments", { path, prNumber });
 
 export const getPrInlineComments = (path: string, prNumber: number) =>
   invoke<InlineReviewComment[]>("get_pr_inline_comments", { path, prNumber });
 
-/** Conversation threads with their resolution state.
- *
- *  Not the same call as `getPrInlineComments`: that one is a flat list of
- *  comments with no thread identity and no resolution state, which is why
- *  both exist — the flat list is what the review *summaries* are grouped
- *  from, and this is what "still open" is read from. */
 export const getPrReviewThreads = (path: string, prNumber: number) =>
   invoke<PrReviewThread[]>("get_pr_review_threads", { path, prNumber });
 
-/** Reply into a thread.
- *
- *  Both ids travel because the two hosts address the same act
- *  differently: GitLab replies to the discussion, GitHub to the thread's
- *  first comment (`database_id` on that comment). */
 export const replyToPrThread = (
   path: string,
   prNumber: number,
@@ -946,8 +742,6 @@ export const replyToPrThread = (
   body: string,
 ) => invoke("reply_to_pr_thread", { path, prNumber, threadId, rootCommentId, body });
 
-/** Resolve (`true`) or unresolve (`false`) — one command both ways,
- *  because the button is one button whose label flips. */
 export const setPrThreadResolved = (
   path: string,
   prNumber: number,
@@ -958,27 +752,15 @@ export const setPrThreadResolved = (
 export const submitPrReview = (path: string, prNumber: number, event: string, body: string) =>
   invoke("submit_pr_review", { path, prNumber, event, body });
 
-/** The whole unified diff, for the Code tab. Uncapped where
- *  `getGithubPrDiffByPath` is capped at 100 KB, and uncached on the
- *  backend so a force-push shows the new patch immediately. Supplying the
- *  cache key's SHA makes GitHub reject a patch read across a head change. */
 export const getPrReviewDiff = (path: string, prNumber: number, expectedHeadSha?: string | null) =>
   invoke<string>("get_pr_review_diff", {
     path, prNumber,
     ...(expectedHeadSha == null ? {} : { expectedHeadSha }),
   });
 
-/** The host's own history of a pull request, oldest first.
- *
- *  Carries neither the "opened" row nor the checks row: the first is
- *  synthesized from the PR the caller already holds, and checks are not a
- *  timeline event at any host — they are the live checks query. */
 export const getPrTimeline = (path: string, prNumber: number) =>
   invoke<PrTimelineEvent[]>("get_pr_timeline", { path, prNumber });
 
-/** Post one line comment now. `commitId` must be the head the rendered
- *  diff came from — a stale one pins the comment to a superseded commit
- *  without erroring. */
 export const addPrInlineComment = (
   path: string,
   prNumber: number,
@@ -986,7 +768,6 @@ export const addPrInlineComment = (
   commitId: string,
 ) => invoke("add_pr_inline_comment", { path, prNumber, comment, commitId });
 
-/** Verdict, body and every pending line note in a single request. */
 export const submitPrReviewWithComments = (
   path: string,
   prNumber: number,
@@ -1003,8 +784,6 @@ export const submitPrReviewWithComments = (
     comments,
     commitId,
   });
-
-// ── GitHub Issues ──
 
 export const listGithubIssues = (workspaceId: string, search?: string) =>
   invoke<GitHubIssue[]>("list_github_issues", { workspaceId, search });
@@ -1027,8 +806,6 @@ export const refreshWorkspacePr = (workspaceId: string) =>
 export const suggestIssueBranchName = (issueNumber: number, issueTitle: string) =>
   invoke<string>("suggest_issue_branch_name", { issueNumber, issueTitle });
 
-// ── Database ──
-
 export const dbSetSetting = (key: string, value: string) =>
   invoke("db_set_setting", { key, value });
 
@@ -1050,29 +827,18 @@ export const dbAddRecentProject = (path: string, name: string) =>
 export const dbGetRecentProjects = (limit?: number) =>
   invoke<Array<{ path: string; name: string; last_opened_at: string }>>("db_get_recent_projects", { limit });
 
-// ── Git ──
-
 export const checkIsGitRepo = (path: string) =>
   invoke<boolean>("check_is_git_repo", { path });
 
-/** Bare `git init` behind the "Initialize Git" affordance — never stages
- *  or commits the user's existing files. */
 export const initGitRepoNoCommit = (path: string) =>
   invoke<string>("init_git_repo_no_commit", { path });
 
-/** Re-gather branch / ahead-behind / diff counts (and the `is_git` flag)
- *  for one workspace and emit fresh app state — used right after
- *  "Initialize Git" so the UI flips without waiting for the poll loop. */
 export const refreshWorkspaceGitInfo = (workspaceId: string) =>
   invoke("refresh_workspace_git_info", { workspaceId });
 
 export const gitCloneRepo = (url: string, targetDir: string) =>
   invoke<string>("git_clone_repo", { url, targetDir });
 
-// Live `git clone --progress` updates stream over the `git-clone-progress`
-// Tauri event — the payload type and the typed `onGitCloneProgress`
-// subscriber live in the event registry. Re-exported here so callers that
-// already import from `@/tauri/commands` can reach both.
 export {
   GIT_CLONE_PROGRESS_EVENT,
   onGitCloneProgress,
@@ -1136,9 +902,6 @@ export const gitUndoLastCommit = (path: string) =>
 export const gitDiscardFile = (path: string, file: string) =>
   invoke("git_discard_file", { path, file });
 
-/** Commits this branch has that `base` does not, newest first, with
- *  bodies — what the create-pull-request form drafts its title and
- *  description from. Capped by `limit`. */
 export const gitCommitsAhead = (path: string, base: string, limit: number) =>
   invoke<CommitSummary[]>("git_commits_ahead", { path, base, limit });
 
@@ -1151,8 +914,6 @@ export const listBranchesDetailed = (path: string) =>
 export const listWorktrees = (path: string) =>
   invoke<WorktreeInfo[]>("list_worktrees", { path });
 
-// ── Merge Conflicts ──
-
 export const getMergeState = (path: string) =>
   invoke<MergeState>("get_merge_state", { path });
 
@@ -1161,8 +922,6 @@ export const abortMerge = (path: string) =>
 
 export const continueMerge = (path: string, message: string) =>
   invoke("continue_merge", { path, message });
-
-// ── AI ──
 
 export const checkClaudeAvailable = () =>
   invoke<boolean>("check_claude_available");
@@ -1173,8 +932,6 @@ export const generateAiCommitMessage = (
   model: string | null = null,
 ) => invoke<string>("generate_ai_commit_message", { path, cli, model });
 
-/** Drafts a pull request title and description from the branch's
- *  commits and diff against `base`, through the utility CLI. */
 export const generateAiPrDescription = (
   path: string,
   base: string,
@@ -1198,8 +955,6 @@ export const setAiCommitMessageCli = (cli: string | null) =>
 
 export const setAiCommitMessageModel = (model: string | null) =>
   invoke("set_ai_commit_message_model", { model });
-
-// ── Browser ──
 
 export const agentBrowserRun = (browserId: string, action: string, params: unknown) =>
   invoke("agent_browser_run", { browserId, action, params });
@@ -1236,8 +991,6 @@ export interface BrowserStreamBridgeEndpoints {
 export const browserStreamBridgeEndpoints = (browserId: string) =>
   invoke<BrowserStreamBridgeEndpoints>("browser_stream_bridge_endpoints", { browserId });
 
-// ── Browser Data ──
-
 export const getBrowserDataSize = () =>
   invoke<number>("get_browser_data_size");
 
@@ -1247,20 +1000,12 @@ export const clearBrowserCookies = () =>
 export const clearAllBrowserData = () =>
   invoke<void>("clear_all_browser_data");
 
-// ── Memory ──
-
-// ── Theme ──
-
 export const getCurrentTheme = () =>
   invoke<ThemeColors>("get_current_theme");
-
-// ── Presets ──
 
 export const getPresets = () =>
   invoke<PresetStoreSnapshot>("get_presets");
 
-/** Whether each CLI preset's agent binary is installed, keyed by preset id.
- *  The same PATH check `apply_preset` runs before launching. */
 export const getPresetAvailability = () =>
   invoke<Record<string, boolean>>("get_preset_availability");
 
@@ -1272,7 +1017,6 @@ export const createPreset = (params: {
   launchMode: LaunchMode;
   pinned: boolean;
   icon: string | null;
-  /** Structured agent-launcher source, or null for raw presets. */
   launchConfig?: PresetLaunchConfig | null;
 }) =>
   invoke<string>("create_preset", params);
@@ -1287,9 +1031,7 @@ export const updatePreset = (params: {
   icon: string | null;
   autoRunOnWorkspace?: boolean;
   autoRunOnNewTab?: boolean;
-  /** Set the structured agent-launcher config (structured save). */
   launchConfig?: PresetLaunchConfig | null;
-  /** Remove the structured config (switching to a raw command preset). */
   clearLaunchConfig?: boolean;
 }) =>
   invoke("update_preset", params);
@@ -1306,9 +1048,7 @@ export const applyPreset = async (
   overrideMode?: LaunchMode | "current_terminal" | "existing_panes",
   initialPrompt?: string | null,
   modelSelection?: ModelSelection | null,
-  /** Confirm the command reaches a terminal tab the caller just created. */
   freshTerminal?: boolean,
-  /** Pin the command and tab metadata to this tab even if selection changes. */
   targetTabId?: string,
 ) => {
   const sequence = beginRemoteNavigation();
@@ -1325,8 +1065,6 @@ export const applyPreset = async (
     try {
       await refreshRemoteWorkspaceView(workspaceId, targetTabId, undefined, sequence);
     } catch {
-      // Refresh can fail after the preset command reached its PTY. The
-      // backend launch result remains authoritative for caller guidance.
     }
   }
   if (partial) throw new PartialPresetLaunchError(partial);
@@ -1338,8 +1076,6 @@ export const setPresetBarVisible = (visible: boolean) =>
 export const reorderPresets = (presetId: string, targetIndex: number) =>
   invoke("reorder_presets", { presetId, targetIndex });
 
-// ── Terminal PTY ──
-
 export const writeToPty = (sessionId: string, data: string) =>
   invoke("write_to_pty", { data, sessionId });
 
@@ -1349,53 +1085,21 @@ export const resizePty = (sessionId: string, cols: number, rows: number) =>
 export const clearAgentStatus = (sessionId: string) =>
   invoke("clear_agent_status", { sessionId });
 
-/** Remove the output subscriber installed by `attachPtyOutput`. `generation`
- *  is the token that attach returned, so a late detach only ever tears down
- *  its own subscriber — never a sibling consumer that attached the same
- *  session concurrently. Omitting it removes every subscriber for the session
- *  (legacy whole-session detach). */
 export const detachPtyOutput = (sessionId: string, generation?: number) =>
   invoke("detach_pty_output", { sessionId, generation });
 
-/** Terminal output flow control: signal that this subscriber (`generation`)
- *  is backed up by a fast producer. The backend only stops the PTY read loop
- *  (applying real back-pressure to the child) once EVERY subscriber has
- *  paused, so a caught-up mirror consumer keeps the stream flowing. Omitting
- *  `generation` pauses the whole session (legacy). See `pause_pty_output` in
- *  terminal/mod.rs. */
 export const pausePtyOutput = (sessionId: string, generation?: number) =>
   invoke("pause_pty_output", { sessionId, generation });
 
-/** Clear this subscriber's back-pressure request once its write queue has
- *  drained. Omitting `generation` resumes the whole session. See
- *  `pausePtyOutput`. */
 export const resumePtyOutput = (sessionId: string, generation?: number) =>
   invoke("resume_pty_output", { sessionId, generation });
 
-/** Resolve the live working directory of each session's shell by reading
- *  `/proc/<pid>/cwd`. The fallback source for the terminal pane header's
- *  cwd hint, used for sessions whose shell doesn't emit OSC 7.
- *
- *  Sessions absent from the response are unknown to this source (remote/SSH
- *  panes, non-Linux hosts, exited shells) — callers should keep whatever
- *  they already had rather than clearing. See `terminal_session_cwds`. */
 export const terminalSessionCwds = (sessionIds: string[]) =>
   invoke<Record<string, string>>("terminal_session_cwds", { sessionIds });
 
-/** `session_id -> command name` for the sessions whose shell is running a
- *  foreground job (a dev server, a build, an agent CLI). Idle shells, remote
- *  panes and non-Linux hosts are omitted. See `terminal_foreground_jobs`. */
 export const terminalForegroundJobs = (sessionIds: string[]) =>
   invoke<Record<string, string>>("terminal_foreground_jobs", { sessionIds });
 
-/** Attach an output subscriber to a session's PTY stream. Resolves with the
- *  subscriber generation token, which must be handed to `detachPtyOutput` /
- *  `pausePtyOutput` / `resumePtyOutput`. The real desktop backend, the
- *  web-remote dispatch, and the dev mock all mint a real generation now, but
- *  the return type stays `number | undefined` because callers (and a
- *  terminal-cache test outside this lane) still model the undefined case;
- *  they treat a missing generation as "not a real subscriber" and skip
- *  generation-scoped teardown. */
 export const attachPtyOutput = (
   sessionId: string,
   channel: Channel<unknown>,
@@ -1409,8 +1113,6 @@ export const attachPtyOutput = (
 
 export const getTerminalStatus = (sessionId: string) =>
   invoke<TerminalStatusPayload>("get_terminal_status", { sessionId });
-
-// ── Session Restore ──
 
 export interface ScrollbackPayload {
   pane_id: string;
@@ -1460,10 +1162,6 @@ export const uncacheTerminalScrollback = (sessionId: string) =>
 export const flushScrollbackCache = () =>
   invoke<number>("flush_scrollback_cache");
 
-// ── Debug ──
-
-// ── Search / Files ──
-
 export const searchInFiles = (
   path: string,
   query: string,
@@ -1479,8 +1177,6 @@ export const searchFileNames = (path: string, query: string, maxResults: number)
 export const listDirectory = (path: string, showHidden?: boolean) =>
   invoke<FileEntry[]>("list_directory", { path, showHidden });
 
-/** Stat probe used by chat file links before opening a doc tab, so a
- *  path the agent merely guessed never opens a dead viewer. */
 export const fileExists = (path: string) =>
   invoke<boolean>("file_exists", { path });
 
@@ -1490,22 +1186,12 @@ export const readFile = (path: string) =>
 export const writeFile = (path: string, content: string) =>
   invoke<void>("write_file", { path, content });
 
-/** Opaque size + mtime token. Cheap enough to poll; when it moves, re-read
- *  the file to learn whether its content actually changed. */
 export const fileSignature = (path: string) =>
   invoke<string>("file_signature", { path });
 
 export const grepCountPattern = (cwd: string, pattern: string) =>
   invoke<number>("grep_count_pattern", { cwd, pattern });
 
-/// Read the OS clipboard as an image, encode it as PNG, write it to
-/// the codemux temp directory, and return the absolute path.
-///
-/// This is the fast path for Ctrl+V on the new-workspace dialog —
-/// the image bytes never cross the IPC boundary, only the resulting
-/// file path comes back. Throws when the clipboard does not hold an
-/// image (e.g. text-only), which the caller should treat as "let
-/// the default paste behaviour run".
 export const pasteClipboardImageToFile = (): Promise<string> =>
   invoke<string>("paste_clipboard_image_to_file");
 
@@ -1532,15 +1218,12 @@ export const pasteClipboardImage = async (): Promise<ClipboardImagePayload> => {
   return { bytes: new Uint8Array(raw.bytes), mime: raw.mime };
 };
 
-// ── Dialogs ──
-
 export const pickFolderDialog = (title: string) =>
   invoke<string | null>("pick_folder_dialog", { title });
 
 export const pickFilesDialog = (title?: string) =>
   invoke<string[]>("pick_files_dialog", { title: title ?? null });
 
-/// OS save-as dialog. Returns `null` when the user cancels.
 export interface SaveDialogOptions {
   title?: string;
   defaultFilename?: string;
@@ -1555,8 +1238,6 @@ export const pickSaveFileDialog = (opts: SaveDialogOptions = {}) =>
     filterExtensions: opts.filterExtensions ?? null,
   });
 
-/// OS open-file dialog (single selection, optional extension
-/// filter). Returns `null` when the user cancels.
 export interface OpenDialogOptions {
   title?: string;
   filterName?: string;
@@ -1569,31 +1250,18 @@ export const pickOpenFileDialog = (opts: OpenDialogOptions = {}) =>
     filterExtensions: opts.filterExtensions ?? null,
   });
 
-// ── Update ──
-
 export const getPackageFormat = () =>
   invoke<string>("get_package_format");
-
-// ── Agent Chat ──
-//
-// Frontend wrappers for the agent_chat_* Tauri commands defined in
-// src-tauri/src/commands/agent_chat.rs. Every wrapper takes a
-// ProviderKind so a single pane can route to either provider without
-// the UI needing to know the Rust enum encoding.
 
 export interface AgentChatStartSessionInput {
   thread_id: string;
   cwd: string;
   model: string | null;
   resume_cursor: unknown | null;
-  /** Do not recover a persisted provider-native cursor for this start. */
   fresh_session?: boolean;
   permission_mode: string | null;
-  /** Claude only — session-scoped reasoning effort. */
   effort?: string | null;
-  /** Claude only — context-window selector (e.g. "1m" adds [1m] bracket). */
   context_window?: string | null;
-  /** Premium provider speed tier. Capability-gated by the active model. */
   service_tier?: string;
   additional_directories: string[];
   env: Record<string, string> | null;
@@ -1605,34 +1273,17 @@ export interface AgentChatSendTurnInput {
   delivery?: MessageDelivery;
   thread_id: string;
   text: string;
-  /** Unexpanded composer text used for the durable transcript. */
   display_text?: string | null;
-  /** Exact cwd-scoped skill definitions selected in the composer. */
   skill_ids?: string[];
-  /** Skill-token-stripped text before mode/effort/attachment wrappers. */
   skill_text?: string | null;
-  /** Whether plugin-bundled skills are included in this selection scope. */
   include_plugins?: boolean;
-  /** Staged image references. Each image's bytes are written to a
-   *  staging file at attach time (`agent_chat_stage_image`), so the turn
-   *  carries only the absolute path + MIME instead of marshalling the
-   *  raw bytes across IPC as a JSON `number[]`. */
   images?: Array<{ path: string; media_type: string }>;
   model_override: string | null;
-  /** Codex only — per-turn effort. Claude ignores this. */
   effort_override?: string | null;
-  /** Per-turn mode, including the Ask policy captured on queued sends. */
   permission_mode_override?: string | null;
-  /** Follow-up queueing — optimistic-send correlation token. When the
-   *  turn is queued behind an active turn the backend echoes this on the
-   *  `turn_queued` event so the reducer reconciles the greyed bubble
-   *  instead of duplicating it. */
   client_nonce?: string | null;
 }
 
-/** Result of `agent_chat_send_turn`. When `queued_id` is set the turn
- *  was queued behind an active turn (rendered greyed-out) instead of
- *  starting immediately; `turn_id` is an empty placeholder in that case. */
 export interface TurnStartResult {
   steered?: boolean;
   turn_id: string;
@@ -1641,16 +1292,6 @@ export interface TurnStartResult {
 
 export const getHomeDir = () => invoke<string>("get_home_dir");
 
-/** Create an agent-chat pane.
- *
- *  `threadId` publishes the pane already bound to that thread instead of
- *  unbound. Several clients share one backend and one app-state snapshot,
- *  so an unbound pane is a window in which another client can mount it,
- *  see no `thread_id`, and start a session of its own on it. Passing the
- *  caller's pre-minted thread id closes that window: the pane appears
- *  bound in the first snapshot every client sees. The call is idempotent —
- *  a pane in this workspace already bound to `threadId` is returned as-is
- *  rather than duplicated. */
 export const agentChatCreatePane = async (
   workspaceId: string,
   provider: AgentChatProviderKind | null = null,
@@ -1672,18 +1313,6 @@ export const agentChatCreatePane = async (
   return id;
 };
 
-/** Start a provider session on a pane.
- *
- *  The backend claims the pane BEFORE spawning the provider: the claim is
- *  accepted when the pane is unbound, already bound to `input.thread_id`,
- *  or bound to `expectedThread`. Pass `expectedThread` whenever the caller
- *  is re-starting a pane it believes it already owns (restart, provider
- *  handoff, resume, New Chat) — the thread the pane is bound to right now,
- *  which is NOT the thread the new session will carry. Leave it null when
- *  the pane is known unbound or the start reuses the same thread id.
- *
- *  A rejected claim never spawns anything and reports a JSON
- *  `pane_already_bound` error — see `parsePaneAlreadyBound`. */
 export const agentChatStartSession = async (
   paneId: string,
   provider: AgentChatProviderKind,
@@ -1720,8 +1349,6 @@ export const agentChatStartSession = async (
     const { useCustomAcp } = await import("@/stores/custom-acp-store");
     const binding = await useCustomAcp.getState().restore(threadId);
     if (!binding) throw new Error("Custom agent session started, but its durable binding could not be verified. Reopen this chat before sending.");
-    // The start invoke, not durable metadata, is the process evidence.
-    // Keep any lifecycle/read evidence admitted during the metadata gap.
     useCustomAcp.getState().markLive(threadId, true, acpStartEpoch);
   }
   return threadId;
@@ -1735,25 +1362,10 @@ export const agentChatSendTurn = (
   input: { ...input, input_source: isRemoteClient() && window.matchMedia("(max-width: 767px)").matches ? "phone" : undefined },
 });
 
-/** Stage a pasted/attached image's raw bytes to a backend staging file,
- *  moving the (potentially multi-MB) upload off the send path. The bytes
- *  travel as the invoke's raw request body (NOT a JSON `number[]`); the
- *  MIME rides an `x-media-type` header. Returns the staging file's
- *  absolute path, which the turn later references via `send_turn.images`.
- *
- *  Fallback: the web-remote bridge serializes every invoke as JSON and
- *  drops invoke options (headers included), so the raw-body form can't
- *  reach the command there. When the backend rejects the body shape we
- *  retry once with the base64 JSON form it also accepts — ~1.33x the raw
- *  size, still far cheaper than the per-byte `number[]` JSON this path
- *  replaced. */
 export const stageChatImage = async (
   bytes: Uint8Array,
   mime: string,
 ): Promise<{ path: string; media_type: string }> => {
-  // Web-remote client: skip the raw attempt entirely — the WS bridge
-  // would JSON-serialize the Uint8Array per-byte (the exact cost this
-  // command exists to avoid) only for the backend to reject it.
   if (isRemoteClient()) {
     return await invoke<{ path: string; media_type: string }>(
       "agent_chat_stage_image",
@@ -1768,8 +1380,6 @@ export const stageChatImage = async (
     );
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    // Only the body-shape rejection warrants the JSON retry; genuine
-    // validation failures (unsupported MIME, size cap) re-throw as-is.
     if (!message.includes("expected a raw image body")) throw err;
     return await invoke<{ path: string; media_type: string }>(
       "agent_chat_stage_image",
@@ -1781,14 +1391,9 @@ export const stageChatImage = async (
   }
 };
 
-/** Best-effort delete of a staged image file (chip removal / draft
- *  discard). Failures are swallowed by callers. */
 export const discardStagedChatImage = (path: string) =>
   invoke<void>("agent_chat_discard_staged_image", { path });
 
-/** Read a staged/persisted image back off disk for contexts where the
- *  asset protocol can't load a local path (web-remote, dev mock). Rewraps
- *  the JSON byte array into a `Uint8Array` the caller can Blob-URL. */
 export const readChatImage = async (
   path: string,
 ): Promise<{ bytes: Uint8Array<ArrayBuffer>; media_type: string }> => {
@@ -1799,9 +1404,6 @@ export const readChatImage = async (
   return { bytes: new Uint8Array(res.bytes), media_type: res.media_type };
 };
 
-/** Read an agent-authored absolute image path for chat preview fallback.
- * Desktop normally uses the asset protocol; browser/web-remote clients reach
- * this only after that URL fails to load. */
 export const readLocalChatImage = async (
   path: string,
 ): Promise<{ bytes: Uint8Array<ArrayBuffer>; media_type: string }> => {
@@ -1812,19 +1414,8 @@ export const readLocalChatImage = async (
   return { bytes: new Uint8Array(res.bytes), media_type: res.media_type };
 };
 
-/** Warm the MCP servers in the background so the up-front prime cost
- *  overlaps composing instead of blocking the first session start.
- *  Returns immediately; safe to fire-and-forget. */
 export const primeChatMcp = () => invoke<void>("agent_chat_prime_mcp");
 
-/** Interrupt the thread's running turn.
- *
- *  Resolves to whether the interrupt actually reached a LIVE session.
- *  `false` — a dead or already-closed session — is a success, not an error
- *  (a stale Stop click must not toast), but it is the caller's cue that no
- *  settlement event is coming and the pane has to settle itself. A
- *  REJECTION is the opposite signal: the turn may well still be running,
- *  so the caller must not settle on it. */
 export const agentChatInterruptTurn = (
   provider: AgentChatProviderKind,
   threadId: string,
@@ -1836,38 +1427,17 @@ export const agentChatInterruptTurn = (
     turnId,
   });
 
-/** Send the resume turn for a usage-limited thread now, instead of waiting
- *  for the automatic resume. The backend builds the text (`/goal resume` for
- *  goal threads, a continuation note otherwise) and drops any armed
- *  schedule. */
 export const agentChatResumeAfterUsageLimit = (
   provider: AgentChatProviderKind,
   threadId: string,
 ) =>
   invoke<void>("agent_chat_resume_after_usage_limit", { provider, threadId });
 
-/** Disarm the thread's automatic usage-limit resume. The backend confirms
- *  with a `usage_resume_cancelled` event. */
 export const agentChatCancelUsageResume = (
   provider: AgentChatProviderKind,
   threadId: string,
 ) => invoke<void>("agent_chat_cancel_usage_resume", { provider, threadId });
 
-/** Stop the background watch loops a pane is monitoring with.
- *
- *  Clears the thread's monitor tracking (and blocklists those ids for the rest
- *  of the run) plus any `codemux monitor start` flag on the pane, and
- *  best-effort interrupts the provider session so the tasks actually die. The
- *  state clear always happens; the interrupt is only effective while a turn is
- *  in flight (see the Rust command's doc comment for the limitation).
- *
- *  `threadId` is nullable on purpose: a pane can carry a manual monitoring
- *  flag with no chat thread bound to it, and Stop has to work there too —
- *  otherwise the button spins forever on the one surface that can clear it.
- *
- *  Resolves once the backend has published the recomputed pane status — the
- *  caller's "Stopping…" state is released by the status leaving `monitoring`,
- *  not by this promise. */
 export const agentChatStopMonitoring = (
   provider: AgentChatProviderKind,
   threadId: string | null,
@@ -1879,14 +1449,6 @@ export const agentChatStopMonitoring = (
     paneId,
   });
 
-/** True iff the thread has a live (non-dead) session whose turn is
- *  currently in flight. Used by the remount-hydrate path to tell a
- *  genuinely-finished run apart from a still-running one whose terminal
- *  event simply hasn't been persisted yet (a workspace-switch unmount
- *  drops the live event listener while the backend keeps streaming).
- *  Callers must treat any invoke error as `false` so a backend that
- *  lacks the command, or a transient failure, falls back to today's
- *  heuristic behavior. */
 export const agentChatTurnActive = (
   provider: AgentChatProviderKind,
   threadId: string,
@@ -1896,10 +1458,6 @@ export const agentChatTurnActive = (
     threadId,
   });
 
-/** Cancel a queued (not-yet-dispatched) follow-up turn. Returns whether the
- *  provider actually removed it; a `false` result means it already
- *  dispatched or otherwise no longer exists. A real cancellation emits a
- *  `queued_turn_cancelled` event so the UI removes the greyed bubble. */
 export const agentChatCancelQueuedTurn = (
   provider: AgentChatProviderKind,
   threadId: string,
@@ -1911,11 +1469,6 @@ export const agentChatCancelQueuedTurn = (
     queuedId,
   });
 
-/** Send a queued (not-yet-dispatched) follow-up turn **now**: the backend
- *  promotes it to the front of the queue and soft-interrupts the active
- *  turn (session, transcript, and on-disk work are preserved), then
- *  dispatches it as a normal follow-up. The `queued_turn_dispatched` event
- *  promotes the greyed bubble — no optimistic state change needed here. */
 export const agentChatSendQueuedTurnNow = (
   provider: AgentChatProviderKind,
   threadId: string,
@@ -1980,14 +1533,10 @@ export const agentChatStopSession = async (
   }
 };
 
-// ── Session history (pane-header dropdown) ──
-
 export interface AgentChatSessionRecord {
-  /** Provider provenance for a locally imported conversation. */
   imported_from?: string | null;
   thread_id: string;
   sdk_session_id: string | null;
-  /** Persisted catalog binding for a Codex native thread. */
   codex_tool_catalog_key?: string | null;
   workspace_id: string;
   cwd: string | null;
@@ -1995,11 +1544,6 @@ export interface AgentChatSessionRecord {
   title: string | null;
   created_at: string;
   last_active_at: string;
-  /** Persisted per-thread picker config (nullable). Written from
-   *  `agent_chat_start_session` + `agent_chat_update_session_config`
-   *  and carried across silent restarts so the pane rehydrates the
-   *  user's chosen model / reasoning / context / permission mode after
-   *  an app restart instead of falling back to the provider default. */
   model: string | null;
   effort: string | null;
   context_window: string | null;
@@ -2007,9 +1551,6 @@ export interface AgentChatSessionRecord {
   service_tier?: string;
 }
 
-/** Provider-neutral conversation row for the composer's `@session:` picker.
- *  `preview` is the newest persisted user/assistant prose; hidden reasoning
- *  and tool output are excluded by the backend conversation index. */
 export interface AgentChatSessionMention {
   thread_id: string;
   workspace_id: string;
@@ -2021,7 +1562,6 @@ export interface AgentChatSessionMention {
   message_count: number;
 }
 
-/** Safe, size-bounded handoff payload materialised from one persisted chat. */
 export interface AgentChatSessionContext {
   thread_id: string;
   workspace_id: string;
@@ -2070,10 +1610,6 @@ export interface OpenAgentChatSearchResult {
   workspace_id: string;
 }
 
-/** Partial per-thread config patch for
- *  `agent_chat_update_session_config`. Only the fields present are
- *  overwritten in the DB row (snake_case to match the Rust struct /
- *  DB columns). This is DB-only — it never requires a live session. */
 export interface AgentChatSessionConfigUpdate {
   model?: string | null;
   effort?: string | null;
@@ -2172,58 +1708,26 @@ export const agentChatOpenSearchResult = async (threadId: string, sequence = beg
 export const agentChatDeleteSession = (threadId: string) =>
   invoke<void>("agent_chat_delete_session", { threadId });
 
-/** Fetch a single persisted session row by thread id, INCLUDING rows
- *  whose `sdk_session_id` is still null (unlike `agentChatListSessions`,
- *  which filters those out). Returns `null` when no row exists. Used by
- *  the pane's mount-seed effect to restore picker config + resume
- *  cursor after an app restart. */
 export const agentChatGetSession = (threadId: string) =>
   invoke<AgentChatSessionRecord | null>("agent_chat_get_session", {
     threadId,
   });
 
-/** Persist per-thread picker config to the session row without touching
- *  the live provider session. Only the provided fields are overwritten.
- *  Fired fire-and-forget from the picker handlers so a value the user
- *  picks survives an app restart even when no live session exists. */
 export const agentChatUpdateSessionConfig = (
   threadId: string,
   config: AgentChatSessionConfigUpdate,
 ) =>
   invoke<void>("agent_chat_update_session_config", { threadId, config });
 
-/**
- * Return the persisted message envelopes for a thread, in original
- * insertion order. Each element is a JSON-encoded envelope: either a
- * canonical `ProviderRuntimeEvent` (`item_completed`, `turn_completed`,
- * `request_opened`, `request_resolved`) or a synthetic
- * `{type: "user_message", text: ...}` record. The frontend hydrate
- * action replays each payload through the agent-chat reducer to
- * rebuild the visible transcript on resume.
- */
 export const agentChatListMessages = (threadId: string) =>
   invoke<string[]>("agent_chat_list_messages", { threadId });
 
-/** One persisted row plus its durable `agent_chat_messages.id`. Mirrors
- *  `AgentChatMessageRow` in `commands/agent_chat.rs`. */
 export interface AgentChatMessageRow {
   id: number;
   payload: string;
-  /** SQLite insertion time, used to rebuild stable turn durations. */
   created_at_ms?: number;
 }
 
-/**
- * Cursor read of a thread's transcript: every row after `afterId`
- * (everything when `null`), ascending.
- *
- * This is the resume path — a remounted pane asks only for what it has
- * not applied yet, so a warm revisit transfers and reduces nothing when
- * the thread has not moved. Unlike `agentChatListMessages` the payloads
- * are SHAPED: an oversized tool-result body ships as a lazy stub (see
- * `lib/agent-chat/lazy-tool-result.ts`) and is fetched on expand through
- * `agentChatGetToolResult`.
- */
 export const agentChatListMessagesAfter = (
   threadId: string,
   afterId: number | null,
@@ -2233,39 +1737,21 @@ export const agentChatListMessagesAfter = (
     afterId,
   });
 
-/** Highest stored row id for a thread (`null` when it has none). Used to
- *  detect a resume cursor that sits ABOVE the thread's own history — a
- *  cursor inherited from a merged/deleted thread — which falls back to a
- *  cold hydrate. */
 export const agentChatThreadHeadId = (threadId: string) =>
   invoke<number | null>("agent_chat_thread_head_id", { threadId });
 
-/** The newest whole turns of a thread. Mirrors `AgentChatMessageTail` in
- *  `commands/agent_chat.rs`. */
 export interface AgentChatMessageTail {
-  /** Ascending; starts at a `user_message` row unless `complete`. */
   rows: AgentChatMessageRow[];
-  /** Rows the thread holds in total. */
   total_rows: number;
-  /** `rows` is the whole thread — nothing older to backfill. */
   complete: boolean;
 }
 
-/**
- * Tail read for a COLD open: at least the last `limit` rows, widened down
- * to the nearest user-turn boundary so the page replays cleanly (the
- * reducer correlates rows within a turn). The pane renders this at once
- * and backfills the rest through `agentChatListMessagesBefore`.
- * Payloads are shaped like `agentChatListMessagesAfter`.
- */
 export const agentChatListMessagesTail = (threadId: string, limit: number) =>
   invoke<AgentChatMessageTail>("agent_chat_list_messages_tail", {
     threadId,
     limit,
   });
 
-/** Backfill page: the newest `limit` rows strictly older than `beforeId`,
- *  ascending. A page shorter than `limit` is the start of the thread. */
 export const agentChatListMessagesBefore = (
   threadId: string,
   beforeId: number,
@@ -2277,18 +1763,12 @@ export const agentChatListMessagesBefore = (
     limit,
   });
 
-/** Fetch one persisted row verbatim, by id: the full tool-result payload
- *  behind a lazy stub. */
 export const agentChatGetToolResult = (rowId: number) =>
   invoke<string>("agent_chat_get_tool_result", { rowId });
 
-/** Resolve one validated image without transferring the rest of the result. */
 export const agentChatGetToolResultImage = (rowId: number, pointer: string, inline = false) =>
   invoke<{ src: string; local: boolean }>("agent_chat_get_tool_result_image", { rowId, pointer, inline });
 
-/** A filesystem baseline captured immediately before one accepted user turn.
- *  The nonce binds it to the rendered user bubble; the cutoff is the durable
- *  transcript row that remains after a true revert. */
 export interface AgentChatTurnCheckpointRecord {
   thread_id: string;
   workspace_id: string;
@@ -2309,8 +1789,6 @@ export const agentChatListTurnCheckpoints = (threadId: string) =>
     { threadId },
   );
 
-/** Rewind the provider conversation and local transcript to just before
- *  `turnIndex`, optionally restoring workspace files. */
 export const agentChatRevertTurnCheckpoint = (
   threadId: string,
   turnIndex: number,
@@ -2321,15 +1799,9 @@ export const agentChatRevertTurnCheckpoint = (
     { threadId, turnIndex, restoreFiles },
   );
 
-/** Bring back the workspace files the last turn revert replaced, from its
- *  safety snapshot. The conversation stays rewound. Refused once a newer turn
- *  has started. */
 export const agentChatUndoTurnRevert = (threadId: string) =>
   invoke<void>("agent_chat_undo_turn_revert", { threadId });
 
-/** The git diff one agent turn made, by the turn id its transcript items
- *  carry. `null` when the turn was not captured: not a git repository, a
- *  device thread, or a turn from before capture (or since pruned). */
 export const agentChatGetTurnDiff = (threadId: string, turnId: string) =>
   invoke<AgentChatTurnDiff | null>("agent_chat_get_turn_diff", {
     threadId,
@@ -2355,19 +1827,11 @@ export const attachAgentChatOutput = (
   channel: Channel<AgentChatEventPayload>,
 ) => invoke<number>("attach_agent_chat_output", { threadId, channel });
 
-/** Tear down the channel installed by `attachAgentChatOutput`.
- *  Idempotent; a mismatched generation is a silent no-op. */
 export const detachAgentChatOutput = (
   threadId: string,
   generation: number,
 ) => invoke<void>("detach_agent_chat_output", { threadId, generation });
 
-// ── Tool permissions ──
-
-/** Mirrors the Rust `PermissionRule` struct. `scope` is the file the
- *  rule lives in: `user` = ~/.claude/settings.json, `project` =
- *  project-shared `.claude/settings.json`, `local` = gitignored
- *  `.claude/settings.local.json`. */
 export interface PermissionRule {
   tool_name: string;
   rule_content: string | null;
@@ -2398,8 +1862,6 @@ export const removeToolPermission = (
 ) =>
   invoke<void>("remove_tool_permission", { rule, projectRoot });
 
-// ── Usage ──
-
 export interface UsageBucketSlice {
   tokens: number;
   cost_usd: number;
@@ -2407,12 +1869,8 @@ export interface UsageBucketSlice {
 
 export interface UsageBucket {
   start_ms: number;
-  /** Short axis label. */
   label: string;
-  /** Full label for the hover readout. */
   sub_label: string;
-  /** Provider id → this bucket's slice. Providers with no activity in
-   *  the bucket are absent rather than zero-valued. */
   providers: Record<string, UsageBucketSlice>;
 }
 
@@ -2420,7 +1878,6 @@ export interface UsageModel {
   model: string;
   tokens: number;
   cost_usd: number;
-  /** Tokens produced by subagent work; `0` when none. */
   subagent_tokens: number;
 }
 
@@ -2437,15 +1894,12 @@ export interface UsageProvider {
 }
 
 export interface UsageTotals {
-  /** API/list-price equivalent, not necessarily money charged. */
   estimated_cost_usd: number;
   total_tokens: number;
-  /** Cache-read share of all tokens, 0–1. */
   cache_read_share: number;
   session_count: number;
 }
 
-/** Which quota window a meter describes. */
 export type PlanWindowKind =
   | "five_hour"
   | "seven_day"
@@ -2454,23 +1908,16 @@ export type PlanWindowKind =
   | "overage"
   | "other";
 
-/** How the user pays a provider, as detected rather than assumed. */
 export type PlanAuthMode = "subscription" | "api_key";
 
 export interface PlanUsageWindow {
   kind: PlanWindowKind;
-  /** Percent consumed, 0–100 (already normalized backend-side: Claude
-   *  reports a 0..1 fraction, Codex an already-scaled percent). */
   used_pct: number;
-  /** Unix ms when the window rolls over, when the provider said. */
   resets_at_ms: number | null;
   label?: string | null;
-  /** Window length in minutes, when known — places the even-pace mark. */
   window_mins?: number | null;
 }
 
-/** One provider's live plan-quota reading. Absent for providers that
- *  expose no quota (OpenCode) or that have not run this session. */
 export interface ProviderQuota {
   windows: PlanUsageWindow[];
   plan_label?: string | null;
@@ -2478,34 +1925,26 @@ export interface ProviderQuota {
   received_at_ms: number;
 }
 
-/** Where the period's tokens went. */
 export interface UsageComposition {
   processed_tokens: number;
   cache_read_tokens: number;
-  /** Cache reads as a share of observed input (input + reads + writes). */
   cache_read_share_of_input: number;
   input_tokens: number;
   cache_write_tokens: number;
   output_tokens: number;
-  /** Subset of output_tokens; 0 when no provider reported a split. */
   reasoning_tokens: number;
   cache_savings_usd: number;
   cache_savings_multiplier: number | null;
 }
 
-/** How measured-vs-estimated the period's cost figures are. */
 export interface CostConfidence {
   provider_reported_share: number;
   table_priced_share: number;
-  /** Share of cost priced from the user's own model prices. */
   override_priced_share: number;
-  /** Share of TOKENS from unpriced rows (a cost share would always be 0). */
   unpriced_token_share: number;
   cache_savings_usd: number;
 }
 
-/** Cost split by the kind of token that incurred it. `unsplit` holds
- *  provider-reported cost for models with no known rates to split by. */
 export interface CategoryCost {
   input: number;
   output: number;
@@ -2514,7 +1953,6 @@ export interface CategoryCost {
   unsplit: number;
 }
 
-/** Per-model rates, USD per million tokens. */
 export interface PriceOverride {
   input: number;
   output: number;
@@ -2522,24 +1960,18 @@ export interface PriceOverride {
   cache_write: number;
 }
 
-/** Cost by the source that priced it, USD. */
 export interface CostSources {
   provider_usd: number;
   table_usd: number;
   override_usd: number;
 }
 
-/** Inputs of the cache-savings estimate; all zero for a model the static
- *  price table does not know. */
 export interface CacheSavings {
   savings_usd: number;
-  /** What the table-priced work would have cost with no cache. */
   uncached_usd: number;
-  /** What that same work actually cost. */
   cached_usd: number;
 }
 
-/** One row of the flat, cross-provider model breakdown. */
 export interface FlatModelUsage {
   provider: string;
   model: string;
@@ -2547,7 +1979,6 @@ export interface FlatModelUsage {
   cost_usd: number;
   priced: boolean;
   provider_reported: boolean;
-  /** Priced from the user's own model price. */
   price_overridden: boolean;
   input_tokens: number;
   output_tokens: number;
@@ -2557,13 +1988,9 @@ export interface FlatModelUsage {
   unpriced_tokens: number;
   session_count: number;
   category_cost: CategoryCost;
-  /** The rates the model is priced at (override, else the static table). */
   rates: PriceOverride | null;
-  /** Cost by the source that priced it; sums to the period's confidence. */
   cost_sources: CostSources;
-  /** This model's part of the period's cache savings. */
   cache_savings: CacheSavings;
-  /** This model's slice of every bucket, aligned with `UsageSummary.buckets`. */
   buckets: UsageBucketSlice[];
 }
 
@@ -2575,32 +2002,20 @@ export interface UsageSummary {
   providers: UsageProvider[];
   totals: UsageTotals;
   composition: UsageComposition;
-  /** The period's cost split by token kind. */
   category_cost: CategoryCost;
   confidence: CostConfidence;
-  /** Flat cross-provider model breakdown, most expensive first. */
   models: FlatModelUsage[];
-  /** Live plan quota keyed by provider id; providers with no reading are
-   *  simply absent and render no meters. */
   quota: Record<string, ProviderQuota>;
-  /** The period split by provider account, for providers with more than
-   *  one account. Absent from older backends. */
   accounts?: AccountUsage[];
   synced_at_ms: number;
 }
 
 export type UsagePeriod = "today" | "7d" | "30d" | "90d";
 
-/** Minutes EAST of UTC for this machine — the sign convention the
- *  backend expects. `Date.prototype.getTimezoneOffset()` returns minutes
- *  WEST (it reports +300 for UTC-5), so it is negated here. Read at call
- *  time rather than cached so a machine that crosses a DST boundary while
- *  the page is open re-buckets correctly on the next poll. */
 function localTzOffsetMinutes(): number {
   return -new Date().getTimezoneOffset();
 }
 
-/** Usage is read from each provider's durable local history. */
 export const usageSummary = (period: UsagePeriod) =>
   invoke<UsageSummary>("usage_summary", {
     period,
@@ -2613,17 +2028,13 @@ export const usageExportCsv = (period: UsagePeriod) =>
     tzOffsetMinutes: localTzOffsetMinutes(),
   });
 
-/** What one provider-history scan did. */
 export interface UsageImportReport {
   files_scanned: number;
   sessions_found: number;
   rows_updated: number;
-  /** True when the scan rebuilt its materialized cache. */
   reimported: boolean;
 }
 
-/** Scan Claude, Codex, and OpenCode history on this machine. Incremental
- *  and safe to call repeatedly. */
 export const usageScanProviderHistory = () =>
   invoke<UsageImportReport>("usage_scan_provider_history");
 
@@ -2641,28 +2052,21 @@ export interface QuotaProbeStatus {
 
 export interface QuotaRefreshReport {
   quota: Record<string, ProviderQuota>;
-  /** Empty when the call joined a refresh already in flight. */
   statuses: QuotaProbeStatus[];
   refreshed_at_ms: number;
 }
 
-/** Ask Claude and Codex for their plan limits now, rather than waiting
- *  for a session to report them. Spawns each CLI briefly. */
 export const usageRefreshQuota = () =>
   invoke<QuotaRefreshReport>("usage_refresh_quota");
 
-/** The user's per-model prices, keyed by model id. */
 export const usagePriceOverrides = () =>
   invoke<Record<string, PriceOverride>>("usage_price_overrides");
 
-/** Set a model's price, or remove it with `null`. Returns every override. */
 export const usageSetPriceOverride = (model: string, price: PriceOverride | null) =>
   invoke<Record<string, PriceOverride>>("usage_set_price_override", {
     model,
     price,
   });
-
-// ── Skills ──
 
 export type SkillProvider = "claude" | "codex" | "opencode" | "codemux";
 export type SkillScope =
@@ -2696,7 +2100,6 @@ export interface SkillProjection {
 
 export interface Skill {
   id: string;
-  /** Worktree-stable identity used for persisted enable/disable choices. */
   preferenceId?: string;
   name: string;
   description: string | null;
@@ -2714,8 +2117,6 @@ export interface Skill {
   provenance?: SkillProvenance;
   readable?: boolean;
   sourceEnabled?: boolean;
-  /** Invalid Agent Skills name. The row remains visible in Settings but
-   *  cannot be selected or invoked. */
   validationError?: string | null;
   projections?: SkillProjection[];
 }
@@ -2742,11 +2143,8 @@ export const listSkills = (
  *  inserts the literal `/name ` text into the draft; the provider
  *  interprets the leading slash itself at send time. */
 export interface ProviderSlashCommand {
-  /** Command name without the leading slash. */
   name: string;
-  /** One-line description. May be empty. */
   description: string;
-  /** Argument hint (e.g. `<pr-url>`). May be empty. */
   argumentHint: string;
 }
 
@@ -2788,7 +2186,6 @@ export const agentChatHooks = (
   update: NativeHookUpdate | null = null,
 ) => invoke<NativeHooksList>("agent_chat_hooks", { provider, cwd, threadId, update });
 
-/** Discover executable commands for the current provider, directory and session. */
 export const listChatSlashCommands = (
   provider: AgentChatProviderKind,
   cwd: string | null,
@@ -2802,19 +2199,13 @@ export const listChatSlashCommands = (
     threadId,
   });
 
-/** Start the file watcher. Returns the count of paths actually being
- *  watched (paths that don't exist on disk are skipped silently).
- *  Idempotent — re-calling with new args swaps the watcher's path set. */
 export const startSkillsWatcher = (
   projectRoot: string | null,
   includePlugins: boolean,
 ) =>
   invoke<number>("start_skills_watcher", { projectRoot, includePlugins });
 
-/** Tauri event name emitted whenever a watched skill file changes. */
 export const SKILLS_CHANGED_EVENT = "skills-changed";
-
-// ── MCP Servers ──
 
 export type McpConfigSource =
   | "codemux"
@@ -2835,11 +2226,6 @@ export type McpTransport = "stdio" | "http";
 export interface McpServerConfig {
   id: string;
   name: string;
-  /** All locations this exact config was found in. Length 1 for normal
-   *  rows; > 1 when the same `(name, command, args, env)` shows up in
-   *  multiple files (e.g. the same MCP added to both Claude and Cursor).
-   *  `sources[0]` is the canonical (lowest-rank) source — the one the UI
-   *  uses to pick the row's group. */
   sources: McpConfigSource[];
   command: string;
   args: string[];
@@ -2849,17 +2235,10 @@ export interface McpServerConfig {
   raw: unknown;
 }
 
-/** Discover all configured MCP servers across providers, plus Codemux's
- *  hardcoded entry. Stateless — no spawn, no caching. */
 export const listMcpServers = (
   projectRoot: string | null,
 ) => invoke<McpServerConfig[]>("list_mcp_servers", { projectRoot });
 
-// ── MCP runtime (Stage 2) ──
-
-/** Server-id reserved for Codemux's hardcoded always-on MCP. The frontend
- *  uses this constant to suppress the toggle row and to guard against
- *  accidentally adding it to the disabled set. */
 export const MCP_CODEMUX_SELF_ID = "codemux-self";
 
 /** Tauri event fired whenever an MCP server transitions state. Payload
@@ -2867,14 +2246,8 @@ export const MCP_CODEMUX_SELF_ID = "codemux-self";
  *  the relevant row without polling. */
 export const MCP_STATUS_CHANGED_EVENT = "mcp-status-changed";
 
-/** Discriminated by `kind` so TS exhaustiveness checks catch missing
- *  arms in the UI. Mirrors the Rust `McpServerStatus` enum. */
 export type McpServerStatus =
   | { kind: "discovered" }
-  /** Defined by the project's own files and not approved for this project,
-   *  or changed since. `summary` is what approving would start. Paired
-   *  devices get neither field: the definition and its approval stay on
-   *  the host. */
   | { kind: "needsApproval"; fingerprint?: string; summary?: string }
   | { kind: "starting" }
   | { kind: "stopping" }
@@ -2900,18 +2273,12 @@ export interface McpTool {
   serverId: string;
 }
 
-/** Snapshot of every server's runtime state. Settings hydrates from
- *  this on mount, then listens to {@link MCP_STATUS_CHANGED_EVENT}. */
 export const getMcpRuntimeStatus = () =>
   invoke<McpServerRuntime[]>("get_mcp_runtime_status");
 
-/** Mirror the frontend zustand `disabledIds` into the Rust registry.
- *  Idempotent — call this on mount and after every toggle. */
 export const setMcpDisabledIds = (ids: string[]) =>
   invoke<void>("set_mcp_disabled_ids", { ids });
 
-/** Spawn every enabled MCP server discovered for the active project.
- *  Idempotent — already-running servers are untouched. */
 export const primeMcpRuntime = (projectRoot: string | null) =>
   invoke<McpServerRuntime[]>("prime_mcp_runtime", { projectRoot });
 
@@ -2924,26 +2291,14 @@ export const stopMcpServerCmd = (id: string) =>
 export const restartMcpServerCmd = (id: string) =>
   invoke<McpServerRuntime>("restart_mcp_server_cmd", { id });
 
-/** Approve a project-defined server's exact definition (the fingerprint its
- *  `needsApproval` row showed) on this computer, then start it. */
 export const approveMcpServer = (id: string, fingerprint: string) =>
   invoke<McpServerRuntime>("approve_mcp_server", { id, fingerprint });
 
-/** Tools registered by a single server. Drives the Settings
- *  tool-list modal. */
 export const listMcpToolsForServer = (id: string) =>
   invoke<McpTool[]>("list_mcp_tools_for_server", { id });
 
-// ── Hosts (Settings → Hosts, Step 2 of cloud-push) ──
-//
-// SSH credentials never enter these payloads. The frontend only
-// sends name + sshTarget; auth is the OS's job (`~/.ssh/config`,
-// agent, keys). `dirty` indicates the row has unpushed changes; the
-// UI surfaces it as a small "syncing…" hint.
 export interface HostView {
   id: number;
-  /** The server-assigned id once this host has synced to the cloud,
-   *  null for hosts created offline that haven't synced yet. */
   server_id: string | null;
   name: string;
   ssh_target: string;
@@ -2955,11 +2310,7 @@ export interface HostView {
 export interface HostTestResult {
   ok: boolean;
   message: string;
-  /** True when probe succeeded but `codemux-remote` isn't installed
-   *  on the host yet. Triggers the bootstrap-install consent modal. */
   needs_install?: boolean;
-  /** Reported `uname -sm` from the probe, forwarded into the
-   *  bootstrap call so we don't re-probe. */
   uname?: string | null;
 }
 
@@ -2970,45 +2321,21 @@ export interface HostBootstrapResult {
 
 export const hostsList = () => invoke<HostView[]>("hosts_list");
 
-/**
- * Live reachability + inventory facts for one configured device (SSH host),
- * as observed by the background `hosts_inventory` poller. Separate from
- * `HostView` (identity, synced to the account) because none of this is
- * account state: it is what THIS install last saw over SSH.
- */
 export interface HostStatusView {
   host_id: number;
-  /** False until the poller has probed this host at least once this
-   *  session. Unprobed hosts are neither online nor offline yet. */
   probed: boolean;
-  /** Last probe succeeded. */
   reachable: boolean;
-  /** ISO timestamp of the last successful probe; null if never reached. */
   last_seen_at: string | null;
-  /** Last probe problem: the unreachable reason, or — while reachable —
-   *  why the device needs setup (host agent missing, damaged or out of
-   *  date). Null when clean. */
   last_error: string | null;
-  /** Sum of the host's workspace directories in bytes; null if unknown. */
   disk_bytes: number | null;
-  /** A Codemux Remote Control server is up on the host. */
   remote_control_serving: boolean;
 }
 
-/** One status row per configured host; hosts not probed yet are included
- *  with `probed: false` and null facts. */
 export const hostsStatusList = () =>
   invoke<HostStatusView[]>("hosts_status_list");
 
-/** Event name emitted (payload: `HostStatusView[]`) whenever the poller
- *  finishes a round and any host's status changed. */
 export const HOSTS_STATUS_CHANGED_EVENT = "hosts-status-changed";
 
-/** Which of the given workspaces the sweep may remove, and how big each
- *  worktree is. The backend is the single authority on eligibility: a key
- *  is present only for a disposable local worktree (never a repo root,
- *  attach-only or host-backed workspace). A null value means the worktree
- *  qualifies but its size could not be measured. */
 export const workspacesWorktreeSizes = (workspaceIds: string[]) =>
   invoke<Record<string, number | null>>("workspaces_worktree_sizes", {
     workspaceIds,
@@ -3026,27 +2353,14 @@ export const hostsDelete = (id: number) =>
 export const hostsTestConnection = (id: number) =>
   invoke<HostTestResult>("hosts_test_connection", { id });
 
-/** Install `codemux-remote` on a host that the probe reported as
- *  reachable-but-missing. Pass the `uname` string returned by the
- *  probe so we don't have to re-probe. */
 export const hostsBootstrapInstall = (id: number, uname: string) =>
   invoke<HostBootstrapResult>("hosts_bootstrap_install", { id, uname });
 
-/** Force-reinstall `codemux-remote` on a host regardless of the version
- *  already installed. Active terminal daemons keep their sessions and use
- *  the new binary when they restart. The dev-workflow escape hatch: rebuilding
- *  `codemux-remote` keeps the version string the same, so the push-time
- *  version check would otherwise skip the upgrade and leave the host on
- *  a stale binary. The backend re-probes the uname itself, so no prior
- *  Test connection is required. */
 export const hostsReinstallRemote = (id: number) =>
   invoke<HostBootstrapResult>("hosts_reinstall_remote", { id });
 
-/** This machine's hostname, shown as the local device ("ai-node"). */
 export const getLocalDeviceName = () => invoke<string>("get_local_device_name");
 
-/** Host aliases from `~/.ssh/config`, offered as suggestions when adding a
- *  device. Wildcard patterns are skipped. */
 export const hostsSshConfigHosts = () => invoke<string[]>("hosts_ssh_config_hosts");
 
 // ── Automations (scheduled agent runs) ──
@@ -3064,34 +2378,21 @@ export interface AutomationView {
   timezone: string;
   host_id: number | null;
   project_path: string | null;
-  /** The project's git remote URL — how a remote host clones the repo.
-   *  Resolved server-side from the chosen project. */
   project_remote: string | null;
   enabled: boolean;
   retention_limit: number;
   last_run_at: string | null;
   next_run_at: string | null;
-  /** Status of the most recent run — drives the list health dot.
-   *  `null` until the automation has fired. */
   last_run_status: string | null;
   created_at: string;
   updated_at: string;
   dirty: boolean;
-  /** What starts runs. Fixed at creation. */
   trigger_type: AutomationTrigger;
-  /** Webhook setup for webhook automations, `null` otherwise. The URL
-   *  token is fetched separately with `automationsWebhookCredentials`. */
   webhook: AutomationWebhookView | null;
 }
 
-/** `schedule` runs on the recurrence; `webhook` runs when the
- *  automation's URL receives a request. The prompt of a webhook
- *  automation can read the request with `{{body.path}}`,
- *  `{{headers.name}}`, `{{query.name}}`, `{{body}}` and `{{request}}`. */
 export type AutomationTrigger = "schedule" | "webhook";
 
-/** An HMAC-SHA256 check over the raw request body. GitHub sends
- *  `x-hub-signature-256` with prefix `sha256=` and a hex digest. */
 export interface WebhookSignature {
   header: string;
   encoding: "hex" | "base64";
@@ -3101,32 +2402,25 @@ export interface WebhookSignature {
 export interface AutomationWebhookView {
   id: string;
   signature: WebhookSignature | null;
-  /** Id of the stored signing secret, never its value. */
   secret_ref: string | null;
 }
 
-/** The two halves of a webhook automation's URL. */
 export interface WebhookCredentials {
   webhook_id: string;
   token: string;
 }
 
-/** A secret held by the backend. The value is never returned. */
 export interface SecretMeta {
   id: string;
   label: string;
   created_at: string;
 }
 
-/** Result of probing whether a host can reach an automation's repo. */
 export interface RepoAccessResult {
   ok: boolean;
   message: string;
 }
 
-/** One fire of an automation (or a skipped fire). `status` is one of
- *  `scheduled | running | succeeded | failed | skipped_offline |
- *  skipped_busy`. */
 export interface AutomationRunView {
   id: number;
   automation_id: number;
@@ -3136,19 +2430,13 @@ export interface AutomationRunView {
   finished_at: string | null;
   host_id: number | null;
   workspace_id: string | null;
-  /** The branch the run's worktree was created on. */
   branch: string | null;
-  /** URL of the pull request the run opened, if any. */
   pr_url: string | null;
   error: string | null;
   created_at: string;
-  /** What started the run. */
   trigger_type: AutomationTrigger;
 }
 
-/** Editable fields of an automation, shared by create and update.
- *  `project_remote` is resolved server-side from `project_path`; the
- *  UI may omit it. */
 export interface AutomationInput {
   name: string;
   prompt: string;
@@ -3159,8 +2447,6 @@ export interface AutomationInput {
   project_path: string | null;
   project_remote?: string | null;
   retention_limit: number;
-  /** Only read on create (default `schedule`). A webhook automation
-   *  ignores `schedule` and must leave `host_id` null. */
   trigger_type?: AutomationTrigger;
 }
 
@@ -3185,9 +2471,6 @@ export const automationsDelete = (id: number) =>
 export const automationsRuns = (automationId: number, limit?: number) =>
   invoke<AutomationRunView[]>("automations_runs", { automationId, limit });
 
-/** Probe whether a host can reach a project's repo (a read-only
- *  `git ls-remote`). `hostId` null = "This machine" (always reachable).
- *  Pass `projectRemote` when known, else `projectPath` to resolve it. */
 export const automationsCheckRepoAccess = (
   hostId: number | null,
   projectPath: string | null,
@@ -3202,12 +2485,9 @@ export const automationsCheckRepoAccess = (
 export const automationsWebhookCredentials = (id: number) =>
   invoke<WebhookCredentials>("automations_webhook_credentials", { id });
 
-/** Issue a new URL token; the old URL stops working at once. */
 export const automationsRotateWebhookToken = (id: number) =>
   invoke<WebhookCredentials>("automations_rotate_webhook_token", { id });
 
-/** Set (or, with `null`, clear) the signature check. `secret_ref` is the
- *  id `secretsStore` returned. */
 export const automationsSetWebhookSignature = (
   id: number,
   signature: (WebhookSignature & { secret_ref: string }) | null,
@@ -3217,11 +2497,9 @@ export const automationsSetWebhookSignature = (
     signature,
   });
 
-/** Encrypt and store a secret. Only its id and label come back. */
 export const secretsStore = (label: string, value: string) =>
   invoke<SecretMeta>("secrets_store", { label, value });
 
-/** Fails while an automation still uses the secret. */
 export const secretsDelete = (id: string) =>
   invoke<void>("secrets_delete", { id });
 
@@ -3244,20 +2522,9 @@ export interface WorkspacePullOutcome {
 export const workspacePushToHost = (workspaceId: string, hostId: number) =>
   invoke<WorkspacePushOutcome>("workspace_push_to_host", { workspaceId, hostId });
 
-/** Pull a remote workspace back to local. Clears host_id on success. */
 export const workspacePullBack = (workspaceId: string) =>
   invoke<WorkspacePullOutcome>("workspace_pull_back", { workspaceId });
 
-// ── Workspaces sync (cross-device workspace registry) ──
-//
-// One row per workspace this user owns, across every device they
-// have signed in with. Rows whose `workspace_id` is set match a
-// local `WorkspaceSnapshot`; rows whose `workspace_id` is null live
-// only on a sibling device (the UI offers a "Pull to this device"
-// affordance for those).
-//
-// `host_server_id` matches `HostView.server_id`; the local host
-// `id` is unrelated and not portable across devices.
 export interface WorkspaceSyncView {
   id: number;
   server_id: string | null;
@@ -3267,61 +2534,21 @@ export interface WorkspaceSyncView {
   project_path: string | null;
   project_remote: string | null;
   git_branch: string | null;
-  /** Phase-4 divergence detection: the workspace's git HEAD sha at
-   *  the last reconcile. Compared across rows in the overview to
-   *  detect when the same (project_remote, git_branch) has different
-   *  HEADs on multiple devices. Null when git isn't available or
-   *  the worktree has no commits yet. */
   git_head_sha: string | null;
-  /** Deterministic project identity (UUIDv5 of the canonical remote or
-   *  project root). Workspaces sharing this belong to the same project
-   *  — the overview groups by it so a repo's main checkout and its
-   *  worktrees cluster together. Null on rows not yet stamped. */
   project_uid: string | null;
-  /** "main" (repo root checkout) | "worktree" (per-branch worktree).
-   *  Rendered as a small badge in the overview. */
   workspace_kind: string | null;
-  /** The repo's default branch as reported by the daemon poller
-   *  (origin/HEAD → main/master → current branch). Lets the overview
-   *  render a remote project's root distinctly and land a pull on the
-   *  right branch even when git_branch is null. Local-only — never sent
-   *  to or returned from the cloud API. */
   default_branch: string | null;
-  /** The workspace's real absolute path on its host (daemon-reported,
-   *  set by the inventory poller). Drives the "Open on host" action and
-   *  lets the overview dedupe a host row against an already-open
-   *  attach-in-place workspace. Local-only; null on rows that never came
-   *  from a host poll. */
   origin_path: string | null;
   created_at: string;
   updated_at: string;
-  /** True iff the row has unpushed changes. UI surfaces this as a
-   *  "Pending sync" pill the same way Automations does. */
   dirty: boolean;
 }
 
 export const workspacesSyncList = () =>
   invoke<WorkspaceSyncView[]>("workspaces_sync_list");
 
-/** Force an immediate pull + push pass. The background loop runs
- *  every 30s; use this only when the user explicitly hits a "Sync
- *  now" affordance. Returns Ok even if the user isn't signed in. */
 export const workspacesSyncNow = () =>
   invoke<void>("workspaces_sync_now");
-
-// ── Cross-device adoption (Phase 2) ──
-//
-// "Adoption" = take a workspace that lives on another device of your
-// account and materialize a local copy on THIS device. Two paths:
-//   - host-backed (this PR): when the workspace lives on a host you
-//     also have configured locally, rsync from the host
-//   - clone (future): when there's no shared host, git-clone from
-//     `project_remote`
-//
-// The frontend opens the Pull-to-this-device dialog with
-// `workspacesAdoptionPreview` (so it knows which variant to render
-// without race conditions), then calls `workspacesAdoptSynced` on
-// confirm.
 
 export interface AdoptionPreview {
   can_host_adopt: boolean;
@@ -3331,17 +2558,7 @@ export interface AdoptionPreview {
   project_already_cloned_at: string | null;
   suggested_path: string;
   is_path_in_use: boolean;
-  /** When the sync row is already linked to a local workspace, this
-   *  carries that local id so the UI can offer "Open existing" instead
-   *  of re-running the adoption flow. */
   already_adopted_workspace_id: string | null;
-  /** Cross-machine "same branch of the same project" conflict guard.
-   *  When set, another local workspace on THIS device is already on
-   *  the same branch of (heuristically) the same project — matched by
-   *  `(basename(project_path), git_branch)`. Pulling would silently
-   *  create a parallel copy of work the user's already doing, so the
-   *  dialog disables Pull and points at the existing local workspace.
-   *  Null when no conflict was detected. */
   same_branch_project_exists_at: string | null;
 }
 
@@ -3369,7 +2586,6 @@ export const workspacesAdoptSynced = (serverId: string) =>
 export const workspacesAdoptViaClone = (serverId: string) =>
   invoke<AdoptOutcome>("workspaces_adopt_via_clone", { serverId });
 
-/** One workspace that failed during a project-granularity pull. */
 export interface ProjectAdoptFailure {
   server_id: string;
   title: string;
@@ -3382,24 +2598,14 @@ export interface ProjectAdoptOutcome {
   message: string;
 }
 
-/** Project-first pull: materialize the repo ROOT (protected, at
- *  `~/.codemux/projects/<repo>`) first, then recreate every worktree as a
- *  real linked worktree hanging off it — in one action. Pass the shared
- *  `project_uid` of the remote project's rows. Worktree failures are
- *  collected (non-fatal); a root failure rejects. */
 export const workspacesAdoptProject = (projectUid: string) =>
   invoke<ProjectAdoptOutcome>("workspaces_adopt_project", { projectUid });
 
-/** Non-destructively reconcile a divergent "standalone copy": detaches its
- *  workspace card (files kept on disk) when it's clean, or rejects with
- *  guidance when it has uncommitted/unpushed work. */
 export const workspacesReconcileCopy = (workspaceId: string) =>
   invoke<string>("workspaces_reconcile_copy", { workspaceId });
 
 export interface OpenOnHostOutcome {
-  /** The new (or already-open) local attach-in-place workspace id. */
   workspace_id: string;
-  /** The directory the workspace operates in on the host. */
   remote_cwd: string;
   message: string;
 }
@@ -3422,19 +2628,13 @@ export interface CreateWorkspaceOnHostRequest {
    *  checkout from the project's git remote (cloned on first use). `null`
    *  starts in the device's home directory. */
   projectPath: string | null;
-  /** Worktree branch to create on the device when `newBranch`. */
   branch: string | null;
-  /** Create a new worktree; false works in the device's checkout. */
   newBranch: boolean;
-  /** Branch the new worktree starts from; null = the repo default. */
   baseBranch: string | null;
   initialChat?: InitialChatPane;
   select?: boolean;
 }
 
-/** Create a workspace that lives on a device: the checkout, terminals and
- *  agent all run there. Returns the workspace id and its path on the
- *  device. */
 export const createWorkspaceOnHost = (
   req: CreateWorkspaceOnHostRequest,
 ): Promise<WorkspaceCreateResult> =>
@@ -3448,32 +2648,12 @@ export const createWorkspaceOnHost = (
     ...(req.select !== undefined ? { select: req.select } : {}),
   }).then(normalizeWorkspaceCreate);
 
-// ── Web Remote Access ──
-//
-// Typed wrappers for the `web_remote_*` commands defined in
-// `src-tauri/src/web_remote/mod.rs`. The embedded server is default-off;
-// enabling it binds `0.0.0.0:<port>` so a browser on another device can
-// drive this instance. Every mutator returns the fresh `WebRemoteStatus`
-// and also broadcasts it on the `web-remote-state-changed` event bus (see
-// `src/remote/web-remote-events.ts`), so callers can either use the
-// returned value directly or live-update from the event.
-
-/** Current server + paired-device snapshot. Cheap; safe on mount. */
 export const webRemoteStatus = () =>
   invoke<WebRemoteStatus>("web_remote_status");
 
-/** Turn the kill switch on: persists `enabled=true` and starts every way in
- *  that is switched on underneath it (LAN listener, relay). A way in that
- *  can't start reports why in `bind_error` / `registration_error` rather than
- *  failing the call — except a LAN bind failure with relay mode off, which
- *  rolls the switch back and rejects (nothing would be running). To retry a
- *  failed way in, use {@link webRemoteRetry}. */
 export const webRemoteEnable = () =>
   invoke<WebRemoteStatus>("web_remote_enable");
 
-/** Turn the kill switch off: stops every way in, severs every connected
- *  device, and persists `enabled=false`. Paired devices are kept (revoke to
- *  remove them). */
 export const webRemoteDisable = () =>
   invoke<WebRemoteStatus>("web_remote_disable");
 
@@ -3506,45 +2686,24 @@ export const webRemoteSetConfig = (opts: {
     lanEnabled: opts.lanEnabled ?? null,
   });
 
-/** Retry bringing remote access up now: re-attempts the LAN listener bind
- *  when that way in is switched on (rejecting with the reason if it still
- *  fails — the backend keeps retrying in the background) and re-runs relay
- *  registration when relay mode is on. */
 export const webRemoteRetry = () =>
   invoke<WebRemoteStatus>("web_remote_retry");
 
-/** The device's stable iroh `node_id` (its `EndpointId`) — the address a
- *  hosted-origin browser dials to reach this desktop over the relay transport.
- *  `null` until relay mode has been enabled at least once (the identity key is
- *  persisted lazily). Also surfaced on {@link WebRemoteStatus.iroh_node_id}. */
 export const webRemoteIrohNodeId = () =>
   invoke<string | null>("web_remote_iroh_node_id");
 
-/** The from-anywhere transport's control-plane registration state (registered
- *  flag, device/node ids, last heartbeat, last error). Registration is
- *  best-effort and only runs while relay mode is on and the desktop is signed
- *  into a Codemux account; the Settings pane surfaces this as a "device
- *  registered" indicator distinct from the raw `node_id`. */
 export const webRemoteRegistrationStatus = () =>
   invoke<WebRemoteRegistrationStatus>("web_remote_registration_status");
 
-/** Mint a one-time pairing token (10 min TTL, single use). Returns the
- *  relative `/#pair=<token>` path — the frontend composes full per-endpoint
- *  URLs and renders the QR. */
 export const webRemoteCreatePairing = () =>
   invoke<WebRemotePairingInfo>("web_remote_create_pairing");
 
-/** Enumerate reachable endpoints (loopback / LAN / tailnet / MagicDNS) for
- *  the currently-configured port. */
 export const webRemoteListEndpoints = () =>
   invoke<WebRemoteEndpoint[]>("web_remote_list_endpoints");
 
-/** List paired devices (approved + pending). */
 export const webRemoteListSessions = () =>
   invoke<WebRemoteSessionView[]>("web_remote_list_sessions");
 
-/** Revoke a device: deletes its session and immediately closes any live
- *  sockets it holds. */
 export const webRemoteListBlockedRelayBrowsers = () =>
   invoke<BlockedRelayBrowser[]>("web_remote_list_blocked_relay_browsers");
 
@@ -3554,32 +2713,20 @@ export const webRemoteRestoreRelayBrowser = (sessionId: string) =>
 export const webRemoteRevokeSession = (sessionId: string) =>
   invoke<WebRemoteStatus>("web_remote_revoke_session", { sessionId });
 
-/** Approve a pending device so it can connect. */
 export const webRemoteApproveSession = (sessionId: string) =>
   invoke<WebRemoteStatus>("web_remote_approve_session", { sessionId });
 
-/** Reject a pending device: closes its sockets and erases the row. */
 export const webRemoteRejectSession = (sessionId: string) =>
   invoke<WebRemoteStatus>("web_remote_reject_session", { sessionId });
 
-/** Publish the desktop updater's availability so paired web clients can offer
- *  a "desktop update available" prompt. Called by the DESKTOP updater hook
- *  only — it rides out on `web-remote-state-changed` and the `web_remote_status`
- *  snapshot. Passing `available: false` clears any stale version. */
 export const webRemotePublishUpdateAvailable = (
   available: boolean,
   version: string | null,
 ) =>
   invoke<void>("web_remote_publish_update_available", { available, version });
 
-/** From a web client, ask the desktop to run its update + restart flow. The
- *  desktop updater hook receives the `web-remote-update-requested` event and
- *  drives its standard download/restart path (desktop confirmation UX still
- *  applies). Agents survive the restart; the web client reconnects. */
 export const webRemoteRequestUpdate = () =>
   invoke<void>("web_remote_request_update");
-
-// ── VS Code Marketplace theme import ─────────────────────────────────────
 
 /** A Marketplace extension that ships at least one colour theme.
  *  snake_case because that is what the Rust side serializes — the repo's
@@ -3593,13 +2740,9 @@ export interface MarketplaceTheme {
   vsix_url: string;
 }
 
-/** One colour theme inside an extension, with its raw JSONC. */
 export interface MarketplaceThemeVariant {
   label: string;
-  /** `vs`, `vs-dark`, `hc-black` or `hc-light`, verbatim from the manifest. */
   ui_theme: string;
-  /** What the manifest declares. The parser re-derives the real scheme from
-   *  the theme's own background once the JSONC is read. */
   scheme: "light" | "dark";
   content: string;
 }
@@ -3618,8 +2761,6 @@ export type QuestionAction =
       answers: string[];
       submission_id: string;
       retry_unknown?: boolean;
-      /** Composer mode the answer was given in; Codex plans an answer's
-       *  new turn while the Plan or Ask pill is on. */
       permission_mode_override?: string | null;
     }
   | { action: "dismiss" | "reopen" | "reconcile" };
@@ -3634,21 +2775,16 @@ export const agentChatAnswerQuestion = (
     action,
   });
 
-// ── Suggested follow-up tasks (`suggest_tasks`; src-tauri/src/commands/follow_ups.rs) ──
-
-/** One started suggestion, as `agent_follow_up_tasks` stores it. */
 export interface FollowUpTaskRow {
   child_thread_id: string;
   parent_thread_id: string;
   tool_call_id: string;
   index: number;
-  /** Empty until the child workspace exists. */
   workspace_id: string;
   parent_workspace_id: string;
   repo_path: string;
   worktree_path: string;
   branch: string;
-  /** The parent's HEAD commit the branch was made from. */
   base_sha: string;
   provider: string;
   title: string;
@@ -3656,7 +2792,6 @@ export interface FollowUpTaskRow {
   additions: number | null;
   deletions: number | null;
   commits: number | null;
-  /** Files left uncommitted in the child's worktree when it finished. */
   uncommitted: number | null;
   merged: boolean;
   created_at_ms: number;
@@ -3685,18 +2820,14 @@ export interface FollowUpMergeResult {
     files: string[];
     message: string | null;
   } | null;
-  /** Why the run stopped early without a conflict (another merge appeared);
-   *  branches merged before that are still listed. */
   stopped?: string | null;
 }
 
-/** Claude and Codex, plus the other installed delegation candidates. */
 export const followUpProviders = () => invoke<FollowUpProvider[]>("follow_up_providers");
 
 export const followUpList = (parentThreadId: string) =>
   invoke<FollowUpTaskRow[]>("follow_up_list", { parentThreadId });
 
-/** Start suggestion `index` of call `toolCallId` in its own worktree. */
 export const followUpStart = (input: {
   parentThreadId: string;
   toolCallId: string;
@@ -3714,16 +2845,9 @@ export const followUpStart = (input: {
     effort: input.effort ?? null,
   });
 
-/** Merge every finished child branch into the parent's checkout. */
 export const followUpMergeAll = (parentThreadId: string) =>
   invoke<FollowUpMergeResult>("follow_up_merge_all", { parentThreadId });
 
-// ── Pull-request watch ──
-// A chat watches its pull request and is woken with a queued turn when a
-// check fails, someone else comments or reviews, or the branch conflicts.
-
-/** Watch (or re-arm) from a chat. `prNumber` defaults to the workspace's
- *  linked pull request; `maxAttempts` defaults to 3. */
 export const prWatchStart = (
   threadId: string,
   prNumber?: number | null,
@@ -3735,34 +2859,26 @@ export const prWatchStart = (
     maxAttempts: maxAttempts ?? null,
   });
 
-/** Stop watching. Resolves `true` when a watch existed. */
 export const prWatchStop = (threadId: string) =>
   invoke<boolean>("pr_watch_stop", { threadId });
 
 export const prWatchStatus = (threadId: string) =>
   invoke<import("./types").PrWatchStatus | null>("pr_watch_status", { threadId });
 
-/** A chat's open secret cards (`request_secret`). Never carries values. */
 export const agentSecretRequests = (threadId: string) =>
   invoke<import("./types").SecretRequest[]>("agent_secret_requests", { threadId });
 
-/** Save a secret into the agent's private file, or decline the card. */
 export const agentSecretRequestAnswer = (
   requestId: string,
   answer: { type: "save"; secret: string } | { type: "decline" },
 ) => invoke<void>("agent_secret_request_answer", { requestId, answer });
 
-/** Check that a chat could be forked from this point, without forking it.
- *  `beforeMessageId` is the user message row that starts the first turn the
- *  fork leaves out; `null` forks from the latest message. */
 export const agentChatForkCheck = (
   sourceThreadId: string,
   beforeMessageId: number | null,
   destination?: ChatForkDestination,
 ) => invoke<void>("agent_chat_fork_check", { sourceThreadId, beforeMessageId, ...destination && { destination } });
 
-/** Fork a chat into a new, independent thread that continues the agent's
- *  own session. `workspaceId: null` keeps the fork in the source's folder. */
 export const agentChatForkThread = (
   sourceThreadId: string,
   beforeMessageId: number | null,
@@ -3776,13 +2892,9 @@ export const agentChatForkThread = (
     ...destination && { destination },
   });
 
-/** Where a forked chat came from; `null` for a chat that isn't a fork. */
 export const agentChatForkOrigin = (threadId: string) =>
   invoke<ChatForkOrigin | null>("agent_chat_fork_origin", { threadId });
 
-// ── Stale worktree cleanup (backend: worktree_cleanup.rs) ──
-
-/** Why a worktree no live workspace uses counts as stale. */
 export type WorktreeStaleReason =
   | { kind: "branch_merged"; base: string }
   | { kind: "pr_merged"; number: number }
@@ -3792,17 +2904,14 @@ export interface StaleWorktree {
   path: string;
   title: string;
   branch: string | null;
-  /** Repository directory name. */
   project: string;
   source: "archived" | "closed";
   reason: WorktreeStaleReason;
-  /** Why it stays on disk despite being stale; null when removable. */
   kept_because: string | null;
 }
 
 export interface WorktreeCleanupOutcome {
   removed: StaleWorktree[];
-  /** Requested but kept (changed since the review, or git refused). */
   kept: StaleWorktree[];
 }
 
@@ -3812,57 +2921,43 @@ export const worktreeCleanupScan = () =>
 export const worktreeCleanupRemove = (paths: string[]) =>
   invoke<WorktreeCleanupOutcome>("worktree_cleanup_remove", { paths });
 
-/** Persists the automatic-cleanup setting and, when enabling, sweeps now. */
 export const worktreeCleanupSetAuto = (enabled: boolean) =>
   invoke<void>("worktree_cleanup_set_auto", { enabled });
 
-// ── Provider accounts ──
-
-/** What is known about one account's sign-in. */
 export interface ProviderAccountIdentity {
-  /** `null` when it could not be told. */
   signed_in: boolean | null;
   email: string | null;
   organization: string | null;
   plan: string | null;
 }
 
-/** One sign-in of a provider. `id: "default"` is the CLI's own login. */
 export interface ProviderAccount {
   id: string;
   provider: "claude" | "codex";
-  /** `null` for the CLI's own sign-in. */
   label: string | null;
   home: string;
   identity: ProviderAccountIdentity;
-  /** Signs this account in when run in a terminal. */
   login_command: string;
 }
 
 export interface ProviderAccountsState {
   accounts: ProviderAccount[];
-  /** App-wide default per provider; absent means the CLI's own sign-in. */
   defaults: Record<string, string>;
 }
 
-/** Which account a chat runs (or would start) on. */
 export interface ThreadAccount {
   account_id: string;
-  /** Started and pinned: changing it switches the running chat. */
   bound: boolean;
 }
 
 export interface AccountSwitchOutcome {
   account_id: string;
-  /** The conversation came along; `false` continues with fresh context. */
   carried: boolean;
 }
 
-/** One account's share of the usage period. */
 export interface AccountUsage {
   provider: string;
   account_id: string;
-  /** `null` for the CLI's own sign-in. */
   label: string | null;
   tokens: number;
   cost_usd: number;
@@ -3871,7 +2966,6 @@ export interface AccountUsage {
 
 export const providerAccountsList = () => invoke<ProviderAccountsState>("provider_accounts_list");
 
-/** Like the list, after asking Codex who each home is signed in as. */
 export const providerAccountsRefresh = () => invoke<ProviderAccountsState>("provider_accounts_refresh");
 
 export const providerAccountAdd = (provider: "claude" | "codex", label: string) =>
@@ -3880,11 +2974,9 @@ export const providerAccountAdd = (provider: "claude" | "codex", label: string) 
 export const providerAccountRename = (accountId: string, label: string) =>
   invoke<ProviderAccountsState>("provider_account_rename", { accountId, label });
 
-/** Removes the account and its folder (its sign-in and chat history). */
 export const providerAccountRemove = (accountId: string) =>
   invoke<ProviderAccountsState>("provider_account_remove", { accountId });
 
-/** The app-wide default for new chats; `accountId: null` clears it. */
 export const providerAccountSetDefault = (provider: "claude" | "codex", accountId: string | null) =>
   invoke<ProviderAccountsState>("provider_account_set_default", { provider, accountId });
 
@@ -3894,22 +2986,12 @@ export const providerAccountOpenSignIn = (workspaceId: string, accountId: string
 export const providerAccountThread = (threadId: string, provider: "claude" | "codex") =>
   invoke<ThreadAccount>("provider_account_thread", { threadId, provider });
 
-/** Move a started chat to another account, keeping its conversation. */
 export const providerAccountSwitchThread = (threadId: string, accountId: string) =>
   invoke<AccountSwitchOutcome>("provider_account_switch_thread", { threadId, accountId });
 
-// ── Phone-app push ──
-
-// ── Editable follow-up queue ──
-// Queued turns can be edited and moved in place. The queue is saved, so it
-// survives a restart: turns queued before it come back as `saved`, waiting
-// for the user. See src-tauri/src/commands/queued_turns.rs.
-
-/** One queued turn, in dispatch order. */
 export interface QueuedTurnView extends MessageProvenance {
   queued_id: string;
   text: string;
-  /** Queued before this app run; no provider holds it. */
   saved: boolean;
   client_nonce: string;
   images: Array<{ path: string; media_type: string }>;
@@ -3918,7 +3000,6 @@ export interface QueuedTurnView extends MessageProvenance {
 export const agentChatListQueuedTurns = (threadId: string) =>
   invoke<QueuedTurnView[]>("agent_chat_list_queued_turns", { threadId });
 
-/** Resolves `false` when the turn is no longer queued. */
 export const agentChatEditQueuedTurn = (
   provider: AgentChatProviderKind,
   threadId: string,
@@ -3927,7 +3008,6 @@ export const agentChatEditQueuedTurn = (
 ) =>
   invoke<boolean>("agent_chat_edit_queued_turn", { provider, threadId, queuedId, text });
 
-/** Move a queued turn to just before `before`, or to the back with `null`. */
 export const agentChatMoveQueuedTurn = (
   provider: AgentChatProviderKind,
   threadId: string,
@@ -3936,11 +3016,9 @@ export const agentChatMoveQueuedTurn = (
 ) =>
   invoke<boolean>("agent_chat_move_queued_turn", { provider, threadId, queuedId, before });
 
-/** Remove a saved turn; its text returns to the composer. */
 export const agentChatCancelSavedQueuedTurn = (threadId: string, queuedId: string) =>
   invoke<boolean>("agent_chat_cancel_saved_queued_turn", { threadId, queuedId });
 
-/** Send a saved turn as if just typed, with the chosen delivery. */
 export const agentChatSendSavedQueuedTurn = (
   provider: AgentChatProviderKind,
   threadId: string,
@@ -3953,19 +3031,11 @@ export const agentChatSendSavedQueuedTurn = (
     queuedId,
     delivery,
   });
-/** The provider a chat is leaving, for {@link agentChatSwitchProvider}. */
 export interface ProviderSwitchFrom {
   provider: AgentChatProviderKind;
-  /** Summarizes the conversation for the new provider; `null` sends the
-   *  budgeted transcript instead. */
   utilitySelection: UtilityModelSelection | null;
 }
 
-/** Move the chat on `paneId` (thread `input.thread_id`) to `provider` in
- *  place. The transcript stays, the new provider starts fresh, and the
- *  conversation so far reaches it on its first turn. Refused while a turn
- *  runs or messages are queued. Resolves to the thread the new session runs
- *  on. On failure the old provider may be stopped; the caller restarts it. */
 export const agentChatSwitchProvider = (
   paneId: string,
   from: ProviderSwitchFrom,

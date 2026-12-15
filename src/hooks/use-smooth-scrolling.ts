@@ -1,4 +1,3 @@
-/** Default short wheel glides in the Linux desktop webview. */
 import { useLayoutEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { isRemoteClient } from "@/components/remote/is-remote-client";
@@ -19,7 +18,6 @@ export function useSmoothScrollingInit(): void {
     void invoke<boolean>("get_precise_wheel_available").then((available) => {
       if (live) precise = available === true;
     }).catch(() => { /* Older backends and the dev mock keep the baseline. */ });
-    // Cancel an active glide before painting the reduced-motion state.
     return () => { live = false; stop(); };
   }, [reduceMotion]);
 }

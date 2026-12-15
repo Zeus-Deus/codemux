@@ -47,10 +47,6 @@ export function InterfaceSection() {
           : "Switched to the classic CLI interface — Codemux will close. Reopen to apply.",
         { duration: 4_000 },
       );
-      // Short delay so the toast is visible before the window goes
-      // away. Backend has already persisted the flip, so even if the
-      // user kills the process before this fires the new state is
-      // safe on disk and takes effect on next launch.
       window.setTimeout(() => {
         void invoke<void>("quit_app").catch((err) => {
           console.error("[interface-section] quit_app failed:", err);
@@ -115,8 +111,6 @@ export function InterfaceSection() {
             <li>MCP server runtime and management</li>
             <li>Cross-provider skills system with cross-device sync</li>
             <li>Mode pills (Plan, Debug, Ask) and Shift+Tab cycling</li>
-            {/* Brand-free: the same attachment kinds work on every
-                hosting product Codemux supports. */}
             <li>File / folder / issue / PR / image attachments</li>
             <li>Multi-provider model picker with favorites</li>
             <li>Permissions UI for tool-call rules</li>
