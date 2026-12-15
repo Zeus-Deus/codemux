@@ -58,7 +58,6 @@ it.each([
   const visible = view.getByTestId("thread-b");
   const changed = structuredClone(b);
   mutate(changed);
-  // The store subscription must invalidate parked keys without a pane rerender.
   setWorkspaces([changed]);
   expect(view.queryByTestId("thread-a")).toBeNull();
   expect(host.childNodes).toHaveLength(0);

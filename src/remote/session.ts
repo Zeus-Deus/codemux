@@ -16,7 +16,6 @@ export interface RemoteSession {
 
 const SESSION_KEY = "codemux.web-remote.session";
 
-/** Read the stored session, or `null` if none / malformed. */
 export function loadSession(): RemoteSession | null {
   try {
     const raw = localStorage.getItem(SESSION_KEY);
@@ -34,8 +33,6 @@ export function loadSession(): RemoteSession | null {
   }
 }
 
-/** Persist the session. Best-effort — private-mode storage failures are
- *  swallowed (the in-memory session still drives the current page load). */
 export function storeSession(session: RemoteSession): void {
   try {
     localStorage.setItem(SESSION_KEY, JSON.stringify(session));
@@ -49,16 +46,10 @@ export function clearSession(): void {
   try {
     localStorage.removeItem(SESSION_KEY);
   } catch {
-    /* ignore */
+    // External: A browser may deny storage access even after the host has revoked the session.
   }
 }
 
-/**
- * A human-readable device label derived from the browser + OS, sent to
- * the desktop at pairing time so the devices list is legible ("Firefox
- * on Linux"). Deliberately coarse — this is a display label, not a
- * fingerprint.
- */
 export function deriveDeviceName(): string {
   const ua = typeof navigator !== "undefined" ? navigator.userAgent || "" : "";
   const browser = /Edg\//.test(ua)

@@ -1,43 +1,20 @@
-/**
- * Lazy tool-result bodies.
- *
- * A cold thread can carry megabytes of tool output the user never
- * expands — a collapsed card renders 12 lines but used to hold (and
- * transfer, and parse) the entire body. On the cursor read path the
- * backend replaces an oversized `tool_result` `content` with the stub
- * below: enough metadata to render the collapsed card exactly as before,
- * plus the row id needed to fetch the real body on expand or copy.
- *
- * Stored rows are never rewritten. Persisted live events use the same shaping;
- * events whose persistence failed keep the original content.
- * Image handles load separately from the original row when the body is shown.
- */
 import { isRecord } from "@/lib/is-record";
 
-/** Marker key. Mirrors `LAZY_TOOL_RESULT_KEY` in `commands/agent_chat.rs`. */
 export const LAZY_TOOL_RESULT_KEY = "__codemux_lazy_tool_result";
 
 export interface LazyToolResultStub {
-  /** `agent_chat_messages.id` of the row holding the full payload. */
   row_id: number;
-  /** Size of the serialized original `content`. */
   bytes: number;
-  /** Leading slice of the stringified body — what the collapsed card
-   *  renders. */
   preview: string;
-  /** Line count of the FULL body, so "Show N more lines" stays honest. */
   line_count: number;
   has_images: boolean;
-  /** JSON pointers to image blocks inside the original content. */
   images?: { pointer: string; src?: string }[];
 }
 
-/** The wire shape of a stubbed `result_content`. */
 export interface LazyToolResultEnvelope {
   [LAZY_TOOL_RESULT_KEY]: LazyToolResultStub;
 }
 
-/** Narrowing guard for a stubbed `result_content`. */
 export function isLazyToolResultStub(
   content: unknown,
 ): content is LazyToolResultEnvelope {
@@ -63,7 +40,6 @@ export function isLazyToolResultStub(
   );
 }
 
-/** The stub inside a `result_content`, or `null` when it is a real body. */
 export function lazyToolResultStub(
   content: unknown,
 ): LazyToolResultStub | null {
@@ -72,12 +48,6 @@ export function lazyToolResultStub(
     : null;
 }
 
-/**
- * Pull the tool-result `content` out of a full row payload fetched with
- * `agent_chat_get_tool_result`. Returns `null` when the row is not an
- * `item_completed` carrying a `tool_result` (a deleted / rewritten row),
- * so the caller can surface a retry instead of rendering nothing.
- */
 export function toolResultContentFromPayload(payload: string): unknown {
   let value: unknown;
   try {
@@ -91,7 +61,6 @@ export function toolResultContentFromPayload(payload: string): unknown {
   return item.content ?? null;
 }
 
-/** Human-readable size for the "load full output" affordance. */
 export function formatLazyBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;

@@ -1,10 +1,3 @@
-/**
- * Dev-mock handlers for every `automations_*` and `secrets_*` command.
- *
- * Stateful, so the Automations page can create, edit, pause, delete and
- * configure webhooks end to end in a browser. Secrets keep metadata only,
- * mirroring the backend, which never returns a stored value.
- */
 import type {
   AutomationInput,
   AutomationRunView,

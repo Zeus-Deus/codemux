@@ -31,23 +31,12 @@ use tauri::{AppHandle, Manager, Runtime};
 use super::Shared;
 use crate::database::DatabaseStore;
 
-/// Settings key under which the stable per-install device id is persisted. The
-/// registry upserts on this id, so it must survive restarts (a fresh id would
-/// register a duplicate device row on every boot).
 const DEVICE_ID_KEY: &str = "web_remote.device_id";
 
-/// How often the desktop re-POSTs `/api/devices` to refresh `lastSeenAt` while
-/// relay mode is up. Long enough to be negligible load, short enough that the
-/// registry's "last seen" is a useful liveness signal for the device picker.
 const REFRESH_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
-/// First retry delay after a failed cycle; doubles per consecutive failure up
-/// to [`REFRESH_INTERVAL`]. A failed registration used to wait the full five
-/// minutes before trying again, so a transient blip at boot looked permanent.
 const RETRY_BASE: Duration = Duration::from_secs(10);
 
-/// How long to wait after `consecutive_failures` failed cycles in a row
-/// (`>= 1`): 10s, 20s, 40s, 80s, 160s, then capped at [`REFRESH_INTERVAL`].
 fn retry_delay_for(shared: &Shared, consecutive_failures: u32) -> Duration {
     #[cfg(test)]
     if shared.iroh.test_hooks().short_deadlines.load(std::sync::atomic::Ordering::Acquire) {
@@ -75,58 +64,31 @@ pub(crate) struct DeviceRegistration {
     pub platform: String,
 }
 
-/// Registration status surfaced to the desktop UI (via `web_remote_status` and
-/// the dedicated `web_remote_registration_status` command). snake_case JSON,
-/// matching the rest of the desktop command surface.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct RegistrationStatus {
-    /// Whether the last registration attempt succeeded (the desktop is
-    /// discoverable in the account device registry). `false` when signed out,
-    /// relay mode is off, or the registry is unreachable.
     pub registered: bool,
-    /// The stable device id this desktop registers under. `None` until the
-    /// first registration attempt runs (it is generated + persisted then).
     pub device_id: Option<String>,
-    /// The display name this device registers under — the machine hostname
-    /// (see [`device_name`]). Surfaced so the Settings pane can say
-    /// "Registered as <hostname>" instead of showing a raw uuid; always
-    /// populated by [`RegistrationManager::status`], even before the first
-    /// registration attempt has run, because the name is a local fact.
     pub name: String,
-    /// The iroh `node_id` last registered (the address a browser dials).
     pub node_id: Option<String>,
     /// When the last successful registration happened (RFC3339). `None` if none
     /// has succeeded this run.
     pub last_registered_at: Option<String>,
-    /// The last registration error, for diagnostics. `None` on success or when
-    /// registration has not been attempted.
     pub last_error: Option<String>,
 }
 
 #[derive(Default)]
 struct RegistrationInner {
     status: RegistrationStatus,
-    /// The periodic-refresh task, kept so `stop` can abort it. `Some` while
-    /// relay-mode registration is active.
     refresh: Option<tauri::async_runtime::JoinHandle<()>>,
-    /// Bumped by every [`start`] that spawns a loop, so a loop ending on its
-    /// own only clears `refresh` if no newer loop has replaced it.
     generation: u64,
 }
 
-/// Owns the device-registration lifecycle (the periodic refresh task + the last
-/// status). Lives inside [`Shared`] so it rides alongside the iroh endpoint's
-/// lifecycle — started/stopped in lockstep with relay mode.
 #[derive(Default)]
 pub struct RegistrationManager {
     inner: Mutex<RegistrationInner>,
 }
 
 impl RegistrationManager {
-    /// A snapshot of the current registration status. The display `name` is
-    /// filled in from the live hostname when no registration has stamped one
-    /// yet, so the UI can name the device before (and regardless of whether)
-    /// the control plane is reachable.
     pub fn status(&self) -> RegistrationStatus {
         let mut status = self.inner.lock().unwrap().status.clone();
         if status.name.is_empty() {
@@ -140,7 +102,6 @@ impl RegistrationManager {
         self.inner.lock().unwrap().refresh.is_some()
     }
 
-    /// Park the supervisor so a manual transition owns the first bind.
     #[cfg(test)]
     pub(crate) fn park_for_test(&self) {
         let mut inner = self.inner.lock().unwrap();
@@ -175,9 +136,6 @@ impl RegistrationManager {
     }
 }
 
-/// The stable device id for this install: read from settings, or generated once
-/// and persisted. A persistence failure still returns a usable id (the registry
-/// just can't dedupe across restarts in that degenerate case).
 pub(crate) fn stable_device_id(db: &DatabaseStore) -> String {
     if let Some(existing) = db.get_setting(DEVICE_ID_KEY) {
         if !existing.trim().is_empty() {
@@ -191,17 +149,12 @@ pub(crate) fn stable_device_id(db: &DatabaseStore) -> String {
     id
 }
 
-/// The device id already persisted for this install, without generating one.
-/// `codemux connect status` uses this: it reports what the registry knows this
-/// machine as, and must not mint an id as a side effect of being asked.
 pub(crate) fn persisted_device_id(db: &DatabaseStore) -> Option<String> {
     db.get_setting(DEVICE_ID_KEY)
         .map(|id| id.trim().to_string())
         .filter(|id| !id.is_empty())
 }
 
-/// This device's display name for the registry — the machine hostname, falling
-/// back to a generic label so a nameless host still registers.
 pub(crate) fn device_name() -> String {
     hostname::get()
         .ok()
@@ -211,7 +164,6 @@ pub(crate) fn device_name() -> String {
         .unwrap_or_else(|| "Codemux Desktop".to_string())
 }
 
-/// Build the registration body from the persisted device id + the live node id.
 fn build_registration(db: &DatabaseStore, node_id: &str) -> DeviceRegistration {
     DeviceRegistration {
         device_id: stable_device_id(db),
@@ -221,9 +173,6 @@ fn build_registration(db: &DatabaseStore, node_id: &str) -> DeviceRegistration {
     }
 }
 
-/// POST the registration to the control plane with the account bearer. Any
-/// non-2xx is an error (the caller logs + records it); a good response body is
-/// ignored — the registry keys on the client-supplied `deviceId`.
 async fn post_registration(
     base: &str,
     bearer: &str,
@@ -243,25 +192,16 @@ async fn post_registration(
     Ok(())
 }
 
-/// A response the API returns from `GET /api/devices` — used only to keep the
-/// deserialize shape pinned for tests; the desktop registers, it does not list.
 #[derive(Debug, Deserialize)]
 #[allow(dead_code)]
 struct DeviceListResponse {
     devices: Vec<Value>,
 }
 
-/// Run one registration attempt: gather the node id + bearer + device id, POST,
-/// and update the status. Signed out (no bearer) or no node id → skip (record
-/// the reason). Returns whether the device is now registered. Never panics.
 async fn register_once<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) -> bool {
-    // Snapshot every input synchronously so no DB/State guard is held across
-    // the network await below (mirrors the account-mode admission discipline).
     let (bearer, reg) = {
         let db = app.state::<DatabaseStore>();
         let bearer = crate::auth::load_token(&db).map(|(t, _)| t);
-        // Build the body (and thus persist/read the stable device id) up front
-        // so the status can report the device id even on the skip paths.
         let reg = shared
             .iroh
             .node_id()
@@ -272,8 +212,6 @@ async fn register_once<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) -> 
     let reg = match reg {
         Some(r) => r,
         None => {
-            // Relay mode's identity key hasn't been generated yet — nothing to
-            // register. The supervisor re-tries the endpoint on its next tick.
             shared
                 .registration
                 .record_error(None, "relay transport has no device address yet");
@@ -284,7 +222,6 @@ async fn register_once<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) -> 
 
     let bearer = match bearer {
         None => {
-            // Signed out: there is no account to register against.
             shared
                 .registration
                 .record_error(Some(reg.device_id.clone()), "desktop signed out");
@@ -315,11 +252,6 @@ async fn register_once<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) -> 
     ok
 }
 
-/// One supervisor cycle: make sure the relay transport is actually up — a
-/// device must never be advertised at an address nothing is listening on, and
-/// an endpoint that failed to bind (or was never started) is retried here
-/// rather than waiting for an app restart — then register. Returns whether
-/// the cycle ended registered.
 async fn supervise_once<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) -> bool {
     if !shared.iroh.accepting() {
         match super::iroh::start(app, shared).await {
@@ -331,8 +263,6 @@ async fn supervise_once<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) ->
                 return false;
             }
         }
-        // Never advertise an endpoint that is not accepting connections
-        // (relay switched off meanwhile, or the old one still closing).
         if !shared.iroh.accepting() {
             shared.registration.record_error(None, "relay transport is not running");
             super::emit_state_changed(app);
@@ -342,10 +272,6 @@ async fn supervise_once<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) ->
     register_once(app, shared).await
 }
 
-/// The supervisor loop [`start`] spawns. Each cycle first checks that relay is
-/// still wanted: if relay (or remote access) was switched off without this
-/// loop being aborted — `stop_relay` ran before the loop existed — it ends
-/// rather than keep advertising the persisted node id.
 async fn supervise<R: Runtime>(app: AppHandle<R>, shared: Arc<Shared>, generation: u64) {
     let mut failures = 0u32;
     while super::relay_wanted(&shared.config.lock().unwrap()) {
@@ -360,7 +286,7 @@ async fn supervise<R: Runtime>(app: AppHandle<R>, shared: Arc<Shared>, generatio
     {
         let mut inner = shared.registration.inner.lock().unwrap();
         if inner.generation != generation {
-            return; // superseded by a newer loop
+            return;
         }
         inner.refresh = None;
         inner.status.registered = false;
@@ -374,12 +300,6 @@ async fn supervise<R: Runtime>(app: AppHandle<R>, shared: Arc<Shared>, generatio
     }
 }
 
-/// Start the relay supervisor: bring the endpoint up if needed and register
-/// immediately, then refresh `lastSeenAt` every [`REFRESH_INTERVAL`] — or, after
-/// a failed cycle, retry on a short backoff ([`retry_delay`]). Runs until
-/// [`stop`] or until relay is no longer wanted. Idempotent — a second call
-/// while the task is live is a no-op. Non-blocking (the first cycle runs on
-/// the spawned task), so enabling relay mode never waits on the network.
 pub(crate) fn start<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) {
     let mut inner = shared.registration.inner.lock().unwrap();
     if inner.refresh.is_some() {
@@ -390,16 +310,10 @@ pub(crate) fn start<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) {
     inner.refresh = Some(tauri::async_runtime::spawn(task));
 }
 
-/// Stop device registration: abort the refresh task and mark the desktop
-/// un-registered. Safe to call when not running. The device row is left in the
-/// registry (it goes stale via `lastSeenAt` and the picker filters on that);
-/// hard de-registration is an account-side action (`DELETE /api/devices/:id`).
 pub(crate) fn stop(shared: &Arc<Shared>) {
     drop(stop_taking(shared));
 }
 
-/// [`stop`], handing back the aborted refresh task so a caller can wait
-/// until it has ended.
 pub(crate) fn stop_taking(shared: &Arc<Shared>) -> Option<tauri::async_runtime::JoinHandle<()>> {
     let mut inner = shared.registration.inner.lock().unwrap();
     let handle = inner.refresh.take();
@@ -428,7 +342,6 @@ mod tests {
         assert_eq!(v["nodeId"], "node-abc");
         assert_eq!(v["name"], "My Laptop");
         assert_eq!(v["platform"], "linux");
-        // Exactly the four contract fields, camelCase — no snake_case leakage.
         assert!(v.get("device_id").is_none(), "no snake_case leakage");
         assert!(v.get("node_id").is_none());
         assert_eq!(v.as_object().unwrap().len(), 4);
@@ -436,8 +349,6 @@ mod tests {
 
     #[test]
     fn failed_cycles_retry_on_a_short_capped_backoff() {
-        // A failure must not wait the full refresh interval (that is what made
-        // a transient boot failure look permanent), but must back off.
         assert_eq!(retry_delay(1), Duration::from_secs(10));
         assert_eq!(retry_delay(2), Duration::from_secs(20));
         assert_eq!(retry_delay(3), Duration::from_secs(40));
@@ -448,10 +359,6 @@ mod tests {
 
     #[tokio::test]
     async fn supervisor_ends_when_relay_is_off_and_a_later_start_runs_fresh() {
-        // Relay was switched off before the loop could be aborted (the
-        // mid-bind race): the loop must end on its own instead of POSTing the
-        // persisted node id, and clear "already running" so a later enable
-        // starts a new loop rather than no-op'ing.
         let app = tauri::test::mock_app();
         let shared = Arc::new(Shared::default());
         assert!(!super::super::relay_wanted(&shared.config.lock().unwrap()));
@@ -497,8 +404,6 @@ mod tests {
         let db = init_test_database();
         let first = stable_device_id(&db);
         assert!(!first.is_empty());
-        // A second read returns the SAME id (persisted, not regenerated) — the
-        // registry upsert relies on this to avoid duplicate device rows.
         let second = stable_device_id(&db);
         assert_eq!(first, second, "device id must be stable across calls");
         assert_eq!(db.get_setting(DEVICE_ID_KEY).as_deref(), Some(first.as_str()));
@@ -506,8 +411,6 @@ mod tests {
 
     #[test]
     fn persisted_device_id_never_mints_one() {
-        // `codemux connect status` is a read: asking about a machine that has
-        // never registered must not create the id the registry keys on.
         let db = init_test_database();
         assert_eq!(persisted_device_id(&db), None);
         assert_eq!(db.get_setting(DEVICE_ID_KEY), None, "nothing was written");
@@ -525,10 +428,6 @@ mod tests {
         assert!(!reg.device_id.is_empty());
         assert!(!reg.name.is_empty());
     }
-
-    // The registration POST is exercised against a mocked control plane
-    // (mockito) and NEVER the real API. `CODEMUX_API_URL` mutation is
-    // serialized with the other `mockserver` tests.
 
     #[tokio::test]
     #[serial_test::serial(mockserver)]
@@ -610,16 +509,11 @@ mod tests {
         let bad = mgr.status();
         assert!(!bad.registered, "an error clears the registered flag");
         assert_eq!(bad.last_error.as_deref(), Some("device registration returned 500"));
-        // The device id survives the error so the UI can still show it.
         assert_eq!(bad.device_id.as_deref(), Some("dev-9"));
     }
 
     #[test]
     fn status_names_the_device_before_any_registration_runs() {
-        // The Settings pane renders "Registered as <name>"; the name is a
-        // local fact (the hostname), so it must be present even when the
-        // control plane has never been reached — otherwise the UI falls back
-        // to a raw uuid on exactly the machines the user is troubleshooting.
         let mgr = RegistrationManager::default();
         let status = mgr.status();
         assert!(!status.registered);
@@ -648,8 +542,6 @@ mod tests {
 
     #[test]
     fn device_list_response_shape_deserializes() {
-        // Pins the `GET /api/devices` envelope shape from the shared contract so
-        // a drift in the wrapper key is caught here rather than at runtime.
         let body = serde_json::json!({
             "devices": [
                 { "id": "row-1", "deviceId": "dev-1", "nodeId": "n1", "name": "A", "platform": "linux" }

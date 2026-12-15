@@ -6,22 +6,8 @@ import { prWatchStart, prWatchStatus, prWatchStop } from "@/tauri/commands";
 import { onPrWatchChanged } from "@/tauri/events";
 import type { PrWatchStatus } from "@/tauri/types";
 
-/** Where the chat's status stands: an "Off" shown before it is known may be
- *  an active watch, and starting it again would reset its attempts. */
 export type PrWatchLoad = "loading" | "loaded" | "failed";
 
-/**
- * A chat's pull-request watch, kept live by `pr-watch-changed`, plus the
- * toggle. `toggle` stops an active watch and starts (or re-arms) any other,
- * for `prNumber` when given — the workspace's current pull request — and
- * otherwise for the one it last watched. It does nothing until the status
- * is known; after a failed read it reads again instead.
- *
- * The backend emits `pr-watch-changed` for every change, including the
- * caller's own start or stop, so events are the authority: a command's
- * reply is applied only when no event for this chat arrived since the
- * click, and nothing from a previous chat or connection is applied at all.
- */
 export function usePrWatch(threadId: string | null): {
   watch: PrWatchStatus | null;
   load: PrWatchLoad;
@@ -32,11 +18,8 @@ export function usePrWatch(threadId: string | null): {
   const [load, setLoad] = useState<PrWatchLoad>("loading");
   const [busy, setBusy] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  // A remote client misses events while disconnected; reread on reconnect.
   const reconnectEpoch = useRemoteReconnectEpoch();
-  // Bumped whenever the chat, connection or read attempt changes.
   const generation = useRef(0);
-  // Counts this chat's events, so a reply can tell whether it is stale.
   const events = useRef(0);
 
   useEffect(() => {
@@ -47,8 +30,6 @@ export function usePrWatch(threadId: string | null): {
     setBusy(false);
     if (!threadId) return;
     let unlisten: (() => void) | undefined;
-    // Listen first, then read: an event that lands between the read and
-    // the registration would otherwise be lost.
     onPrWatchChanged((payload) => {
       if (!live() || payload.thread_id !== threadId) return;
       events.current++;
@@ -72,7 +53,6 @@ export function usePrWatch(threadId: string | null): {
         if (live()) setLoad((load) => (load === "loaded" ? load : "failed"));
       });
     return () => {
-      // Invalidate before the next effect runs, so nothing lands in between.
       if (live()) generation.current++;
       unlisten?.();
     };

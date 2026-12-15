@@ -1,39 +1,17 @@
-/**
- * Re-anchoring local draft review comments across a force-push.
- *
- * A TypeScript port of the validated prototype (`reanchor.py`) whose
- * verdicts were checked against a real force-push on a real repository:
- * on that experiment this matcher agreed with GitHub's own re-anchoring
- * line for line. The fixtures from that run are checked in beside the
- * test, so the agreement is a thing CI keeps, not a thing we remember.
- *
- * The rule the whole file exists to protect: a note is either pinned to
- * a line we are sure about, or it is labelled as unpinned. It is never
- * quietly moved to a line that merely looks close. Submitting a comment
- * against a line the author didn't write is worse than telling you the
- * anchor was lost.
- */
-
 export type AnchorSide = "LEFT" | "RIGHT";
 
-/** One addressable row of a diff, on one side. */
 export interface AnchorRow {
-  /** Side-relative file line number: new-file for RIGHT, old for LEFT. */
   line: number;
   text: string;
-  /** The `@@ … @@` header this row lives under. */
   hunk: string;
 }
 
-/** Rows of a diff, keyed by path and side. */
 export type AnchorIndex = Map<string, AnchorRow[]>;
 
-/** What a draft remembers about where it was written. */
 export interface DraftAnchor {
   path: string;
   side: AnchorSide;
   line: number;
-  /** The exact text of the anchored line, sigil stripped. */
   text: string;
   contextBefore?: string | null;
   contextAfter?: string | null;
@@ -49,23 +27,6 @@ function keyOf(path: string, side: AnchorSide): string {
   return `${path}\u0000${side}`;
 }
 
-/**
- * Index a unified diff into per-(path, side) rows.
- *
- * RIGHT is context + added lines in new-file numbering; LEFT is context
- * + deleted lines in old-file numbering — the same coordinates GitHub's
- * `line`/`side` pair uses, so a match here is directly submittable.
- *
- * Two deliberate departures from the prototype, both of which produce
- * identical verdicts on the captured fixtures:
- *
- * - `+++`/`---` are only treated as file headers *outside* a hunk body.
- *   Inside one they are content (a deleted `-- x` renders as `--- x`),
- *   and skipping those desyncs every line number after them.
- * - A deleted file (`+++ /dev/null`) keeps its LEFT rows under the old
- *   path instead of being dropped, because a note on a line you deleted
- *   is exactly the note worth keeping.
- */
 export function indexDiffRows(text: string): AnchorIndex {
   const index: AnchorIndex = new Map();
   if (!text) return index;
@@ -127,8 +88,6 @@ export function indexDiffRows(text: string): AnchorIndex {
     }
     if (!hunk) continue;
 
-    // GitHub addresses a comment by the file's current path; a deleted
-    // file has none, so its LEFT rows fall back to the old path.
     const rightPath = newPath;
     const leftPath = newPath ?? oldPath;
 
@@ -139,21 +98,14 @@ export function indexDiffRows(text: string): AnchorIndex {
       push(leftPath, "LEFT", { line: oldNo, text: raw.slice(1), hunk });
       oldNo++;
     } else if (raw.startsWith(" ") || raw === "") {
-      // A blank context line is a single space, but anything that trims
-      // trailing whitespace turns it into nothing at all. Treating that
-      // as the end of the hunk would renumber every line below it, so
-      // an empty line inside a hunk body counts as blank context.
       const text = raw.slice(1);
       push(rightPath, "RIGHT", { line: newNo, text, hunk });
       push(leftPath, "LEFT", { line: oldNo, text, hunk });
       oldNo++;
       newNo++;
     } else if (raw.startsWith("\\")) {
-      // "\ No newline at end of file" — metadata, not a row.
       continue;
     } else {
-      // Anything else ends the hunk body (index/mode lines, the next
-      // file's header, trailing prose).
       hunk = null;
     }
   }
@@ -161,13 +113,11 @@ export function indexDiffRows(text: string): AnchorIndex {
   return index;
 }
 
-/** `a/src/x.ts` → `src/x.ts`; leaves already-bare paths alone. */
 function stripPathPrefix(p: string): string {
   if (p.startsWith("a/") || p.startsWith("b/")) return p.slice(2);
   return p;
 }
 
-/** Rows for one side of one file, in diff order. */
 export function rowsFor(
   index: AnchorIndex,
   path: string,
@@ -176,10 +126,6 @@ export function rowsFor(
   return index.get(keyOf(path, side)) ?? [];
 }
 
-/**
- * Everything a draft needs to remember about a line, read off the diff
- * it was written against.
- */
 export function anchorContext(
   index: AnchorIndex,
   path: string,
@@ -197,15 +143,6 @@ export function anchorContext(
   };
 }
 
-/**
- * Where this anchor lives in the new diff, or why we can't say.
- *
- * Exact text match within (path, side); one hit re-anchors, none is
- * lost. Several hits are narrowed by the immediate neighbours and then
- * by distance from the old line — and a distance tie is reported lost,
- * because two equally plausible lines means we don't know which one you
- * meant.
- */
 export function reanchor(anchor: DraftAnchor, index: AnchorIndex): ReanchorResult {
   const rows = rowsFor(index, anchor.path, anchor.side);
   const want = anchor.text.replace(/\s+$/, "");

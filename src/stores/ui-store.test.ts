@@ -16,10 +16,6 @@ import { RIGHT_PANEL_EMPTY, selectProjectsLocation, useUIStore } from "./ui-stor
 const STORAGE_KEY = "codemux-ui";
 
 beforeEach(() => {
-  // Reset volatile state between tests. Zustand's persist middleware writes
-  // to localStorage synchronously on every setState in jsdom, so clearing
-  // localStorage AFTER the reset prevents the reset itself from leaking a
-  // non-default snapshot across tests.
   useUIStore.setState({
     rightPanelTabs: {},
     rightPanelLastTabs: {},
@@ -50,7 +46,6 @@ beforeEach(() => {
   window.localStorage.clear();
 });
 
-/** Seed the workspace's one agent browser session into the app state. */
 function seedBrowserSession(overrides: Partial<AgentBrowserSession> = {}) {
   useAppStore.setState({
     appState: {
@@ -76,9 +71,6 @@ function seedBrowserSession(overrides: Partial<AgentBrowserSession> = {}) {
 describe("ui-store — onboarding state", () => {
   describe("setOnboardingProjectDir", () => {
     it("with null flips the flag even when dir was already null", () => {
-      // Defensive: a caller that clears onboarding without ever setting a dir
-      // (e.g. an Escape dispatch before onboarding is active) must still
-      // count as "seen" so subsequent flips remain consistent.
       expect(useUIStore.getState().onboardingProjectDir).toBeNull();
 
       useUIStore.getState().setOnboardingProjectDir(null);
@@ -87,17 +79,13 @@ describe("ui-store — onboarding state", () => {
     });
 
     it("full lifecycle: enter → exit flips hasSeenOnboarding exactly once", () => {
-      // Enter
       useUIStore.getState().setOnboardingProjectDir("/p1");
       expect(useUIStore.getState().onboardingProjectDir).toBe("/p1");
       expect(useUIStore.getState().hasSeenOnboarding).toBe(false);
 
-      // Exit via any path (skip, complete, auto-dismiss — all end up here)
       useUIStore.getState().setOnboardingProjectDir(null);
       expect(useUIStore.getState().hasSeenOnboarding).toBe(true);
 
-      // Second open (e.g. user opens another project) must not re-flip or
-      // reset the flag.
       useUIStore.getState().setOnboardingProjectDir("/p2");
       expect(useUIStore.getState().hasSeenOnboarding).toBe(true);
 
@@ -108,8 +96,6 @@ describe("ui-store — onboarding state", () => {
   });
 
   describe("persistence", () => {
-    // The sidebar width must outlive the provider, which unmounts behind
-    // full-screen pages like Settings.
     it("persists the allowlisted preferences", () => {
       useUIStore.setState({
         rightPanelWidth: 400,
@@ -120,7 +106,6 @@ describe("ui-store — onboarding state", () => {
       useUIStore.getState().setOnboardingProjectDir(null);
 
       const persisted = JSON.parse(window.localStorage.getItem(STORAGE_KEY)!);
-      // Zustand persist format: { state: {...}, version: N }
       expect(persisted.state).toMatchObject({
         hasSeenOnboarding: true,
         projectsLocation: "/home/user/Code",
@@ -130,7 +115,6 @@ describe("ui-store — onboarding state", () => {
       });
     });
 
-    // Web clients share one origin, and so this storage, across hosts.
     it("remembers the projects location per remote host, apart from the desktop's", () => {
       const location = () => selectProjectsLocation(useUIStore.getState());
       useUIStore.getState().setProjectsLocation("/home/me/Code");
@@ -138,7 +122,6 @@ describe("ui-store — onboarding state", () => {
       remote.__CODEMUX_REMOTE__ = true;
       try {
         setRemoteViewHost("https://host-a.example");
-        // A desktop choice is no default for a remote host.
         expect(location()).toBeNull();
         useUIStore.getState().setProjectsLocation("/srv/a/projects");
         expect(location()).toBe("/srv/a/projects");
@@ -161,8 +144,6 @@ describe("ui-store — onboarding state", () => {
       expect(location()).toBe("/home/me/Code");
     });
 
-    // The rail-or-expanded choice is half of one preference with the width;
-    // forgetting it made rail users collapse the sidebar on every launch.
     it("persists the sidebar's collapsed state alongside its width", () => {
       useUIStore.getState().setSidebarOpen(false);
 
@@ -185,8 +166,6 @@ describe("ui-store — onboarding state", () => {
       useUIStore.getState().setRightPanelRowWidth(1720);
       useUIStore.getState().setRightPanelTab("ws-1", "files");
       useUIStore.getState().toggleRightPanelMaximized("ws-1");
-      // onboardingProjectDir must stay transient so a crash during onboarding
-      // doesn't re-arm the wizard on next launch.
       useUIStore.getState().setOnboardingProjectDir("/home/user/myproj");
 
       const persisted = JSON.parse(window.localStorage.getItem(STORAGE_KEY)!);
@@ -199,8 +178,6 @@ describe("ui-store — onboarding state", () => {
         "addProjectSheet",
         "showNewWorkspaceDialog",
         "showPullRequests",
-        // A badge that stays cleared across restarts is a badge that stops
-        // telling you what is waiting.
         "prBadgeSeen",
         "expandProjectRequest",
         "rightPanelRowWidth",
@@ -224,7 +201,6 @@ describe("ui-store — onboarding state", () => {
       useUIStore.getState().clearPendingPrSelection();
       expect(useUIStore.getState().pendingPrSelection).toBeNull();
 
-      // Closing drops any selection request with it.
       useUIStore.getState().setShowPullRequests(false);
       expect(useUIStore.getState().showPullRequests).toBe(false);
       expect(useUIStore.getState().pendingPrSelection).toBeNull();
@@ -264,10 +240,6 @@ describe("ui-store — onboarding state", () => {
     });
 
     it("keeps the width the user asked for, not the width that fits today", () => {
-      // The layout-aware limit lives in `right-panel-width.ts` and is
-      // applied at render time. Clamping on the way in would permanently
-      // shrink a panel sized on a wide monitor the first time the app
-      // opened on a narrow one.
       useUIStore.getState().setRightPanelWidth(1400);
       expect(useUIStore.getState().rightPanelWidth).toBe(1400);
     });
@@ -295,17 +267,12 @@ describe("ui-store — expand-project request (Needs-you jump)", () => {
   });
 
   it("clearExpandProjectRequest is a no-op for a non-matching path (newer request wins)", () => {
-    // A stale consumer must not clobber a request that has since moved to a
-    // different group.
     useUIStore.getState().requestExpandProject("/home/user/beta");
     useUIStore.getState().clearExpandProjectRequest("/home/user/alpha");
     expect(useUIStore.getState().expandProjectRequest).toBe("/home/user/beta");
   });
 });
 
-// Full-expand is the panel's ⤢ control: the panel takes the whole content
-// row and the workspace column collapses to zero width beside it. It stores
-// no width of its own — that is what makes "restore" exact.
 describe("ui-store — right-panel full expand", () => {
   it("is off by default and only toggles while the panel is open", () => {
     expect(useUIStore.getState().rightPanelMaximized).toBe(false);
@@ -339,8 +306,6 @@ describe("ui-store — right-panel full expand", () => {
 
 });
 
-// `RIGHT_PANEL_EMPTY` is "open, showing the surface picker" — a third state
-// beside "collapsed" (null) and "showing pane X".
 describe("ui-store — the empty-panel sentinel", () => {
   it("opens the panel without joining the deck", () => {
     useUIStore.setState({ rightPanelPanes: { "ws-1": ["files"] } });
@@ -407,9 +372,6 @@ describe("ui-store — reorderRightPanelPanes", () => {
   });
 
   it("keeps panes the strip is not showing in their slots", () => {
-    // `tasks` is availability-gated: open in the deck, absent from the
-    // strip while the thread has no tasks. A drag among the visible tabs
-    // must not move it.
     useUIStore.setState({
       rightPanelPanes: { "ws-1": ["files", "tasks", "changes", "review"] },
     });
@@ -432,13 +394,6 @@ describe("ui-store — reorderRightPanelPanes", () => {
   });
 });
 
-// A collapsed panel is not a surface. The backend decides whether to split a
-// browser pane (and whether to raise the background chip) from
-// `right_panel_docked`, so a panel that hides while the session stays docked
-// leaves the agent's browser invisible AND unrevealable. Collapsing is
-// therefore one action on the store rather than a rule each call site — the
-// titlebar cluster, the panel's close button, the keybind, the legacy tab
-// bar — has to remember.
 describe("ui-store — collapsing the right panel releases the agent browser", () => {
   it("undocks a docked session, without marking it dismissed", () => {
     seedBrowserSession();
@@ -446,12 +401,8 @@ describe("ui-store — collapsing the right panel releases the agent browser", (
 
     useUIStore.getState().collapseRightPanel("ws-1");
 
-    // `false` = not a dismissal: the agent may still surface this browser,
-    // and re-opening the panel re-docks it.
     expect(mocks.undock).toHaveBeenCalledWith("ws-1", false);
     expect(useUIStore.getState().getRightPanelTab("ws-1")).toBeNull();
-    // The tab keeps its place in the deck — collapsing the column is not
-    // closing the pane.
     expect(useUIStore.getState().getRightPanelPanes("ws-1")).toContain(
       "browser",
     );
@@ -487,8 +438,6 @@ describe("ui-store — collapsing the right panel releases the agent browser", (
     expect(useUIStore.getState().getRightPanelTab("ws-1")).toBeNull();
   });
 
-  // `toggleRightPanel` collapses when you re-press the pane you are already
-  // on — another way into the same state.
   it("covers the by-identity toggle collapsing onto itself", () => {
     seedBrowserSession();
     useUIStore.getState().setRightPanelTab("ws-1", "tasks");
@@ -547,9 +496,7 @@ describe("ui-store — forgetting plugin panes", () => {
       "ws-1": ["files", "changes"],
       "ws-2": [other],
     });
-    // Forgotten, not closed: nothing new is remembered about it.
     expect(s.rightPanelDismissedPanes).toEqual({ "ws-1": ["tasks"] });
-    // The active pane hands focus to the pane that took its slot.
     expect(s.rightPanelTabs).toEqual({ "ws-1": "changes", "ws-2": other });
     expect(s.rightPanelLastTabs).toEqual({});
   });

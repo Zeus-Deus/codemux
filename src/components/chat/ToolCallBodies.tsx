@@ -36,19 +36,8 @@ const BASH_TAIL_LINES = 10;
 const READ_PREVIEW_LINES = 5;
 const GREP_PREVIEW_MATCHES = 5;
 
-/**
- * Dispatches per-tool body rendering. Falls back to the raw JSON dump
- * for unknown tools, matching pre-Stage-7 behavior — known tools get a
- * polished view that surfaces the most useful field at a glance.
- *
- * Bodies that trim their output (Bash tail, Read head, Grep matches) own a
- * local "show all" toggle in the trimmed block's footer, independent of the
- * card or row disclosure that hosts them.
- */
 export function ToolCallBody({ item }: { item: ToolCallItem }) {
   const input = isRecord(item.input) ? item.input : null;
-  // A hydrated oversized result ships as metadata; the body arrives when
-  // the user actually asks for it.
   const stub = lazyToolResultStub(item.result_content);
   if (stub) return <LazyToolResultBody stub={stub} />;
   const images = extractToolResultImages(item.result_content);
@@ -59,11 +48,6 @@ export function ToolCallBody({ item }: { item: ToolCallItem }) {
     input,
   );
 
-  // Images returned in the tool result (a screenshot from `Read` on a
-  // PNG, a browser/screenshot tool, …) render as thumbnails below the
-  // per-tool body instead of being stringified into a base64 dump. The
-  // per-tool `contentToString` skips image blocks, so the text body and
-  // the image row never double-render the same payload.
   if (images.length === 0) return body;
 
   return (
@@ -78,8 +62,6 @@ function renderToolBody(
   item: ToolCallItem,
   input: Record<string, unknown> | null,
 ) {
-  // Codex native items carry the real command / files / tool one level
-  // down; render them like their Claude equivalents instead of as raw JSON.
   const native = nativeToolCall(item);
   if (native) {
     switch (native.kind) {
@@ -140,10 +122,7 @@ export function BashToolBody({
   output,
   exitCode: reportedExitCode,
 }: BodyProps & {
-  /** Output already extracted from a provider envelope; defaults to the
-   *  stringified `result_content`. */
   output?: string;
-  /** Structured result metadata. Undefined lets the legacy text parser run. */
   exitCode?: number | null;
 }) {
   const command = input ? nonEmptyStringField(input, "command") : null;
@@ -210,11 +189,6 @@ export function BashToolBody({
         </div>
       )}
       {exitCode !== null && exitCode !== 0 && (
-        // Per chat-ui skill: errors inside a tool result may use
-        // --danger on the label itself, but the surrounding block
-        // stays neutral. Drop the filled chip and keep just the
-        // monospace text so the marker reads as inline metadata,
-        // not a status billboard.
         <span
           aria-label={`Exit code ${exitCode}`}
           className="font-mono text-label text-bad"
@@ -374,11 +348,6 @@ export function WebFetchToolBody({ item, input }: BodyProps) {
   );
 }
 
-/**
- * Allowlist `http:` and `https:` only. The `URL` constructor itself is
- * lenient and parses `javascript:alert(1)` successfully, so we must
- * inspect `protocol` afterwards.
- */
 function isSafeHttpUrl(raw: string): boolean {
   try {
     const u = new URL(raw);
@@ -391,7 +360,6 @@ function isSafeHttpUrl(raw: string): boolean {
 export function EditToolBody({ item, input }: BodyProps) {
   const diff = editDiffInput(item, input);
   if (diff) {
-    // Real diff surface computed from the tool input (design D7).
     return (
       <DiffView
         filename={diff.filename}
@@ -402,9 +370,6 @@ export function EditToolBody({ item, input }: BodyProps) {
     );
   }
 
-  // Fallback: no diff-able input yet (e.g. running with only a path, or a
-  // result-only payload). Show the path and any raw result so nothing is
-  // dropped.
   const path = input
     ? nonEmptyStringField(input, "file_path") ?? nonEmptyStringField(input, "path")
     : null;
@@ -421,8 +386,6 @@ export function EditToolBody({ item, input }: BodyProps) {
   );
 }
 
-/** One diff card per file a Codex `fileChange` touched. An add or delete
- *  carries the whole file, an update a unified diff. */
 function NativeFileChangeBody({ changes }: { changes: NativeFileChange[] }) {
   return (
     <div className="space-y-2">
@@ -450,9 +413,6 @@ function NativeFileChangeBody({ changes }: { changes: NativeFileChange[] }) {
   );
 }
 
-/** An added or deleted file arrives as its whole content. As a one-hunk
- *  patch every line, even a lone empty one, renders as its own row; the
- *  final newline ends the last line rather than starting another. */
 function wholeFilePatch(change: NativeFileChange): string {
   const lines = change.diff.replace(/\r?\n$/, "").split(/\r?\n/);
   const sign = change.kind === "add" ? "+" : "-";
@@ -460,9 +420,6 @@ function wholeFilePatch(change: NativeFileChange): string {
   return [`@@ ${range} @@`, ...lines.map((line) => sign + line)].join("\n");
 }
 
-/** A Codex MCP or dynamic tool call: its arguments, then its result blocks
- *  (or the provider's error) instead of the whole item envelope. Image
- *  blocks are skipped here; the shared wrapper renders those. */
 function NativeToolBody({
   item,
   call,
@@ -481,8 +438,6 @@ function NativeToolBody({
   );
 }
 
-/** Text blocks read as their text; any other block shows in full, so an
- *  unknown block with a `text` field keeps the rest of its payload. */
 function nativeOutputText(blocks: unknown[]): string {
   return blocks
     .filter((block) => !isRenderableImageBlock(block))
@@ -514,9 +469,6 @@ interface EditDiffInput {
   copyText: string;
 }
 
-/** Extract the before/after text a diff card renders from an
- *  Edit/MultiEdit/Write tool input. Returns `null` when the input carries
- *  no diff-able fields (so the caller can fall back to path/result). */
 function editDiffInput(
   item: ToolCallItem,
   input: Record<string, unknown> | null,
@@ -546,7 +498,6 @@ function editDiffInput(
       return { filename, oldText: olds.join("\n"), newText, copyText: newText };
     }
     default: {
-      // Edit (and any single-hunk variant).
       const oldText = strOrNull(input.old_string);
       const newText = strOrNull(input.new_string);
       if (oldText == null && newText == null) return null;
@@ -560,13 +511,6 @@ function editDiffInput(
   }
 }
 
-/**
- * Collapsed view of a tool result whose body stayed on disk. Renders the
- * preview the backend shipped with the stub — visually the same recessed
- * block a truncated body gets — and fetches the real content on demand.
- * A resolved fetch swaps the content into the store item, so the next
- * render takes the normal per-tool path.
- */
 function LazyToolResultBody({ stub }: { stub: LazyToolResultStub }) {
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -660,12 +604,8 @@ function LazyToolResultBody({ stub }: { stub: LazyToolResultStub }) {
   );
 }
 
-/** A trimmed block opened in full scrolls inside itself instead of
- *  stretching the transcript by thousands of lines. */
 const FULL_OUTPUT_CLASS = "max-h-[60vh] overflow-auto thin-scrollbar";
 
-/** Footer toggle for a trimmed output block, styled like the lazy-result
- *  "Show N more lines" footer. */
 function ShowAllButton({
   expanded,
   onToggle,
@@ -689,9 +629,6 @@ function ShowAllButton({
   );
 }
 
-/** Copy chip pinned to the top-right of a command or output block,
- *  revealed when the pointer is over that block (`group/copy`). It is
- *  `select-none` so selecting the command by hand never picks up "Copy". */
 function ToolCopyButton({ text, label }: { text: string; label: string }) {
   return (
     <MessageCopyButton
@@ -729,10 +666,6 @@ function ToolSourcePath({ path, line }: { path: string; line?: number }) {
     </MarkdownFileLink>
   );
 }
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
 
 function rangeLabel(offset: number | null, limit: number | null): string {
   if (offset == null && limit == null) return "";
@@ -803,12 +736,6 @@ function headLines(s: string, n: number): string {
   return lines.slice(0, n).join("\n");
 }
 
-/**
- * Parse the trailing exit code that the SDK appends to Bash output
- * when the command failed. Format varies — current sidecar emits an
- * `exit code N` line near the end. Returns `null` when no signal is
- * present; callers decide whether to surface it.
- */
 function parseExitCode(result: string, status: ToolCallItem["status"]): number | null {
   const match = result.match(/exit code[: ]+(\d+)/i);
   if (match) return Number.parseInt(match[1] ?? "", 10);
@@ -821,13 +748,6 @@ interface GrepMatch {
   text: string;
 }
 
-/**
- * The Grep tool surfaces matches as either lines of `path:line:content`
- * (when `output_mode: "content"`, the default) or path-only hits (when
- * `output_mode: "files_with_matches"`). We accept both — anything that
- * looks like `<path>:<lineno>:<rest>` becomes a structured match;
- * everything else is rendered as a path-only entry.
- */
 function parseGrepMatches(result: string): GrepMatch[] {
   if (!result) return [];
   const lines = result.split("\n").filter((l) => l.trim().length > 0);
@@ -848,8 +768,6 @@ function extractTitle(result: string): string | null {
   if (!trimmed) return null;
   const firstLine = trimmed.split("\n", 1)[0]?.trim() ?? "";
   if (!firstLine) return null;
-  // Truncate hard so we don't render an entire fetched body when the
-  // sidecar didn't surface a parsed title field.
   if (firstLine.length > 120) return firstLine.slice(0, 119) + "…";
   return firstLine;
 }

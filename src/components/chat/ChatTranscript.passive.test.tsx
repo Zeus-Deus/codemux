@@ -7,7 +7,6 @@ import { ChatTranscript } from "./ChatTranscript";
 import { TranscriptCacheProvider } from "./transcript-cache";
 import { TranscriptBindingContext } from "./transcript-cache-binding";
 
-// jsdom has no layout; substitute only the virtualizer, not the rendering chain.
 vi.mock("@legendapp/list/react", async () => {
   const React = await import("react");
   return { LegendList: React.forwardRef(function List(props: Record<string, any>, ref) {

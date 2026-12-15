@@ -88,10 +88,6 @@ function TaskIcon({ task }: { task: WorkflowTaskSnapshot }) {
   return <Circle className="size-2.5 text-subtle-foreground" aria-label="Queued" />;
 }
 
-/**
- * Transcript card for a `/workflow` run: the plan, the parallel agents and
- * the final report, live. Details and file review stay in the Workflows pane.
- */
 export function ChatWorkflowCard({ runId, workspaceId, threadId }: { runId: string; workspaceId: string; threadId: string }) {
   const client = useQueryClient();
   const query = useQuery({

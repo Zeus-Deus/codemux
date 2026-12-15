@@ -20,7 +20,6 @@ import type {
   WorkspaceSnapshot,
 } from "@/tauri/types";
 
-// Minimal workspace factory for testing
 function makeWs(overrides: Partial<WorkspaceSnapshot> = {}): WorkspaceSnapshot {
   return {
     workspace_id: "ws-1",
@@ -93,9 +92,6 @@ describe("groupWorkspacesByProject", () => {
   });
 
   it("grows the path tail until duplicate labels are actually unique", () => {
-    // Both roots end in the same two segments (`projects/app`), so a
-    // fixed 2-segment tail would leave them identical. The tail must
-    // grow to three segments to disambiguate.
     const workspaces = [
       makeWs({ workspace_id: "ws-1", project_root: "/home/alice/projects/app" }),
       makeWs({ workspace_id: "ws-2", project_root: "/home/bob/projects/app" }),
@@ -105,14 +101,10 @@ describe("groupWorkspacesByProject", () => {
 
     const names = groups.map((g) => g.projectName).sort();
     expect(names).toEqual(["alice/projects/app", "bob/projects/app"]);
-    // Crucially, the broken identical "projects/app" label never appears.
     expect(names).not.toContain("projects/app");
   });
 
   it("tags the remote copy with its host and keeps the local copy clean", () => {
-    // Same repo basename on two machines: local `/home/zeus/...` and the
-    // remote `/home/deus/...` on host id 7 ("pandora"). Local must stay
-    // "partpilot"; the remote gets a " · pandora" suffix.
     const workspaces = [
       makeWs({
         workspace_id: "ws-local",
@@ -141,15 +133,12 @@ describe("groupWorkspacesByProject", () => {
     expect(byName.get("partpilot · pandora")!.projectPath).toBe(
       "/home/deus/projects/partpilot",
     );
-    // The old broken "projects/partpilot" label is gone.
     expect(groups.map((g) => g.projectName)).not.toContain(
       "projects/partpilot",
     );
   });
 
   it("falls back to path tails when host names are unavailable", () => {
-    // host_id is set but no name map is provided — disambiguation can't
-    // use the host, so it must still produce unique path-based labels.
     const workspaces = [
       makeWs({
         workspace_id: "ws-local",
@@ -170,8 +159,6 @@ describe("groupWorkspacesByProject", () => {
   });
 
   it("disambiguates two same-named projects on the same remote host by path", () => {
-    // Both remote on host 7: host alone can't tell them apart, so we
-    // grow the path tail. Neither should keep a bare "app" label.
     const workspaces = [
       makeWs({
         workspace_id: "ws-1",
@@ -205,8 +192,6 @@ describe("groupWorkspacesByProject — Home labelling (Stage A)", () => {
     ];
 
     const names = groupWorkspacesByProject(workspaces, null).map((g) => g.projectName).sort();
-    // path-basename grouping derives "user" from the basename of
-    // "/home/user" — kept generic so this fixture stays portable.
     expect(names).toEqual(["myapp", "user"]);
     expect(groupWorkspacesByProject([], null)).toEqual([]);
   });
@@ -244,8 +229,6 @@ describe("groupWorkspacesByProject — Home labelling (Stage A)", () => {
     expect(groups[0].projectPath).toBe("/home/user");
   });
 });
-
-// ── session→workspace reverse index ─────────────────────────────────────
 
 function termPane(paneId: string, sessionId: string): PaneNodeSnapshot {
   return { kind: "terminal", pane_id: paneId, session_id: sessionId, title: "" };
@@ -391,8 +374,6 @@ describe("buildSessionWorkspaceIndex", () => {
     const index = buildSessionWorkspaceIndex(makeAppState([ws]));
     expect(index.size).toBe(1);
     expect(index.get("s-term")).toBe("ws-mixed");
-    // Browser/chat pane ids should not appear as keys, and their pane_ids
-    // should not have leaked in as session_ids either.
     expect(index.has("p-browser")).toBe(false);
     expect(index.has("p-chat")).toBe(false);
   });
@@ -409,13 +390,11 @@ describe("useAppStore.setAppState — structural sharing identity", () => {
     try {
       useAppStore.getState().setAppState(a);
       const first = useAppStore.getState().appState;
-      expect(first).toBe(a); // first store has no prev → stored as-is.
+      expect(first).toBe(a);
 
-      // A fresh-ref deep clone simulates the Rust snapshot rebuild over IPC.
       const clone = JSON.parse(JSON.stringify(a)) as AppStateSnapshot;
       expect(clone).not.toBe(a);
       useAppStore.getState().setAppState(clone);
-      // Nothing changed → same top-level ref as before, zero fan-out.
       expect(useAppStore.getState().appState).toBe(first);
     } finally {
       useAppStore.setState({ appState: null });
@@ -437,14 +416,12 @@ describe("useAppStore.setAppState — structural sharing identity", () => {
       useAppStore.getState().setAppState(first);
       const prev = useAppStore.getState().appState!;
 
-      // Fresh-ref clone with only ws-A's pane_statuses changed.
       const changed = JSON.parse(JSON.stringify(first)) as AppStateSnapshot;
       changed.pane_statuses = { pa: "working" };
       useAppStore.getState().setAppState(changed);
       const next = useAppStore.getState().appState!;
 
-      expect(next).not.toBe(prev); // top ref is new
-      // Unchanged workspaces keep prev identity.
+      expect(next).not.toBe(prev);
       expect(next.workspaces).toBe(prev.workspaces);
       expect(next.workspaces[0]).toBe(prev.workspaces[0]);
       expect(next.workspaces[1]).toBe(prev.workspaces[1]);
@@ -454,8 +431,6 @@ describe("useAppStore.setAppState — structural sharing identity", () => {
     }
   });
 });
-
-// ── Optimistic selection (Phase 1) ──────────────────────────────────────
 
 describe("useAppStore — optimistic pending activation", () => {
   const wsA = makeWs({ workspace_id: "ws-A" });
@@ -478,20 +453,15 @@ describe("useAppStore — optimistic pending activation", () => {
     snapshot.active_workspace_id = "ws-A";
     useAppStore.setState({ appState: snapshot });
 
-    // Before the click, the snapshot's own active id wins.
     expect(selectActiveWorkspaceId(useAppStore.getState())).toBe("ws-A");
 
     useAppStore.getState().beginPendingActivation("ws-B");
 
-    // The optimistic paint: no snapshot has arrived, but selection already
-    // reads as ws-B.
     expect(selectActiveWorkspaceId(useAppStore.getState())).toBe("ws-B");
     expect(useAppStore.getState().pendingActivationAt).not.toBeNull();
   });
 
   it("ignores a pending id the current snapshot knows nothing about", () => {
-    // A just-created workspace has no local data to paint from, so the
-    // optimistic path must defer to the backend rather than blank the pane.
     const snapshot = makeAppState([wsA]);
     snapshot.active_workspace_id = "ws-A";
     useAppStore.setState({ appState: snapshot });
@@ -514,8 +484,6 @@ describe("useAppStore — optimistic pending activation", () => {
   });
 
   it("keeps the pending id while a non-confirming snapshot arrives", () => {
-    // A background emit built before the activation still says ws-A. It is
-    // applied (it may carry fresh git/PR data) but must not un-select ws-B.
     const first = makeAppState([wsA, wsB]);
     first.active_workspace_id = "ws-A";
     useAppStore.getState().setAppState(first);
@@ -550,7 +518,6 @@ describe("useAppStore — optimistic pending activation", () => {
     useAppStore.setState({ appState: makeAppState([wsA, wsB]) });
     useAppStore.getState().beginPendingActivation("ws-B");
 
-    // A late rollback for a superseded activation must not cancel ws-B.
     useAppStore.getState().clearPendingActivation("ws-A");
 
     expect(useAppStore.getState().pendingActiveWorkspaceId).toBe("ws-B");
@@ -592,7 +559,6 @@ describe("useAppStore.setAppState — snapshot revision ordering", () => {
     applied.snapshot_revision = 10;
     useAppStore.getState().setAppState(applied);
 
-    // An older background emit delivered late still names ws-A as active.
     const stale = makeAppState([wsA, wsB]);
     stale.active_workspace_id = "ws-A";
     stale.snapshot_revision = 9;
@@ -601,7 +567,6 @@ describe("useAppStore.setAppState — snapshot revision ordering", () => {
     expect(useAppStore.getState().appState!.active_workspace_id).toBe("ws-B");
     expect(useAppStore.getState().lastSeenRevision).toBe(10);
 
-    // Same revision twice is equally stale.
     const duplicate = makeAppState([wsA, wsB]);
     duplicate.active_workspace_id = "ws-A";
     duplicate.snapshot_revision = 10;
@@ -614,13 +579,11 @@ describe("useAppStore.setAppState — snapshot revision ordering", () => {
     applied.snapshot_revision = 10;
     useAppStore.getState().setAppState(applied);
 
-    // Restored state / older backends / the dev mock carry no revision.
     const unrevisioned = makeAppState([wsA, wsB]);
     unrevisioned.active_workspace_id = "ws-B";
     useAppStore.getState().setAppState(unrevisioned);
 
     expect(useAppStore.getState().appState!.active_workspace_id).toBe("ws-B");
-    // The high-water mark survives so a genuinely stale revision still drops.
     expect(useAppStore.getState().lastSeenRevision).toBe(10);
   });
 
@@ -636,21 +599,12 @@ describe("useAppStore.setAppState — snapshot revision ordering", () => {
     stale.snapshot_revision = 3;
     useAppStore.getState().setAppState(stale);
 
-    // The stale snapshot never applied, so it cannot count as confirmation.
     expect(useAppStore.getState().pendingActiveWorkspaceId).toBe("ws-B");
     expect(useAppStore.getState().appState!.active_workspace_id).toBe("ws-A");
   });
 });
 
 describe("useAppStore — a backend restart resets the revision baseline", () => {
-  // The revision counter is process-lifetime and restarts at 0. A desktop
-  // webview dies with the process so it never notices; a web-remote browser
-  // survives the restart holding a `lastSeenRevision` from the DEAD process,
-  // and every message from the new one then looks stale. The ordering guards
-  // discarded all of them and the page sat frozen — showing the pre-restart
-  // world — until the new counter climbed past the old number, which on a
-  // long-lived session is minutes or never. The instance token is what makes
-  // "the counter restarted" distinguishable from "this message is stale".
   const wsA = makeWs({ workspace_id: "ws-A" });
   const wsB = makeWs({ workspace_id: "ws-B" });
 
@@ -685,8 +639,6 @@ describe("useAppStore — a backend restart resets the revision baseline", () =>
   });
 
   it("applies a low-revision snapshot from a NEW instance instead of dropping it", () => {
-    // This is the freeze, exactly: the reconnect's reseeded snapshot arrives
-    // at revision 3 while the page still holds 500 from the previous process.
     seed(500, "instance-1");
 
     const reseeded = makeAppState([wsA, wsB]);
@@ -702,8 +654,6 @@ describe("useAppStore — a backend restart resets the revision baseline", () =>
   });
 
   it("still drops a stale snapshot from the SAME instance", () => {
-    // The restart escape hatch must not weaken the ordering guard it sits in
-    // front of — a late background emit from the live process is still stale.
     seed(500, "instance-1");
 
     const stale = makeAppState([wsA, wsB]);
@@ -717,9 +667,6 @@ describe("useAppStore — a backend restart resets the revision baseline", () =>
   });
 
   it("discards deltas buffered against the dead instance's counter", () => {
-    // A gap opened just before the restart. Those revisions belong to a
-    // process that no longer exists and will never arrive, so holding them
-    // would keep a reorder window open against a counter that reset.
     seed(500, "instance-1");
     useAppStore.getState().applyAppStateDelta(505, portsDelta, "instance-1");
     expect(useAppStore.getState().deltaBuffer.size).toBe(1);
@@ -737,16 +684,13 @@ describe("useAppStore — a backend restart resets the revision baseline", () =>
   });
 
   it("a delta from a new instance opens a resync rather than patching a dead baseline", () => {
-    // If a delta beats the reseeded snapshot, applying it would patch the
-    // PREVIOUS process's world with the new one's data — a snapshot that
-    // never existed anywhere.
     seed(500, "instance-1");
     const before = useAppStore.getState().appState;
 
     useAppStore.getState().applyAppStateDelta(1, portsDelta, "instance-2");
 
     const state = useAppStore.getState();
-    expect(state.appState).toBe(before); // untouched
+    expect(state.appState).toBe(before);
     expect(state.resyncInFlight).toBe(true);
     expect(state.resyncRequestId).toBe(1);
     expect(state.lastSeenRevision).toBe(0);
@@ -754,9 +698,6 @@ describe("useAppStore — a backend restart resets the revision baseline", () =>
   });
 
   it("leaves the baseline alone for an unstamped snapshot", () => {
-    // A restored layout, the dev mock, or an older backend carries neither a
-    // revision nor a token. It must not be read as a restart — that would
-    // reset the high-water mark and let a genuinely stale emit back in.
     seed(500, "instance-1");
 
     const unstamped = makeAppState([wsA, wsB]);
@@ -764,13 +705,12 @@ describe("useAppStore — a backend restart resets the revision baseline", () =>
     useAppStore.getState().setAppState(unstamped);
 
     const state = useAppStore.getState();
-    expect(state.appState!.active_workspace_id).toBe("ws-B"); // applied
-    expect(state.lastSeenRevision).toBe(500); // but the mark survives
+    expect(state.appState!.active_workspace_id).toBe("ws-B");
+    expect(state.lastSeenRevision).toBe(500);
     expect(state.backendInstance).toBe("instance-1");
   });
 
   it("the first stamped snapshot is not a restart", () => {
-    // Boot: no baseline yet, so there is nothing to invalidate.
     const first = makeAppState([wsA]);
     first.snapshot_revision = 9;
     first.snapshot_instance = "instance-1";
@@ -799,8 +739,6 @@ describe("getSessionWorkspaceId", () => {
   });
 });
 
-// ── Domain deltas (Phase 6) ─────────────────────────────────────────────
-
 describe("applyDeltaToSnapshot", () => {
   const surfacesA = [makeSurface(termPane("p1", "s1"))];
   const wsA = makeWs({ workspace_id: "ws-A", git_branch: "main", surfaces: surfacesA });
@@ -812,20 +750,15 @@ describe("applyDeltaToSnapshot", () => {
 
     expect(after).not.toBe(before);
     expect(after.workspaces).not.toBe(before.workspaces);
-    // The whole point: the untouched workspace keeps its identity, so the
-    // memoized card for it bails out.
     expect(after.workspaces[1]).toBe(before.workspaces[1]);
     expect(after.workspaces[0]).not.toBe(before.workspaces[0]);
     expect(after.workspaces[0].git_branch).toBe("feature");
     expect(after.workspaces[0].git_ahead).toBe(2);
-    // Nested subtrees of the patched workspace keep their references.
     expect(after.workspaces[0].surfaces).toBe(surfacesA);
-    // Domains the delta didn't name keep their references too.
     expect(after.pane_statuses).toBe(before.pane_statuses);
     expect(after.detected_ports).toBe(before.detected_ports);
     expect(after.config).toBe(before.config);
     expect(after.snapshot_revision).toBe(9);
-    // Immutability: the input snapshot is untouched.
     expect(before.workspaces[0].git_branch).toBe("main");
   });
 
@@ -863,7 +796,6 @@ describe("applyDeltaToSnapshot", () => {
     expect(cleared.pane_statuses).toEqual({});
     expect(cleared.workspaces).toBe(before.workspaces);
 
-    // Clearing an absent pane is a no-op.
     expect(
       applyDeltaToSnapshot(
         cleared,
@@ -943,9 +875,6 @@ describe("useAppStore — delta ordering and gap recovery", () => {
   });
 
   it("buffers a small forward gap instead of resyncing on the spot", () => {
-    // The backend stamps under the state lock but emits after releasing it, so
-    // a delta can overtake a snapshot that is still being serialized. That is
-    // a reordering, not a loss.
     seed(10);
     const applied = useAppStore.getState().appState;
     useAppStore.getState().applyAppStateDelta(13, gitDelta);
@@ -954,7 +883,6 @@ describe("useAppStore — delta ordering and gap recovery", () => {
     expect(state.resyncInFlight).toBe(false);
     expect(state.resyncRequestId).toBe(0);
     expect(state.gapWindowId).not.toBe(0);
-    // Held, not applied: applying it would advance the baseline past 11 and 12.
     expect(state.appState).toBe(applied);
     expect(state.lastSeenRevision).toBe(10);
   });
@@ -967,13 +895,11 @@ describe("useAppStore — delta ordering and gap recovery", () => {
     const state = useAppStore.getState();
     expect(state.lastSeenRevision).toBe(12);
     expect(state.appState!.workspaces[0].git_branch).toBe("feature");
-    // Nothing is left waiting, so the window closed without a resync.
     expect(state.gapWindowId).toBe(0);
     expect(state.resyncRequestId).toBe(0);
   });
 
   it("lets a snapshot inside the window close the gap and replay above it", () => {
-    // Delta N+2 first, then the snapshot at N+1 it overtook.
     seed(10);
     useAppStore.getState().applyAppStateDelta(12, gitDelta);
     seed(11);
@@ -996,7 +922,6 @@ describe("useAppStore — delta ordering and gap recovery", () => {
     expect(useAppStore.getState().resyncRequestId).toBe(1);
     expect(useAppStore.getState().gapWindowId).toBe(0);
 
-    // A timer for a window that has already been resolved must do nothing.
     useAppStore.getState().expireGapWindow(gapWindowId);
     expect(useAppStore.getState().resyncRequestId).toBe(1);
   });
@@ -1011,7 +936,6 @@ describe("useAppStore — delta ordering and gap recovery", () => {
     useAppStore.getState().requestResync();
 
     const state = useAppStore.getState();
-    // Held until the baseline lands — the snapshot may be older than these.
     expect(state.appState).toBe(baseline);
     expect(state.resyncRequestId).toBe(1);
     expect(state.deltaBuffer.size).toBe(2);
@@ -1023,7 +947,6 @@ describe("useAppStore — delta ordering and gap recovery", () => {
     useAppStore.getState().applyAppStateDelta(11, staleGitDelta);
     useAppStore.getState().applyAppStateDelta(13, gitDelta);
 
-    // The fetch reports revision 12, so 11 is already in it and 13 is not.
     seed(12);
     useAppStore.getState().endResync();
 
@@ -1037,11 +960,9 @@ describe("useAppStore — delta ordering and gap recovery", () => {
     seed(10);
     useAppStore.getState().requestResync();
     useAppStore.getState().applyAppStateDelta(11, gitDelta);
-    // The fetch rejected: no baseline ever landed.
     useAppStore.getState().endResync();
 
     const state = useAppStore.getState();
-    // 11 continued the sequence, so it applies rather than sitting forever.
     expect(state.lastSeenRevision).toBe(11);
     expect(state.appState!.workspaces[0].git_branch).toBe("feature");
     expect(state.deltaBuffer.size).toBe(0);
@@ -1055,7 +976,6 @@ describe("useAppStore — delta ordering and gap recovery", () => {
     useAppStore.getState().endResync();
 
     const state = useAppStore.getState();
-    // Still gapped, so it must be waiting on a window, not stranded.
     expect(state.lastSeenRevision).toBe(10);
     expect(state.deltaBuffer.size).toBe(1);
     expect(state.gapWindowId).not.toBe(0);
@@ -1063,7 +983,6 @@ describe("useAppStore — delta ordering and gap recovery", () => {
 
   it("abandons the buffer for a resync once it overflows", () => {
     seed(10);
-    // Every one of these is non-contiguous, so nothing ever drains.
     for (let i = 0; i <= DELTA_BUFFER_LIMIT; i++) {
       useAppStore.getState().applyAppStateDelta(12 + i, gitDelta);
     }
@@ -1092,7 +1011,6 @@ describe("useAppStore — delta ordering and gap recovery", () => {
     seed(10);
     useAppStore.getState().applyAppStateDelta(13, gitDelta);
     useAppStore.getState().expireGapWindow(useAppStore.getState().gapWindowId);
-    // The fetch failed: endResync runs, no snapshot landed.
     useAppStore.getState().endResync();
 
     useAppStore.getState().applyAppStateDelta(14, gitDelta);
@@ -1108,7 +1026,6 @@ describe("useAppStore — delta ordering and gap recovery", () => {
     const state = useAppStore.getState();
     expect(state.pendingActiveWorkspaceId).toBe("ws-B");
     expect(selectActiveWorkspaceId(state)).toBe("ws-B");
-    // The snapshot's own active id is untouched by the delta.
     expect(state.appState!.active_workspace_id).toBe("ws-A");
   });
 
@@ -1119,13 +1036,6 @@ describe("useAppStore — delta ordering and gap recovery", () => {
     expect(state.resyncRequestId).toBe(0);
   });
 });
-
-// ── Activation delta ────────────────────────────────────────────────────
-//
-// `activate_workspace` no longer emits the full snapshot; it ships one
-// `active_workspace` delta that must reproduce everything the backend's
-// `record_workspace_switch` mutates (see the contract in
-// `applyActiveWorkspaceDelta`) and confirm the optimistic selection.
 
 describe("applyDeltaToSnapshot — active_workspace", () => {
   function activation(
@@ -1206,17 +1116,11 @@ describe("applyDeltaToSnapshot — active_workspace", () => {
     expect(after).not.toBe(before);
     expect(after.active_workspace_id).toBe("ws-B");
     expect(after.snapshot_revision).toBe(42);
-    // Target: visited stamp + notification counter.
     expect(after.workspaces[1].last_visited_at).toBe(2_000);
     expect(after.workspaces[1].notification_count).toBe(0);
-    // Previous: leaving counts as having seen it.
     expect(after.workspaces[0].last_visited_at).toBe(1_500);
-    // Only the review panes the backend named are cleared; nothing else in
-    // the map moves (pc stays "review" — it belongs to another workspace).
     expect(after.pane_statuses).toEqual({ pb2: "working", pc: "review" });
-    // Every unread notification for the target flips to read; others stay.
     expect(after.notifications.map((n) => n.read)).toEqual([true, false, true]);
-    // The input is untouched.
     expect(before.active_workspace_id).toBe("ws-A");
     expect(before.workspaces[1].notification_count).toBe(3);
     expect(before.pane_statuses.pb1).toBe("review");
@@ -1227,22 +1131,15 @@ describe("applyDeltaToSnapshot — active_workspace", () => {
     const before = threeWorkspaces();
     const after = applyDeltaToSnapshot(before, activation(), 42);
 
-    // The workspace neither left nor entered keeps its identity — that is
-    // what lets the sidebar rows and memo'd pane trees bail out on a switch.
     expect(after.workspaces[2]).toBe(before.workspaces[2]);
     expect(after.workspaces[0]).not.toBe(before.workspaces[0]);
     expect(after.workspaces[1]).not.toBe(before.workspaces[1]);
-    // Patched workspaces keep their nested subtrees by reference.
     expect(after.workspaces[1].surfaces).toBe(before.workspaces[1].surfaces);
     expect(after.workspaces[0].surfaces).toBe(before.workspaces[0].surfaces);
-    // No review panes cleared → the status map is untouched by identity.
     expect(after.pane_statuses).toBe(before.pane_statuses);
-    // Unread notifications existed for the target, so that array is new, but
-    // the entries that didn't flip keep theirs.
     expect(after.notifications).not.toBe(before.notifications);
     expect(after.notifications[1]).toBe(before.notifications[1]);
     expect(after.notifications[2]).toBe(before.notifications[2]);
-    // Domains the switch never names.
     expect(after.detected_ports).toBe(before.detected_ports);
     expect(after.terminal_sessions).toBe(before.terminal_sessions);
     expect(after.config).toBe(before.config);
@@ -1257,8 +1154,6 @@ describe("applyDeltaToSnapshot — active_workspace", () => {
     );
     expect(noPrevStamp.workspaces[0]).toBe(before.workspaces[0]);
 
-    // Re-activating the already-active workspace: previous === target, so
-    // the "previous" stamp must not overwrite the target's own new stamp.
     const reactivate = applyDeltaToSnapshot(
       before,
       activation({
@@ -1388,7 +1283,6 @@ describe("useAppStore.applyAppStateDelta — activation confirms the pending id"
     let state = useAppStore.getState();
     expect(state.appState!.active_workspace_id).toBe("ws-B");
     expect(state.pendingActiveWorkspaceId).toBe("ws-C");
-    // The optimistic selector keeps painting C until C's own delta arrives.
     expect(selectActiveWorkspaceId(state)).toBe("ws-C");
 
     useAppStore.getState().applyAppStateDelta(12, activation("ws-C", "ws-B"));
@@ -1410,14 +1304,10 @@ describe("useAppStore.applyAppStateDelta — activation confirms the pending id"
   it("an activation buffered behind a reorder gap confirms once the gap closes", () => {
     seed(10);
     useAppStore.getState().beginPendingActivation("ws-B");
-    // Arrives ahead of its turn — held, not applied, not confirming.
     useAppStore.getState().applyAppStateDelta(12, activation("ws-B"));
     expect(useAppStore.getState().pendingActiveWorkspaceId).toBe("ws-B");
     expect(useAppStore.getState().appState!.active_workspace_id).toBe("ws-A");
 
-    // The missing revision is a full snapshot (say, a git refresh emit);
-    // draining the buffered activation on top of it confirms in the SAME
-    // commit rather than waiting for yet another message.
     const snapshot = makeAppState([wsA, wsB, wsC]);
     snapshot.snapshot_revision = 11;
     useAppStore.getState().setAppState(snapshot);
@@ -1467,8 +1357,6 @@ describe("confirmsPending", () => {
   });
 });
 
-// ── findWorkspaceIdForPane — cached per snapshot ────────────────────────
-
 describe("findWorkspaceIdForPane", () => {
   const snapshot = makeAppState([
     makeWs({
@@ -1490,7 +1378,6 @@ describe("findWorkspaceIdForPane", () => {
     expect(findWorkspaceIdForPane(state, "pa2")).toBe("ws-A");
     expect(findWorkspaceIdForPane(state, "pb1")).toBe("ws-B");
     expect(findWorkspaceIdForPane(state, "pb2")).toBe("ws-B");
-    // Split nodes resolve by their own pane id, as the tree scan did.
     expect(findWorkspaceIdForPane(state, "split-pa1-pa2")).toBe("ws-A");
   });
 

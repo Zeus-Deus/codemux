@@ -1,12 +1,10 @@
 export interface PartialPresetLaunchResponse {
   confirmed_tab_ids: string[];
-  /** Confirmed PTY writes, including tabs that closed before the response. */
   confirmed_commands?: number;
   total_commands: number;
   error: string;
 }
 
-/** A later preset command failed after earlier tabs received their commands. */
 export class PartialPresetLaunchError extends Error {
   readonly confirmedTabIds: string[];
   readonly confirmedCommands: number;

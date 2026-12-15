@@ -11,7 +11,6 @@ import { ContextUsageMeter, contextNearlyFull } from "./ContextUsageMeter";
 const layout = vi.hoisted(() => ({ mobile: false }));
 vi.mock("@/hooks/use-mobile-layout", () => ({ useMobileLayout: () => layout.mobile }));
 
-// The app mounts one TooltipProvider at the root; tests supply it the same way.
 const render = (ui: ReactElement) => rtlRender(ui, { wrapper: TooltipProvider });
 
 type MeterProps = ComponentProps<typeof ContextUsageMeter>;
@@ -34,7 +33,6 @@ function snapshot(
   return { used_tokens: 188_000, max_tokens: 200_000, ...overrides };
 }
 
-/** Render, then click the trigger so the popover contents mount. */
 function open(props: MeterProps) {
   render(<ContextUsageMeter {...props} />);
   fireEvent.click(screen.getByTestId("context-usage-trigger"));
@@ -51,7 +49,6 @@ describe("contextNearlyFull", () => {
 });
 
 describe("ContextUsageMeter (the composer's nearly-full warning)", () => {
-  // Below 90% the details card has the meter; exactly 90% is not yet a warning.
   it.each([
     ["without a usage snapshot", baseProps({ usage: null })],
     ["while the window has room", baseProps({ usage: snapshot({ used_tokens: 180_000 }) })],

@@ -3,9 +3,7 @@ import type { Deliver } from "./types";
 
 export interface FcmOptions {
   projectId: string;
-  /** `client_email` from the Firebase service-account JSON. */
   clientEmail: string;
-  /** `private_key` from the service-account JSON (PKCS8 RSA PEM). */
   privateKeyPem: string;
   fetch?: typeof fetch;
 }
@@ -99,8 +97,6 @@ function parseErrorCode(body: string): string | undefined {
       const code = (detail as { errorCode?: unknown } | null)?.errorCode;
       if (typeof code === "string") return code;
     }
-  } catch {
-    // Non-JSON error body; fall through.
-  }
+  } catch {}
   return undefined;
 }

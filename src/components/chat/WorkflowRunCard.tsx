@@ -33,32 +33,11 @@ import { AskActions, AskResolvedLine, AskSection, AskTitle } from "./ask";
 
 interface Props {
   item: WorkflowRunItem;
-  /** Resolved from the thread's messages by matching
-   *  `item.approvalRequestId` — same lookup pattern as ToolCallCard's
-   *  `approval` prop. `null` once resolved or when no gate applies. */
   approval: PermissionRequestItem | null;
   onDecide: (decision: ApprovalDecision) => void;
-  /** Active workspace id, for the "Open panel" affordance
-   *  (`useUIStore.getState().setRightPanelTab(workspaceId, "orchestration")`).
-   *  `null`/absent makes the open-panel actions inert rather than throw. */
   workspaceId?: string | null;
 }
 
-/**
- * Orchestration card for a `Workflow` tool run (design
- * `workflow-orchestration.dc.html`). One of four shapes depending on
- * `item.status`:
- *
- *   pending_approval → ember-tinted approval card (planned phases,
- *                       usage caution, Run once / Always / View script / Deny)
- *   running           → clickable inline progress line (shimmer phase
- *                       label, agents-active count, bottom progress bar)
- *   completed         → green summary row
- *   failed / stopped  → attention / muted summary row
- *
- * Rendered full-width (no avatar gutter) by MessageList, mirroring
- * SubagentsCard's `subagent_run` treatment.
- */
 export function WorkflowRunCard({ item, approval, onDecide, workspaceId }: Props) {
   const openPanel = useCallback(() => {
     if (!workspaceId) return;
@@ -79,16 +58,10 @@ export function WorkflowRunCard({ item, approval, onDecide, workspaceId }: Props
   }
 }
 
-// ---------------------------------------------------------------------------
-// Approval card
-// ---------------------------------------------------------------------------
-
 type WorkflowChoice = "once" | "always" | "deny";
 
 export const WORKFLOW_DENIED_MESSAGE = "User denied the workflow.";
 
-/** The approval's cost warning, from what the script actually declares. The
- *  agent count is unknown until the run starts, so it is never invented. */
 export function workflowCostLabel(item: WorkflowRunItem): string {
   const phases = item.plannedPhases.length;
   const scope =
@@ -111,17 +84,11 @@ function WorkflowApprovalCard({
 }) {
   const [scriptOpen, setScriptOpen] = useState(false);
   useDismissOnDisconnect(scriptOpen, setScriptOpen);
-  // Same synchronous in-flight guard ToolCallCard's ApprovalFooter uses:
-  // the parent only flips `approval.resolution` to `responding` after the
-  // IPC round-trips, so a double-click in the same tick could otherwise
-  // dispatch twice.
   const dispatchedRef = useRef(false);
   const [pressed, setPressed] = useState<WorkflowChoice | null>(null);
   const resolutionState = approval?.resolution.state;
   const isResponding = resolutionState === "responding";
 
-  // A decision that fails to send puts the request back to `pending`; the
-  // buttons must work again then instead of staying silently dead.
   useEffect(() => {
     if (resolutionState === "responding") return;
     dispatchedRef.current = false;
@@ -258,10 +225,6 @@ function WorkflowApprovalCard({
   );
 }
 
-// ---------------------------------------------------------------------------
-// Running row
-// ---------------------------------------------------------------------------
-
 function WorkflowRunningRow({
   item,
   onOpenPanel,
@@ -269,10 +232,6 @@ function WorkflowRunningRow({
   item: WorkflowRunItem;
   onOpenPanel: () => void;
 }) {
-  // No wall-clock tick here: the running row shows phase / agent / progress
-  // stats, all derived from `item`. `elapsedMs` is the only `now`-dependent
-  // field and this row never renders it, so the old 1 Hz `setNow` re-render
-  // changed nothing on screen.
   const stats = workflowRunStats(item);
   const phaseIdx = Math.min(
     stats.currentPhaseIndex,
@@ -347,10 +306,6 @@ function WorkflowRunningRow({
   );
 }
 
-// ---------------------------------------------------------------------------
-// Summary row (completed / failed / stopped)
-// ---------------------------------------------------------------------------
-
 function WorkflowSummaryRow({
   item,
   onOpenPanel,
@@ -414,13 +369,6 @@ function WorkflowSummaryRow({
   );
 }
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-/** Count of currently-running agents across every phase of THIS run —
- *  scoped counterpart to `countRunningWorkflowAgents` (which sums across
- *  every workflow run in a thread). */
 function countRunningAgents(item: WorkflowRunItem): number {
   let n = 0;
   for (const phase of item.phases) {
@@ -431,8 +379,6 @@ function countRunningAgents(item: WorkflowRunItem): number {
   return n;
 }
 
-/** "12K" / "2.9M" style compact token count. Values under 1000 render as
- *  plain integers; K/M values drop a trailing ".0". */
 export function formatCompactTokens(n: number): string {
   if (n < 1000) return String(Math.max(0, Math.round(n)));
   if (n < 1_000_000) return `${trimTrailingZero(n / 1000)}K`;

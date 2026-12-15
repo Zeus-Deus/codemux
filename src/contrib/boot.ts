@@ -1,11 +1,3 @@
-/**
- * Plugin system start. Runs after the first render (never blocks it); a
- * loading plugin's areas simply appear once it registers.
- *
- * Order: decisions → safe-mode status → bundled plugins → disk plugins.
- * With every plugin off this reads two small native values, publishes
- * Settings rows, and imports no plugin code at all.
- */
 import { isRemoteClient } from "@/components/remote/is-remote-client";
 import { adoptBundledPlugins } from "./bundled";
 import {
@@ -21,13 +13,11 @@ import {
 import { onDiskChange, scanDiskPlugins } from "./runtime-loader";
 import { setDecisionPersistence, usePluginsStore } from "./plugins-store";
 
-/** How long the app must stay up for a launch to count as clean. */
 const STARTUP_OK_MS = 10_000;
 
 let started = false;
 let watching = false;
 
-/** The web remote client never loads plugins (desktop only). */
 export function pluginsSupported(): boolean {
   return typeof window !== "undefined" && !isRemoteClient();
 }
@@ -39,7 +29,6 @@ async function watchDisk(): Promise<void> {
   try {
     await pluginsWatch();
   } catch (error) {
-    // Unwatchable root: Reload plugins still rescans.
     console.warn("[plugins] cannot watch the plugins folder", error);
   }
 }
@@ -68,28 +57,20 @@ export async function startPlugins(): Promise<void> {
   });
   setDecisionPersistence(pluginsSetEnabled);
 
-  // Kill switch: list rows so Settings can say why, load nothing.
   if (root.disabledByEnv) {
     await adoptBundledPlugins();
     return;
   }
 
-  // Safe mode: a crash during this launch leaves the marker for the next one.
   await armCrashCheckpoint().catch(() => undefined);
 
   await adoptBundledPlugins();
   await watchDisk();
-  // Decisions were read just above; later scans re-read them.
   await scanDiskPlugins(false, { decisionsFresh: true });
 }
 
 let checkpointTimer: ReturnType<typeof setTimeout> | null = null;
 
-/**
- * Write the "loading plugins" marker, then clear it once the app has stayed
- * up for STARTUP_OK_MS. Every activation attempt that may crash re-arms it:
- * startup and Resume plugins.
- */
 async function armCrashCheckpoint(): Promise<void> {
   if (checkpointTimer) clearTimeout(checkpointTimer);
   checkpointTimer = null;
@@ -100,17 +81,11 @@ async function armCrashCheckpoint(): Promise<void> {
   }, STARTUP_OK_MS);
 }
 
-/** Settings → Plugins → Reload: rescan and re-read every enabled plugin. */
 export function reloadPlugins(): Promise<void> {
   return scanDiskPlugins(true);
 }
 
 
-/**
- * Safe-mode banner → Resume plugins. The crash marker is written BEFORE the
- * pause lifts, so a plugin that crashes the app while loading pauses again
- * on the next launch. A failed marker write keeps the pause.
- */
 export async function resumePlugins(): Promise<void> {
   await armCrashCheckpoint();
   await pluginsResume();
@@ -118,7 +93,6 @@ export async function resumePlugins(): Promise<void> {
   await scanDiskPlugins(true);
 }
 
-/** Test-only. */
 export function resetBootForTests(): void {
   if (checkpointTimer) clearTimeout(checkpointTimer);
   checkpointTimer = null;

@@ -29,11 +29,8 @@ import { isRecord } from "@/lib/is-record";
  */
 
 export interface ToolResultImage {
-  /** A directly renderable `src` — a `data:` URL or an http(s) URL. */
   src: string;
-  /** MIME type when known, used for the `alt` text / lightbox label. */
   mediaType?: string;
-  /** Set only for an app-resolved local asset, never for a URL in tool output. */
   trustedLocal?: boolean;
 }
 
@@ -53,12 +50,9 @@ function safeImageSrc(raw: string): string | null {
   return null;
 }
 
-/** Normalise one entry to a `ToolResultImage`, or `null` if it isn't a
- *  renderable image. */
 function imageFromEntry(entry: unknown): ToolResultImage | null {
   if (!isRecord(entry)) return null;
 
-  // OpenAI-style { type: "image_url", image_url: { url } | url }
   if (entry.type === "image_url") {
     const iu = entry.image_url;
     const url = isRecord(iu) ? str(iu.url) : str(iu);
@@ -67,7 +61,6 @@ function imageFromEntry(entry: unknown): ToolResultImage | null {
     return safe ? { src: safe } : null;
   }
 
-  // Codex dynamic tool output uses inputImage even in a result envelope.
   if (entry.type === "inputImage") {
     const url = str(entry.imageUrl);
     const safe = url && safeImageSrc(url);
@@ -85,7 +78,6 @@ function imageFromEntry(entry: unknown): ToolResultImage | null {
   if (entry.type !== "image") return null;
 
   const source = entry.source;
-  // Native MCP image blocks carry their MIME type beside the base64 data.
   if (source === undefined) {
     const data = str(entry.data);
     const mediaType = str(entry.mimeType);
@@ -99,8 +91,6 @@ function imageFromEntry(entry: unknown): ToolResultImage | null {
     const data = str(source.data);
     const mediaType = str(source.media_type) ?? "image/png";
     if (!data) return null;
-    // Reject a non-image media type — the same base64 shape is used for
-    // documents (PDFs) which the browser can't render as an <img>.
     if (!/^image\//i.test(mediaType)) return null;
     return { src: `data:${mediaType};base64,${data}`, mediaType };
   }
@@ -125,11 +115,6 @@ export function isRenderableImageBlock(entry: unknown): boolean {
   return imageFromEntry(entry) !== null;
 }
 
-/**
- * Extract every renderable image from a tool-result `content` payload.
- * Returns `[]` for string/empty/non-image content, so callers can treat
- * a non-empty result as "render a thumbnail grid".
- */
 export function extractToolResultImages(content: unknown): ToolResultImage[] {
   const out: ToolResultImage[] = [];
   visitImageContent(content, (image) => {
@@ -139,9 +124,6 @@ export function extractToolResultImages(content: unknown): ToolResultImage[] {
   return out;
 }
 
-/** Provider envelopes wrap blocks under these result containers. Never scan
- *  arbitrary arguments or metadata for things that merely look like images.
- *  Returning true from the visitor stops the walk, for presence checks. */
 function visitImageContent(
   content: unknown,
   visit: (image: ToolResultImage, pointer: string) => boolean,
@@ -164,7 +146,6 @@ function visitImageContent(
   return false;
 }
 
-/** Mirrors the Rust wire projection for the browser mock. */
 export function toolResultImagePointers(
   content: unknown,
 ): { pointer: string; src?: string }[] {
@@ -182,7 +163,6 @@ export function toolResultImagePointers(
   return pointers;
 }
 
-/** Render projection only: the store and full-result copy retain every byte. */
 export function withoutToolResultImages(content: unknown): unknown {
   if (isRenderableImageBlock(content)) return null;
   if (Array.isArray(content)) {
@@ -200,8 +180,6 @@ export function withoutToolResultImages(content: unknown): unknown {
   return content;
 }
 
-/** Presence check includes lazy image metadata so disclosure/turn folding stays
- *  identical before and after loading the full result. */
 export function hasToolResultImages(content: unknown): boolean {
   const stub = lazyToolResultStub(content);
   if (stub) return stub.has_images;

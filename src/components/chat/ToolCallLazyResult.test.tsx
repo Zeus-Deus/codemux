@@ -75,11 +75,8 @@ describe("lazy tool-result body", () => {
   it("renders the preview and the real line count while collapsed", () => {
     render(<ToolCallBody item={stubbedTool()} />);
     expect(screen.getByText(/line 1/)).toBeInTheDocument();
-    // 4000 total minus the 3 preview lines, plus the transfer size so the
-    // click is an informed one.
     expect(screen.getByRole("button")).toHaveTextContent("Show 3997 more lines");
     expect(screen.getByRole("button")).toHaveTextContent("96 KB");
-    // Nothing is fetched until the user asks.
     expect(vi.mocked(agentChatGetToolResult)).not.toHaveBeenCalled();
   });
 
@@ -87,7 +84,6 @@ describe("lazy tool-result body", () => {
     vi.mocked(agentChatGetToolResult).mockResolvedValue(
       fullPayload("the whole thing"),
     );
-    // A slice holding the stubbed item, so the resolve has somewhere to land.
     useAgentChatStore.setState({
       threads: {
         t: {
@@ -240,8 +236,6 @@ describe("lazy tool-result body", () => {
     vi.mocked(agentChatGetToolResultImage).mockImplementation(async (rowId, _pointer, inline) =>
       inline ? { src: "data:image/png;base64,AQID", local: false } : { src: `/managed/${rowId}.png`, local: true });
     const blob = new Blob([new Uint8Array([1, 2, 3])]);
-    // Two compressed 17 MiB images exceed the aggregate cache budget while
-    // each remains below the backend's 25 MiB image ceiling.
     Object.defineProperty(blob, "size", { value: 17 * 1024 * 1024 });
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ blob: async () => blob }));
     let nextUrl = 0;
@@ -340,7 +334,6 @@ describe("lazy tool-result body", () => {
     await waitFor(() => {
       expect(screen.getByRole("button")).toHaveTextContent("retry");
     });
-    // The preview is still on screen — a failed fetch never blanks the card.
     expect(screen.getByText(/line 1/)).toBeInTheDocument();
 
     vi.mocked(agentChatGetToolResult).mockResolvedValue(fullPayload("recovered"));
@@ -362,7 +355,6 @@ describe("lazy tool-result body", () => {
   });
 });
 
-/** Minimal slice shape for the store write above. */
 function emptyish() {
   return {
     messages: [],

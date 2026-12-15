@@ -31,7 +31,6 @@ describe("createTailGlide", () => {
     const glide = createTailGlide(() => node);
     glide.follow(() => 200);
     flushFrame();
-    // One frame closes a share of the gap, not all of it.
     expect(node.scrollTop).toBeGreaterThan(0);
     expect(node.scrollTop).toBeLessThan(100);
     for (let i = 0; i < 40 && glide.active(); i++) flushFrame();

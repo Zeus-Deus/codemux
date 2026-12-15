@@ -5,16 +5,13 @@ import { editCounts, type EditCounts } from "./activity-steps";
 import { isRecord } from "@/lib/is-record";
 import { nonEmptyStringField } from "@/lib/agent-chat/tool-fields";
 
-/** One file a settled turn wrote to, with its summed line counts. */
 export interface TurnFileChange {
   path: string;
   added: number;
   removed: number;
 }
 
-/** What a turn touched, answered from its own edit tool calls. */
 export interface TurnChangeSummary {
-  /** In first-touched order. */
   files: TurnFileChange[];
   added: number;
   removed: number;
@@ -26,9 +23,6 @@ interface FileEdit extends EditCounts {
 
 const EDIT_TOOLS = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
 
-// Slots are rebuilt on every streamed token, and the line diff behind an
-// Edit's counts is an LCS. The reducer keeps a settled call's object stable,
-// so caching by identity makes re-summarising old turns free.
 const editsCache = new WeakMap<ToolCallItem, FileEdit[]>();
 
 function fileEdits(item: ToolCallItem): FileEdit[] {
@@ -53,9 +47,6 @@ function fileEdits(item: ToolCallItem): FileEdit[] {
   return edits;
 }
 
-/** Sum a turn's successful file edits per path. `null` when the turn wrote
- *  nothing, so a read-only turn shows no change chip. Failed calls are left
- *  out because they did not touch the file. */
 export function summarizeTurnChanges(
   items: readonly ChatViewItem[],
 ): TurnChangeSummary | null {

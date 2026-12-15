@@ -30,7 +30,6 @@ describe("ReasoningBlock", () => {
       "data-status",
       "running",
     );
-    // The transcript holds still: the text only shows once opened.
     expect(screen.queryByText(/Line numbers rarely survive/)).toBeNull();
     fireEvent.click(screen.getByText("Thinking…"));
     expect(screen.getByText(/Line numbers rarely survive/)).toBeInTheDocument();
@@ -44,9 +43,7 @@ describe("ReasoningBlock", () => {
     expect(container.querySelector('[data-slot="trace-line"]')).not.toHaveAttribute(
       "data-status",
     );
-    // Collapsed by default once sealed.
     expect(screen.queryByText(/Line numbers rarely survive/)).toBeNull();
-    // Toggling reveals the body.
     fireEvent.click(screen.getByText("Thought for 6s"));
     expect(
       screen.getByText(/Line numbers rarely survive/),

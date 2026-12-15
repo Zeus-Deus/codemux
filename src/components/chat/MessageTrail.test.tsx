@@ -15,8 +15,6 @@ let viewport: HTMLDivElement;
 let listRef: React.RefObject<LegendListRef | null>;
 let scrollTop = 0;
 
-// The global jsdom ResizeObserver stub is a no-op; swap in one that records
-// its observed targets so a resize can be driven from a test.
 const resizeObservers: { target: Element; fire: () => void }[] = [];
 globalThis.ResizeObserver = class {
   constructor(private readonly callback: () => void) {}
@@ -27,7 +25,6 @@ globalThis.ResizeObserver = class {
   disconnect() {}
 } as unknown as typeof ResizeObserver;
 
-/** Fire the ResizeObserver that observes `target`, if one is attached. */
 function resize(target: Element) {
   for (const entry of resizeObservers) {
     if (entry.target === target) entry.fire();
@@ -56,7 +53,6 @@ function assistantMsg(seq: number, text: string): ChatViewItem {
   };
 }
 
-/** N user turns, each followed by an assistant reply. */
 function turns(n: number): ChatViewItem[] {
   const out: ChatViewItem[] = [];
   for (let i = 0; i < n; i++) {
@@ -119,7 +115,6 @@ describe("MessageTrail", () => {
   it("is one Tab stop; arrows and Home/End move between turns without jumping", () => {
     renderTrail(turns(4));
     const buttons = screen.getAllByRole("button");
-    // Only the newest turn is in the Tab order.
     expect(buttons.map((b) => b.tabIndex)).toEqual([-1, -1, -1, 0]);
 
     buttons[3].focus();
@@ -131,7 +126,6 @@ describe("MessageTrail", () => {
     expect(document.activeElement).toBe(buttons[0]);
     fireEvent.keyDown(buttons[0], { key: "End" });
     expect(document.activeElement).toBe(buttons[3]);
-    // Moving focus previews a turn; only activation scrolls.
     expect(scrollToIndex).not.toHaveBeenCalled();
   });
 
@@ -140,8 +134,6 @@ describe("MessageTrail", () => {
     fireEvent.click(
       screen.getByRole("button", { name: /Jump to turn 2:/ }),
     );
-    // The list releases live-follow first, or its end pin reclaims the
-    // viewport the moment the jump lands.
     expect(onNavigate).toHaveBeenCalledTimes(1);
     expect(onNavigate.mock.invocationCallOrder[0]).toBeLessThan(
       scrollToIndex.mock.invocationCallOrder[0],
@@ -178,9 +170,6 @@ describe("MessageTrail", () => {
   it("forwards rail wheel as a native wheel event on the viewport plus a scrollTop write", () => {
     renderTrail(turns(3));
 
-    // A raw scrollTop write fires only `scroll` — the scroller engine unpins
-    // its stick-to-bottom state only on a real `wheel` event reaching the
-    // viewport, so the forwarder must dispatch one before scrolling.
     const wheelSpy = vi.fn();
     viewport.addEventListener("wheel", wheelSpy);
     const before = viewport.scrollTop;
@@ -229,8 +218,6 @@ describe("MessageTrail", () => {
       "false",
     );
 
-    // A taller viewport brings the second turn into view; `scrollTop` never
-    // changes, so no `scroll` event fires.
     Object.defineProperty(viewport, "clientHeight", {
       configurable: true,
       value: 500,

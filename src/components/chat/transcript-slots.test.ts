@@ -78,7 +78,6 @@ describe("buildTranscriptSlots — activity grouping", () => {
       expect(slots[0].body.items).toHaveLength(3);
       expect(slots[0].body.working).toBe(false);
     }
-    // Key is derived from the first step's id (stable as the run grows).
     expect(slots[0].messageId).toBe("run:tc-0");
   });
 
@@ -107,7 +106,6 @@ describe("buildTranscriptSlots — activity grouping", () => {
         "tool_call",
       ]);
     }
-    // Keyed off the first step (a reasoning item here).
     expect(slots[0].messageId).toBe("run:re-0");
   });
 
@@ -131,7 +129,6 @@ describe("buildTranscriptSlots — activity grouping", () => {
     }
   });
 
-  // GROUP_MIN drops to 1 for a lone tool; only the streaming tail is working.
   it.each([true, false])("gives a single running tool a compact activity block (streaming: %s)", (streaming) => {
     const slots = buildTranscriptSlots([tool(0, { status: "running" })], streaming);
     expect(slots).toHaveLength(1);
@@ -152,7 +149,6 @@ describe("buildTranscriptSlots — activity grouping", () => {
   it("never absorbs an approval-gated tool call — it stays standalone", () => {
     const gated = tool(2, { status: "running", approval_request_id: "req-x" });
     const slots = buildTranscriptSlots([tool(0), tool(1), gated]);
-    // Two reads fold into an activity; the gated tool is its own item.
     expect(slots.map((s) => s.body.kind)).toEqual(["activity", "item"]);
     expect(slots[1].messageId).toBe("tc-2");
   });
@@ -206,7 +202,6 @@ describe("buildTranscriptSlots — activity grouping", () => {
       gated,
       request,
     ]);
-    // The request row merges into the call's card footer rather than rendering twice.
     expect(slots.map((s) => s.body.kind)).toEqual(["activity", "item"]);
     expect(slots[1].messageId).toBe("tc-1");
   });
@@ -254,9 +249,7 @@ describe("buildTranscriptSlots — activity grouping", () => {
           ? slot.body.turnLive === true
           : null,
       );
-    // The live turn header sits between the prompt and the card.
     expect(cardLive(true)).toEqual([null, null, true]);
-    // Rehydrated or crashed: nothing settled the call, but it is not running.
     expect(cardLive(false)).toEqual([null, false]);
   });
 });
@@ -276,7 +269,6 @@ describe("buildTranscriptSlots — non-rendering rows", () => {
       resolution: { state: "pending" },
     };
     const slots = buildTranscriptSlots([gated, merged]);
-    // Only the gated tool card row survives (standalone item).
     expect(slots).toHaveLength(1);
     expect(slots[0].messageId).toBe("tc-0");
   });
@@ -387,7 +379,6 @@ describe("buildTranscriptSlots — settled turn presentation", () => {
       ["am-4", false],
     ]);
 
-    // While the turn runs, even its latest message is narration.
     const live = settledTurn().slice(0, -1);
     expect(commentaryOf(buildTranscriptSlots(live, true))).toEqual([
       ["am-1", true],
@@ -396,7 +387,6 @@ describe("buildTranscriptSlots — settled turn presentation", () => {
   });
 
   it("settles expanded when the user had that turn's work log open", () => {
-    // `re-2` is the first entry of the work log, pinned while the turn ran.
     const slots = buildTranscriptSlots(settledTurn(), false, new Set(["re-2"]));
 
     expect(slots.map((slot) => slot.body.kind)).toEqual([
@@ -417,8 +407,6 @@ describe("buildTranscriptSlots — settled turn presentation", () => {
   });
 
   it("settles expanded when the pinned log starts with a still-running subagent", () => {
-    // A background subagent keeps running after its turn settles, so it is
-    // not foldable — the pin on it must still hold the fold open.
     const background: ChatViewItem = {
       kind: "subagent_run",
       id: "run-2",
@@ -500,7 +488,6 @@ describe("buildTranscriptSlots — subagent runs share the work log", () => {
     expect(slots).toHaveLength(1);
     expect(slots[0].body.kind).toBe("activity");
     expect(slots[0].messageId).toBe("run:run-0");
-    // Assistant-side, but never a scroll anchor (not a user turn).
     expect(slots[0].side).toBe("assistant");
     expect(slots[0].scrollAnchor).toBe(false);
   });
@@ -630,16 +617,13 @@ describe("reuseTranscriptSlots — per-token slot-object reuse", () => {
     const a1 = assistantMsg(1, "b");
     const a2 = assistantMsg(2, "c");
     const prev = buildTranscriptSlots([a0, a1, a2]);
-    // Reducer `replaceItem` for a streaming delta: the tail item is a NEW
-    // object (same id), the rest keep their references.
     const a2next = assistantMsg(2, "c plus-token");
     const next = buildTranscriptSlots([a0, a1, a2next]);
 
     const reused = reuseTranscriptSlots(prev, next);
-    expect(reused).not.toBe(prev); // an element changed → new array
+    expect(reused).not.toBe(prev);
     expect(reused[0]).toBe(prev[0]);
     expect(reused[1]).toBe(prev[1]);
-    // The mutated row is the fresh slot, not the stale prev one.
     expect(reused[2]).toBe(next[2]);
     expect(reused[2]).not.toBe(prev[2]);
   });
@@ -647,7 +631,6 @@ describe("reuseTranscriptSlots — per-token slot-object reuse", () => {
   it("(b) returns the prev ARRAY identity when nothing changed", () => {
     const items = [assistantMsg(0, "a"), assistantMsg(1, "b"), assistantMsg(2, "c")];
     const prev = buildTranscriptSlots(items);
-    // A rebuild off the SAME item references — fresh slot objects, equivalent.
     const next = buildTranscriptSlots(items);
     const reused = reuseTranscriptSlots(prev, next);
     expect(reused).toBe(prev);
@@ -660,16 +643,14 @@ describe("reuseTranscriptSlots — per-token slot-object reuse", () => {
     const t3 = tool(3);
     const t4 = tool(4);
     const t5 = tool(5);
-    // Two activity runs split by a prose row: [activity, item, activity].
     const prev = buildTranscriptSlots([t0, t1, am, t3, t4]);
-    // A new step lands on the TAIL run only.
     const next = buildTranscriptSlots([t0, t1, am, t3, t4, t5]);
 
     const reused = reuseTranscriptSlots(prev, next);
     expect(reused).not.toBe(prev);
-    expect(reused[0]).toBe(prev[0]); // leading run unchanged
-    expect(reused[1]).toBe(prev[1]); // prose row unchanged
-    expect(reused[2]).toBe(next[2]); // grown run is the fresh slot
+    expect(reused[0]).toBe(prev[0]);
+    expect(reused[1]).toBe(prev[1]);
+    expect(reused[2]).toBe(next[2]);
     expect(reused[2]).not.toBe(prev[2]);
     if (reused[2].body.kind === "activity") {
       expect(reused[2].body.items).toHaveLength(3);
@@ -681,13 +662,11 @@ describe("reuseTranscriptSlots — per-token slot-object reuse", () => {
     const a1 = assistantMsg(1, "b");
     const a2 = assistantMsg(2, "c");
     const prev = buildTranscriptSlots([a0, a1, a2]);
-    // Drop the middle row: am-2 shifts from index 2 to index 1.
     const next = buildTranscriptSlots([a0, a2]);
 
     const reused = reuseTranscriptSlots(prev, next);
     expect(reused).toHaveLength(2);
     expect(reused[0]).toBe(prev[0]);
-    // am-2 is reused by KEY from prev[2], even though it now sits at index 1.
     expect(reused[1]).toBe(prev[2]);
     expect(reused[1].messageId).toBe("am-2");
   });
@@ -783,7 +762,6 @@ describe("buildTranscriptSlots — live turn header", () => {
     );
     expect(live[1].body.kind).toBe("turn_fold");
     expect(settled[1].body).toMatchObject({ kind: "turn_fold", label: "Worked for 8s" });
-    // The delegation card stays visible below the header.
     expect(settled[2].body.kind).toBe("delegation");
     expect(settled[1].body.kind === "turn_fold" && settled[1].body.hiddenCount).toBeGreaterThan(0);
   });
@@ -819,7 +797,6 @@ describe("buildTranscriptSlots — interim turn ends (provider yielded on backgr
       "item",
       "activity",
     ]);
-    // The only header is the live one, still ticking from the prompt.
     const header = slots[1].body;
     expect(header.kind === "turn_fold" && header.liveSince).toBe(1_000);
     const tail = slots[4].body;
@@ -842,8 +819,6 @@ describe("buildTranscriptSlots — interim turn ends (provider yielded on backgr
     const fold = folds[0].body;
     if (fold.kind === "turn_fold") {
       expect(fold.label).toBe("Worked for 12m 3s");
-      // Work on both sides of the interim marker folds together (the
-      // interim marker itself is invisible and never counted).
       expect(fold.hiddenCount).toBe(4);
     }
     const last = slots[slots.length - 1].body;

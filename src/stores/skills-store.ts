@@ -3,38 +3,16 @@ import { createJSONStorage, persist } from "zustand/middleware";
 
 import { listSkills, type Skill } from "@/tauri/commands";
 
-/**
- * Cross-provider skill registry, lazily populated by calling the Rust
- * `list_skills` command on first popup open.
- *
- * The store caches results for {@link TTL_MS} so that re-opening the
- * slash popup multiple times in a row doesn't re-walk the disk. The
- * Settings UI (Stage 4) will own a manual refresh button via
- * `loadSkills(root, true)` and a project switcher via `invalidate()`.
- *
- * `includePlugins` is the Settings toggle for plugin-bundled Claude
- * skills (`~/.claude/plugins/...`). It defaults ON per the locked
- * Stage 7 decisions; flipping it invalidates the cache so the next
- * load reflects the new include-set.
- */
 interface SkillsState {
   skills: Skill[];
   loaded: boolean;
   loading: boolean;
   error: string | null;
   adapterErrors: Array<{ provider: Skill["provider"]; message: string }>;
-  /** epoch-ms of the last successful load. Compared against {@link TTL_MS}. */
   loadedAt: number;
   includePlugins: boolean;
-  /**
-   * Skill ids the user has explicitly disabled in Settings. Disabled
-   * skills stay discovered (so the row keeps rendering, greyed) but
-   * are filtered out of the slash popup so they can't be picked.
-   * Stored sorted for deterministic localStorage payloads.
-   */
   disabledIds: string[];
 
-  /** In-memory inventories are isolated by cwd and discovery options. */
   inventoryCache: Record<
     string,
     {
@@ -50,11 +28,7 @@ interface SkillsState {
 
   loadSkills: (projectRoot: string | null, force?: boolean) => Promise<void>;
   setIncludePlugins: (value: boolean) => void;
-  /** Disable or re-enable a set of preference ids together. Settings
-   *  shows one row for every copy of a skill, so its switch moves all of
-   *  them at once. */
   setSkillsDisabled: (ids: string[], disabled: boolean) => void;
-  /** Drop the cache without re-fetching. Next `loadSkills` call refetches. */
   invalidate: () => void;
 }
 
@@ -62,9 +36,6 @@ export const TTL_MS = 60_000;
 
 const STORAGE_KEY = "codemux:skills:v1";
 
-/** Opportunistically migrate the pre-inventory path-hash preference to the
- * canonical-repository preference id. This fires when that same skill path is
- * rediscovered, preserving an existing disabled choice across the upgrade. */
 export function migrateDisabledSkillIds(
   disabledIds: string[],
   skills: Skill[],
@@ -269,10 +240,6 @@ export const useSkillsStore = create<SkillsState>()(
     }),
     {
       name: STORAGE_KEY,
-      // Persist only the user's preferences. The skills list itself
-      // is hydrated from disk on demand and would only get stale; the
-      // loading/error/loadedAt state is per-session. Persisted shape
-      // is the minimal subset the UI cares about across launches.
       storage: createJSONStorage(() => window.localStorage),
       partialize: (s) => ({
         includePlugins: s.includePlugins,
@@ -283,26 +250,13 @@ export const useSkillsStore = create<SkillsState>()(
 );
 
 const EMPTY_SKILLS: Skill[] = [];
-// Composers from several projects can read this selector in the same render.
-// Both inputs are replaced rather than mutated; weak keys keep each snapshot
-// stable without retaining superseded inventories or preferences.
 const activeSkillsCache = new WeakMap<Skill[], WeakMap<string[], Skill[]>>();
 
-/**
- * Selector returning skills the user has NOT disabled. Used by every
- * surface that should respect the user's enable/disable choice — the
- * slash popup, inline highlight overlay, and send-time body resolver.
- * The Settings UI uses `state.skills` directly so disabled skills can
- * still render (greyed) with their toggle to switch back on.
- */
 export const selectActiveSkills = (
   s: SkillsState,
   projectRoot?: string | null,
 ): Skill[] => {
   const contextKey = JSON.stringify([projectRoot, s.includePlugins]);
-  // Mounted composers can belong to different projects. Never borrow
-  // another composer's active inventory, including before the load effect
-  // runs after a project switch.
   const skills = projectRoot === undefined || s.activeContextKey === contextKey
     ? s.skills
     : s.inventoryCache[contextKey]?.skills ?? EMPTY_SKILLS;

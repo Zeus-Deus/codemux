@@ -10,12 +10,9 @@ import type { PaneNodeSnapshot, PrWatchStatus, WorkspaceSnapshot } from "@/tauri
 export type PrWatchTone = "off" | "on" | "warning" | "error" | "muted";
 
 export interface PrWatchView {
-  /** Short trailing text: "Off", "On", "On · 1/3", "Stopped", … */
   label: string;
   tone: PrWatchTone;
-  /** Tooltip: what the watch does, or why it stopped. */
   title: string;
-  /** Whether a click stops the watch (otherwise it starts or re-arms it). */
   active: boolean;
 }
 
@@ -69,7 +66,6 @@ export const PR_WATCH_TONE_CLASS: Record<PrWatchTone, string> = {
   muted: "text-muted-foreground",
 };
 
-/** An open pull request on a local GitHub checkout: what a watch can follow. */
 export function canWatchPr(workspace: WorkspaceSnapshot): boolean {
   const state = normalizePrState(workspace.pr_state);
   if (state !== "open" && state !== "draft") return false;
@@ -87,18 +83,12 @@ function chatThreads(node: PaneNodeSnapshot, out: string[]): string[] {
   return out;
 }
 
-/** Every chat in the workspace, across its surfaces and splits. */
 export function workspaceChatThreadIds(workspace: WorkspaceSnapshot): string[] {
   const out: string[] = [];
   for (const surface of workspace.surfaces) chatThreads(surface.root, out);
   return out;
 }
 
-/**
- * The chat a workspace-level watch control acts for: the focused chat,
- * else the first chat on the active surface, else the first chat anywhere
- * in the workspace. `null` when the workspace has no chat.
- */
 export function watchTargetThreadId(
   workspace: WorkspaceSnapshot,
   focusedThreadId: string | null,

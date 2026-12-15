@@ -17,14 +17,12 @@ const docs: Record<AgentChatProviderKind, string> = {
   codex: "https://developers.openai.com/codex/cli/",
   cursor: "https://cursor.com/docs/cli/installation",
   grok: "https://www.npmjs.com/package/@xai-official/grok",
-  // No update source yet: `agy update` owns its upgrades.
   antigravity: "",
   hermes: "https://hermes-agent.nousresearch.com/docs/getting-started/updating",
   acp: "",
   opencode: "https://opencode.ai/docs/cli/",
 };
 
-/** Passive, hourly version checks only. No model discovery or authentication probes. */
 export function ProviderUpdateNotice({ provider, threadId, remote = false }: { provider: AgentChatProviderKind; threadId: string | null; remote?: boolean }) {
   const health = useProviderHealth(s => selectVisibleHealthReport(s, provider));
   const profile = useHermes(s => threadId ? s.selections[threadId] : undefined);

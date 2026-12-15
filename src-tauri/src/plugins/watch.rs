@@ -1,7 +1,3 @@
-//! One recursive watcher on the plugins root. Changes are debounced and sent
-//! to the main window as `plugins_changed { id }`, where `id` is the folder
-//! that changed (or null when the root itself changed shape).
-
 use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 use std::{
@@ -19,8 +15,6 @@ pub struct Changed {
     pub id: Option<String>,
 }
 
-/// The folder (first path segment below root) an event path belongs to.
-/// `None` for the root itself; staging/dot folders are ignored entirely.
 pub fn changed_folder(root: &Path, path: &Path) -> Option<Option<String>> {
     let rel = path.strip_prefix(root).ok()?;
     let mut parts = rel.components();
@@ -29,15 +23,11 @@ pub fn changed_folder(root: &Path, path: &Path) -> Option<Option<String>> {
     };
     let name = first.as_os_str().to_string_lossy().to_string();
     if name.starts_with('.') {
-        // `.staging-<id>` swaps land as a rename into `<id>`, which is reported
-        // on its own; the staging churn itself is noise.
         return None;
     }
     Some(Some(name))
 }
 
-/// Start watching `root` (created if missing). The returned watcher must be
-/// kept alive; dropping it stops the worker thread.
 pub fn start(
     root: PathBuf,
     mut publish: impl FnMut(Vec<Changed>) + Send + 'static,

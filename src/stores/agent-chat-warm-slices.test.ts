@@ -47,15 +47,13 @@ describe("resume cursor", () => {
     expect(useAgentChatStore.getState().threads.t.lastPersistedEventId).toBe(9);
 
     useAgentChatStore.getState().hydrateThread("empty", []);
-    // 0, not null: the thread IS synced, its history just starts at the
-    // beginning of the id space.
     expect(useAgentChatStore.getState().threads.empty.lastPersistedEventId).toBe(0);
   });
 
   it("drops a live event at or below the cursor and advances past a newer one", () => {
     useAgentChatStore.getState().hydrateThread("t", [row(5, assistantEvent("t", "a"))]);
     useAgentChatStore.getState().applyLiveEvents("t", [
-      { event: assistantEvent("t", "a", "turn-1"), persistedId: 5 }, // replayed
+      { event: assistantEvent("t", "a", "turn-1"), persistedId: 5 },
       { event: assistantEvent("t", "b", "turn-2"), persistedId: 6 },
     ]);
     expect(texts("t")).toEqual(["a", "b"]);
@@ -63,8 +61,6 @@ describe("resume cursor", () => {
   });
 
   it("never advances the cursor of an unsynced slice", () => {
-    // A slice that has never hydrated has no idea which rows sit below a
-    // live event's id — advancing would strand every one of them.
     useAgentChatStore.getState().ensureThread("t");
     useAgentChatStore
       .getState()
@@ -95,8 +91,6 @@ describe("resume cursor", () => {
 
     const after = useAgentChatStore.getState().threads.t;
     expect(texts("t")).toEqual(["a", "b"]);
-    // The prefix item is the SAME object — the transcript's slot reuse
-    // (and every memoized row) survives a warm resume.
     expect(after.messages[0]).toBe(before);
     expect(after.lastPersistedEventId).toBe(6);
     expect(after.activeTurnId).toBe("turn-live");
@@ -110,8 +104,6 @@ describe("resume cursor", () => {
   });
 
   it("a thread-id migration drops the cursor", () => {
-    // Rows are re-homed between threads keeping their original ids, so a
-    // carried-over cursor can sit above the new thread's head.
     useAgentChatStore.getState().hydrateThread("old", [row(5, assistantEvent("old", "a"))]);
     useAgentChatStore.getState().migrateThreadId("old", "new");
     expect(useAgentChatStore.getState().threads.new.lastPersistedEventId).toBeNull();
@@ -158,7 +150,6 @@ describe("lazy tool-result resolution", () => {
     const a = useAgentChatStore.getState().threads.a.messages[0] as ToolCallItem;
     const b = useAgentChatStore.getState().threads.b.messages[0] as ToolCallItem;
     expect(b.result_content).toBe("full body");
-    // The other thread's stub is untouched.
     expect(a.result_content).toEqual(stubItem(1).result_content);
   });
 
@@ -171,7 +162,6 @@ describe("lazy tool-result resolution", () => {
 });
 
 describe("warm-slice eviction", () => {
-  /** A slice heavy enough to matter against the budget. */
   function seedHeavyThread(threadId: string, units: number) {
     useAgentChatStore.getState().hydrateThread(threadId, [
       row(1, assistantEvent(threadId, "x".repeat(units))),
@@ -222,10 +212,6 @@ describe("warm-slice eviction", () => {
   });
 
   it("never evicts a thread a pane is mounted on, even when idle", () => {
-    // `keep` only names the thread that just hydrated. A second pane in a
-    // split (or the pane the user is reading while another thread works)
-    // is idle by every slice-level measure — and evicting it blanks the
-    // transcript in place.
     const heavy = Math.ceil(WARM_SLICE_BUDGET_UNITS / 2);
     seedHeavyThread("hydrating", heavy);
     seedHeavyThread("mounted-idle", heavy);
@@ -238,7 +224,6 @@ describe("warm-slice eviction", () => {
     expect(remaining).toContain("mounted-idle");
     expect(remaining).not.toContain("gone");
 
-    // Once the pane unmounts the same thread is an ordinary candidate.
     unmount();
     useAgentChatStore.getState().evictColdThreads(["hydrating"]);
     expect(Object.keys(useAgentChatStore.getState().threads)).not.toContain(
@@ -254,7 +239,6 @@ describe("warm-slice eviction", () => {
     seedHeavyThread("attached", heavy);
     seedHeavyThread("empty-draft", heavy);
     useAgentChatStore.getState().setInputDraft("drafted", "half a thought");
-    // Whitespace is not work.
     useAgentChatStore.getState().setInputDraft("empty-draft", "   ");
     useAgentChatStore.getState().addStagedAttachment("attached", {
       id: "att-1",

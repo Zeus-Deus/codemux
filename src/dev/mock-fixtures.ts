@@ -1,27 +1,3 @@
-/**
- * Hand-curated seed data for the dev-only Tauri mock (`tauri-mock.ts`).
- *
- * This module is loaded ONLY by `tauri-mock.ts`, which is itself
- * dynamically imported by `main.tsx` exclusively under `npm run dev`
- * (Vite dev) when no real Tauri runtime is present. The dual guard in
- * `main.tsx` (`import.meta.env.DEV` + `!("__TAURI_INTERNALS__" in window)`)
- * guarantees Rollup tree-shakes this whole file out of the production
- * bundle and that it never loads under `npm run tauri:dev`.
- *
- * The shapes here mirror `src/tauri/types.ts` exactly so TypeScript
- * catches drift the moment a real snapshot field changes.
- *
- * Coverage baked into the seed (per issue #40 acceptance criteria):
- *   - 3 mock projects (codemux / vexis / personal-site)
- *   - each project has a primary workspace + worktree workspaces
- *   - PR states: open, merged, closed, draft (≥1 each)
- *   - agent states (via `pane_statuses`): working (amber pulse),
- *     review (green), permission (red pulse)
- *   - a workspace with `linked_issue` populated
- *   - a workspace with `notifications_muted: true`
- *   - a workspace with non-zero git ahead/behind/additions/deletions
- *   - a workspace with a non-zero `notification_count`
- */
 import type {
   AgentBrowserSession,
   AgentChatProviderKind,
@@ -65,13 +41,6 @@ export const MOCK_USER: AuthUser = {
 const HOME = "/home/dev";
 const PROJECTS = `${HOME}/projects`;
 
-// ── Small builders ──────────────────────────────────────────────────
-//
-// Keep the workspace literals below readable: a workspace's main
-// surface is always a single terminal pane in the mock (the terminal
-// body itself is out of scope — see issue #40 "Out of scope"). These
-// helpers stamp the repetitive pane/surface/tab plumbing.
-
 let paneSeq = 0;
 let sessionSeq = 0;
 
@@ -82,9 +51,6 @@ interface PaneRefs {
   session: TerminalSessionSnapshot;
 }
 
-/** Build a one-terminal surface (+ its tab + backing session) for a
- *  workspace. The returned `pane.pane_id` is what you key into
- *  `pane_statuses` to drive the sidebar status dot. */
 function terminalSurface(label: string, cwd: string): PaneRefs {
   const n = ++paneSeq;
   const s = ++sessionSeq;
@@ -129,18 +95,11 @@ function terminalSurface(label: string, cwd: string): PaneRefs {
   return { pane, surface, tab, session };
 }
 
-/** Thread id of the pre-seeded agent-chat workspace. The mock's
- *  `agent_chat_list_messages` returns a long generated transcript for
- *  this id so the virtualized MessageList can be exercised in a plain
- *  browser (issue #77). */
 export const MOCK_CHAT_THREAD_ID = "thread-mock-chat";
 export const MOCK_SECOND_CHAT_THREAD_ID = "thread-mock-chat-second";
 
-/** Where the dev mock pretends conversation-owned chat images live. */
 export const MOCK_CHAT_IMAGES_ROOT = "/home/mock/.config/codemux/agent-chat/images";
 
-/** Agent-linked temp files the dev mock treats as cleaned up: reading the
- *  original path fails, as it does once a real temp folder is removed. */
 export const MOCK_REMOVED_LOCAL_IMAGES = new Set([
   "/tmp/wf-mockups/f1.png",
   "/tmp/wf-mockups/f2.png",
@@ -216,9 +175,6 @@ function chatSurface(
  *  it shows its connecting state and retries — same as a dead daemon. */
 export const MOCK_BROWSER_ID = "browser-mock-1";
 
-/** Build a browser surface (+ tab) for a workspace. Mirrors the
- *  backend's `create_browser_pane`: the surface root is a `browser`
- *  pane node carrying the browser id. */
 function browserSurface(label: string): {
   pane: PaneNodeSnapshot;
   surface: SurfaceSnapshot;
@@ -256,10 +212,7 @@ interface WorkspaceSeed extends Partial<WorkspaceSnapshot> {
   workspace_id: string;
   title: string;
   cwd: string;
-  /** Terminal-pane label (defaults to the title). */
   paneLabel?: string;
-  /** Agent status to surface on the sidebar dot, keyed onto this
-   *  workspace's pane in `pane_statuses`. `idle` => no dot. */
   status?: PaneStatus;
 }
 
@@ -270,9 +223,6 @@ const paneStatuses: Record<string, PaneStatus> = {};
  *  docked bar's Stop button fires. */
 const manualMonitors: Record<string, string | null> = {};
 
-/** Materialize a `WorkspaceSnapshot` from a terse seed, filling in the
- *  many optional/boilerplate fields with sane defaults and wiring the
- *  terminal surface + status-dot plumbing. */
 function makeWorkspace(seed: WorkspaceSeed): WorkspaceSnapshot {
   const { pane, surface, tab, session } = terminalSurface(
     seed.paneLabel ?? seed.title,
@@ -307,8 +257,6 @@ function makeWorkspace(seed: WorkspaceSeed): WorkspaceSnapshot {
     pr_state: seed.pr_state ?? null,
     pr_url: seed.pr_url ?? null,
     prs: seed.prs ?? undefined,
-    // Absent means GitHub, matching the frontend's back-compat rule, so
-    // only the deliberately-GitLab seeds set this.
     provider_kind: seed.provider_kind ?? null,
     linked_issue: seed.linked_issue ?? null,
     notifications_muted: seed.notifications_muted ?? false,
@@ -321,8 +269,6 @@ function makeWorkspace(seed: WorkspaceSeed): WorkspaceSnapshot {
     attach_only: seed.attach_only ?? false,
   };
 }
-
-// ── Linked issues ───────────────────────────────────────────────────
 
 const ISSUE_AUTH: LinkedIssue = {
   number: 128,
@@ -338,21 +284,12 @@ const ISSUE_MOCK: LinkedIssue = {
   labels: ["enhancement"],
 };
 
-/** Linked to the agent-chat-demo workspace so the Context Row's
- *  linked-issue chip (retained after the old bottom bar's removal) is visible and
- *  clickable under `npm run dev` — the mock's `get_github_issue`
- *  expands this into a full issue for the popover. */
 const ISSUE_CHAT: LinkedIssue = {
   number: 146,
   title: "Context Row loses the linked-issue chip on agent-chat surfaces",
   state: "Open",
   labels: ["bug", "regression"],
 };
-
-// ── Workspaces ──────────────────────────────────────────────────────
-//
-// Project 1 — codemux: 1 primary (repo root) + 4 worktrees, covering
-// the full PR matrix and all three agent states.
 
 const codemuxRoot = `${PROJECTS}/codemux`;
 const codemuxUid = "uid-codemux";
@@ -367,11 +304,9 @@ const wsCodemuxMain = makeWorkspace({
   workspace_kind: "main",
   protected: true,
   git_branch: "main",
-  status: "working", // amber pulsing dot on the primary row
+  status: "working",
 });
 
-/** Two independent chat tabs exercise warm transcript reuse on tab switches.
- * Each surface is a lone chat; split-pane caching remains out of scope. */
 const wsCodemuxChat: WorkspaceSnapshot = (() => {
   const ws = makeWorkspace({
     workspace_id: "ws-codemux-chat",
@@ -381,13 +316,9 @@ const wsCodemuxChat: WorkspaceSnapshot = (() => {
     project_uid: codemuxUid,
     workspace_kind: "main",
     git_branch: "main",
-    // Git counters + PR so the below-composer Context Row (behind chip,
-    // PR chip, workspace-details popover) is fully populated in the mock.
     pr_number: 172,
     pr_state: "open",
     pr_url: "https://github.com/example/codemux/pull/172",
-    // Linked issue so the Context Row's relocated linked-issue chip
-    // (PR #144 dropped it from agent-chat surfaces) is demoable here.
     linked_issue: ISSUE_CHAT,
     git_ahead: 2,
     git_behind: 5,
@@ -397,9 +328,6 @@ const wsCodemuxChat: WorkspaceSnapshot = (() => {
   });
   const { pane, surface, tab } = chatSurface("Agent Chat", codemuxRoot);
   const second = chatSurface("Second Chat", codemuxRoot, MOCK_SECOND_CHAT_THREAD_ID);
-  // Chat sessions publish into pane_statuses just like terminal agents
-  // (backend `set_pane_status_by_thread`); seed a green "review" dot so
-  // the dev mock demonstrates a finished chat agent in the sidebar.
   paneStatuses[pane.pane_id] = "review";
   return {
     ...ws,
@@ -410,12 +338,6 @@ const wsCodemuxChat: WorkspaceSnapshot = (() => {
   };
 })();
 
-/** Detached (pane-less) agent browser session for `wsCodemuxChat` — drives the
- *  background-browser chip, terminal-header indicator, and peek overlay:
- *  the agent opened a browser mid-chat but it stayed off to the side
- *  instead of splitting the chat into a pane. `pane_id: null` + `is_active:
- *  true` is exactly the predicate `MessageList`, the terminal-header
- *  browser control, and `BrowserPeekOverlay` all key off of. */
 const MOCK_AGENT_BROWSER_SESSION: AgentBrowserSession = {
   session_id: "agent-browser-mock-chat",
   workspace_id: wsCodemuxChat.workspace_id,
@@ -429,10 +351,6 @@ const MOCK_AGENT_BROWSER_SESSION: AgentBrowserSession = {
   right_panel_docked: false,
 };
 
-/** CLI-agent counterpart to the chat fixture above. This keeps the visual
- *  regression case for the retired bottom bar directly reachable under
- *  `npm run dev`: the primary Codemux workspace's Claude Code terminal owns
- *  a detached browser surfaced by the compact pane-header control. */
 const MOCK_CLI_AGENT_BROWSER_SESSION: AgentBrowserSession = {
   session_id: "agent-browser-mock-cli",
   workspace_id: wsCodemuxMain.workspace_id,
@@ -446,9 +364,6 @@ const MOCK_CLI_AGENT_BROWSER_SESSION: AgentBrowserSession = {
   right_panel_docked: false,
 };
 
-/** Browser-pane workspace: a single `browser` pane streaming from the
- *  dev stream port — lets browser-pane UI work be exercised end-to-end
- *  in plain-browser dev when a daemon is running (issue-free without). */
 const wsCodemuxBrowser: WorkspaceSnapshot = (() => {
   const ws = makeWorkspace({
     workspace_id: "ws-codemux-browser",
@@ -482,7 +397,7 @@ const wsCodemuxAuth = makeWorkspace({
   pr_state: "merged",
   pr_url: "https://github.com/example/codemux/pull/128",
   linked_issue: ISSUE_AUTH,
-  status: "review", // green dot
+  status: "review",
 });
 
 const wsCodemuxSidebar = makeWorkspace({
@@ -521,11 +436,6 @@ const wsCodemuxMock = makeWorkspace({
   git_changed_files: 6,
 });
 
-/** Live-streaming chat workspace: its `agent_chat` pane has NO thread
- *  bound, so mounting it walks the fresh-session path — start_session,
- *  per-thread channel attach, then token-by-token `content_delta`
- *  streaming on send (issue #75). Complements `wsCodemuxChat` above,
- *  which exercises the hydrated long-transcript path (issue #77). */
 const wsCodemuxChatLive = (() => {
   const cwd = `${HOME}/.codemux/worktrees/codemux/feature-75-chat-channel`;
   const ws = makeWorkspace({
@@ -539,8 +449,6 @@ const wsCodemuxChatLive = (() => {
     git_branch: "feature/75-chat-channel",
   });
   const { pane, surface, tab } = chatSurface("Agent Chat", cwd, null);
-  // Amber "working" dot: a chat agent mid-turn, mirroring how the backend
-  // maps streaming events → PaneStatus::Working into pane_statuses.
   paneStatuses[pane.pane_id] = "working";
   return {
     ...ws,
@@ -551,12 +459,8 @@ const wsCodemuxChatLive = (() => {
   };
 })();
 
-/** Thread id of the seeded "Monitoring" demo. */
 export const MOCK_MONITORING_THREAD_ID = "thread-mock-monitoring";
 
-/** Reason string the seeded monitoring pane carries, as if an agent had run
- *  `codemux monitor start --reason "…"`. Surfaces in the composer strip's
- *  monitoring row and proves the reason plumbing end to end. */
 export const MOCK_MONITORING_REASON = "CI checks on PR #482";
 
 /** Monitoring demo: a chat agent that
@@ -585,10 +489,6 @@ const wsCodemuxMonitoring = (() => {
     MOCK_MONITORING_THREAD_ID,
     "claude",
   );
-  // Steady cyan dot. Seeded through BOTH halves of the feature — the
-  // effective `pane_statuses` entry the sidebar reads, and the runtime-only
-  // `manual_monitors` reason the chat bar reads — because the real backend
-  // publishes them together (`apply_manual_monitors`).
   paneStatuses[pane.pane_id] = "monitoring";
   manualMonitors[pane.pane_id] = MOCK_MONITORING_REASON;
   return {
@@ -600,12 +500,8 @@ const wsCodemuxMonitoring = (() => {
   };
 })();
 
-/** Thread id of the seeded restart-resume demo. */
 export const MOCK_RESTART_RESUME_THREAD_ID = "thread-mock-restart-resume";
 
-/** Restart-resume demo: a run the app quit in the middle of, picked up on
- *  its own at the next launch. Reaches the transcript's "Resumed after
- *  restart" divider under `npm run dev`. */
 const wsCodemuxRestartResume = (() => {
   const cwd = `${HOME}/.codemux/worktrees/codemux/demo-restart-resume`;
   const ws = makeWorkspace({
@@ -633,13 +529,8 @@ const wsCodemuxRestartResume = (() => {
   };
 })();
 
-/** Thread id of the seeded usage-limit demo. */
 export const MOCK_USAGE_LIMIT_THREAD_ID = "thread-mock-usage-limit";
 
-/** Usage-limit demo: a run the provider stopped on a plan limit, with the
- *  automatic resume armed about an hour out. Reaches the composer strip's
- *  countdown row (Cancel / Try now), the transcript's usage-limit record and
- *  an earlier automatically resumed turn under `npm run dev`. */
 const wsCodemuxUsageLimit = (() => {
   const cwd = `${HOME}/.codemux/worktrees/codemux/demo-usage-limit`;
   const ws = makeWorkspace({
@@ -667,16 +558,10 @@ const wsCodemuxUsageLimit = (() => {
   };
 })();
 
-/** Thread id of the seeded suggested-tasks demo (`suggest_tasks`). */
 export const MOCK_SUGGESTED_TASKS_THREAD_ID = "thread-mock-suggested-tasks";
-/** The `suggest_tasks` call's tool_use_id in that thread. */
 export const MOCK_SUGGESTED_TASKS_CALL_ID = "toolu-suggest-tasks-1";
-/** Child thread of the one suggestion already started. */
 export const MOCK_SUGGESTED_CHILD_THREAD_ID = "thread-mock-suggested-child";
 
-/** Suggested-tasks demo: a Claude chat that finished its fix and suggested
- *  three follow-ups, one of which the user already started in its own
- *  worktree (working). Reaches the suggestions card under `npm run dev`. */
 const wsCodemuxSuggestedTasks = (() => {
   const cwd = `${HOME}/.codemux/worktrees/codemux/demo-suggested-tasks`;
   const ws = makeWorkspace({
@@ -704,7 +589,6 @@ const wsCodemuxSuggestedTasks = (() => {
   };
 })();
 
-/** The started suggestion's own workspace, linked to the parent. */
 const wsCodemuxSuggestedChild = (() => {
   const cwd = `${HOME}/.codemux/worktrees/codemux/add-refresh-retry-tests`;
   const ws = makeWorkspace({
@@ -791,19 +675,10 @@ const wsCodemuxPorts = makeWorkspace({
   git_changed_files: 2,
 });
 
-/** Thread ids for the three `/workflow` orchestration demo panes below
- *  (design fixture `.design/workflow-orchestration.dc.html`, "Audit
- *  route auth"). Each gets its OWN workspace + thread so every stage of
- *  the workflow lifecycle — gated on approval, mid-run, and finished —
- *  is directly reachable in the sidebar rather than requiring a live
- *  interaction to walk between states. */
 export const MOCK_WORKFLOW_APPROVAL_THREAD_ID = "thread-mock-workflow-approval";
 export const MOCK_WORKFLOW_RUNNING_THREAD_ID = "thread-mock-workflow-running";
 export const MOCK_WORKFLOW_COMPLETE_THREAD_ID = "thread-mock-workflow-complete";
 
-/** Approval-gated workflow: `/workflow` turn lands, Claude proposes the
- *  script, and the run sits in `pending_approval` waiting on the linked
- *  permission request. */
 const wsCodemuxWorkflowApproval = (() => {
   const cwd = `${HOME}/.codemux/worktrees/codemux/demo-workflow-approval`;
   const ws = makeWorkspace({
@@ -822,7 +697,6 @@ const wsCodemuxWorkflowApproval = (() => {
     MOCK_WORKFLOW_APPROVAL_THREAD_ID,
     "claude",
   );
-  // Red "permission" dot: the run is gated on the user's decision.
   paneStatuses[pane.pane_id] = "permission";
   return {
     ...ws,
@@ -833,10 +707,6 @@ const wsCodemuxWorkflowApproval = (() => {
   };
 })();
 
-/** Workflow cut off mid-phase-2, with a mix of done / running / queued
- *  subagents auditing route files. The mock has no live turn for it, so the
- *  cold replay settles it the way the app settles any dead run: "Workflow
- *  stopped", in-flight agents interrupted, and an idle pane. */
 const wsCodemuxWorkflowRunning = (() => {
   const cwd = `${HOME}/.codemux/worktrees/codemux/demo-workflow-running`;
   const ws = makeWorkspace({
@@ -864,8 +734,6 @@ const wsCodemuxWorkflowRunning = (() => {
   };
 })();
 
-/** Completed workflow: the full run finished with a findings summary and
- *  a trailing assistant report message. */
 const wsCodemuxWorkflowComplete = (() => {
   const cwd = `${HOME}/.codemux/worktrees/codemux/demo-workflow-complete`;
   const ws = makeWorkspace({
@@ -884,7 +752,6 @@ const wsCodemuxWorkflowComplete = (() => {
     MOCK_WORKFLOW_COMPLETE_THREAD_ID,
     "claude",
   );
-  // Green "review" dot: the run finished and is ready to look at.
   paneStatuses[pane.pane_id] = "review";
   return {
     ...ws,
@@ -895,13 +762,6 @@ const wsCodemuxWorkflowComplete = (() => {
   };
 })();
 
-// Follow-up children: workspaces a parent chat started for out-of-scope
-// work (`parent_workspace_id`). They hang off `chat-streaming` so the
-// Projects view shows them nested under that row and the Activity view
-// folds them into its card's "delegated" chip. Each gets
-// its own worktree and an unbound chat pane (no shared transcript).
-
-/** Build a follow-up child of `parentId` in the codemux project. */
 function followUpChild(seed: {
   workspace_id: string;
   title: string;
@@ -970,10 +830,6 @@ const wsFollowUpFolds = followUpChild({
   provider: "claude",
   lastActiveAgoMs: 25 * 60_000,
 });
-
-// Agent-started chats: a coordinator chat launched or delegated these. Each
-// is its own workspace in the coordinator's folder (no worktree of its own),
-// titled with the task, and nested under the coordinator.
 
 const optimizeCiCwd = `${HOME}/.codemux/worktrees/codemux/optimize-ci-threads`;
 
@@ -1044,10 +900,6 @@ const wsCiReviewOpus = agentStartedChild({
   lastActiveAgoMs: 90_000,
 });
 
-// No-project chats: conversations started from the header's New agent
-// button, rooted at the home directory rather than a repository. The
-// Projects view lists them under "Chats".
-
 function homeChat(seed: {
   workspace_id: string;
   title: string;
@@ -1056,9 +908,6 @@ function homeChat(seed: {
   const ws = makeWorkspace({
     workspace_id: seed.workspace_id,
     title: seed.title,
-    // "standard", not "home": the mock's `get_or_create_home_workspace`
-    // reuses the first Home-type workspace, and these are conversations,
-    // not the Home terminal. Rooted at HOME, they still group as chats.
     cwd: HOME,
     project_root: HOME,
     is_git: false,
@@ -1086,14 +935,6 @@ const wsHomeChatReleaseNotes = homeChat({
   title: "Draft v0.9 release notes",
   lastActiveAgoMs: 26 * 3_600_000,
 });
-
-// Project 2 — vexis: 1 primary + 3 worktrees (one in `permission`).
-//
-// Seeded as a GitLab-hosted project so the provider-aware surfaces are
-// exercisable side by side with the GitHub projects above: the sidebar
-// chips read `!N` instead of `#N`, tooltips say "merge request", and the
-// review panel's copy names `glab`. Everything else in the fixture set
-// stays GitHub, which is what keeps the visual diff honest.
 
 const vexisRoot = `${PROJECTS}/vexis`;
 const vexisUid = "uid-vexis";
@@ -1125,7 +966,7 @@ const wsVexisCuda = makeWorkspace({
   pr_url: `${vexisWebRoot}/-/merge_requests/88`,
   provider_kind: "gitlab",
   notification_count: 1,
-  status: "permission", // red pulsing dot
+  status: "permission",
 });
 
 const wsVexisBench = makeWorkspace({
@@ -1158,15 +999,6 @@ const wsVexisInstaller = makeWorkspace({
   provider_kind: "gitlab",
 });
 
-// Project 3 — personal-site: 1 primary + 1 worktree (open PR + diff).
-
-// ── Bitbucket: a host that declares nothing ─────────────────────────
-//
-// Seeded so the undeclared-host state can be walked end to end rather
-// than only reasoned about. The workspace has a real pull request with
-// real data behind it — that is the point: Codemux can *see* it, and
-// still draws no write control anywhere, because the adapter declares
-// no operations and the backend would refuse them.
 const ledgerRoot = `${PROJECTS}/ledger-api`;
 const ledgerUid = "uid-ledger-api";
 
@@ -1199,8 +1031,6 @@ const wsLedgerRates = makeWorkspace({
   git_additions: 128,
   git_deletions: 19,
   git_changed_files: 4,
-  // Runs on the zeus device (mock host id 2), so the sidebar shows a
-  // remote thread.
   host_id: 2,
   attach_only: true,
   remote_cwd: "/home/deus/.codemux/worktrees/ledger-api/feat-fx-rates-cache",
@@ -1237,11 +1067,6 @@ const wsSiteRedesign = makeWorkspace({
   git_deletions: 220,
   git_changed_files: 11,
 });
-
-// Project 4 — scratchpad: a plain non-git folder opened as a project.
-// Exercises the non-git degradation surfaces: no branch/PR chips, the
-// "no git" state + "Initialize Git" affordance in the Context Row and
-// Changes panel, and the hidden worktree option in Thread Scope.
 
 const scratchRoot = `${PROJECTS}/scratchpad`;
 
@@ -1358,8 +1183,6 @@ const ARCHIVED_WORKSPACES: ArchivedWorkspaceSnapshot[] = [
   },
 ];
 
-// ── Config + persistence ────────────────────────────────────────────
-
 const MOCK_CONFIG: CodemuxConfigSnapshot = {
   config_version: 1,
   default_shell: "/bin/bash",
@@ -1382,18 +1205,7 @@ const MOCK_PERSISTENCE: PersistenceSchema = {
   stores_live_process_state: false,
 };
 
-/** The home directory string the mock `get_home_dir` returns. Used by
- *  the sidebar's "Home" project grouping rule. */
 export const MOCK_HOME_DIR = HOME;
-
-// ── Fake filesystem for the web-remote path browser ─────────────────
-//
-// Stage 3b's remote path picker walks the host over `list_directory`.
-// In plain-browser dev there is no host FS, so we serve a small, static
-// tree here — just enough to exercise navigation (breadcrumbs, enter
-// dir, up, hidden toggle, file selection) end-to-end. Set
-// `window.__CODEMUX_REMOTE__ = true` in the console, then trigger any
-// pick-folder / pick-files flow to see it.
 
 function mockDir(parent: string, name: string): FileEntry {
   return {
@@ -1420,8 +1232,6 @@ function mockFile(
   };
 }
 
-/** Absolute path → its directory entries, matching the real
- *  `list_directory` command's `FileEntry[]` shape. */
 const MOCK_DIR_TREE: Record<string, FileEntry[]> = {
   "/": [mockDir("", "home")],
   "/home": [mockDir("/home", "dev")],
@@ -1429,7 +1239,7 @@ const MOCK_DIR_TREE: Record<string, FileEntry[]> = {
     mockDir(HOME, "projects"),
     mockDir(HOME, "Documents"),
     mockDir(HOME, "Downloads"),
-    mockDir(HOME, ".config"), // hidden — only shown with show_hidden
+    mockDir(HOME, ".config"),
     mockFile(HOME, "README.md", 1200),
     mockFile(HOME, "notes.txt", 480),
   ],
@@ -1443,7 +1253,7 @@ const MOCK_DIR_TREE: Record<string, FileEntry[]> = {
     mockDir(`${HOME}/projects/codemux`, "docs"),
     mockFile(`${HOME}/projects/codemux`, "Cargo.toml", 890),
     mockFile(`${HOME}/projects/codemux`, "package.json", 1340),
-    mockFile(`${HOME}/projects/codemux`, ".env", 64, true), // hidden + gitignored
+    mockFile(`${HOME}/projects/codemux`, ".env", 64, true),
   ],
   [`${HOME}/projects/codemux/src`]: [
     mockDir(`${HOME}/projects/codemux/src`, "components"),
@@ -1456,8 +1266,6 @@ const MOCK_DIR_TREE: Record<string, FileEntry[]> = {
   ],
   [`${HOME}/projects/codemux/docs`]: [
     mockFile(`${HOME}/projects/codemux/docs`, "INDEX.md", 300),
-    // No real filesystem backs browser dev, so opening this always 404s —
-    // which is exactly what makes the ImageViewer failure card reachable.
     mockFile(`${HOME}/projects/codemux/docs`, "dashboard.png", 48211),
   ],
   [`${HOME}/projects/web-app`]: [
@@ -1485,31 +1293,15 @@ const MOCK_DIR_TREE: Record<string, FileEntry[]> = {
 
 const WORKTREES = `${HOME}/.codemux/worktrees`;
 
-/**
- * A worktree checkout is a copy of its project, so the fake FS serves the
- * project's own shape under every `~/.codemux/worktrees/<project>/<slug>`
- * root (and below it).
- *
- * Without this, `list_directory` threw for all but the three project-root
- * workspaces, and the right panel's Files pane rendered "No files" for
- * most of the seed — which made the file tree the one deck pane you could
- * not actually look at in browser dev.
- */
 function worktreeListing(path: string): FileEntry[] | null {
   if (!path.startsWith(`${WORKTREES}/`)) return null;
   const [project, slug, ...deeper] = path.slice(WORKTREES.length + 1).split("/");
   if (!project || !slug) return null;
   const entries = MOCK_DIR_TREE[[`${PROJECTS}/${project}`, ...deeper].join("/")];
   if (!entries) return null;
-  // Re-root each child so expanding a directory asks for a path that
-  // resolves back through this same rewrite.
   return entries.map((entry) => ({ ...entry, path: `${path}/${entry.name}` }));
 }
 
-/** Mock twin of the `list_directory` command. Mirrors the backend's
- *  contract: rejects on an unknown path (so the picker's manual-path
- *  validation is exercisable) and hides dot-entries unless
- *  `show_hidden`. */
 export function mockListDirectory(
   path: string,
   showHidden: boolean,
@@ -1546,9 +1338,6 @@ status foot 26px   active pane's status + running token total
 - Colour comes from tokens only — nothing hardcodes a palette value.
 `;
 
-/** Mock twin of the `read_file` command. Markdown paths get real prose so
- *  the rendered/raw toggle has something to switch between; anything else
- *  gets a short plain-text stand-in. */
 export function mockReadFile(path: string): string {
   if (/\.(md|mdx|markdown)$/i.test(path)) return MOCK_MARKDOWN;
   if (path.endsWith(".json")) {
@@ -1557,14 +1346,6 @@ export function mockReadFile(path: string): string {
   return `// ${path}\n// Mock contents — no filesystem in browser dev.\n`;
 }
 
-/**
- * Runtime-event envelopes for the final seeded chat turn so the redesigned
- * transcript surfaces every new presentation in browser dev: a reasoning
- * block (streamed thinking → sealed), a tool group card (a run of reads),
- * a diff card (an Edit with old/new text) and a task summary card (a
- * TodoWrite with a todos array). Consumed by tauri-mock's
- * `mockChatTranscript`; shapes mirror `ProviderRuntimeEvent`.
- */
 /**
  * A tiny banded PNG (base64) used as a demo "screenshot" so the mock
  * transcript exercises the agent → user image render path (a `Read` on a
@@ -1629,7 +1410,6 @@ export function richChatTurnEnvelopes(
     "I'll grep for the actual symbol and compare against origin/main before editing anything.";
 
   return [
-    // Reasoning: two streamed thinking deltas then a sealed completion.
     evt({ type: "content_delta", delta: { kind: "thinking", text: thinking.slice(0, 90) } }),
     evt({ type: "content_delta", delta: { kind: "thinking", text: thinking.slice(90) } }),
     evt({ type: "item_completed", item: { kind: "assistant_thinking", text: thinking } }),
@@ -1640,11 +1420,9 @@ export function richChatTurnEnvelopes(
         text: "I'll locate the symbol upstream, then apply the fix where the bug actually lives.",
       },
     }),
-    // Tool group card: a run of reads.
     ...read(0, "gateway/run.py"),
     ...read(1, "gateway/errors.py"),
     ...read(2, "tests/test_traceback.py"),
-    // Diff card: an Edit carrying old_string / new_string.
     evt({
       type: "item_completed",
       item: {
@@ -1663,8 +1441,6 @@ export function richChatTurnEnvelopes(
       type: "item_completed",
       item: { kind: "tool_result", tool_use_id: editId, content: "Applied edit to gateway/run.py", is_error: false },
     }),
-    // Durable provider-normalized task snapshot: drives the conditional
-    // composer toggle and the right-side Tasks panel.
     {
       type: "tasks_updated",
       thread_id: threadId,
@@ -1685,7 +1461,6 @@ export function richChatTurnEnvelopes(
         ],
       },
     },
-    // Task summary card: a TodoWrite with a todos array.
     evt({
       type: "item_completed",
       item: {
@@ -1729,9 +1504,6 @@ export function richChatTurnEnvelopes(
           "The regression test passes, and the " +
           "[exception-chain notes](https://docs.python.org/3/library/exceptions.html) are ready.\n\n" +
           "[Dashboard screenshot](/tmp/codemux-dashboard-proof.png)\n\n" +
-          // Workflow mockups whose temp files were cleaned up afterwards
-          // (`MOCK_REMOVED_LOCAL_IMAGES`): the first two kept conversation
-          // copies when the reply landed; the third was already gone.
           "Workflow mockups for review:\n\n" +
           "[Option A, sidebar](/tmp/wf-mockups/f1.png)\n\n" +
           "[Option B, tabs](/tmp/wf-mockups/f2.png)\n\n" +
@@ -1745,14 +1517,6 @@ export function richChatTurnEnvelopes(
   ];
 }
 
-/**
- * Runtime-event envelopes for a seeded subagents turn: the orchestrator
- * delegates to two subagents — "Implement" (completed) and "Verify" (still
- * running). Replayed through the real reducer by `mockChatTranscript`, so
- * the orchestration card, the running pill, and the drill-in all render
- * from real `SubagentRunItem` state on open. Shapes mirror the Stage 1
- * `subagent_updated` event + `subagent_id`-tagged `item_completed`.
- */
 export function subagentTurnEnvelopes(
   threadId: string,
   turnId: string,
@@ -1781,8 +1545,6 @@ export function subagentTurnEnvelopes(
         item: { kind: "tool_use", tool_name: toolName, tool_use_id: id, input },
       }),
     ];
-    // A null result leaves the tool "running" (design shows Verify's
-    // `npm run verify` still in flight).
     if (result !== null) {
       out.push(
         sub(subagentId, {
@@ -1795,7 +1557,6 @@ export function subagentTurnEnvelopes(
   };
 
   return [
-    // Orchestrator lead-in (parent flow).
     {
       thread_id: threadId,
       turn_id: turnId,
@@ -1805,7 +1566,6 @@ export function subagentTurnEnvelopes(
         text: "Root cause confirmed. I'll run this as a two-stage workflow and delegate to subagents so the work and the review happen independently.",
       },
     },
-    // Spawn "Implement" and stream its sub-transcript.
     snap({
       subagent_id: "impl",
       name: "Implement",
@@ -1841,7 +1601,6 @@ export function subagentTurnEnvelopes(
         text: "Done — reported 6 changed files back to the orchestrator. npm run verify and cargo test both pass.",
       },
     }),
-    // Spawn "Verify" and stream its (still-running) sub-transcript.
     snap({
       subagent_id: "verify",
       name: "Verify",
@@ -1865,11 +1624,9 @@ export function subagentTurnEnvelopes(
       pattern: "preventDefault",
       path: "src/components/chat",
     }, "4 matches"),
-    // Left running (no tool_result) — matches the design's "running".
     ...tool("verify", "verify-run-1", "Bash", {
       command: "npm run verify",
     }, null),
-    // Implement delegates an independent review of the allowlist.
     snap({
       subagent_id: "allowlist-review",
       parent_subagent_id: "impl",
@@ -1892,7 +1649,6 @@ export function subagentTurnEnvelopes(
       cost_usd: 0.02,
       duration_ms: 14_600,
     }),
-    // Implement finishes with final usage; Verify keeps working.
     snap({
       subagent_id: "impl",
       status: "completed",
@@ -1913,21 +1669,9 @@ export function subagentTurnEnvelopes(
   ];
 }
 
-// ── /workflow orchestration demo (Claude dynamic-workflow feature) ────
-//
-// Mirrors the design fixture `.design/workflow-orchestration.dc.html`
-// ("Audit route auth"): a `/workflow` turn that audits every route
-// handler under `src/routes/` for missing auth checks. The three
-// lifecycle stages — gated on approval, mid-run, and finished — are
-// seeded as three SEPARATE threads (see `wsCodemuxWorkflowApproval` /
-// `Running` / `Complete` above) so each is directly reachable rather
-// than requiring a live interaction to advance between states.
-
 const WORKFLOW_NAME = "Audit route auth";
 const WORKFLOW_DESCRIPTION =
   "Audit every route handler under src/routes/ for missing auth checks, and adversarially verify each finding.";
-/** The `/workflow` slash-command turn, verbatim from the design's
- *  conversation bubble. */
 const WORKFLOW_USER_TEXT = `/workflow\n${WORKFLOW_DESCRIPTION}`;
 
 /** Planned phases parsed from the script's `meta.phases` — titles are
@@ -1944,8 +1688,6 @@ const WORKFLOW_PHASE_DISCOVER = WORKFLOW_PLANNED_PHASES[0].title;
 const WORKFLOW_PHASE_AUDIT = WORKFLOW_PLANNED_PHASES[1].title;
 const WORKFLOW_PHASE_VERIFY = WORKFLOW_PLANNED_PHASES[2].title;
 
-/** Small, realistic workflow script — the "View script" affordance on
- *  the approval card reads this back. */
 const WORKFLOW_SCRIPT = `export const meta = {
   name: "Audit route auth",
   description:
@@ -1986,9 +1728,6 @@ export async function run({ glob, agent, phase }) {
 }
 `;
 
-/** JSON \`resultText\` shapes: an empty \`issues\` array parses to the
- *  green "clean" badge, a non-empty one to the red "N issues" badge —
- *  see \`subagentFindingBadge\` in \`lib/agent-chat/workflows.ts\`. */
 function auditClean(file: string): string {
   return JSON.stringify({ file, issues: [] });
 }
@@ -1999,13 +1738,6 @@ function auditIssues(
   return JSON.stringify({ file, issues });
 }
 
-/**
- * Envelopes for the approval-gated thread: the `/workflow` turn lands,
- * Claude proposes the script (`workflow_updated` in `pending_approval`
- * with the planned phases + script), and a linked `request_opened`
- * (`tool_use_id` == `workflow_id`) gates the run — exactly the "Run as a
- * workflow?" approval card in the design.
- */
 export function workflowApprovalEnvelopes(threadId: string): unknown[] {
   const workflowId = "wf-audit-route-auth-approval";
   return [
@@ -2027,10 +1759,6 @@ export function workflowApprovalEnvelopes(threadId: string): unknown[] {
       thread_id: threadId,
       turn_id: "turn-workflow-approval",
       request_id: "req-workflow-approval",
-      // Mirrors the reducer's own workflow-gate tests (reducer.test.ts):
-      // the workflow card renders its own approval UI keyed off
-      // `tool_use_id`, so the standalone request doesn't need a
-      // specialized `request_kind`.
       request_kind: "other",
       payload: { workflow_id: workflowId, name: WORKFLOW_NAME },
       tool_use_id: workflowId,
@@ -2038,16 +1766,6 @@ export function workflowApprovalEnvelopes(threadId: string): unknown[] {
   ];
 }
 
-/**
- * Envelopes for the running thread: approved and mid-phase-2. Phase 1
- * (Discover) is already done; phase 2 (Audit) has 8 subagents in mixed
- * states mirroring the design's agent list exactly (routes/auth.ts done
- * clean, routes/billing.ts done with 2 issues + a short read/grep
- * sub-transcript, routes/users.ts done clean, routes/webhooks.ts done 1
- * issue, routes/orders.ts + routes/reports.ts running, routes/admin.ts +
- * routes/search.ts still queued); phase 3 (Verify) stays planned/pending
- * — no subagents attributed to it yet.
- */
 export function workflowRunningEnvelopes(threadId: string): unknown[] {
   const workflowId = "wf-audit-route-auth-running";
   const turnId = "turn-workflow-running";
@@ -2116,7 +1834,6 @@ export function workflowRunningEnvelopes(threadId: string): unknown[] {
       decision: { decision: "allow" },
     },
 
-    // Phase 1 — Discover: spawned then finished small.
     snap({
       subagent_id: "discover",
       name: "Discover",
@@ -2136,7 +1853,6 @@ export function workflowRunningEnvelopes(threadId: string): unknown[] {
       duration_ms: 9_000,
     }),
 
-    // Phase 2 — Audit: 8 of the ~42 files, mirroring the design's list.
     snap({
       subagent_id: "audit-auth",
       name: "routes/auth.ts",
@@ -2277,18 +1993,9 @@ export function workflowRunningEnvelopes(threadId: string): unknown[] {
       workflow_id: workflowId,
       phase: WORKFLOW_PHASE_AUDIT,
     }),
-    // Phase 3 (Verify) intentionally has no subagents yet — it renders
-    // "pending" purely from the workflow still being `running` with an
-    // empty agents list (see `workflowPhaseStatus`).
   ];
 }
 
-/**
- * Envelopes for the finished thread: all three phases complete, a
- * roll-up (`44 agents · 3 phases · ~2.9M tokens · 4m 51s`) on the final
- * `workflow_updated`, and a trailing assistant report matching the
- * design's completion copy verbatim.
- */
 export function workflowCompleteEnvelopes(threadId: string): unknown[] {
   const workflowId = "wf-audit-route-auth-complete";
   const turnId = "turn-workflow-complete";
@@ -2460,9 +2167,6 @@ export function workflowCompleteEnvelopes(threadId: string): unknown[] {
       duration_ms: 25_000,
     }),
 
-    // Phase 3 — Verify: one verifier per flagged file, confirming the
-    // finding independently (design copy: "each was independently
-    // confirmed by a second agent").
     snap({
       subagent_id: "verify-billing",
       name: "Verify routes/billing.ts",
@@ -2494,8 +2198,6 @@ export function workflowCompleteEnvelopes(threadId: string): unknown[] {
       duration_ms: 17_000,
     }),
 
-    // Final roll-up snapshot: seals the run and carries the aggregate
-    // figures the design's completion pill shows.
     {
       type: "workflow_updated",
       thread_id: threadId,
@@ -2506,7 +2208,7 @@ export function workflowCompleteEnvelopes(threadId: string): unknown[] {
           "3 endpoints missing auth checks across 2 files (billing.ts, webhooks.ts).",
         total_tokens: 2_900_000,
         agent_count: 44,
-        duration_ms: 291_000, // 4m 51s
+        duration_ms: 291_000,
       },
     },
     {
@@ -2525,16 +2227,6 @@ export function workflowCompleteEnvelopes(threadId: string): unknown[] {
   ];
 }
 
-// ── Monitoring demo transcript ───────────────────────────────────────
-//
-// A finished deliverable plus a still-running watch loop, which is exactly
-// the shape that settles a thread to `PaneStatus::Monitoring`: the turn
-// completed, no agent tasks are live, and one `task_kind: "monitor"` subagent
-// is still going. That monitor row deliberately keeps its transcript card
-// (the user should be able to see what is being watched) while being excluded
-// from the docked "N subagents running" bar.
-
-/** Envelopes for {@link MOCK_MONITORING_THREAD_ID}. */
 export function monitoringEnvelopes(threadId: string): unknown[] {
   const turnId = "turn-monitoring";
   return [
@@ -2579,12 +2271,6 @@ export function monitoringEnvelopes(threadId: string): unknown[] {
   ];
 }
 
-// ── Restart-resume demo transcript ───────────────────────────────────
-//
-// A run cut off when the app quit mid-turn, then the turn Codemux sent on
-// its own at the next launch, which checked the state and finished.
-
-/** Envelopes for {@link MOCK_RESTART_RESUME_THREAD_ID}. */
 export function restartResumeEnvelopes(threadId: string): unknown[] {
   const turnId = "turn-restart-1";
   return [
@@ -2615,7 +2301,6 @@ export function restartResumeEnvelopes(threadId: string): unknown[] {
         input: { command: "npm run test -- settings" },
       },
     },
-    // The app quit here. The next launch sent this on its own.
     {
       type: "user_message",
       thread_id: threadId,
@@ -2648,13 +2333,6 @@ export function restartResumeEnvelopes(threadId: string): unknown[] {
   ];
 }
 
-// ── Usage-limit demo transcript ──────────────────────────────────────
-//
-// Two limit stops. The first was resumed automatically (its resume turn
-// renders as the quiet divider); the second is still standing, armed to
-// resume about an hour from now.
-
-/** Envelopes for {@link MOCK_USAGE_LIMIT_THREAD_ID}. */
 export function usageLimitEnvelopes(
   threadId: string,
   now: number = Date.now(),
@@ -2727,14 +2405,6 @@ export function usageLimitEnvelopes(
   ];
 }
 
-// ── Stress-fixture scaling ──────────────────────────────────────────
-//
-// The curated 21 workspaces above are a design fixture. Selecting a stress
-// fixture (`?fixture=large`, see `stress-fixture.ts`) scales that list to the
-// audited real profile so switch latency is measured against something honest.
-// Generated workspaces reuse the same builders, so they carry the same pane /
-// session / status bookkeeping as the curated ones.
-
 const STRESS_STATUS_CYCLE: PaneStatus[] = ["idle", "working", "review", "permission"];
 
 let stressWorkspacesCache: WorkspaceSnapshot[] | null = null;
@@ -2744,8 +2414,6 @@ function stressWorkspaces(target: number): WorkspaceSnapshot[] {
 
   if (target <= ALL_WORKSPACES.length) {
     const kept = ALL_WORKSPACES.slice(0, target);
-    // The seed's active workspace must survive any cut, or the snapshot
-    // points `active_workspace_id` at a workspace that isn't in the list.
     if (!kept.some((w) => w.workspace_id === wsCodemuxChat.workspace_id)) {
       kept[kept.length - 1] = wsCodemuxChat;
     }
@@ -2767,8 +2435,6 @@ function stressWorkspaces(target: number): WorkspaceSnapshot[] {
       git_changed_files: i % 7,
       status: STRESS_STATUS_CYCLE[i % STRESS_STATUS_CYCLE.length],
     });
-    // Every third generated workspace opens on a chat pane, so a switch
-    // sweep crosses both the terminal and the chat mount paths.
     if (i % 3 === 0) {
       const { surface, tab } = chatSurface(title, cwd, `${STRESS_THREAD_PREFIX}${i}`);
       generated.push({
@@ -2787,15 +2453,6 @@ function stressWorkspaces(target: number): WorkspaceSnapshot[] {
   return stressWorkspacesCache;
 }
 
-// ── Suggested-tasks demo transcript ──────────────────────────────────
-//
-// The agent fixed the bug it was asked about, noticed three things outside
-// the request and called `suggest_tasks` instead of listing them. The user
-// started the second one (Codex, its own worktree), which is still working:
-// the backend's `delegate:<child>` row carries
-// `parent_item_id = "<call id>#1"`, so the card shows it as a live row.
-
-/** Envelopes for {@link MOCK_SUGGESTED_TASKS_THREAD_ID}. */
 export function suggestedTasksEnvelopes(threadId: string): unknown[] {
   const turnId = "turn-suggested-tasks";
   const callId = MOCK_SUGGESTED_TASKS_CALL_ID;
@@ -2888,7 +2545,6 @@ export function suggestedTasksEnvelopes(threadId: string): unknown[] {
   ];
 }
 
-/** `follow_up_list` rows for the demo's started suggestion. */
 export function suggestedTasksFollowUpRows(): unknown[] {
   return [
     {
@@ -2915,19 +2571,11 @@ export function suggestedTasksFollowUpRows(): unknown[] {
   ];
 }
 
-/**
- * Build a fresh, deep-ish-cloned `AppStateSnapshot`. The mock holds a
- * single mutable instance and re-emits it after mutating commands, so
- * we hand out a structuredClone to keep the canonical seed pristine
- * across hot reloads / re-installs.
- */
 export function createSeedAppState(): AppStateSnapshot {
   const fixture = getStressFixture();
   const workspaces = fixture ? stressWorkspaces(fixture.workspaces) : ALL_WORKSPACES;
   return structuredClone({
     schema_version: 1,
-    // Agent Chat is the default interface, so the plain-browser mock should
-    // open on its hydrated transcript instead of a legacy terminal fixture.
     active_workspace_id: wsCodemuxChat.workspace_id,
     workspaces,
     terminal_sessions: terminalSessions,
@@ -2963,25 +2611,8 @@ export function createSeedAppState(): AppStateSnapshot {
   });
 }
 
-// ── Web Remote Access seed ───────────────────────────────────────────
-//
-// Exercises the Settings → Remote Access panel in plain-browser dev. The
-// mock state machine in `tauri-mock.ts` owns the mutable enabled/config
-// state; these are the immutable seed shapes it starts from. The endpoint
-// set spans every display group (this device / local network / Tailscale /
-// other) so the grouped "Reachable at" list and pairing chips render in
-// full, alongside three sessions (one live, one idle, one pending approval)
-// and a pairing response builder.
-
 export const MOCK_WEB_REMOTE_PORT = 4377;
 
-/**
- * Reachable endpoints, one per display group so the grouped UI renders end
- * to end: loopback (this device, secure), a LAN IP (local network, plain
- * HTTP), a tailnet IP + a MagicDNS hostname served over HTTPS (Tailscale;
- * the MagicDNS name is the recommended "from anywhere" option), and a lone
- * IPv6 ULA address to exercise the collapsed "Other addresses" disclosure.
- */
 export function mockWebRemoteEndpoints(port: number): WebRemoteEndpoint[] {
   const ep = (
     kind: string,
@@ -2996,7 +2627,6 @@ export function mockWebRemoteEndpoints(port: number): WebRemoteEndpoint[] {
     group,
     host: h,
     port,
-    // Bracket IPv6 literals in the URL host, matching the backend.
     url: `${scheme}://${h.includes(":") ? `[${h}]` : h}:${port}`,
     secure,
     recommended,
@@ -3019,8 +2649,6 @@ export function mockWebRemoteEndpoints(port: number): WebRemoteEndpoint[] {
   ];
 }
 
-/** Three seeded devices: a live-connected laptop, an idle phone, and a
- *  Linux desktop still waiting for approval. */
 export function mockWebRemoteSessions(): WebRemoteSessionView[] {
   const now = Date.now();
   const iso = (msAgo: number) => new Date(now - msAgo).toISOString();
@@ -3045,7 +2673,6 @@ export function mockWebRemoteSessions(): WebRemoteSessionView[] {
       last_seen_at: iso(18 * 60 * 1000),
       approved: true,
       connected: false,
-      // Admitted by signing into the desktop's Codemux account (account mode).
       source: "account",
     },
     {
@@ -3072,7 +2699,6 @@ export function mockWebRemoteSessions(): WebRemoteSessionView[] {
   ];
 }
 
-/** The phone-app session above, registered for relay push. */
 export function mockPushDevices(): MobilePushDevice[] {
   return [
     {
@@ -3088,7 +2714,6 @@ export function mockPushDevices(): MobilePushDevice[] {
   ];
 }
 
-/** A fresh one-time pairing response (10-minute TTL) with a random token. */
 export function mockWebRemotePairing(): WebRemotePairingInfo {
   const token = Array.from({ length: 32 }, () =>
     Math.floor(Math.random() * 16).toString(16),
@@ -3100,12 +2725,6 @@ export function mockWebRemotePairing(): WebRemotePairingInfo {
   };
 }
 
-// ── Settings → Usage ──
-
-/** Deterministic value hash, the design script's `rnd()`. Seeded rather
- *  than `Math.random()` so the dev mock renders identically on every
- *  reload — a chart that reshuffles between hot-reloads makes visual
- *  regressions impossible to spot. */
 function usageRnd(seed: number): number {
   const x = Math.sin(seed * 127.1 + 311.7) * 43758.5453;
   return x - Math.floor(x);
@@ -3113,8 +2732,6 @@ function usageRnd(seed: number): number {
 
 const USAGE_PROVIDERS = ["claude", "codex", "grok", "opencode"] as const;
 
-/** Rough $/Mtok blend per provider, used to derive a plausible cost
- *  from a token count. */
 const USAGE_RATE: Record<string, number> = {
   claude: 9.4,
   codex: 7.1,
@@ -3132,8 +2749,6 @@ const USAGE_MODELS: Record<string, { model: string; weight: number; subagent?: b
     { model: "gpt-5-codex", weight: 0.64 },
     { model: "gpt-5-codex-mini", weight: 0.36 },
   ],
-  // Keep the runtime-owned sentinel here too: browser-dev must not pin the
-  // frontend to a concrete Grok release name.
   grok: [{ model: "default", weight: 1 }],
   opencode: [
     { model: "anthropic/claude-sonnet-4-5", weight: 0.48 },
@@ -3142,9 +2757,6 @@ const USAGE_MODELS: Record<string, { model: string; weight: number; subagent?: b
   ],
 };
 
-/** List-price-shaped rates (USD per 1M: input, output, cache read, cache
- *  write) for the mock's models. Kimi is deliberately absent so the
- *  unpriced path renders until the user sets a price for it. */
 const USAGE_MODEL_RATES: Record<string, [number, number, number, number]> = {
   "claude-opus-4-5": [5, 25, 0.5, 6.25],
   "claude-sonnet-4-5": [3, 15, 0.3, 3.75],
@@ -3162,7 +2774,6 @@ interface MockPrice {
   cache_write: number;
 }
 
-/** In-memory user price overrides for `usage_set_price_override`. */
 const mockPriceOverrides: Record<string, MockPrice> = {};
 
 export function mockUsagePriceOverrides(): Record<string, MockPrice> {
@@ -3178,9 +2789,6 @@ export function mockSetUsagePriceOverride(
   return mockUsagePriceOverrides();
 }
 
-/** Plan quota for the two providers that actually report it, shaped like
- *  the real direct read. OpenCode has no quota API at all, so it stays
- *  absent and its lane renders meter-less. */
 export function mockUsageQuota(now: number = Date.now()): Record<string, unknown> {
   const resetIn = (mins: number) => now + mins * 60_000;
   return {
@@ -3188,8 +2796,6 @@ export function mockUsageQuota(now: number = Date.now()): Record<string, unknown
       windows: [
         { kind: "five_hour", used_pct: 41, resets_at_ms: resetIn(134), label: "five_hour", window_mins: 300 },
         { kind: "seven_day", used_pct: 88, resets_at_ms: resetIn(3_400), label: "seven_day", window_mins: 10_080 },
-        // A per-model weekly window, to exercise the "shown in the note,
-        // not as a bar" path in the lanes and its own row in Limits.
         { kind: "seven_day_opus", used_pct: 72, resets_at_ms: resetIn(3_400), label: "seven_day_opus", window_mins: 10_080 },
         { kind: "other", used_pct: 9, resets_at_ms: resetIn(3_400), label: "Weekly · Fable", window_mins: 10_080 },
       ],
@@ -3214,11 +2820,6 @@ const USAGE_MONTHS = [
   "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
-/** Realistic fixture for `usage_summary`.
- *
- *  Mirrors the shapes the real aggregation produces: Claude dominates,
- *  Codex is second, Grok/OpenCode follow, weekends dip,
- *  and one Claude model carries all the subagent tokens. */
 export function mockUsageSummary(period: string): unknown {
   const hourly = period === "today";
   const bucketMs = hourly ? 3_600_000 : 86_400_000;
@@ -3239,8 +2840,6 @@ export function mockUsageSummary(period: string): unknown {
     sub_label: string;
     providers: Record<string, { tokens: number; cost_usd: number }>;
   }[] = [];
-  // Per-provider running totals, accumulated from the same numbers the
-  // buckets render so the lanes and the chart always agree.
   const totals: Record<string, number> = {
     claude: 0,
     codex: 0,
@@ -3256,11 +2855,8 @@ export function mockUsageSummary(period: string): unknown {
     let subLabel: string;
     if (hourly) {
       const hour = date.getHours();
-      // Work happens during the day; nights are near-idle.
       shape = hour >= 8 && hour <= 22 ? 1 : 0.12;
       label = `${hour}:00`;
-      // "Today" is a trailing 24-hour window, so its older buckets belong
-      // to yesterday — the same naming `bucket_labels` applies in Rust.
       const isToday = date.toDateString() === new Date(now).toDateString();
       subLabel = `${isToday ? "Today" : "Yesterday"} ${hour}:00`;
     } else {
@@ -3306,9 +2902,6 @@ export function mockUsageSummary(period: string): unknown {
     return {
       provider,
       tokens,
-      // A plausible non-overlapping split: cache reads dominate a
-      // long-running agent session, which is the point of the
-      // "% served from cache" hero note.
       input_tokens: Math.round(tokens * 0.18),
       output_tokens: Math.round(tokens * 0.12),
       cache_read_tokens: Math.round(tokens * 0.64),
@@ -3329,13 +2922,10 @@ export function mockUsageSummary(period: string): unknown {
 
   const quota = mockUsageQuota(now);
 
-  // Composition + confidence + flat models, derived from the same
-  // totals the lanes use so the mock stays internally consistent.
   const inputTokens = providers.reduce((n, p) => n + p.input_tokens, 0);
   const outputTokens = providers.reduce((n, p) => n + p.output_tokens, 0);
   const cacheWrite = providers.reduce((n, p) => n + p.cache_write_tokens, 0);
   const observedInput = inputTokens + cacheRead + cacheWrite;
-  // Codex + OpenCode report a reasoning split; Claude does not.
   const reasoningTokens = Math.round(
     providers
       .filter((p) => p.provider !== "claude")
@@ -3368,8 +2958,6 @@ export function mockUsageSummary(period: string): unknown {
               split.cache_write_tokens * rates.cache_write,
             ]
           : null;
-        // One deliberately unpriced model (until the user prices it) so
-        // the em-dash / token-share / "Set price" path renders.
         const priced = m.model !== "openrouter/kimi-k2" || override != null;
         const cost = override
           ? weights!.reduce((a, b) => a + b, 0) / 1e6
@@ -3378,10 +2966,6 @@ export function mockUsageSummary(period: string): unknown {
             : 0;
         const providerReported = p.provider === "opencode" && !override;
         const tablePriced = priced && !override && !providerReported;
-        // What the table-priced work would have cost with no cache. The
-        // mock's costs come from flat per-provider rates rather than the
-        // model table, so the no-cache figure is a fixed multiple of them
-        // instead of a recomputation that would not match.
         const uncached = tablePriced && table ? cost * 3.2 : 0;
         const weightSum = weights ? weights.reduce((a, b) => a + b, 0) : 0;
         const category = zeroCost();
@@ -3423,8 +3007,6 @@ export function mockUsageSummary(period: string): unknown {
             uncached_usd: uncached,
             cached_usd: tablePriced && table ? cost : 0,
           },
-          // The model's slice of each bucket, in proportion to its share
-          // of the provider — the same series the lanes chart.
           buckets: buckets.map((bucket) => {
             const slice = bucket.providers[p.provider];
             const tokens = Math.round((slice?.tokens ?? 0) * weight);
@@ -3439,9 +3021,6 @@ export function mockUsageSummary(period: string): unknown {
     .sort((a, b) =>
       a.priced === b.priced ? b.cost_usd - a.cost_usd : Number(b.priced) - Number(a.priced),
     );
-  // Each provider's cost is the sum of its models' as the backend computes
-  // it, so an unpriced model (cost 0) leaves the lane, the hero and the
-  // cost-by-type total agreeing.
   for (const provider of providers) {
     const own = models.filter((m) => m.provider === provider.provider);
     provider.cost_usd = own.reduce((n, m) => n + m.cost_usd, 0);
@@ -3500,7 +3079,6 @@ export function mockUsageSummary(period: string): unknown {
   };
 }
 
-/** CSV matching `mockUsageSummary`, one row per bucket × provider × model. */
 export function mockUsageExportCsv(period: string): string {
   const summary = mockUsageSummary(period) as {
     buckets: { sub_label: string; providers: Record<string, { tokens: number }> }[];
@@ -3519,19 +3097,6 @@ export function mockUsageExportCsv(period: string): string {
   return out;
 }
 
-// ── Pull request fixtures ───────────────────────────────────────────
-//
-// The Review panel is the densest read-only surface in the app, so the
-// mock has to be able to reach every state it can render: a healthy PR,
-// one with a failing and a running check, a draft, a merged record, a
-// closed one, and a GitLab merge request. Each seeded workspace's
-// checkout path maps to exactly one of these.
-//
-// Why a path map instead of `find(w => w.cwd === path)`: three codemux
-// workspaces share `/home/dev/projects/codemux`, and only one of them
-// carries a PR. A naive lookup returns the wrong workspace and the
-// panel sits on a skeleton forever.
-
 const MOCK_PR_AUTHOR = "mock-dev";
 const OTHER_AUTHOR = "juliusm";
 
@@ -3539,8 +3104,6 @@ function minutesAgo(minutes: number): string {
   return new Date(Date.now() - minutes * 60_000).toISOString();
 }
 
-/** Fill in the fields every `PullRequestInfo` carries so each fixture
- *  below only has to state what makes it interesting. */
 function makePr(seed: Partial<PullRequestInfo> & { number: number; title: string }): PullRequestInfo {
   return {
     url: `https://github.com/example/codemux/pull/${seed.number}`,
@@ -3559,8 +3122,6 @@ function makePr(seed: Partial<PullRequestInfo> & { number: number; title: string
     comments: [],
     totalComments: 0,
     author: MOCK_PR_AUTHOR,
-    // Distinct per PR so the panel's force-push watch has something
-    // real to compare across polls.
     head_ref_oid: `mock${seed.number}headsha0000000000000000000`.slice(0, 40),
     head_repository_owner: "example",
     merge_state_status: "CLEAN",
@@ -3591,35 +3152,25 @@ Closes #168.
 ![after: the same draft is still there, one click above the inbox](data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI4ODAiIGhlaWdodD0iNDIwIj48cmVjdCB3aWR0aD0iODgwIiBoZWlnaHQ9IjQyMCIgZmlsbD0iIzE0MTIxMCIvPjxyZWN0IHg9IjI0IiB5PSIyNCIgd2lkdGg9IjgzMiIgaGVpZ2h0PSIzNzIiIHJ4PSIxMCIgZmlsbD0iIzFjMTkxNyIgc3Ryb2tlPSIjMmUyYTI2Ii8+PHRleHQgeD0iNDAiIHk9IjY2IiBmb250LWZhbWlseT0ibW9ub3NwYWNlIiBmb250LXNpemU9IjIyIiBmaWxsPSIjZTdlMmRjIj5hZnRlciAmIzE4MzsgZHJhZnRzIGtlcHQgYXMgc2Vzc2lvbnM8L3RleHQ+PHJlY3QgeD0iNDAiIHk9IjkyIiB3aWR0aD0iNzAwIiBoZWlnaHQ9IjI2IiByeD0iNSIgZmlsbD0iI2Q5N2EzZCIgb3BhY2l0eT0iMC4yNSIvPjxyZWN0IHg9IjQwIiB5PSIxMzgiIHdpZHRoPSI1NDAiIGhlaWdodD0iMjYiIHJ4PSI1IiBmaWxsPSIjZDk3YTNkIiBvcGFjaXR5PSIwLjM5Ii8+PHJlY3QgeD0iNDAiIHk9IjE4NCIgd2lkdGg9IjYxMCIgaGVpZ2h0PSIyNiIgcng9IjUiIGZpbGw9IiNkOTdhM2QiIG9wYWNpdHk9IjAuNTMiLz48cmVjdCB4PSI0MCIgeT0iMjMwIiB3aWR0aD0iNDMwIiBoZWlnaHQ9IjI2IiByeD0iNSIgZmlsbD0iI2Q5N2EzZCIgb3BhY2l0eT0iMC42NyIvPjxyZWN0IHg9IjQwIiB5PSIyNzYiIHdpZHRoPSI2NjAiIGhlaWdodD0iMjYiIHJ4PSI1IiBmaWxsPSIjZDk3YTNkIiBvcGFjaXR5PSIwLjgxIi8+PHJlY3QgeD0iNDAiIHk9IjMyMiIgd2lkdGg9IjUwMCIgaGVpZ2h0PSIyNiIgcng9IjUiIGZpbGw9IiNkOTdhM2QiIG9wYWNpdHk9IjAuOTUiLz48L3N2Zz4=)
 `;
 
-/** Long enough to exercise the description fold (>40 rendered lines). */
 const PR_482_BODY = [
   "Adds a monitoring pane that watches long-running agent sessions.",
   "",
   ...Array.from({ length: 46 }, (_, i) => `- step ${i + 1}: verified against the staging cluster`),
 ].join("\n");
 
-/** Keyed by PR number. The panel's queries resolve a path to a number
- *  through `MOCK_PR_PATH_TO_NUMBER` first. */
 export const MOCK_PULL_REQUESTS: Record<number, PullRequestInfo> = {
-  // The canonical open PR: one failing check, one running, reviewers
-  // not yet requested. This is the panel screenshot state.
   172: makePr({
     number: 172,
     title: "feat: keep unsent drafts in the sidebar",
     head_branch: "agent/investigate-draft-mode",
     additions: 1180,
     deletions: 33,
-    // Agrees with MOCK_PR_DIFFS[172] — the Code tab's count comes from
-    // here and its file list from there, so a mismatch reads as a bug.
     changed_files: 5,
     body: PR_172_BODY,
     updated_at: minutesAgo(38),
     merge_state_status: "UNSTABLE",
     author: MOCK_PR_AUTHOR,
   }),
-  // Someone else's PR, so the reviewer bar renders — and the one whose
-  // submissions always fail, so the submit-failed notice (and the
-  // promise that your text survives it) is reachable on demand.
   142: makePr({
     number: 142,
     title: "chore: detect dev-server ports without polling",
@@ -3635,7 +3186,6 @@ export const MOCK_PULL_REQUESTS: Record<number, PullRequestInfo> = {
     body: "Replaces the 500ms port poll with an inotify watch on the project root.",
     latest_reviews: [{ author: OTHER_AUTHOR, state: "CHANGES_REQUESTED" }],
   }),
-  // Author + everything green: the merge-sheet path.
   482: makePr({
     number: 482,
     title: "feat(monitoring): watch long-running agent sessions",
@@ -3649,9 +3199,6 @@ export const MOCK_PULL_REQUESTS: Record<number, PullRequestInfo> = {
     body: PR_482_BODY,
     latest_reviews: [{ author: OTHER_AUTHOR, state: "APPROVED" }],
   }),
-  // Yours, with changes requested on it, on a branch a workspace here
-  // is already standing in — the row that has to say three things at
-  // once on the Pull Requests page.
   285: makePr({
     number: 285,
     title: "docs: drop the ports section from AGENTS.md",
@@ -3665,7 +3212,6 @@ export const MOCK_PULL_REQUESTS: Record<number, PullRequestInfo> = {
     body: "The ports guidance moved into the workspace docs; this drops the duplicate.",
     latest_reviews: [{ author: OTHER_AUTHOR, state: "CHANGES_REQUESTED" }],
   }),
-  // Author + draft: Close / Ready for review.
   140: makePr({
     number: 140,
     title: "dev: mock Tauri runtime so the UI boots in a plain browser",
@@ -3678,7 +3224,6 @@ export const MOCK_PULL_REQUESTS: Record<number, PullRequestInfo> = {
     updated_at: minutesAgo(95),
     body: "Seeds a full in-memory Tauri runtime so every surface is reachable in a plain browser.",
   }),
-  // A merged record — the panel is read-only here.
   128: makePr({
     number: 128,
     title: "Refactor auth token refresh to avoid mid-session expiry",
@@ -3694,7 +3239,6 @@ export const MOCK_PULL_REQUESTS: Record<number, PullRequestInfo> = {
     body: "Moves the refresh to a background timer keyed on token expiry.",
     latest_reviews: [{ author: OTHER_AUTHOR, state: "APPROVED" }],
   }),
-  // Closed without merging.
   131: makePr({
     number: 131,
     title: "fix: stop the sidebar flickering on workspace switch",
@@ -3706,7 +3250,6 @@ export const MOCK_PULL_REQUESTS: Record<number, PullRequestInfo> = {
     updated_at: minutesAgo(2880),
     body: "Superseded by the pane-deck rewrite.",
   }),
-  // Reviewer state: someone else's PR, awaiting your verdict.
   12: makePr({
     number: 12,
     title: "design: refresh the landing hero",
@@ -3720,7 +3263,6 @@ export const MOCK_PULL_REQUESTS: Record<number, PullRequestInfo> = {
     updated_at: minutesAgo(22),
     body: "New hero type scale, plus a reduced-motion path for the gradient.",
   }),
-  // GitLab merge request (sigil `!`).
   88: makePr({
     number: 88,
     title: "feat: CUDA variant of the inference runtime",
@@ -3745,8 +3287,6 @@ export const MOCK_PULL_REQUESTS: Record<number, PullRequestInfo> = {
     updated_at: minutesAgo(310),
     body: "Criterion-based, runs nightly.",
   }),
-  // Bitbucket: readable, and nothing else. Every write control is
-  // absent here because the adapter declares no operations.
   64: makePr({
     number: 64,
     title: "feat: cache FX rates for the settlement job",
@@ -3760,17 +3300,6 @@ export const MOCK_PULL_REQUESTS: Record<number, PullRequestInfo> = {
   }),
 };
 
-// ── Timelines ───────────────────────────────────────────────────────
-//
-// The host half of the Timeline tab. Agent runs are deliberately NOT
-// here: they are local records written by a real handoff (see
-// `pr-agent-runs-store`), so the only way one appears in the mock is by
-// actually handing something off — which is exactly the property worth
-// being able to check by hand.
-//
-// #172 carries the force-push that ties this tab to the Code tab's
-// re-anchoring simulator, plus one event type this build has never seen,
-// so the never-drop-an-unknown-event rule is visible in the running app.
 export const MOCK_PR_TIMELINES: Record<number, PrTimelineEvent[]> = {
   172: [
     {
@@ -3804,7 +3333,6 @@ export const MOCK_PR_TIMELINES: Record<number, PrTimelineEvent[]> = {
       kind: "head_ref_force_pushed",
       sha: "bb31d70e9c2f4a18",
     },
-    // Renders as a plain one-liner rather than vanishing.
     {
       id: "tl-172-5",
       actor: MOCK_PR_AUTHOR,
@@ -3812,9 +3340,6 @@ export const MOCK_PR_TIMELINES: Record<number, PrTimelineEvent[]> = {
       kind: "other",
       label: "automatic base change succeeded",
     },
-    // Deliberately very recent, so an agent run started during a dev
-    // session lands *between* host events rather than always last —
-    // which is the arrangement the rail exists to show.
     {
       id: "tl-172-6",
       actor: "juliusm",
@@ -3858,7 +3383,6 @@ export const MOCK_PR_TIMELINES: Record<number, PrTimelineEvent[]> = {
       body: "",
       anchor: null,
     },
-    // GitLab system notes this build has no specific row for.
     {
       id: "tl-88-3",
       actor: "mock-glab",
@@ -3879,8 +3403,6 @@ export const MOCK_PR_TIMELINES: Record<number, PrTimelineEvent[]> = {
   ],
 };
 
-/** Checkout path → PR number. Mirrors `worktree_path ?? cwd`, which is
- *  what the Review panel passes to every PR query. */
 export const MOCK_PR_PATH_TO_NUMBER: Record<string, number> = {
   [`${HOME}/projects/codemux`]: 172,
   [`${HOME}/.codemux/worktrees/codemux/chore-port-detection`]: 142,
@@ -3894,19 +3416,9 @@ export const MOCK_PR_PATH_TO_NUMBER: Record<string, number> = {
   [`${HOME}/.codemux/worktrees/ledger-api/feat-fx-rates-cache`]: 64,
 };
 
-/**
- * What the Pull Requests page lists, per repository root.
- *
- * Numbers rather than rows: every field the page shows is derived from
- * the same `MOCK_PULL_REQUESTS` entry the detail column opens, so the
- * list and the detail can never disagree in the mock the way they could
- * if the rows were typed out twice.
- */
 export const MOCK_PR_OVERVIEW: Record<string, { viewer: string; numbers: number[] }> = {
   [codemuxRoot]: { viewer: MOCK_PR_AUTHOR, numbers: [142, 172, 285, 482, 140] },
   [siteRoot]: { viewer: MOCK_PR_AUTHOR, numbers: [12] },
-  // A different account on a different product — which is why the page
-  // resolves the viewer per root rather than once.
   [vexisRoot]: { viewer: "mock-glab", numbers: [88, 90] },
   // `ledgerRoot` is deliberately absent. Bitbucket declares no
   // operations, so the real command layer refuses `list_prs_overview`
@@ -3919,39 +3431,19 @@ export const MOCK_PR_OVERVIEW: Record<string, { viewer: string; numbers: number[
   // this list.
 };
 
-/** Who each pull request is waiting on. */
 export const MOCK_PR_REVIEW_REQUESTS: Record<number, string[]> = {
   142: [MOCK_PR_AUTHOR],
   12: [MOCK_PR_AUTHOR],
 };
 
-/**
- * The root whose overview always fails.
- *
- * One unreachable repository is the case the footer line exists for:
- * the other roots keep their rows, and the page says how many it
- * couldn't read rather than blanking (binding rule 2).
- */
 export const MOCK_UNREACHABLE_ROOT = scratchRoot;
 
-/** Closed and merged pull requests per root, for the state dropdown. */
 export const MOCK_PR_HISTORY: Record<string, number[]> = {
   [codemuxRoot]: [128, 131],
 };
 
-/**
- * The PR whose review submissions always fail.
- *
- * Deliberately a fixed PR rather than a call counter: the submit-failed
- * drift notice is the one state that has to be re-triggerable on demand
- * (its whole point is that the typed text survives a retry), and a
- * counter makes the second attempt succeed just when you want to look
- * at the failure again.
- */
 export const MOCK_SUBMIT_FAILURE_PR = 142;
 
-/** Checks per PR. #172 is the interesting one: four green, one failing,
- *  one still running. */
 export const MOCK_PR_CHECKS: Record<number, CheckInfo[]> = {
   172: [
     checkOf("build (ubuntu-latest)", "pass", "1m 02s"),
@@ -3975,7 +3467,6 @@ export const MOCK_PR_CHECKS: Record<number, CheckInfo[]> = {
   128: [checkOf("build (ubuntu-latest)", "pass", "1m 04s")],
   131: [],
   285: [checkOf("lint", "pass", "18s"), checkOf("typecheck", "pass", "34s")],
-  // Running, so the page's "needs your review" group has one of each.
   12: [checkOf("build", "pass", "33s"), checkOf("visual-diff", "pending", "1m 12s")],
   88: [checkOf("cargo build", "pass", "4m 02s"), checkOf("cargo test", "pending", "1m 30s")],
   90: [checkOf("cargo build", "pass", "3m 48s")],
@@ -3994,7 +3485,6 @@ function checkOf(name: string, bucket: string, elapsed: string): CheckInfo {
   };
 }
 
-/** Canned 2-line failure tail for the failing-check card. */
 export const MOCK_CHECK_LOG_EXCERPT =
   "error[E0432]: unresolved import `crate::pty::winpty`\n" +
   "  --> src/pty/mod.rs:14:5   |   14 | use crate::pty::winpty::Session;";
@@ -4133,8 +3623,6 @@ export const MOCK_PR_REVIEW_THREADS: Record<number, PrReviewThread[]> = {
       is_resolved: false,
       is_outdated: true,
       is_resolvable: true,
-      // Outdated threads keep their path and lose their line: the lines
-      // they were written against are no longer in the diff.
       path: "src/lib/sessions.ts",
       line: null,
       comments: [
@@ -4179,9 +3667,6 @@ export const MOCK_PR_REVIEW_THREADS: Record<number, PrReviewThread[]> = {
       ],
     },
     {
-      // A bot's review, as bots write them: Markdown and a two-line
-      // suggestion, so the rendered body and the suggestion diff are
-      // both reachable from the mock.
       id: "PRRT_rail-suggestion",
       is_resolved: false,
       is_outdated: false,
@@ -4230,9 +3715,6 @@ export const MOCK_PR_REVIEW_THREADS: Record<number, PrReviewThread[]> = {
       ],
     },
   ],
-  // GitLab: a resolvable diff discussion and a plain comment that has no
-  // resolution state at all — so one draws a Resolve button and the
-  // other does not.
   88: [
     {
       id: "3f1a9c0d5b",
@@ -4271,16 +3753,6 @@ export const MOCK_PR_REVIEW_THREADS: Record<number, PrReviewThread[]> = {
   ],
 };
 
-// ── PR diffs ────────────────────────────────────────────────────────
-//
-// The Code tab parses these, so they have to be real unified diffs with
-// line numbers that add up — a hunk header that lies about its counts
-// puts every note below it on the wrong line, which is exactly the bug
-// the surface exists to avoid. The anchored inline comments above
-// (draft-store.ts:84, draft-rail.tsx:132, watch.rs:61) are addressable
-// in these.
-
-/** A file big enough to trip the 2,000-changed-line threshold. */
 function hugeFileDiff(): string {
   const path = "src/generated/api-types.ts";
   const dels: string[] = [];
@@ -4300,15 +3772,6 @@ function hugeFileDiff(): string {
   ].join("\n");
 }
 
-/**
- * Diffs are written as line arrays, not template literals.
- *
- * A blank context line in a unified diff is a single space, and a
- * formatter that strips trailing whitespace would silently turn it into
- * an empty line — which ends the hunk as far as a parser is concerned,
- * and quietly renumbers everything below it. `BLANK` makes that
- * un-strippable.
- */
 const BLANK = " ";
 
 const DRAFT_STORE_DIFF = [
@@ -4334,15 +3797,6 @@ const DRAFT_STORE_DIFF = [
   "   clearDraft: (workspaceId) => {",
 ].join("\n");
 
-/**
- * The same file after a force-push.
- *
- * Two lines carry the demonstration: `hydrate` survives untouched but
- * slides three rows down (a note on it must move, quietly), and `const
- * trimmed` is rewritten (a note on it must be reported lost, never
- * guessed onto the line that replaced it). That is the shape of the live
- * experiment the matcher was validated against.
- */
 const DRAFT_STORE_DIFF_AFTER = [
   "diff --git a/src/stores/draft-store.ts b/src/stores/draft-store.ts",
   "index 1a2b3c4..77c0e19 100644",
@@ -4430,8 +3884,6 @@ const WATCH_RS_DIFF = [
  * `afterForcePush` is the same PR rewritten — see the mock's
  * `__codemuxMockForcePush` trigger.
  */
-/** A small GitLab diff, so the Code tab and its verdict sheet are
- *  reachable on a host that declares no request-changes verdict. */
 const CUDA_RUNTIME_DIFF = [
   "diff --git a/src/runtime/cuda.rs b/src/runtime/cuda.rs",
   "index 3f1a2b4..9c0d5e6 100644",
@@ -4488,28 +3940,10 @@ export const MOCK_PR_DIFFS: Record<
   },
 };
 
-/**
- * The one seeded checkout that has never been pushed.
- *
- * The "no pull request yet" and "nothing pushed yet" empty states differ
- * only by whether the branch exists on the remote, so the mock needs at
- * least one of each to be reachable.
- */
 export const MOCK_LOCAL_ONLY_PATH = `${HOME}/.codemux/worktrees/vexis/fix-installer-detect`;
 
-// ── Opening a pull request (5a) ──────────────────────────────────────
-//
-// The create form's whole premise is that the branch already contains a
-// title and a description, so the mock has to contain commits worth
-// drafting from. This checkout is the seeded "no pull request yet"
-// branch: pushed, four commits ahead, and two files still uncommitted,
-// which is every row of the form at once.
-
-/** The account every seeded GitHub root is signed in as — who "yours"
- *  and "needs your review" are measured against. */
 export const MOCK_PR_VIEWER = MOCK_PR_AUTHOR;
 
-/** The seeded checkout the create form is reachable from. */
 export const MOCK_CREATE_PR_PATH = `${HOME}/.codemux/worktrees/codemux/feature-75-chat-channel`;
 
 /**
@@ -4547,7 +3981,6 @@ export const MOCK_COMMITS_AHEAD: Record<string, CommitSummary[]> = {
   ],
 };
 
-/** Uncommitted work in the create form's checkout, for the warning row. */
 export const MOCK_CREATE_PR_DIRTY: GitFileStatus[] = [
   {
     path: "src/components/chat/ChatChannel.tsx",
@@ -4569,13 +4002,6 @@ export const MOCK_CREATE_PR_DIRTY: GitFileStatus[] = [
   },
 ];
 
-/**
- * The repository's pull-request template.
- *
- * Seeded for the codemux root only, so the chip's other half — a
- * repository with no template, where the chip must not be drawn at all —
- * is equally reachable in browser dev.
- */
 export const MOCK_PR_TEMPLATE_ROOT = codemuxRoot;
 
 export const MOCK_PR_TEMPLATE = `## What changed
@@ -4590,6 +4016,5 @@ export const MOCK_PR_TEMPLATE = `## What changed
 - [ ] Affected tests
 `;
 
-/** Every path a repository template is looked for at. */
 export const MOCK_TEMPLATE_PATH_PATTERN =
   /(PULL_REQUEST_TEMPLATE|pull_request_template|merge_request_templates)/;

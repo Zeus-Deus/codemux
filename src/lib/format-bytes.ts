@@ -1,11 +1,3 @@
-/**
- * Byte counts for humans: "512 KB" / "84.0 MB" / "2.50 GB".
- *
- * 1024-based, so a figure here agrees with the resource monitor's memory
- * column and with what `du`/`df` say on the host. Precision widens with the
- * unit because a rounding error of half a megabyte matters at 3 MB and not
- * at 3 GB. Callers that want to signal an estimate add their own "~".
- */
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
   const KB = 1024;

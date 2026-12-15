@@ -1,19 +1,3 @@
-// Pins the provider-health store's cache/recovery contract. The three
-// behaviours that were wrong before and are easy to regress:
-//
-// 1. A FORCED probe issued while an unforced one is in flight must not
-//    coalesce onto it. The forced call always reacts to an event the
-//    running probe predates (a send just failed, a session just
-//    succeeded), so coalescing answers with stale facts and the banner
-//    never changes.
-// 2. Recovery. A banner that only ever appears is worse than none:
-//    a successful start/turn (`noteProviderSuccess`) and the mounted
-//    surface's poll (`reprobeUnhealthy`) both have to be able to clear
-//    a failure the user fixed.
-// 3. `healthBannerKey` separates status from message with a real NUL,
-//    written as the `\0` ESCAPE — a literal NUL byte in the source makes
-//    git treat the whole store file as binary.
-
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook } from "@testing-library/react";
 
@@ -49,7 +33,6 @@ function report(
   };
 }
 
-/** A promise plus its resolver, so a test can hold a probe in flight. */
 function deferred() {
   let resolve!: (value: ProviderHealthReport) => void;
   const promise = new Promise<ProviderHealthReport>((r) => {
@@ -58,7 +41,6 @@ function deferred() {
   return { promise, resolve };
 }
 
-/** Seed a slot as if a probe had just returned `value`. */
 function seed(value: ProviderHealthReport) {
   useProviderHealth.setState((state) => ({
     slots: {
@@ -91,8 +73,6 @@ describe("provider-health-store", () => {
   it("separates status from message with a NUL, not a printable char", () => {
     const key = healthBannerKey(report("error", "boom"));
     expect(key).toBe("error\0boom");
-    // The separator must be impossible to forge from message text:
-    // with a space, `error` + " boom" and `error ` + "boom" collide.
     expect(key).not.toContain(" ");
   });
 
@@ -119,9 +99,6 @@ describe("provider-health-store", () => {
   });
 
   it("queues a forced probe behind an in-flight one instead of dropping it", async () => {
-    // The mount probe runs while the provider is still healthy; the user
-    // then breaks it and a send fails. The forced post-failure probe MUST
-    // run its own invoke, or the banner keeps showing the stale answer.
     const mount = deferred();
     mockProbe.mockReturnValueOnce(mount.promise);
     mockProbe.mockResolvedValueOnce(report("error", "Not authenticated."));
@@ -159,7 +136,6 @@ describe("provider-health-store", () => {
     await mountProbe;
     await Promise.all(forced);
 
-    // One mount probe + exactly one follow-up, not one per caller.
     expect(mockProbe).toHaveBeenCalledTimes(2);
   });
 
@@ -177,7 +153,6 @@ describe("provider-health-store", () => {
     expect(useProviderHealth.getState().slots.claude.report?.status).toBe(
       "ready",
     );
-    // The dismissal is retired too, so the NEXT failure banners again.
     expect(useProviderHealth.getState().slots.claude.dismissedKey).toBeNull();
   });
 
@@ -187,8 +162,6 @@ describe("provider-health-store", () => {
 
     await useProviderHealth.getState().noteProviderSuccess("claude");
 
-    // We clear optimistically but never fabricate `ready`: the probe is
-    // still the source of truth and puts the banner back.
     expect(
       selectVisibleHealthReport(useProviderHealth.getState(), "claude")
         ?.message,
@@ -196,8 +169,6 @@ describe("provider-health-store", () => {
   });
 
   it("noteProviderSuccess keeps a dismissal when the same warning returns", async () => {
-    // A dismissed advisory must not come back on every successful send
-    // just because the re-probe is still inconclusive.
     seed(report("warning", "Could not verify Claude authentication status."));
     useProviderHealth.getState().dismiss("claude");
     mockProbe.mockResolvedValue(
@@ -213,9 +184,6 @@ describe("provider-health-store", () => {
   });
 
   it("keeps a dismissal narrow: a different failure still banners", async () => {
-    // The counterweight to the test above — the dismissal survives a
-    // successful send, but it must stay scoped to the failure the user
-    // actually closed, or a real new problem goes unreported.
     seed(report("warning", "Could not verify Claude authentication status."));
     useProviderHealth.getState().dismiss("claude");
     mockProbe.mockResolvedValue(report("error", "Claude CLI is not installed."));
@@ -229,8 +197,6 @@ describe("provider-health-store", () => {
   });
 
   it("retires a dismissal on recovery so the same failure banners again", async () => {
-    // Recovery is the ONLY thing that clears a dismissal now, so pin it:
-    // fail → dismiss → recover → fail identically → visible again.
     const failure = report("warning", "Could not verify Claude auth.");
     seed(failure);
     useProviderHealth.getState().dismiss("claude");
@@ -256,14 +222,12 @@ describe("provider-health-store", () => {
   it("reprobeUnhealthy polls only a failing provider", async () => {
     mockProbe.mockResolvedValue(report("ready"));
 
-    // Healthy (and unprobed) providers are not worth a CLI spawn.
     await useProviderHealth.getState().reprobeUnhealthy("claude");
     expect(mockProbe).not.toHaveBeenCalled();
     seed(report("ready"));
     await useProviderHealth.getState().reprobeUnhealthy("claude");
     expect(mockProbe).not.toHaveBeenCalled();
 
-    // A failing one recovers on its own once the user fixes it.
     seed(report("error", "Claude CLI is not authenticated."));
     await useProviderHealth.getState().reprobeUnhealthy("claude");
     expect(mockProbe).toHaveBeenCalledTimes(1);
@@ -285,8 +249,6 @@ describe("provider-health-store", () => {
     inFlight.resolve(report("ready"));
     await Promise.all([running, polled]);
 
-    // The poll has no triggering event, so the running probe's answer is
-    // already good enough — no second spawn.
     expect(mockProbe).toHaveBeenCalledTimes(1);
   });
 
@@ -297,8 +259,6 @@ describe("provider-health-store", () => {
 
     await useProviderHealth.getState().refresh("claude", { force: true });
 
-    // "Probe-backed fact" is the banner's contract — an IPC hiccup is
-    // not a provider failure and must not synthesize one.
     expect(
       selectVisibleHealthReport(useProviderHealth.getState(), "claude")
         ?.message,
@@ -349,7 +309,6 @@ describe("provider-health-store", () => {
     expect(result.current.claude?.report?.status).toBe("ready");
     expect(result.current.codex?.pending).toBe(true);
 
-    // An IPC failure settles the probe with no report: unknown, not pending.
     await act(async () => {
       rejectCodex(new Error("IPC down"));
       await new Promise((r) => setTimeout(r, 0));
@@ -424,7 +383,6 @@ describe("provider-health-store", () => {
     expect(healthBlocksSend(null)).toBe(false);
     expect(healthBlocksSend(report("ready"))).toBe(false);
     expect(healthBlocksSend(report("warning", "Version check timed out."))).toBe(false);
-    // Installed but failing to run: the session gets to explain itself.
     expect(
       healthBlocksSend({ ...report("error", "failed to run"), installed: true }),
     ).toBe(false);
@@ -448,8 +406,6 @@ describe("provider-health-store", () => {
     useProviderHealth.getState().dismiss("claude");
     mockProbe.mockResolvedValueOnce(signedOut);
 
-    // Still signed out: the report comes back and the banner is shown
-    // again even though the user had dismissed it.
     expect(await useProviderHealth.getState().ensureReady("claude")).toEqual(
       signedOut,
     );
@@ -457,8 +413,6 @@ describe("provider-health-store", () => {
       selectVisibleHealthReport(useProviderHealth.getState(), "claude"),
     ).toEqual(signedOut);
 
-    // A fresh cached block is still re-probed, so a sign-in finished a
-    // moment ago is never refused on stale facts.
     mockProbe.mockResolvedValueOnce(report("ready"));
     expect(await useProviderHealth.getState().ensureReady("claude")).toBeNull();
     expect(mockProbe).toHaveBeenCalledTimes(2);

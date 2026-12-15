@@ -28,8 +28,6 @@ describe("decideTranscriptFade", () => {
   });
 
   it("disables the mask on the compatibility (CPU) renderer", () => {
-    // No compositor to hand the mask to — it costs a full-viewport
-    // re-rasterization per scroll frame there.
     expect(decideTranscriptFade(null, "compatibility")).toBe(false);
     expect(decideTranscriptFade(null, "accelerated")).toBe(true);
   });
@@ -72,7 +70,7 @@ describe("renderer mode cache", () => {
       notified += 1;
     });
 
-    setRendererMode("accelerated"); // already the current mode
+    setRendererMode("accelerated");
     expect(notified).toBe(0);
 
     unsubscribe();

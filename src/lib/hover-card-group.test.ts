@@ -66,8 +66,6 @@ describe("hover card group phase", () => {
   });
 
   it("keeps the phase active across a supersede hand-off", () => {
-    // The superseded card releases from inside its own close, which must not
-    // momentarily drop the group to zero and schedule an expiry mid-sweep.
     let releaseA: (() => void) | null = null;
     releaseA = registerOpenHoverCard(() => releaseA?.());
     registerOpenHoverCard(() => {});

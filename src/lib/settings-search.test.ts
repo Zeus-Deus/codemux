@@ -41,7 +41,6 @@ describe("searchSettings", () => {
     remoteClient = true;
     expect(labels("reset")).not.toContain("About › Reset settings");
     expect(labels("log file")).not.toContain("About › Logs");
-    // The page itself is still there.
     expect(labels("about")).toContain("About › About");
   });
 
@@ -66,7 +65,6 @@ describe("searchSettings", () => {
     });
     const [appearance] = searchSettings("palette", true, true);
     expect(appearance.results[0]).toMatchObject({ label: "Theme", matchedKeyword: "palette" });
-    // A label that already shows the match needs no hint.
     expect(searchSettings("scrollback", true, true)[0].results[0].matchedKeyword).toBeUndefined();
   });
 
@@ -81,7 +79,6 @@ describe("searchSettings", () => {
     const results = labels("terminal");
     expect(results[0]).toBe("Terminal › Terminal");
     expect(results).toContain("Terminal › Font");
-    // Cursor style and Color theme say nothing about "terminal" themselves.
     expect(results).not.toContain("Terminal › Cursor style");
   });
 

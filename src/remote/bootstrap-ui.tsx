@@ -1,12 +1,3 @@
-/**
- * Shared UI for the web-remote bootstrap screens (`bootstrap.tsx` and
- * `hosted-bootstrap.tsx`): splash dismissal, colour fallbacks, form styles and
- * the overlay React root.
- *
- * Keep this module a leaf. `bootstrap.tsx` imports `hosted-bootstrap.tsx`, so
- * importing either of them from here forms a cycle, and module-level styles
- * that read a binding from a partially evaluated module throw at load time.
- */
 import React from "react";
 import { useMobileViewport } from "@/hooks/use-mobile-layout";
 import ReactDOM from "react-dom/client";
@@ -18,20 +9,6 @@ export function dismissSplash(): void {
   splash.addEventListener("transitionend", () => splash.remove(), { once: true });
 }
 
-// ── Styles ──────────────────────────────────────────────────────────
-
-/**
- * Colour fallbacks for the pre-app screens.
- *
- * These render before React mounts but *after* `globals.css` and the inline
- * boot script in `index.html`, so the design tokens below normally resolve
- * and the fallbacks are never used. They still must not assume a dark canvas:
- * the boot script may have painted a stored *light* palette, and a stylesheet
- * that failed to load would leave white-on-white. `--cm-boot-bg` /
- * `--cm-boot-fg` are written by that inline script from whichever palette is
- * stored (Graphite when nothing is), so chaining to them keeps every surface
- * on the correct side of the canvas in either scheme.
- */
 const BOOT_BG = "var(--background, var(--cm-boot-bg))";
 const BOOT_FG = "var(--foreground, var(--cm-boot-fg))";
 const BOOT_SURFACE = "var(--card, var(--cm-boot-bg))";
@@ -56,7 +33,6 @@ export const overlayStyle: React.CSSProperties = {
   inset: 0,
   zIndex: 2147483645,
   display: "flex",
-  // Keep the top reachable on short phone viewports while following the keyboard.
   alignItems: "safe center",
   height: "var(--mobile-height, 100dvh)",
   top: "var(--mobile-top, 0px)",
@@ -81,10 +57,6 @@ export const cardStyle: React.CSSProperties = {
   borderRadius: 14,
   minWidth: 0,
   padding: "var(--connect-card-padding, 28px)",
-  // Depth, not a smudge. The stored palette may be light, where a 45%-black
-  // drop shadow reads as a grey haze around a white card on a white canvas;
-  // this is soft enough to disappear there and still lift the card off a dark
-  // one, which the hairline border alone does not.
   boxShadow: "0 10px 30px rgba(0,0,0,0.18)",
 };
 
@@ -107,10 +79,6 @@ export const primaryButtonStyle = (busy: boolean): React.CSSProperties => ({
   fontSize: 13.5,
   fontWeight: 600,
   cursor: busy ? "default" : "pointer",
-  // Ink for the ember fill, not for the canvas — so it stays dark in both
-  // schemes. Ember is a mid-tone in every palette (it is solved for contrast
-  // on its own canvas, not against this label), and the same fixed dark ink
-  // is what `--selection-foreground` uses over the same colour.
   color: "oklch(0.205 0.006 40)",
   background: "var(--accent-ember, oklch(0.705 0.152 47))",
   border: "none",
@@ -144,8 +112,6 @@ function BootstrapViewport({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
-/** Owns a single React root in a dedicated overlay element so the pairing
- *  UI never fights the app's `#root` React tree. */
 export class BootstrapOverlay {
   private container: HTMLDivElement | null = null;
   private root: ReactDOM.Root | null = null;

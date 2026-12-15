@@ -82,31 +82,6 @@ pub(crate) fn should_synthesize_agent_relaunch(
     disk_meta_present || agent_session_id_present
 }
 
-/// Build the agent-relaunch command written into a freshly-spawned shell on
-/// a remote push (or local pull-back) respawn, from the pane's original
-/// command and any captured resume identifiers. The caller gates this behind
-/// [`should_synthesize_agent_relaunch`]; this fn assumes the decision to
-/// relaunch was already made.
-///
-/// Curates a minimal command (binary + resume args) rather than replaying
-/// the full original, which often carries laptop-specific flags the remote
-/// agent rejects:
-///
-/// - `claude` → `claude [--dangerously-skip-permissions] [--resume <uuid>]`.
-///   `--dangerously-skip-permissions` is forwarded only when the original
-///   carried it (matches the user's preset intent); `--resume <uuid>`
-///   continues the conversation whose JSONLs the push flow rsynced.
-/// - `opencode` → `opencode --session <id>` when a session id was synced
-///   (issue #16; the receiving opencode.db got the session via
-///   export/import), else `opencode --continue` (import set the session's
-///   directory to this cwd, so `--continue` resumes the most-recent session
-///   here). The OpenCode preset carries no skip-permissions flag, so none is
-///   forwarded.
-/// - any other binary → the bare binary (relaunch without resume args — the
-///   prior behavior for agents without a resume integration).
-///
-/// Returns `None` only when there's no original command to derive a binary
-/// from (a plain shell, or a preset not yet applied).
 pub(crate) fn build_agent_relaunch_command(
     original_command: Option<&str>,
     claude_uuid: Option<&str>,
@@ -132,10 +107,6 @@ pub(crate) fn build_agent_relaunch_command(
                 parts.push("--session".to_string());
                 parts.push(id.to_string());
             } else {
-                // No captured id (sync produced nothing, or this is a local
-                // app-restart) → continue the most-recent session for the
-                // cwd. Harmless when there's no session: opencode just opens
-                // fresh.
                 parts.push("--continue".to_string());
             }
             Some(parts.join(" "))
@@ -144,19 +115,6 @@ pub(crate) fn build_agent_relaunch_command(
     }
 }
 
-/// Resolve the directory a remote (host-backed) workspace's terminals
-/// should spawn into **on the host**. The local `cwd` is a path on this
-/// device that doesn't exist remotely, so it's never used here.
-///
-/// Resolution order:
-/// 1. `remote_cwd` — the workspace's real on-host directory. Set for
-///    "open on host" / attach-in-place workspaces, where the host
-///    directory was discovered by the inventory poller and can live at an
-///    arbitrary path we can't reconstruct. Always preferred when present.
-/// 2. The conventional, `project_uid`-keyed path
-///    (`~/.codemux/worktrees/<uid>-<project>/<branch>`) — where the push
-///    flow lands a pushed workspace. Used for pushed workspaces (no
-///    `remote_cwd`), and matches the path `workspace_push_to_host` chose.
 #[cfg(test)]
 pub(crate) fn remote_spawn_cwd(owning_ws: Option<&crate::state::WorkspaceSnapshot>) -> String {
     remote_spawn_cwd_from_fields(
@@ -198,12 +156,6 @@ fn remote_spawn_cwd_from_fields(
         .to_string()
 }
 
-/// [`hydration_remote_spawn_cwd`] as an absolute path on the device. The
-/// remote daemon expands `~` in a spawn's cwd but sets env values verbatim,
-/// so env built from a `~` path would name a directory no shell can `cd`
-/// into. `~` resolves against the device's `$HOME` (cached per SSH target),
-/// never this computer's. If that lookup fails the terminal still starts,
-/// in the `~` path, rather than not opening at all.
 async fn resolve_device_spawn_dir<R: Runtime>(
     app: &AppHandle<R>,
     workspace: &PtyHydrationWorkspace,
@@ -238,10 +190,6 @@ async fn resolve_device_spawn_dir<R: Runtime>(
 
 const HYDRATION_CONCURRENCY: usize = 4;
 
-/// Whether a local in-process shell can safely replace a failed daemon RPC.
-/// A transport failure after sending Spawn or Attach has an unknown outcome:
-/// the daemon may already own the shell even though its acknowledgement was
-/// lost. Starting a local fallback in that case would duplicate the process.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DaemonHydrationFailure {
     AlreadyReserved,
@@ -283,8 +231,6 @@ impl std::fmt::Display for DaemonHydrationFailure {
 fn classify_spawn_rpc_failure(error: PtyDaemonError) -> DaemonHydrationFailure {
     let message = format!("daemon spawn: {error}");
     match error {
-        // Serialization happens before the frame is written. These daemon
-        // errors are also produced before `spawn_command` returns a child.
         PtyDaemonError::Serde(_) => DaemonHydrationFailure::SafeToFallback(message),
         PtyDaemonError::Daemon(ref daemon_message)
             if daemon_message == "argv is empty"
@@ -292,27 +238,14 @@ fn classify_spawn_rpc_failure(error: PtyDaemonError) -> DaemonHydrationFailure {
                 || daemon_message.starts_with("spawn: ") => {
             DaemonHydrationFailure::SafeToFallback(message)
         }
-        // A transport failure can happen after acceptance. A generic daemon
-        // error is uncertain too: reader/writer setup happens after the child
-        // is spawned, and "already exists" proves a daemon session is live.
-        // Treat every other variant as retry-only rather than duplicating it.
         _ => DaemonHydrationFailure::Ambiguous(message),
     }
 }
 
 fn classify_attach_rpc_failure(error: PtyDaemonError) -> DaemonHydrationFailure {
-    // Attach follows either a successful Spawn or a List result proving the
-    // session already exists, so no attach error permits a replacement spawn.
     DaemonHydrationFailure::Ambiguous(format!("daemon attach: {error}"))
 }
 
-/// Classify a failure to acquire the workspace's daemon client. At this stage
-/// errors that mean "nothing usable is listening" — connection refused,
-/// missing socket, daemon spawn failure, circuit breaker open — safely permit
-/// a local in-process shell, which keeps normal cold-start working when the
-/// daemon is absent or disabled. A timeout or an accept-then-EOF, however,
-/// means something answered the dial: possibly a stalled daemon that still
-/// owns live shells, so those stay retry-only.
 fn classify_client_acquisition_failure(error: PtyDaemonError) -> DaemonHydrationFailure {
     let message = format!("daemon client: {error}");
     match error {
@@ -323,12 +256,6 @@ fn classify_client_acquisition_failure(error: PtyDaemonError) -> DaemonHydration
     }
 }
 
-/// Classify a failure of the workspace-level List RPC. List only runs on a
-/// client whose connection already succeeded, so a daemon process exists; no
-/// List error — least of all a timeout against a stalled-but-alive daemon —
-/// proves the sessions are absent. Spawning local replacements here would
-/// duplicate live shells and orphan their agents, so every variant is
-/// retry-only, matching the spawn/attach classifiers above.
 fn classify_list_rpc_failure(error: PtyDaemonError) -> DaemonHydrationFailure {
     DaemonHydrationFailure::Ambiguous(format!("daemon list: {error}"))
 }
@@ -410,8 +337,6 @@ async fn replay_pending_local_restart<R: Runtime>(
         }
     }
     if pending.replacement_active {
-        // An earlier attempt committed the successor before the layout
-        // changed. Finish that handoff without contacting the old shell.
         return Ok(LocalRestartReplay::UseReplacement);
     }
     if pending.shell_id.is_none()
@@ -423,17 +348,12 @@ async fn replay_pending_local_restart<R: Runtime>(
                 && shell.session_id == session_id.as_str()
         })
     {
-        // The local slot survived a lost Close. The journal and inventory
-        // allow reattachment to it, without replaying an unguarded Close.
         return Ok(LocalRestartReplay::AttachSurvivingTokenless);
     }
     if existing.is_some_and(|shell| pending.shell_id.is_none() || shell.shell_id != pending.shell_id) {
-        // Preserve a live tokenless shell or a different guarded shell.
         return Ok(LocalRestartReplay::None);
     }
     if pending.shell_id.is_none() && !pending.acknowledged {
-        // List omits in-flight spawns. The journal reserved another session
-        // ID so the pane can recover without taking over this daemon identity.
         return Ok(LocalRestartReplay::UseReplacement);
     }
     let retired_shell = pending.shell_id.map(|shell_id| PendingDaemonClose {
@@ -447,7 +367,6 @@ async fn replay_pending_local_restart<R: Runtime>(
     });
 
     if !pending.acknowledged || existing.is_some() {
-        // Only a guarded close can be replayed without touching a replacement.
         let Some(shell_id) = pending.shell_id.filter(|_| client.supports_guarded_shells()) else {
             return Err(DaemonHydrationFailure::RequiresGuardedRecovery);
         };
@@ -659,17 +578,6 @@ pub(crate) async fn spawn_pty_for_session_via_daemon<R: Runtime>(
         .unwrap_or(Ok(()))
 }
 
-/// Hydrate every missing terminal in one workspace using a single narrow state
-/// plan, one daemon client, and exactly one daemon List. Attach/spawn RPCs fan
-/// out only after that map exists and are capped to a small concurrency.
-///
-/// The outer caller decides local fallback vs remote Failed UI for returned
-/// per-session failures. A setup/List error happens before any reservation;
-/// failures after reservation are cleaned by `SessionSpawnReservation`.
-/// Workspace-level errors come back pre-classified: only client-acquisition
-/// errors proving the daemon is absent allow a local fallback, while List
-/// failures (including timeouts) are always retry-only because the daemon
-/// may still own every listed shell.
 pub(super) async fn hydrate_workspace_via_daemon<R: Runtime>(
     app: AppHandle<R>,
     plan: PtyHydrationPlan,
@@ -679,8 +587,6 @@ pub(super) async fn hydrate_workspace_via_daemon<R: Runtime>(
     let terminal_state: State<'_, PtyState> = app.state();
     let sessions = terminal_state.sessions.clone();
     let pending: Vec<_> = match restart {
-        // Reconnect already owns this session. Keep that reservation while
-        // acquiring the daemon and reading its inventory.
         Some(reservation) => plan
             .sessions
             .into_iter()
@@ -738,9 +644,6 @@ pub(super) async fn hydrate_workspace_via_daemon<R: Runtime>(
         }
     }
 
-    // A device workspace's terminals start in an absolute directory there.
-    // Resolving it can cost an SSH round trip, so it overlaps the tunnel
-    // setup and is dropped if the client can't be acquired.
     let device_dir = async {
         Ok::<_, PtyDaemonError>(if is_remote {
             Some(resolve_device_spawn_dir(&app, &workspace).await)
@@ -777,9 +680,6 @@ pub(super) async fn hydrate_workspace_via_daemon<R: Runtime>(
     };
     let mut existing = listed;
 
-    // Filesystem-backed scrollback lookup, CLI-shim creation, and workspace
-    // env derivation stay off the async worker. One preparation task serves
-    // every pane in the workspace.
     let prep_workspace = workspace.clone();
     let prep_sessions: Vec<_> = pending.iter().map(|(session, _)| session.clone()).collect();
     let prep_device_dir = device_dir.clone();
@@ -797,8 +697,6 @@ pub(super) async fn hydrate_workspace_via_daemon<R: Runtime>(
                 workspace_env.push((key.into(), value));
             }
         }
-        // One directory walk for the whole workspace: the per-session lookup
-        // re-read and re-parsed every meta file on disk for each pane.
         let wanted: std::collections::HashSet<&str> = prep_sessions
             .iter()
             .map(|session| session.session_id.as_str())
@@ -843,8 +741,6 @@ pub(super) async fn hydrate_workspace_via_daemon<R: Runtime>(
                 "pty.workspace-hydration",
                 hydration_started.elapsed(),
             );
-            // The daemon is alive (List just succeeded) and may own live
-            // shells, so this process-local failure is retry-only.
             return Err(DaemonHydrationFailure::Ambiguous(
                 "PTY hydration preparation worker panicked".to_string(),
             ));
@@ -943,9 +839,6 @@ impl GuardedShellOwnership {
                 return Ok(false);
             }
 
-            // Close observes the registered ID and waits for this lease
-            // before transferring ownership. The write also retires local
-            // fallback proof before any RPC can create the shell.
             let remembered = app.try_state::<DatabaseStore>()
                 .ok_or_else(|| "Terminal shell ownership database is unavailable".to_owned())
                 .and_then(|db| db.remember_daemon_shell(&owner.shell));
@@ -957,12 +850,8 @@ impl GuardedShellOwnership {
                             runtime.daemon_reconciliation = None;
                         }
                     });
-                    // List omits active spawns. A fresh local shell could
-                    // duplicate another shell whose outcome is unknown.
                     return Err(DaemonHydrationFailure::OwnershipUnavailable(error));
                 }
-                // Attachment does not create a shell. The runtime retains
-                // the exact cleanup target if disk is unavailable.
                 log::error!("Could not remember existing daemon shell for {}: {error}", owner.shell.session_id);
             }
             Ok(true)
@@ -1003,14 +892,6 @@ impl GuardedShellOwnership {
     }
 }
 
-/// Daemon-backed shell spawn — the persistent equivalent of
-/// `spawn_pty_for_session_in_process`. Mirrors the env construction,
-/// scrollback restore, and session-adapter wiring of the in-process path
-/// so user-typed commands inside the shell get the same Codemux context
-/// AND reopening a previously-killed agent triggers the same
-/// `claude --continue` / adapter-driven resume the in-process path does.
-/// `device_dir` is where a device workspace's terminals start there, the
-/// directory `workspace_env` names; `None` for a local workspace.
 async fn spawn_prepared_session<R: Runtime>(
     app: AppHandle<R>,
     workspace: Arc<PtyHydrationWorkspace>,
@@ -1036,8 +917,6 @@ async fn spawn_prepared_session<R: Runtime>(
             if let Some(fence) = pending_close.take() {
                 #[cfg(test)]
                 super::tests::notify_hydration_waiting_for_close(&session_id);
-                // A rollback leaves this generation eligible. An accepted
-                // close can remove even a runtime whose generation was nil.
                 if fence.wait_for_commit().await {
                     break None;
                 }
@@ -1113,9 +992,6 @@ async fn spawn_prepared_session<R: Runtime>(
         (Some(_), false) => None,
         (None, _) if client.supports_prepared_spawn() => Some(Uuid::new_v4()),
         (None, _) => {
-            // A new shell needs a permit the daemon can revoke if its pane
-            // closes before Spawn arrives. List omits in-flight spawns,
-            // so a restored session needs stronger proof for local fallback.
             if workspace.host_id.is_none() && !reconciling {
                 let can_fallback = if session.daemon_unused {
                     Ok(true)
@@ -1133,7 +1009,6 @@ async fn spawn_prepared_session<R: Runtime>(
         }
     };
     if reconciling && shell_id.is_none() && !attach_surviving_tokenless {
-        // Recovery can outlive the pane and must own its exact shell.
         return Err(DaemonHydrationFailure::RequiresGuardedRecovery);
     }
     let workspace_id = workspace.workspace_id.clone();
@@ -1143,8 +1018,6 @@ async fn spawn_prepared_session<R: Runtime>(
         return Err(DaemonHydrationFailure::AlreadyReserved);
     }
     if reattached && shell_id.is_none() {
-        // A listed shell disproves local-only ownership even when an older
-        // daemon cannot supply a UUID for the guarded ownership write.
         forget_fallback_for_listed_shell(
             &app,
             &workspace_id,
@@ -1177,19 +1050,6 @@ async fn spawn_prepared_session<R: Runtime>(
         }
     }
 
-    // ── Scrollback restore + adapter resume parity with in-process path.
-    //
-    // If there's saved scrollback for this session id, and the session-
-    // restore setting is on, we (a) use the original cwd so CWD-scoped
-    // tools like `claude --resume` find their state, and (b) capture an
-    // `auto_resume_command` that we'll write into the shell after spawn.
-    // Mirrors `spawn_pty_for_session_in_process` lines around 1166-1200.
-    // Remote workspaces spawn into their directory on the host
-    // (`device_dir`: `remote_cwd` or the conventional
-    // `~/.codemux/worktrees/<project>/<branch>`, made absolute) rather
-    // than the local cwd — the workspace's `cwd` field is a
-    // local-filesystem path that doesn't exist on the remote host. Local
-    // workspaces keep using the local cwd as before.
     let mut effective_cwd = if let Some(computed) = device_dir {
         crate::trace_cloud_push!(
             "[codemux::terminal::daemon_backed] remote cwd for {session_id}: \
@@ -1235,46 +1095,16 @@ async fn spawn_prepared_session<R: Runtime>(
             pane_id_for_env = Some(pane_id.clone());
         }
 
-        // For the agent-relaunch command, prefer the IN-MEMORY snapshot
-        // because the disk-side scrollback meta is only persisted on
-        // explicit close (via flush_cache_to_disk) — not on every
-        // keystroke. So a user who opens Claude, sends one message,
-        // and immediately pushes has no disk meta yet, and the disk
-        // lookup returns None. The in-memory snapshot has the original
-        // command from the moment the preset was applied
-        // (update_terminal_session_command in commands/presets.rs).
         let in_memory_original = session.original_command.clone();
 
         if is_remote {
-            // Remote: keep the conventional remote cwd; relaunch with a
-            // CURATED subset of the original command's args, NOT the full
-            // thing. The full command often carries laptop-specific args
-            // like `--system-prompt "$CODEMUX_AGENT_CONTEXT"` that the agent
-            // on the remote rejects (different version, different env
-            // content). `build_agent_relaunch_command` keeps only the binary
-            // plus the per-agent resume args:
-            //   - claude → [--dangerously-skip-permissions] [--resume <uuid>]
-            //     (the JSONLs were rsynced by the push flow so --resume
-            //     continues the conversation).
-            //   - opencode → --session <id> when the push synced one (id in
-            //     adapter_captures), else --continue (issue #16; the host's
-            //     opencode.db received the session via export/import).
             let full = in_memory_original.clone().or_else(|| {
                 disk_meta
                     .as_ref()
                     .and_then(|(_, _, m)| m.original_command.clone())
             });
-            // Resume identifiers captured in the in-memory snapshot:
-            // claude's hook-captured UUID, opencode's push-synced session id.
             let claude_uuid = session.adapter_captures.get("claude_session_id").cloned();
             let opencode_session_id = session.adapter_captures.get("opencode_session_id").cloned();
-            // GATE: only synthesize a relaunch command when there's evidence
-            // this is genuinely a relaunch (persisted disk meta or a captured
-            // agent session id). If neither is set we're racing a fresh
-            // `apply_preset` call that will write the command itself —
-            // synthesizing here would duplicate the write and leak the
-            // command into the agent's input box (the Linux preset-leak bug).
-            // See the local branch below for the full rationale.
             let has_evidence = should_synthesize_agent_relaunch(
                 disk_meta.is_some(),
                 claude_uuid.is_some() || opencode_session_id.is_some(),
@@ -1313,19 +1143,6 @@ async fn spawn_prepared_session<R: Runtime>(
                 );
             }
         } else {
-            // Local: use the SAME in-memory-first strategy as the
-            // remote branch. Pull-back lands here (the workspace was
-            // just migrated from remote → local, scrollback meta
-            // isn't persisted yet because the user hasn't closed
-            // the app since the migration). Reading only disk_meta
-            // means a fresh shell spawns instead of relaunching the
-            // agent — exactly the bug the user reported on pull-back.
-            //
-            // For the rare case where in_memory_original is missing
-            // AND disk_meta is present (e.g. an app-restart respawn
-            // before the user has interacted), we still fall back to
-            // the disk path which uses the full resolve_resume_command
-            // pipeline (more accurate, includes per-adapter args).
             let full = in_memory_original.clone().or_else(|| {
                 disk_meta
                     .as_ref()
@@ -1334,11 +1151,6 @@ async fn spawn_prepared_session<R: Runtime>(
             let claude_uuid = session.adapter_captures.get("claude_session_id").cloned();
             let opencode_session_id = session.adapter_captures.get("opencode_session_id").cloned();
 
-            // Prefer the existing scrollback+adapter pipeline when
-            // BOTH disk_meta and adapter_state are available — it
-            // handles all the per-adapter quirks the bare-binary
-            // path doesn't. Otherwise synthesize like the remote
-            // branch does.
             if let (Some(adapter_state), Some((ws_id, pane_id, meta))) = (
                 app.try_state::<crate::session_adapters::AdapterState>(),
                 disk_meta.as_ref(),
@@ -1423,8 +1235,6 @@ async fn spawn_prepared_session<R: Runtime>(
         ("CODEMUX_SESSION_ID".into(), session_id.clone()),
         ("CODEMUX_BROWSER_CMD".into(), "codemux browser".into()),
     ];
-    // `codemux browser open` is a socket write: with the owner lock on it
-    // would stop to ask for the passphrase, so keep the user's own opener.
     if !crate::owner_auth::lock_enabled() {
         env.push(("BROWSER".into(), "codemux browser open".into()));
     }
@@ -1453,15 +1263,10 @@ async fn spawn_prepared_session<R: Runtime>(
         Some(restart_token),
     );
 
-    // A Claude typed in this shell must not find an entry an older build
-    // wrote above its folder (see `mcp_cleanup::before_launch`).
     if !reattached && !is_remote {
         crate::mcp_cleanup::before_launch(std::path::Path::new(&effective_cwd)).await;
     }
 
-    // Publish the exact cleanup target before sending an effectful RPC.
-    // Closing the pane starts a separate worker that waits for this lock.
-    // Keeping it until install or failure orders cleanup after Spawn/Attach.
     let guarded_target = reservation.reconciliation.as_ref().zip(shell_id).map(|(recovery, shell_id)| {
         GuardedShellOwnership {
             shell: PendingDaemonClose {
@@ -1488,9 +1293,6 @@ async fn spawn_prepared_session<R: Runtime>(
     } else {
         None
     };
-    // Idempotent reattach decision comes from the workspace-level List. The
-    // caller performs exactly one List and maps it before any pane tasks fan
-    // out, so an eight-pane activation never sends eight identical RPCs.
     let spawn_result = if let Some(existing) = existing {
         crate::trace_cloud_push!(
             "[trace:{session_id}] DECISION=reattach pid={} at t={}ms",
@@ -1520,9 +1322,6 @@ async fn spawn_prepared_session<R: Runtime>(
             }
             return Err(failure);
         }
-        // List omits in-flight spawns. Prepare checks their slot and
-        // replaces any unused permit, so this acknowledgement proves
-        // the previous attempt cannot produce a shell.
         ownership.resolve(&app, ShellResolution::Current).await;
         if !reservation.is_current() {
             return Err(DaemonHydrationFailure::AlreadyReserved);
@@ -1541,8 +1340,6 @@ async fn spawn_prepared_session<R: Runtime>(
         Err(error) => {
             let failure = classify_spawn_rpc_failure(error);
             if let Some(ownership) = guarded_target.as_ref().filter(|_| failure.allows_local_fallback()) {
-                // This attempt did not create a shell. Keep unresolved IDs
-                // from earlier attempts while restoring normal fallback.
                 ownership.resolve(&app, ShellResolution::Rejected { allow_ordinary_retry: !reconciling }).await;
             }
             return Err(failure);
@@ -1568,24 +1365,14 @@ async fn spawn_prepared_session<R: Runtime>(
     let mut rx = match attachment {
         Ok(rx) => rx,
         Err(error) => {
-            // Keep a successfully spawned daemon session available for retry.
-            // The cleanup target survives the failure for an explicit close.
             return Err(classify_attach_rpc_failure(error));
         }
     };
     if let Some(ownership) = guarded_target.as_ref().filter(|_| reattached) {
-        // A guarded attach proves this is the installed shell. Keep prior
-        // identities through failed attachments, where List can be stale.
         ownership.resolve(&app, ShellResolution::Current).await;
     }
 
     let writer = DaemonWriter::new(client.clone(), session_id.clone());
-    // If we reattached to an existing daemon session, the agent (or
-    // bash) is ALREADY running there. We must NOT auto-write the
-    // preset/resume command — that would type the command as a chat
-    // message into the running agent (the "claude" appearing as a
-    // message bug). Only write on fresh_spawn where the new bash
-    // genuinely needs the agent launched.
     let auto_resume_clone = if reattached {
         crate::trace_cloud_push!(
             "[trace:{session_id}] reattached — suppressing auto-write of resume command"
@@ -1608,13 +1395,8 @@ async fn spawn_prepared_session<R: Runtime>(
         runtime.daemon_reconciliation = None;
         runtime.daemon_shell_id = shell_id;
         runtime.daemon_route = route_for_runtime;
-        // On reattach, skip_preset_launch must ALSO be true so the
-        // preset launcher (separate from auto-write) doesn't fire
-        // a preset write into the live agent.
         runtime.skip_preset_launch = reattached || auto_resume_clone.is_some();
         runtime.resume_command = auto_resume_clone.clone();
-        // Same as the agent path — capture the client so resize/close
-        // route to the daemon that actually owns this session id.
         runtime.daemon_client = Some(client_for_runtime);
         Some(super::recompute_flow_paused(runtime))
     }).flatten();
@@ -1627,13 +1409,6 @@ async fn spawn_prepared_session<R: Runtime>(
         super::forward_flow_control_to_daemon(&sessions, &session_id);
     }
 
-    // Preflight: for remote workspaces, verify the agent binary
-    // we're about to write actually exists on the remote host. If
-    // it doesn't, emit a Failed lifecycle event with an actionable
-    // install message INSTEAD of writing the command into bash and
-    // letting the user see a confusing "bash: claude: command not
-    // found" inline. Only runs for remote + fresh-spawn (not
-    // reattach — if we're reattaching, the agent's already running).
     if is_remote && !reattached {
         if let Some(ref command) = auto_resume_clone {
             let binary = command.split_whitespace().next().unwrap_or("").to_string();
@@ -1678,14 +1453,8 @@ async fn spawn_prepared_session<R: Runtime>(
                                     },
                                     Some(restart_token),
                                 );
-                                // Don't write the command — let the bare bash
-                                // prompt remain on the pane as a fallback.
                                 return Ok(DaemonSpawnOutcome::DaemonShell);
                             }
-                            // result == "OK" → proceed to write.
-                            // result == anything-else (SSH error, etc.) →
-                            // proceed anyway; transient SSH failures
-                            // shouldn't block legitimate spawns.
                         }
                     }
                 }
@@ -1693,13 +1462,6 @@ async fn spawn_prepared_session<R: Runtime>(
         }
     }
 
-    // Send the resume command via the same write-when-ready path the
-    // in-process spawn uses. Because our `DaemonWriter` is already in
-    // `runtime.writer`, this lands at the daemon, which writes to the
-    // master fd; the shell sees it as if the user typed it.
-    //
-    // Already gated to None on reattach above, so this no-ops in the
-    // reattach path even though we still iterate the if-let.
     if let Some(command) = auto_resume_clone {
         let sessions_for_command = sessions.clone();
         let session_id_for_command = session_id.clone();
@@ -1725,10 +1487,6 @@ async fn spawn_prepared_session<R: Runtime>(
         Some(restart_token),
     );
 
-    // ── Reader task: drain the daemon's mpsc into queue_or_send_output AND
-    // feed the adapter line scanner so agents like Claude Code can capture
-    // their session ID for `--resume`. Parity with the in-process read
-    // loop's line buffer at terminal/mod.rs:1377.
     let adapter_clone: Option<crate::session_adapters::AdapterState> = app
         .try_state::<crate::session_adapters::AdapterState>()
         .map(|s| s.inner().clone());
@@ -1748,7 +1506,6 @@ async fn spawn_prepared_session<R: Runtime>(
         let mut line_buf: Vec<u8> = Vec::new();
         let mut reset_before_replay = reconciling && reattached;
         while let Some(mut chunk) = rx.recv().await {
-            // Adapter scanner (cheap when has_scanner=false).
             if has_scanner {
                 if let Some(ref adapter) = adapter_clone {
                     for &byte in &chunk {
@@ -1764,8 +1521,6 @@ async fn spawn_prepared_session<R: Runtime>(
                 }
             }
             if std::mem::take(&mut reset_before_replay) {
-                // Mounted viewers already rendered the old stream. Reset
-                // before replaying the daemon's snapshot into those viewers.
                 chunk = [crate::pty_daemon::server::RESYNC_PREFIX, &chunk].concat();
             }
             queue_or_send_output_if_current(&read_sessions, &read_session_id, chunk, Some(restart_token));
@@ -1773,8 +1528,6 @@ async fn spawn_prepared_session<R: Runtime>(
         crate::trace_cloud_push!(
             "[codemux::terminal::daemon_backed] shell read loop ended for {read_session_id}"
         );
-        // Skip emit if this is a stale read task whose session was
-        // already replaced by a fresh spawn. See `emit_exited_if_client_owner`.
         super::emit_exited_if_client_owner(
             &read_app,
             &read_sessions,
@@ -1812,14 +1565,11 @@ impl PreparedDaemonClose {
     }
 }
 
-/// One queue and worker per workspace daemon route. A closed pane's cleanup
-/// stays in the journal until the daemon acknowledges it.
 #[derive(Default)]
 pub(super) struct PendingDaemonCloses {
     routes: Mutex<HashMap<DaemonWorkspaceRoute, VecDeque<PreparedDaemonClose>>>,
 }
 
-/// Collect unresolved identities without changing a live reservation.
 pub(super) fn prepare_closed_pane_cleanup(
     session_id: &str,
     recovery: &Arc<DaemonReconciliation>,
@@ -1839,8 +1589,6 @@ pub(super) struct CommittedDaemonClose {
 }
 
 impl CommittedDaemonClose {
-    /// Registration takes the same sessions lock as the close caller.
-    /// Seal admission once the exact identities have reached SQLite.
     pub(super) fn seal(&self) {
         for request in &self.requests {
             if let Some(recovery) = &request.recovery {
@@ -1850,7 +1598,6 @@ impl CommittedDaemonClose {
     }
 
     pub(super) fn finish<R: Runtime>(self, app: &AppHandle<R>) {
-        // Archive becomes visible after the shared close finishes.
         if !matches!(&self.intent, LayoutCloseIntent::Archive(_)) {
             crate::state::persist_pending_layout_closes(app, vec![self.intent]);
         }
@@ -1940,9 +1687,6 @@ async fn drain_pending_daemon_closes<R: Runtime>(
         let request = pending.routes.lock().unwrap_or_else(|error| error.into_inner())
             .get_mut(&route).and_then(VecDeque::pop_front);
         if let Some(request) = request {
-            // A live restart may have sent one of these RPCs before the pane
-            // was closed. Let it finish before sending CloseOwned. The seal
-            // taken by prepare prevents any later RPC publishing a new UUID.
             let captured_client = match request.recovery {
                 Some(recovery) => recovery.target.lock().await.client.clone(),
                 None => None,
@@ -1988,8 +1732,6 @@ async fn drain_pending_daemon_closes<R: Runtime>(
             continue;
         }
 
-        // Release only the worker's tunnel. The workspace may have moved
-        // to another host and installed a different active connection.
         if let Some(tunnel) = cleanup_tunnel.get_mut().take() {
             tunnel.shutdown().await;
         }
@@ -2015,22 +1757,15 @@ where
     }
 }
 
-/// Acknowledgement for one queued input write. Internal callers await it after
-/// releasing the shared sessions lock; terminal typing drops it (see
-/// `admit_pty_input`), which routes a failure to the session's next input.
 pub(crate) type WriteAck = tokio::sync::oneshot::Receiver<std::io::Result<()>>;
 
 type QueuedWrite = (Vec<u8>, tokio::sync::oneshot::Sender<std::io::Result<()>>);
 
-/// Upper bound on input merged into one daemon write by the drain task.
 const MAX_COALESCED_INPUT: usize = 64 * 1024;
 
-/// One ordered input queue per session, shared by IPC and synchronous input.
-/// Each caller receives its own daemon acknowledgement or error.
 #[derive(Clone)]
 pub(crate) struct DaemonWriter {
     queue: tokio::sync::mpsc::UnboundedSender<QueuedWrite>,
-    /// Failure of a write whose acknowledgement nobody awaited.
     unawaited_failure: Arc<std::sync::Mutex<Option<std::io::Error>>>,
 }
 
@@ -2041,8 +1776,6 @@ impl DaemonWriter {
         let drain_failure = Arc::clone(&unawaited_failure);
         tauri::async_runtime::spawn(async move {
             while let Some((mut data, reply)) = pending.recv().await {
-                // Merge input queued while the previous write was in flight,
-                // so a typing burst costs one daemon round trip, not one each.
                 let mut replies = vec![reply];
                 while data.len() < MAX_COALESCED_INPUT {
                     let Ok((more, reply)) = pending.try_recv() else {
@@ -2149,7 +1882,6 @@ mod tests {
             "/usr/bin/fish"
         );
 
-        // Remote panes retain Bash even when the desktop's default is Fish.
         session.argv = vec!["bash".into()];
         assert_eq!(
             super::shell_for_daemon_session(Some(&session), "/usr/bin/fish"),
@@ -2157,7 +1889,6 @@ mod tests {
         );
     }
 
-    /// Read one `Write` request off the fake daemon socket.
     async fn read_test_write(
         reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>,
     ) -> (u64, Vec<u8>) {
@@ -2260,7 +1991,6 @@ mod tests {
                 .record_layout_close(&intent, &close.records().collect::<Vec<_>>()).unwrap();
             recovery.seal_for_close();
             assert!(!recovery.register_shell(uuid::Uuid::new_v4()));
-            // The close command's layout save and both daemon requests are pending.
         }
 
         let relaunched = tauri::test::mock_app();
@@ -2272,7 +2002,6 @@ mod tests {
         assert_eq!(intents, [intent.clone()]);
         assert_eq!(jobs.len(), 2);
         assert!(jobs.iter().all(|job| job.route == route));
-        // A fallback save cannot acknowledge a close against the set-aside layout.
         std::fs::write(&layout_path, b"invalid layout").unwrap();
         assert!(state::load_persisted_state_checked().unwrap().is_none());
         assert!(state::layout_recovery_pending());
@@ -2353,7 +2082,6 @@ mod tests {
         super::resume_pending_daemon_closes(relaunched.handle(), jobs);
         assert_eq!(tokio::time::timeout(Duration::from_secs(5), seen.recv()).await.unwrap(), Some(shell_ids[0]));
         allow_ack.send(()).await.unwrap();
-        // Observing the second request proves the first ACK was processed.
         assert_eq!(tokio::time::timeout(Duration::from_secs(5), seen.recv()).await.unwrap(), Some(shell_ids[1]));
         assert_eq!(db.pending_daemon_closes().unwrap().len(), 2);
         assert_eq!(std::fs::read(root.join("layout.json")).unwrap(), stale_layout);
@@ -2453,7 +2181,6 @@ mod tests {
         let first_ack = writer.enqueue(b"command").unwrap();
         let (first_id, first) = read_test_write(&mut reader).await;
         assert_eq!(first, b"command");
-        // Input queued while a write is in flight goes out next, merged in order.
         let second_ack = writer.enqueue(b"\r").unwrap();
         let third_ack = writer.enqueue(b"ls").unwrap();
         let mut line = String::new();
@@ -2550,7 +2277,6 @@ mod tests {
         }
         let sessions = Arc::new(Mutex::new(runtimes));
 
-        // An unacknowledged write to one session doesn't hold up another.
         admit_pty_input(&sessions, "slow", b"a").unwrap();
         let (slow_id, slow) = read_test_write(&mut reader).await;
         assert_eq!(slow, b"a");
@@ -2567,8 +2293,6 @@ mod tests {
         )
         .await;
 
-        // The unawaited failure is reported by the session's next input,
-        // which is still queued.
         let slow_writer = sessions.lock().unwrap()["slow"].daemon_writer.clone().unwrap();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
         while slow_writer.unawaited_failure.lock().unwrap().is_none() {
@@ -2660,10 +2384,6 @@ mod tests {
 
     #[test]
     fn list_failures_never_allow_local_fallback() {
-        // List runs on a connection that already succeeded, so a daemon
-        // process exists. A List timeout against a stalled-but-alive daemon
-        // proves nothing about session non-existence; spawning local
-        // replacements would duplicate live shells and orphan their agents.
         for error in [
             PtyDaemonError::Timeout,
             PtyDaemonError::Closed,
@@ -2681,9 +2401,6 @@ mod tests {
 
     #[test]
     fn client_acquisition_refusals_allow_fallback_but_timeouts_do_not() {
-        // Nothing listening (cold start with the daemon absent/disabled,
-        // circuit breaker open, spawn failure) must keep falling back so the
-        // user still gets a working terminal.
         let refused = classify_client_acquisition_failure(PtyDaemonError::Io(
             std::io::Error::from(std::io::ErrorKind::ConnectionRefused),
         ));
@@ -2693,8 +2410,6 @@ mod tests {
         ));
         assert!(circuit_open.allows_local_fallback());
 
-        // A timeout or accept-then-EOF means something answered the dial —
-        // possibly a stalled daemon that still owns live shells.
         let timed_out = classify_client_acquisition_failure(PtyDaemonError::Timeout);
         assert!(!timed_out.allows_local_fallback());
         let eof = classify_client_acquisition_failure(PtyDaemonError::Closed);
@@ -2750,13 +2465,9 @@ mod tests {
         server.await.unwrap();
     }
 
-    // ── build_agent_relaunch_command: per-agent resume synthesis ──
-
     #[test]
     fn agent_relaunch_command_per_agent() {
-        // (original command, claude uuid, opencode session id, expected)
         let cases = [
-            // Claude resumes its captured UUID and keeps skip-perms.
             (
                 Some("claude --dangerously-skip-permissions"),
                 Some("uuid-abc"),
@@ -2764,20 +2475,15 @@ mod tests {
                 Some("claude --dangerously-skip-permissions --resume uuid-abc"),
             ),
             (Some("claude"), None, None, Some("claude")),
-            // A stray opencode capture must not give claude `--session`.
             (Some("claude"), None, Some("ses_should_ignore"), Some("claude")),
-            // Issue #16: a pushed/pulled opencode pane resumes the synced
-            // session by id, else continues the cwd's most recent one.
             (Some("opencode"), None, Some("ses_abc123"), Some("opencode --session ses_abc123")),
             (Some("opencode"), None, None, Some("opencode --continue")),
-            // opencode resume args never carry skip-perms.
             (
                 Some("opencode --dangerously-skip-permissions"),
                 None,
                 Some("ses_x"),
                 Some("opencode --session ses_x"),
             ),
-            // Non-resume agents relaunch as the bare binary.
             (Some("codex --foo bar"), None, None, Some("codex")),
             (Some(""), None, None, None),
             (None, None, None, None),
@@ -2830,13 +2536,8 @@ mod tests {
         }
     }
 
-    // ── remote_spawn_cwd: where a host-backed terminal lands on the host ──
-
     #[test]
     fn remote_spawn_cwd_prefers_remote_cwd_for_attach_in_place() {
-        // The whole point of "open on host": the terminal spawns in the
-        // workspace's REAL on-host directory (which can be an arbitrary,
-        // agent-created path), not a reconstructed conventional path.
         let store = crate::state::AppStateStore::default();
         let wid = store.create_remote_attach_workspace(
             "demo".into(),
@@ -2865,9 +2566,6 @@ mod tests {
 
     #[test]
     fn remote_spawn_cwd_falls_back_to_conventional_without_remote_cwd() {
-        // Pushed workspaces (and any host workspace whose path we don't
-        // know) fall back to the conventional `~/.codemux/worktrees/...`
-        // layout. `None` exercises the safe defaults.
         let cwd = super::remote_spawn_cwd(None);
         assert!(cwd.contains("worktrees"), "got {cwd}");
         assert!(cwd.contains("workspace"), "default project name; got {cwd}");
@@ -2876,10 +2574,6 @@ mod tests {
 
     #[test]
     fn pushed_terminal_env_names_absolute_device_paths() {
-        // A push only stamps `host_id`, so its terminals start in the
-        // conventional `~` path. The daemon expands `~` in the cwd but sets
-        // env verbatim, so the env must be built from the path resolved
-        // with the device's home.
         let local_worktree = "/home/zeus/.codemux/worktrees/app/feat-x";
         let ws = crate::state::PtyHydrationWorkspace {
             workspace_id: "ws-pushed".into(),

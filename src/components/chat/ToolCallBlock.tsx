@@ -8,21 +8,12 @@ const PREVIEW_LINES = 12;
 interface Props {
   content: unknown;
   error?: boolean;
-  /** Override the auto-stringified text (e.g. a tool input payload). */
   text?: string;
 }
 
-/**
- * Tier-3 content block. Recessed monospace surface. No header bar, no
- * syntax highlighting. Diffs stay neutral per the skill's explicit
- * "no green/red" rule.
- */
 export function ToolCallBlock({ content, error, text }: Props) {
   const [expanded, setExpanded] = useState(false);
   const body = text ?? contentToString(content);
-  // An image-only tool result stringifies to nothing (image blocks are
-  // filtered out and rendered as thumbnails elsewhere). Render nothing
-  // rather than an empty recessed box.
   if (body.trim() === "") return null;
   const lines = body.split("\n");
   const showToggle = lines.length > PREVIEW_LINES;

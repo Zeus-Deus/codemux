@@ -8,11 +8,6 @@ import type {
   AgentChatTurnCheckpointRevertedPayload,
 } from "@/tauri/events";
 
-/**
- * Capture the event handlers the hook registers so a test can push a live
- * checkpoint event, and keep the mount-time list fetch pending so its
- * resolution can be ordered AFTER that event.
- */
 const { agentChatListTurnCheckpoints, handlers, unlisten } = vi.hoisted(() => ({
   agentChatListTurnCheckpoints: vi.fn(),
   unlisten: vi.fn(),
@@ -110,7 +105,6 @@ describe("useAgentChatTurnCheckpoints", () => {
     });
     expect(result.current).toHaveLength(1);
 
-    // The pre-event snapshot lands late and must not clobber the event.
     await act(async () => {
       resolveList([]);
     });
@@ -342,7 +336,6 @@ describe("useAgentChatTurnCheckpoints", () => {
       const { unmount } = renderHook(() =>
         useAgentChatTurnCheckpoints("t1"),
       );
-      // Let asynchronous listener registration finish before cleanup.
       await act(async () => {});
       expect(unlisten).not.toHaveBeenCalled();
       unmount();

@@ -11,7 +11,6 @@ vi.mock("@/lib/agent-chat/side-chat", async (importOriginal) => ({
 vi.mock("@/components/workflows/launch-chat-workflow", () => ({ launchChatWorkflow: workflowMocks.launch }));
 vi.mock("@/components/workflows/use-workflows-available", () => ({ useWorkflowsAvailable: () => workflowMocks.available }));
 
-// Native IPC seam only: keep the real pane subscription and task components.
 vi.mock("@/lib/delegation", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/delegation")>(),
   delegationList: vi.fn().mockResolvedValue([]),
@@ -22,12 +21,7 @@ let currentMessages: unknown[] = [];
 let useRealTranscript = false;
 let useRealComposer = false;
 let composerRenders = 0;
-// Overridable per-test: thread -> messages map so the new race-fix
-// tests can observe which slice AgentChatPane subscribes to.
 let currentThreadsMap: Record<string, unknown[]> = {};
-// Per-thread slice field overrides (mode, permissionMode, etc.)
-// used by the mode-pill removal tests to seed an "ask" or "plan"
-// pill state before the X-button click.
 type SliceOverrides = {
   mode?: "default" | "plan" | "ask" | "debug";
   modePriorPermissionMode?: string | null;
@@ -40,14 +34,8 @@ type SliceOverrides = {
   resumeCursor?: Record<string, string> | null;
   hasDebugActivity?: boolean;
   debugActivityResolved?: boolean;
-  /** Composer text — the Thread Scope deferred-worktree submit tests
-   *  seed this so the pane's `draft` (slice.inputDraft) is non-empty. */
   inputDraft?: string;
-  /** Live-turn flag. The send-anchor persistence test flips this to prove
-   *  a turn settling leaves the anchor untouched. */
   streaming?: boolean;
-  /** Durable resume cursor. `undefined` (the default) means "never
-   *  hydrated", which sends the mount effect down the cold path. */
   lastPersistedEventId?: number | null;
   interrupted?: boolean;
   usageLimit?: import("@/lib/agent-chat/types").UsageLimitState | null;
@@ -66,51 +54,29 @@ let currentDraftsById: Record<
 let workspaceIdForPaneOverride: string | null = "ws-home";
 const setShowNewWorkspaceDialogMock = vi.fn();
 const setActiveDraftMock = vi.fn();
-// The recovery path calls these on the draft it finishes materialising.
 const markDraftPromotedMock = vi.fn();
 const clearDraftMock = vi.fn();
-// Hoisted so the model-seed effect tests can observe whether (and
-// with what) setModel was called from inside AgentChatPane's mount.
-// Stable across selector calls — the agent-chat-store mock below
-// reuses this exact spy in every state object it produces.
 const setModelMock = vi.fn();
-// Same hoisting pattern for the mode-pill removal tests so they can
-// assert which slice setters were called with which values.
 const setModeMock = vi.fn();
 const setModePriorMock = vi.fn();
 const setPermissionModeMock = vi.fn();
 const setInputDraftMock = vi.fn();
+const addStagedAttachmentMock = vi.fn();
 const markRequestResolvedMock = vi.fn();
 const setHasDebugActivityMock = vi.fn();
 const setDebugActivityResolvedMock = vi.fn();
-// Hoisted so the mount-seed effect tests (design F) can assert which
-// picker fields the pane restored from the persisted session row.
 const setEffortMock = vi.fn();
 const setContextWindowMock = vi.fn();
 const setServiceTierMock = vi.fn();
 const setResumeCursorMock = vi.fn();
-// Hoisted mock for the bug/chat-agent-empty regression test (an
-// unmount/remount that lands on an existing thread should pull the
-// persisted transcript and overlay it onto the in-memory slice when
-// disk has more rendered messages than memory).
 const hydrateThreadMock = vi.fn();
-// Warm cursor resume: the tail merge and the cursor-invalidate escape
-// hatch the mount effect uses when a read fails.
 const applyPayloadsTailMock = vi.fn();
 const invalidateThreadCursorMock = vi.fn();
-// Mount registration keeps eviction off a displayed thread; the pane just
-// has to call it and run the returned unregister on teardown.
 const unregisterMountedThreadMock = vi.fn();
 const registerMountedThreadMock = vi.fn(() => unregisterMountedThreadMock);
-// Hoisted so the deferred-worktree submit tests can assert the
-// optimistic user bubble was appended to the NEW worktree's thread.
 const appendUserMessageMock = vi.fn();
-/** Stable across `getState()` calls so a test can assert what the pane
- *  imperatively folded into the slice (e.g. Stop's local settle). */
 const applyEventMock = vi.fn();
 
-// Only virtual layout is replaced: provenance tests use real cached transcripts,
-// message rows, markdown, and (where requested) the real Composer.
 vi.mock("@legendapp/list/react", async () => {
   const React = await import("react");
   return { LegendList: React.forwardRef(function List(props: Record<string, any>, ref) {
@@ -167,16 +133,11 @@ vi.mock("./ChatTranscript", async (importOriginal) => {
       data-testid="transcript"
       data-streaming={String(streaming ?? false)}
       data-message-count={messages.length}
-      // The new-turn scroll contract's navigation intent. Empty string
-      // encodes "no anchor" (nothing reserved / rolled back).
       data-send-anchor-nonce={sendAnchor ? String(sendAnchor.nonce) : ""}
       data-send-anchor-client-nonce={sendAnchor?.clientNonce ?? ""}
       data-thread-key={threadKey ?? ""}
       data-jump-card={subagentJumpRequest?.cardId}
       data-jump-child={subagentJumpRequest?.subagentId}
-      // Empty string encodes "no marker timestamp" (plain divider); a
-      // numeric string is the parsed session `created_at` the pane wired
-      // through for the D2 marker.
       data-session-started-at={
         sessionStartedAt == null ? "" : String(sessionStartedAt)
       }
@@ -189,14 +150,10 @@ vi.mock("./ChatTranscript", async (importOriginal) => {
         data-testid="reject-plan"
         onClick={() => onRejectPlan("req-1")}
       />
-      {/* Lets the viewMode-swap test trigger the pane's real
-          onEnterSubagent handler without mounting the full card. */}
       <button
         data-testid="enter-subagent"
         onClick={(event) => onEnterSubagent?.("sub-1", event.ctrlKey || event.metaKey)}
       />
-      {/* Dispatching a queued turn is a send, so it takes the same
-          new-turn scroll contract as a composer submission. */}
       <button
         data-testid="cancel-queued"
         onClick={() => onCancelQueued?.("q-1", "queued follow-up")}
@@ -323,8 +280,6 @@ vi.mock("./Composer", async (importOriginal) => {
     onDraftChange: (draft: string) => void;
   }) => {
     composerRenders++;
-    // The real Composer focuses on the rising edge of `focusOnMount` and
-    // never hands focus back, so a request holds for the stub's lifetime.
     const focusRequested = useRef(false);
     if (focusOnMount) focusRequested.current = true;
     return (
@@ -345,9 +300,6 @@ vi.mock("./Composer", async (importOriginal) => {
         value={draft}
         onChange={(event) => onDraftChange(event.currentTarget.value)}
       />
-      {/* The real composer docks the strip above its pill, so the mock
-          has to render the slot for the pane's drill-in visibility rule to
-          be observable. */}
       <div data-testid="composer-top-strip">{stripSlot}</div>
       <div data-testid="zone1">{zone1Override}</div>
       <div data-testid="below-composer">{belowComposerSlot}</div>
@@ -370,9 +322,6 @@ vi.mock("./Composer", async (importOriginal) => {
         data-testid="mode-activate-debug"
         onClick={() => onModeActivate("debug")}
       />
-      {/* Design G persist coverage: exercise the pane's real picker
-          handlers so the test can assert the fire-and-forget
-          `agentChatUpdateSessionConfig` write. */}
       <button
         data-testid="model-change"
         onClick={() => onModelChange("claude-sonnet-4-6")}
@@ -405,9 +354,6 @@ vi.mock("./Composer", async (importOriginal) => {
         data-testid="standard-mode-change"
         onClick={() => onServiceTierChange?.("default")}
       />
-      {/* Permission-mode picker selection. Per-turn providers have to
-          push the choice onto the LIVE session; per-session ones
-          restart. Both branches are asserted below. */}
       <button
         data-testid="permission-mode-change"
         onClick={() => onPermissionModeChange("ask")}
@@ -418,7 +364,6 @@ vi.mock("./Composer", async (importOriginal) => {
   return { Composer: (props: React.ComponentProps<typeof RealComposer>) => useRealComposer ? <RealComposer {...props} /> : <StubComposer {...props} /> };
 });
 
-// A bound pane should never offer the editable draft toolbar.
 vi.mock("./pickers/ThreadScopeRow", () => ({
   ThreadScopeRow: () => <button data-testid="thread-scope-row-stub" />,
 }));
@@ -447,7 +392,6 @@ vi.mock("@/hooks/use-agent-chat-events", () => ({
 }));
 
 vi.mock("@/tauri/events", async (importOriginal) => ({
-  // Pure payload helper the pane applies to every live event.
   withRetainedImages: (await importOriginal<typeof import("@/tauri/events")>())
     .withRetainedImages,
   onAgentChatDeliveryChanged: vi.fn().mockResolvedValue(() => {}),
@@ -466,28 +410,12 @@ vi.mock("@/tauri/commands", () => ({
   agentChatRetryDelivery: vi.fn().mockResolvedValue(undefined),
   activateWorkspace: vi.fn().mockResolvedValue(undefined),
   agentChatCreatePane: vi.fn().mockResolvedValue("pane-new"),
-  // Provider health is probed only on picker intent or start/send failure.
-  // Keep any explicit failure-path probe pending so no banner state churns
-  // mid-test; banner tests drive the store directly.
   agentChatProviderHealth: vi.fn(() => new Promise(() => {})),
-  // Runtime intent on a pane also warms the provider catalog. Keep that
-  // harvest pending too, so picker state never churns mid-test.
   listChatProviderCapabilities: vi.fn(() => new Promise(() => {})),
-  // The pane's mount-seed effect (design F) fetches the persisted
-  // session row to restore picker config + resume cursor. Default to
-  // `null` (no persisted row) so tests that don't seed a record fall
-  // back to the provider default; the seed tests override per-case.
   agentChatGetSession: vi.fn().mockResolvedValue(null),
   agentChatInterruptTurn: vi.fn().mockResolvedValue(undefined),
-  // The pane's mount-time hydrate effect calls this whenever it lands
-  // with a truthy threadId — return an empty transcript so the effect
-  // short-circuits without exercising the resume path in unit tests.
   agentChatListMessages: vi.fn().mockResolvedValue([]),
-  // Cursor resume reads. `after` returns rows (`{id, payload}`); the
-  // head probe guards against a cursor from a foreign id space.
   agentChatListMessagesAfter: vi.fn().mockResolvedValue([]),
-  // Existing pane scenarios supply complete, small histories through the
-  // shared row-read stub. Paging/error behavior is exercised in cursor-hydrate.
   agentChatListMessagesTail: vi.fn(async (threadId: string) => {
     const { agentChatListMessagesAfter } = await import("@/tauri/commands");
     const rows = await agentChatListMessagesAfter(threadId, null);
@@ -495,18 +423,12 @@ vi.mock("@/tauri/commands", () => ({
   }),
   agentChatListMessagesBefore: vi.fn().mockResolvedValue([]),
   agentChatThreadHeadId: vi.fn().mockResolvedValue(null),
-  // Liveness probe fired right after the transcript read on the
-  // hydrate path. Default to `false` (no live turn) so hydrate keeps its
-  // resume-path behavior unless a test opts into the live-run case.
   agentChatTurnActive: vi.fn().mockResolvedValue(false),
   agentChatListQueuedTurns: vi.fn().mockResolvedValue([]),
   agentChatCancelSavedQueuedTurn: vi.fn().mockResolvedValue(true),
   agentChatEditQueuedTurn: vi.fn().mockResolvedValue(true),
   agentChatMoveQueuedTurn: vi.fn().mockResolvedValue(true),
   agentChatSendSavedQueuedTurn: vi.fn().mockResolvedValue({ turn_id: "", queued_id: null }),
-  // The D2 session-start marker effect looks the active thread up in the
-  // persisted sessions list; default to empty so it clears to the plain
-  // divider unless a test seeds a record.
   agentChatListSessions: vi.fn().mockResolvedValue([]),
   agentChatListTurnCheckpoints: vi.fn().mockResolvedValue([]),
   agentChatForkOrigin: vi.fn().mockResolvedValue(null),
@@ -524,19 +446,10 @@ vi.mock("@/tauri/commands", () => ({
   agentChatStartSession: vi.fn().mockResolvedValue("thread-new"),
   agentChatStopSession: vi.fn().mockResolvedValue(undefined),
   agentChatSwitchProvider: vi.fn().mockResolvedValue("thread-x"),
-  // Picker handlers (design G) mirror every change into this DB-only
-  // persist command, fire-and-forget. Default no-op.
   agentChatUpdateSessionConfig: vi.fn().mockResolvedValue(undefined),
   grepCountPattern: vi.fn().mockResolvedValue(0),
-  // Thread Scope deferred-worktree path — AgentChatPane imports
-  // `createDeferredWorktree` from materialize.ts, which pulls these
-  // command bindings in transitively. Defaults match the shape the
-  // deferred-submit tests assert on; per-test overrides as needed.
   applyPreset: vi.fn().mockResolvedValue(undefined),
   createEmptyWorkspace: vi.fn().mockResolvedValue("ws-empty"),
-  // `createDeferredWorktree` calls the *Result variant. `cwd: null` keeps
-  // the worktree cwd resolving through the store (`waitForWorkspaceCwd`),
-  // matching the pre-fix path these tests assert on.
   createWorktreeWorkspaceResult: vi
     .fn()
     .mockResolvedValue({ workspaceId: "ws-new", cwd: null, adopted: false }),
@@ -545,15 +458,11 @@ vi.mock("@/tauri/commands", () => ({
   generateWorkspaceTitle: vi.fn().mockResolvedValue("AI Workspace Title"),
   getHomeDir: vi.fn().mockResolvedValue("/home/user"),
   renameWorkspace: vi.fn().mockResolvedValue(undefined),
-  // MCP warmup fired on the empty-state mount; no-op in tests.
   primeChatMcp: vi.fn().mockResolvedValue(undefined),
   hostsList: vi.fn().mockResolvedValue([]),
   listMcpServers: vi.fn().mockResolvedValue([]),
   startSkillsWatcher: vi.fn().mockResolvedValue(undefined),
   listChatSlashCommands: vi.fn().mockResolvedValue([]),
-  // Host-scoped source-control preflight behind the composer's hosting
-  // attach rows. Default to a fully usable checkout; the gating tests
-  // override per-case.
   checkProviderAuth: vi.fn().mockResolvedValue({
     kind: "github",
     supported: true,
@@ -561,8 +470,6 @@ vi.mock("@/tauri/commands", () => ({
     authenticated: true,
     username: "test",
   }),
-  // Image staging (imported by the image-staging helper); only invoked
-  // when a test stages an image, which these don't.
   stageChatImage: vi
     .fn()
     .mockResolvedValue({ path: "/staging/x.png", media_type: "image/png" }),
@@ -578,8 +485,6 @@ const HOME_APP_STATE = {
     workspaces: [
       {
         workspace_id: "ws-home",
-        // Home detection after the Stage B rework is path-based:
-        // `project_root === homeDir`. `workspace_type` is irrelevant.
         workspace_type: "standard",
         project_root: "/home/user",
         cwd: "/home/user",
@@ -599,9 +504,6 @@ vi.mock("@/stores/app-store", async (importOriginal) => ({
   ),
   useHomeDir: () => "/home/user",
   findWorkspaceIdForPane: () => workspaceIdForPaneOverride,
-  // Pure helper used inside the Home-target ProjectPicker onChange to
-  // resolve the workspace to activate. Mirrors the real
-  // groupWorkspacesByProject's signature.
   groupWorkspacesByProject: (
     workspaces: Array<{ project_root: string; workspace_id: string }>,
   ) =>
@@ -679,11 +581,6 @@ vi.mock("@/stores/agent-chat-store", () => {
     };
   }
   function buildThreads() {
-    // Merge the legacy `thread-x` (used by existing tests) with any
-    // per-test `currentThreadsMap` entries so new tests can seed a
-    // specific thread id like `draft-thread-42`. Per-thread slice
-    // overrides come from `currentSliceOverrides` so a test can seed
-    // mode / modePriorPermissionMode without touching the messages map.
     const threads: Record<string, unknown> = {
       "thread-x": makeSlice(
         currentMessages,
@@ -695,7 +592,6 @@ vi.mock("@/stores/agent-chat-store", () => {
     }
     return threads;
   }
-  // Store actions are stable between selectors, even as tokens arrive.
   const noop = () => {};
   const mockStore = Object.assign(
     vi.fn((selector: (state: unknown) => unknown) => {
@@ -717,7 +613,7 @@ vi.mock("@/stores/agent-chat-store", () => {
         migrateThreadId: noop,
         appendUserMessage: noop,
         removeUserMessageByNonce: noop,
-        addStagedAttachment: noop,
+        addStagedAttachment: addStagedAttachmentMock,
         updateStagedAttachment: noop,
         removeStagedAttachment: noop,
         clearStagedAttachments: noop,
@@ -732,8 +628,6 @@ vi.mock("@/stores/agent-chat-store", () => {
         threads: buildThreads(),
         applyEvent: applyEventMock,
         applyLiveEvents: vi.fn(),
-        // Session bring-up seeds the agent-chat slice through these
-        // after start_session resolves.
         ensureThread: vi.fn(),
         setPermissionMode: vi.fn(),
         setSessionLaunchMode: vi.fn(),
@@ -742,12 +636,7 @@ vi.mock("@/stores/agent-chat-store", () => {
         setContextWindow: setContextWindowMock,
         setServiceTier: setServiceTierMock,
         setMode: setModeMock,
-        // Thread Scope deferred-worktree submit seeds the NEW thread's
-        // optimistic user bubble through getState().
         appendUserMessage: appendUserMessageMock,
-        // Exposed on getState so the mount-time hydrate effect can
-        // imperatively replace the slice (cold) or fold in a cursor
-        // tail (warm).
         hydrateThread: hydrateThreadMock,
         applyPayloadsTail: applyPayloadsTailMock,
         invalidateThreadCursor: invalidateThreadCursorMock,
@@ -758,14 +647,13 @@ vi.mock("@/stores/agent-chat-store", () => {
   return {
     useAgentChatStore: mockStore,
     DEFAULT_THREAD_PERMISSION_MODE: "bypassPermissions",
-    // The pane registers its thread so warm-slice eviction can't drop a
-    // transcript that is on screen. Returns the unregister.
     registerMountedThread: () => registerMountedThreadMock(),
   };
 });
 
 import { AgentChatPane } from "./AgentChatPane";
 import { useAgentChatEvents } from "@/hooks/use-agent-chat-events";
+import { useRemoteConnectionStore } from "@/remote/remote-connection-store";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TranscriptCacheProvider } from "./transcript-cache";
 import { TranscriptBindingContext } from "./transcript-cache-binding";
@@ -775,6 +663,7 @@ import {
   agentChatInterruptTurn,
   agentChatListMessages,
   agentChatListMessagesAfter,
+  agentChatThreadHeadId,
   agentChatTurnActive,
   agentChatListSessions,
   agentChatRespondToRequest,
@@ -813,7 +702,6 @@ describe("AgentChatPane question selection replies", () => {
     vi.mocked(agentChatRespondToRequest).mockClear();
   });
 
-  // OpenCode keeps arrays; every other provider gets the joined text form.
   it.each(["opencode", "claude", "cursor"] as const)(
     "preserves the %s provider's answer contract at IPC",
     async (provider) => {
@@ -842,8 +730,6 @@ const pane = {
   cwd: "/home/user",
 };
 
-// Most component tests exercise behavior after a chat pane has been chosen.
-// Keep that explicit while individual startup tests can reset the gate.
 beforeEach(() => {
   vi.mocked(agentChatGetSession).mockReset().mockResolvedValue(null);
   useProviderRuntimeIntent.getState().reset();
@@ -852,10 +738,6 @@ beforeEach(() => {
 
 afterEach(cleanup);
 afterEach(() => {
-  // Vitest globals are off, so Testing Library never auto-unmounts. Without
-  // this every test left its pane mounted — live subscriptions, listeners
-  // and all — and the file's heap climbed ~40MB per test until the worker
-  // ran out of memory in CI.
   cleanup();
   useRealTranscript = false;
   useRealComposer = false;
@@ -872,8 +754,6 @@ function cachedPane(threadId = "thread-x", includeFresh = false) {
   </TranscriptCacheProvider></TooltipProvider>;
 }
 
-// The composer can mount before the lazy transcript, especially on a cold
-// import. Wait for the interaction target independently of session metadata.
 async function interactWithCachedTranscript(container: HTMLElement) {
   const target = await waitFor(() => {
     const node = container.querySelector("[data-transcript-cache-host] > div");
@@ -894,7 +774,6 @@ describe("AgentChatPane remote task launcher", () => {
     const view = render(<AgentChatPane pane={pane} />);
     expect(await view.findByText("Remote task updates paused")).toBeInTheDocument();
     expect(view.getByText("Task listener offline")).toBeInTheDocument();
-    // It is a composer-strip row now, not a card floating above the input.
     const row = view.getByText("Remote task updates paused").closest('[data-testid="composer-strip-row"]');
     expect(row).toHaveAttribute("data-kind", "error");
     expect(within(row as HTMLElement).getByRole("status")).toHaveTextContent("Task listener offline");
@@ -1086,6 +965,21 @@ describe("AgentChatPane real startup composer", () => {
     await waitFor(() => expect(input).toHaveFocus());
     expect(useProviderRuntimeIntent.getState().providers).toEqual({});
     expect(agentChatStartSession).not.toHaveBeenCalled();
+  });
+
+  it("rejects unsupported files even when the image picker ignores the accept filter", async () => {
+    const error = vi.spyOn(toast, "error").mockReturnValue("unsupported-image");
+    addStagedAttachmentMock.mockClear();
+    try {
+      const view = render(<TooltipProvider><AgentChatPane pane={pane} /></TooltipProvider>);
+      const input = await view.findByTestId("composer-image-file-input");
+      const file = new File(["<svg/>"], "diagram.svg", { type: "image/svg+xml" });
+      fireEvent.change(input, { target: { files: [file] } });
+      await waitFor(() => expect(error).toHaveBeenCalledWith("Image type not supported", expect.anything()));
+      expect(addStagedAttachmentMock).not.toHaveBeenCalled();
+    } finally {
+      error.mockRestore();
+    }
   });
 
   it("leaves focus with an existing input when a chat arrives late", async () => {
@@ -1325,13 +1219,9 @@ describe("AgentChatPane provider runtime intent", () => {
     await act(async () => {});
     await act(async () => Promise.resolve());
     const composer = container.querySelector('[data-testid="composer"]')!;
-    // Nothing is starting yet: the composer is told so, and must not read
-    // as a progress state (the real Composer keys its placeholder on this).
     expect(composer.getAttribute("data-session-ready")).toBe("false");
     expect(composer.getAttribute("data-session-awaiting-intent")).toBe("true");
 
-    // Once intent is observed the start is in flight, and "Starting
-    // session…" becomes honest again.
     fireEvent.pointerDown(container.firstElementChild!);
     await waitFor(() => expect(agentChatStartSession).toHaveBeenCalledTimes(1));
     await waitFor(() =>
@@ -1344,7 +1234,6 @@ describe("AgentChatPane provider runtime intent", () => {
     vi.mocked(agentChatStartSession).mockClear();
     vi.mocked(agentChatStartSession).mockResolvedValue("thread-started");
 
-    // What `launchAgentChatPane` records before the pane is created.
     useProviderRuntimeIntent.getState().observe("claude");
     render(<AgentChatPane pane={paneWithoutThread} />);
     await act(async () => {});
@@ -1423,7 +1312,6 @@ describe("AgentChatPane empty-state branch", () => {
     expect(container.querySelector('[data-testid="transcript-skeleton"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="home-landing"]')).toBeNull();
 
-    // The read comes back empty: this really is a new chat.
     await act(async () => {
       finishRead([]);
     });
@@ -1497,14 +1385,6 @@ describe("AgentChatPane empty-state branch", () => {
   });
 });
 
-// ── Source-control preflight → composer gating ──
-//
-// The pane owns the probe; the composer only renders what it is handed.
-// A CLI that is not installed used to arrive as `null` ("the auth
-// question doesn't apply"), which the composer's gate read as "nothing
-// known to be wrong" and left the hosting attach rows live onto a
-// picker that could only error. It has to arrive as a plain `false`,
-// with the missing-CLI nuance carried by its own flag.
 describe("AgentChatPane source-control preflight", () => {
   beforeEach(() => {
     currentMessages = [{ kind: "user_message", id: "m1" }];
@@ -1552,8 +1432,6 @@ describe("AgentChatPane Continue-run chip (issue #154)", () => {
   });
 
   it("sends a plain 'Continue' turn with NO images (staged attachments left intact)", async () => {
-    // Seed a non-empty composer draft so the test also proves the Continue
-    // send does not depend on the draft (it sends the literal 'Continue').
     currentSliceOverrides = {
       "thread-x": { inputDraft: "half-typed next message" },
     };
@@ -1569,7 +1447,6 @@ describe("AgentChatPane Continue-run chip (issue #154)", () => {
     const [, sendInput] = vi.mocked(agentChatSendTurn).mock.calls[0];
     expect(sendInput.thread_id).toBe("thread-x");
     expect(sendInput.text).toBe("Continue");
-    // No images travel with a Continue send even if attachments were staged.
     expect(sendInput.images).toEqual([]);
   });
 });
@@ -1597,7 +1474,6 @@ describe("AgentChatPane usage-limit row", () => {
   it("is the only resume affordance and routes its buttons to the backend", async () => {
     const { container } = render(<AgentChatPane pane={pane} />);
     await act(async () => {});
-    // The Continue chip stands down while the usage row is up.
     expect(
       container.querySelector('[data-testid="composer"]')!.getAttribute("data-interrupted"),
     ).toBe("false");
@@ -1684,8 +1560,6 @@ describe("AgentChatPane turn revert", () => {
     const { container } = render(<AgentChatPane pane={pane} />);
     const { agentChatRevertTurnCheckpoint, agentChatUndoTurnRevert } =
       await import("@/tauri/commands");
-    // The checkpoint list loads after mount; until then there is nothing to
-    // revert to.
     await waitFor(() => {
       fireEvent.click(container.querySelector('[data-testid="revert-turn"]')!);
       expect(document.querySelector('[data-testid="revert-turn-confirm"]')).not.toBeNull();
@@ -1807,9 +1681,6 @@ describe("AgentChatPane new-turn scroll contract (send anchor)", () => {
       expect(vi.mocked(agentChatSendTurn)).toHaveBeenCalledTimes(1);
     });
 
-    // One identity for the optimistic bubble, the anchor, and the turn the
-    // backend was asked to run — so the transcript anchors the row the user
-    // actually just sent rather than whatever happens to be last.
     const [, sendInput] = vi.mocked(agentChatSendTurn).mock.calls[0];
     await waitFor(() => {
       expect(anchorClientNonce(container)).toBe(sendInput.client_nonce);
@@ -1846,10 +1717,6 @@ describe("AgentChatPane new-turn scroll contract (send anchor)", () => {
 
   it("clears the anchor on a failed send, and issues a fresh nonce per send so two identical prompts are two intents", async () => {
     const { agentChatSendTurn } = await import("@/tauri/commands");
-    // The first send fails, which both clears the anchor (the optimistic
-    // bubble rolled back, so no reserved space may be stranded) and releases
-    // the in-flight guard; the retry must read as a *new* navigation intent
-    // even though the prompt text is byte-identical.
     vi.mocked(agentChatSendTurn)
       .mockRejectedValueOnce(new Error("boom") as never)
       .mockResolvedValue({ turn_id: "turn-1", queued_id: null } as never);
@@ -1868,7 +1735,6 @@ describe("AgentChatPane new-turn scroll contract (send anchor)", () => {
   it("keeps text typed while a failed send was in flight", async () => {
     const { agentChatSendTurn } = await import("@/tauri/commands");
     vi.mocked(agentChatSendTurn).mockImplementationOnce(async () => {
-      // The composer stays editable while the send is in flight.
       currentSliceOverrides = { "thread-x": { inputDraft: "typed meanwhile" } };
       throw new Error("boom");
     });
@@ -1884,8 +1750,6 @@ describe("AgentChatPane new-turn scroll contract (send anchor)", () => {
   });
 
   it("anchors a queued follow-up dispatched with 'send now'", async () => {
-    // The bubble already exists (appended optimistically when it queued),
-    // so its own nonce is the identity to anchor on.
     currentMessages = [
       { kind: "user_message", id: "m1", seq: 0, text: "first" },
       {
@@ -1915,9 +1779,6 @@ describe("AgentChatPane new-turn scroll contract (send anchor)", () => {
   });
 
   it("clears the anchor when a queued 'send now' dispatch fails", async () => {
-    // There is no rollback path for a queued bubble — it just stays queued —
-    // so the anchor has to be released explicitly or the list sits reserving
-    // space for a turn that will never stream.
     currentMessages = [
       { kind: "user_message", id: "m1", seq: 0, text: "first" },
       {
@@ -1942,10 +1803,6 @@ describe("AgentChatPane new-turn scroll contract (send anchor)", () => {
     await waitFor(() => expect(anchorClientNonce(container)).toBe(""));
   });
 
-  // A successful cancel leaves restoring the text to the store's
-  // `queued_turn_cancelled` event (so a cancel racing a session failure cannot
-  // lose it or restore it twice); a refused one means the message was already
-  // dispatched and must not be resurrected.
   it.each([
     ["leaves restoring a cancelled queued message to its cancellation event", true],
     ["does not resurrect an already-dispatched queued message in the composer", false],
@@ -1970,11 +1827,6 @@ describe("AgentChatPane new-turn scroll contract (send anchor)", () => {
   });
 
   it("keeps the anchor when the turn settles", async () => {
-    // The anchor outlives the turn: the reserved space collapsing at settle
-    // is exactly the viewport yank the contract exists to prevent, so the
-    // parked prompt (and the space under it) must not move when the run
-    // finishes. The anchor is replaced by the next send and dropped on
-    // rollback or thread switch instead.
     currentSliceOverrides = {
       "thread-x": { inputDraft: "hello there", streaming: true },
     };
@@ -1983,7 +1835,6 @@ describe("AgentChatPane new-turn scroll contract (send anchor)", () => {
     fireEvent.click(container.querySelector('[data-testid="composer-submit"]')!);
     await waitFor(() => expect(anchorNonce(container)).toBe("1"));
 
-    // The run finishes — nothing about the anchor changes.
     currentSliceOverrides = {
       "thread-x": { inputDraft: "hello there", streaming: false },
     };
@@ -2026,20 +1877,15 @@ describe("AgentChatPane subagent drill-in (viewMode swap)", () => {
     const { container } = render(<AgentChatPane pane={pane} />);
     await act(async () => {});
 
-    // Orchestrator mode: the (mocked) transcript is shown, no breadcrumb.
     expect(container.querySelector('[data-testid="transcript"]')).not.toBeNull();
 
-    // Enter the subagent via the real onEnterSubagent handler.
     fireEvent.click(container.querySelector('[data-testid="enter-subagent"]')!, { ctrlKey: true });
 
-    // Drill-in mode: transcript gone, breadcrumb + read-only banner shown.
     expect(container.querySelector('[data-testid="transcript"]')).toBeNull();
     expect(container.textContent).toContain("Open parent");
     expect(container.textContent).toContain("Read-only. Message the parent");
-    // The drill-in shows the subagent name in both the banner and breadcrumb.
     expect(container.textContent).toContain("Explore");
 
-    // Esc returns to the orchestrator transcript.
     fireEvent.keyDown(window, { key: "Escape" });
     expect(container.querySelector('[data-testid="transcript"]')).not.toBeNull();
   });
@@ -2067,8 +1913,6 @@ describe("AgentChatPane subagent drill-in (viewMode swap)", () => {
   it("hides the composer's running-subagents strip while drilled into a subagent, and shows it again on Esc", async () => {
     const { container } = render(<AgentChatPane pane={pane} />);
     await act(async () => {});
-    // Orchestrator mode: one live subagent — the strip is up, handed to
-    // the composer through its strip slot.
     const runningRow =
       '[data-testid="composer-strip-row"][data-kind="running"]';
     expect(
@@ -2076,7 +1920,6 @@ describe("AgentChatPane subagent drill-in (viewMode swap)", () => {
     ).not.toBeNull();
 
     fireEvent.click(container.querySelector('[data-testid="enter-subagent"]')!, { ctrlKey: true });
-    // Design: the strip only shows in the conversation view.
     expect(container.querySelector('[data-testid="composer-strip"]')).toBeNull();
 
     fireEvent.keyDown(window, { key: "Escape" });
@@ -2099,19 +1942,11 @@ describe("AgentChatPane subagent drill-in (viewMode swap)", () => {
 });
 
 describe("AgentChatPane hydrate-on-mount (cursor resume)", () => {
-  // Regression base: the user submits a turn, switches workspaces (the
-  // inactive workspace's pane tree unmounts entirely per
-  // workspace-main.tsx), the live event broadcaster drops events with no
-  // listener attached, and the user comes back to a chat that shows only
-  // the optimistic user message — even though the agent ran and the
-  // backend persisted the full transcript to SQLite.
   const userPayload = JSON.stringify({
     type: "user_message",
     thread_id: "thread-x",
     text: "hello",
   });
-  // Persisted assistant reply, shaped per the reducer's
-  // `item_completed` / `assistant_text` arms.
   const assistantPayload = JSON.stringify({
     type: "item_completed",
     thread_id: "thread-x",
@@ -2137,12 +1972,37 @@ describe("AgentChatPane hydrate-on-mount (cursor resume)", () => {
     applyPayloadsTailMock.mockClear();
   });
 
-  // Branch selection (warm tail, unchanged thread, cursor above head, read
-  // failure) is covered against the real store in
-  // src/lib/agent-chat/cursor-hydrate.test.ts. These prove the pane hands
-  // its thread and provider to that path and wires the liveness probe.
-  // A rejected probe (backend without the command, transient failure) must
-  // degrade to runLive:false on a cold, non-streaming slice.
+  it("recovers a missed reply once when the same pane reconnects during a read", async () => {
+    const connection = useRemoteConnectionStore.getState();
+    const reads = vi.mocked(agentChatListMessagesAfter);
+    currentSliceOverrides["thread-x"] = { lastPersistedEventId: 11 };
+    currentMessages = [{ kind: "user_message", id: "m1" }];
+    const reply = [rows[1]];
+    let finishOldRead!: (value: typeof rows) => void;
+    reads.mockReturnValueOnce(new Promise<typeof rows>(resolve => { finishOldRead = resolve; }))
+      .mockResolvedValueOnce(reply);
+    vi.mocked(agentChatThreadHeadId).mockResolvedValueOnce(12).mockResolvedValueOnce(12);
+    connection.setConnected("desk");
+    const view = render(<AgentChatPane pane={pane} />);
+    try {
+      await waitFor(() => expect(reads).toHaveBeenCalledWith("thread-x", 11));
+      act(() => connection.setReconnecting("desk"));
+      expect(reads).toHaveBeenCalledTimes(1);
+      act(() => connection.setConnected("desk"));
+      await waitFor(() => expect(applyPayloadsTailMock).toHaveBeenCalledWith(
+        "thread-x", reply, { provider: "claude", runLive: false },
+      ));
+      await act(async () => { finishOldRead(reply); });
+      act(() => connection.setConnected("desk"));
+      expect(reads.mock.calls).toEqual([["thread-x", 11], ["thread-x", 11]]);
+      expect(applyPayloadsTailMock).toHaveBeenCalledTimes(1);
+      expect(hydrateThreadMock).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      useRemoteConnectionStore.setState(connection, true);
+    }
+  });
+
   it.each([
     ["idle", false, () => vi.mocked(agentChatTurnActive).mockResolvedValue(false)],
     ["active", true, () => vi.mocked(agentChatTurnActive).mockResolvedValue(true)],
@@ -2167,9 +2027,6 @@ describe("AgentChatPane hydrate-on-mount (cursor resume)", () => {
 });
 
 describe("AgentChatPane session-start marker wiring (D2)", () => {
-  // The pane resolves the active thread's `created_at` from the persisted
-  // sessions list and hands it to ChatTranscript as `sessionStartedAt`;
-  // the transcript stub echoes it into `data-session-started-at`.
   function makeSessionRecord(overrides: {
     thread_id: string;
     created_at: string;
@@ -2195,8 +2052,6 @@ describe("AgentChatPane session-start marker wiring (D2)", () => {
     currentThreadsMap = {};
     currentDraftsById = {};
     workspaceIdForPaneOverride = "ws-home";
-    // Reset the mount-time hydrate mock a sibling block left rejecting,
-    // so its caught-and-logged failure doesn't spam this block's stderr.
     vi.mocked(agentChatListMessages).mockReset();
     vi.mocked(agentChatListMessages).mockResolvedValue([]);
     vi.mocked(agentChatListSessions).mockReset();
@@ -2282,14 +2137,11 @@ describe("AgentChatPane Stage C race fix", () => {
     const { container } = render(<AgentChatPane pane={paneNoThread} />);
     await act(async () => {});
 
-    // Transcript renders the seeded slice (one message), not the
-    // empty default.
     const transcript = container.querySelector(
       '[data-testid="transcript"]',
     ) as HTMLElement | null;
     expect(transcript).not.toBeNull();
     expect(transcript!.getAttribute("data-message-count")).toBe("1");
-    // Critical: no duplicate session started.
     expect(agentChatStartSession).not.toHaveBeenCalled();
   });
 
@@ -2307,21 +2159,12 @@ describe("AgentChatPane Stage C race fix", () => {
     };
 
     const { container } = render(<TooltipProvider><AgentChatPane pane={paneNoThread} /></TooltipProvider>);
-    // The focus signal is deliberately consumed after mount. Later native
-    // invalidations may paint false; test the actual focus, not that old prop.
     await waitFor(() => expect(container.querySelector("textarea")).toHaveFocus());
     await act(async () => {});
     expect(container.querySelector("textarea")).toHaveFocus();
   });
 
   it("recovers a materialised draft whose session start failed even though the pane is already bound to its thread", async () => {
-    // Panes are born bound to the draft's thread now, so a materialise
-    // that got its pane but lost `start_session` leaves a BOUND pane with
-    // no session behind it. The bound branch used to return immediately,
-    // which made this draft unrecoverable — the unbound recovery branch it
-    // was written for can never be reached. The claim accepts a start
-    // whose expected thread is the pane's current binding, so recovery is
-    // the same call with that id named.
     currentDraftsById = {
       "draft-1": {
         draftId: "draft-1",
@@ -2353,7 +2196,6 @@ describe("AgentChatPane Stage C race fix", () => {
       "pane-new",
       "claude",
       expect.objectContaining({ thread_id: "draft-thread-42" }),
-      // The pane's own binding, so the backend's claim lets it through.
       "draft-thread-42",
     );
     await waitFor(() =>
@@ -2366,12 +2208,6 @@ describe("AgentChatPane Stage C race fix", () => {
   });
 
   it("adopts the bound thread when session start reports pane_already_bound instead of starting or toasting", async () => {
-    // Every client shares one backend and one app-state snapshot, so two
-    // of them can mount the same freshly created pane while it is still
-    // unbound and both reach the mint-and-start branch. The backend
-    // claims the pane BEFORE spawning, so the loser's provider never
-    // ran: there is nothing to report and nothing to retry. The winning
-    // binding rides along in the rejection — follow it.
     currentDraftsById = {};
     currentThreadsMap = {
       "thread-winner": [{ kind: "user_message", id: "m1", text: "hello" }],
@@ -2395,7 +2231,6 @@ describe("AgentChatPane Stage C race fix", () => {
     await waitFor(() =>
       expect(agentChatStartSession).toHaveBeenCalledTimes(1),
     );
-    // The pane now renders the winner's thread, not an empty slice.
     await waitFor(() => {
       const transcript = container.querySelector(
         '[data-testid="transcript"]',
@@ -2404,14 +2239,11 @@ describe("AgentChatPane Stage C race fix", () => {
       expect(transcript!.getAttribute("data-message-count")).toBe("1");
     });
     expect(agentChatStartSession).toHaveBeenCalledTimes(1);
-    // A race the user didn't cause and can't act on must stay silent.
     expect(errorToast).not.toHaveBeenCalled();
     errorToast.mockRestore();
   });
 
   it("syncs local threadId state when pane.thread_id transitions from null to set after mount", async () => {
-    // Mount with thread_id null and no promoted draft → fresh session
-    // branch fires.
     currentDraftsById = {};
     const { rerender, container } = render(
       <AgentChatPane pane={paneNoThread} />,
@@ -2419,19 +2251,13 @@ describe("AgentChatPane Stage C race fix", () => {
     await act(async () => {});
     expect(agentChatStartSession).toHaveBeenCalledTimes(1);
 
-    // Rerender with thread_id populated (simulating the delayed
-    // state-emit from Rust landing after mount). The prop-sync effect
-    // should update local state; the existing mint-branch's
-    // `startAttempted` ref prevents a second call.
     currentThreadsMap = {
       "thread-late-arrival": [{ kind: "user_message", id: "m1" }],
     };
     rerender(
       <AgentChatPane pane={{ ...paneNoThread, thread_id: "thread-late-arrival" }} />,
     );
-    // No additional session start.
     expect(agentChatStartSession).toHaveBeenCalledTimes(1);
-    // Transcript now reflects the new slice's messages.
     const transcript = container.querySelector(
       '[data-testid="transcript"]',
     ) as HTMLElement | null;
@@ -2441,21 +2267,7 @@ describe("AgentChatPane Stage C race fix", () => {
 });
 
 describe("AgentChatPane Thread Scope — the pane's scope is fixed, not chosen", () => {
-  // A chat pane is bound to a REAL workspace, and that workspace owns
-  // exactly one project root and one checkout, shared by every tab and
-  // pane inside it. Nothing about a thread's scope is choosable here, so
-  // the strip below the composer is the read-only Context Row from the
-  // first render — the interactive `ThreadScopeRow` belongs to
-  // `DraftChatSurface` alone.
-  //
-  // Both retired controls were app-wide relocations wearing per-thread
-  // clothing: "New worktree" created a SECOND workspace off the parent
-  // repo mid-send and moved the user into it (re-asking on every extra
-  // chat tab, including tabs of an already worktree-backed workspace),
-  // and the location picker activated another project's workspace,
-  // abandoning whatever had been typed in this one.
 
-  /** The below-composer strip, or null when none renders. */
   function strip(container: HTMLElement) {
     return container.querySelector('[data-testid="below-composer"] [data-testid="composer-context-row"]');
   }
@@ -2505,7 +2317,6 @@ describe("AgentChatPane Thread Scope — the pane's scope is fixed, not chosen",
     const scoped = within(container);
     expect(scoped.getByText("foo")).toBeInTheDocument();
     expect(scoped.getByText("feat/login")).toBeInTheDocument();
-    // Zone 1 stays empty — scope lives below the composer.
     const zone1 = container.querySelector('[data-testid="zone1"]');
     expect(zone1!.childElementCount).toBe(0);
     expect(strip(container)).not.toBeNull();
@@ -2523,8 +2334,6 @@ describe("AgentChatPane Thread Scope — the pane's scope is fixed, not chosen",
   });
 
   it("a worktree-backed workspace's extra chat tab gets the same read-only strip (the reported bug)", async () => {
-    // `project_root` is the PARENT repo, `cwd` the linked worktree —
-    // the exact shape that used to re-offer "New worktree" per tab.
     const wtPane = seedProjectWorkspace({
       cwd: "/worktrees/foo/fix-login",
       git_branch: "fix-login",
@@ -2536,7 +2345,6 @@ describe("AgentChatPane Thread Scope — the pane's scope is fixed, not chosen",
     ).toBeNull();
     const scoped = within(container);
     expect(scoped.getByText("fix-login")).toBeInTheDocument();
-    // Labelled from project_root, not cwd, when they differ.
     expect(strip(container)!.querySelector("span[title]")!.getAttribute("title")).toBe(
       "/projects/foo",
     );
@@ -2593,8 +2401,6 @@ describe("AgentChatPane Thread Scope — the pane's scope is fixed, not chosen",
   });
 
   it("names the workspace off the first message, without blocking the send", async () => {
-    // A pane sending into its own checkout creates no workspace, so
-    // nothing else would ever title it and it kept the backend default.
     const projectPane = seedProjectWorkspace({ title: "Workspace 58" });
     currentSliceOverrides = {
       "thread-x": { inputDraft: "fix the login bug" },
@@ -2612,8 +2418,6 @@ describe("AgentChatPane Thread Scope — the pane's scope is fixed, not chosen",
     fireEvent.click(
       container.querySelector('[data-testid="composer-submit"]')!,
     );
-    // The send lands first — naming is fire-and-forget behind it, so a
-    // slow utility-model call can never delay the turn.
     await waitFor(() => {
       expect(vi.mocked(agentChatSendTurn)).toHaveBeenCalledTimes(1);
     });
@@ -2629,12 +2433,6 @@ describe("AgentChatPane Thread Scope — the pane's scope is fixed, not chosen",
   });
 
   it("names once when two Enter presses land in the same tick", async () => {
-    // `messages.length === 0` (the gate that selects the naming handler)
-    // only flips once the optimistic bubble lands, so both presses see an
-    // empty thread. Only the send-in-flight ref rules the second one out,
-    // and it has to do so BEFORE the namer runs — two utility-model
-    // calls would otherwise race two different titles into the workspace,
-    // the second landing before the first reached the store.
     const projectPane = seedProjectWorkspace({ title: "Workspace 58" });
     currentSliceOverrides = {
       "thread-x": { inputDraft: "fix the login bug" },
@@ -2679,8 +2477,6 @@ describe("AgentChatPane Thread Scope — the pane's scope is fixed, not chosen",
     await waitFor(() => {
       expect(vi.mocked(agentChatSendTurn)).toHaveBeenCalledTimes(1);
     });
-    // The guard is re-read AFTER the namer resolves, so drain the
-    // fire-and-forget chain before asserting it declined to rename.
     await act(async () => {
       for (let i = 0; i < 10; i++) await Promise.resolve();
     });
@@ -2688,8 +2484,6 @@ describe("AgentChatPane Thread Scope — the pane's scope is fixed, not chosen",
   });
 
   it("does not name a home-rooted pane from its first message", async () => {
-    // Home workspaces are not project checkouts; their titles stay
-    // message-derived on the Home creation path.
     currentSliceOverrides = {
       "thread-x": { inputDraft: "fix the login bug" },
     };
@@ -2755,15 +2549,6 @@ describe("AgentChatPane Thread Scope — the pane's scope is fixed, not chosen",
   });
 });
 
-// ── Default-model seed effect ─────────────────────────────────────────
-//
-// Regression coverage for the bug where the ReasoningPicker disappeared
-// after app restart / resume / any other path that left the slice with
-// `model: null` under a pre-existing thread_id. The mount effect at the
-// top of AgentChatPane short-circuits when threadId is set, so without
-// a separate seed effect the slice's model would stay null and
-// ReasoningPicker (`if (!model) return null`) would render nothing.
-
 describe("AgentChatPane mount-seed effect (design F)", () => {
   function makeRecord(
     overrides: Partial<AgentChatSessionRecord> = {},
@@ -2802,23 +2587,10 @@ describe("AgentChatPane mount-seed effect (design F)", () => {
     mockAppState.appState = HOME_APP_STATE.appState;
   });
   afterEach(() => {
-    // Without an explicit unmount the prior test's pane stays in the
-    // DOM and its async session-start `.then(...)` callback fires its
-    // setStoreModel call into the next test's accumulated mock.calls
-    // — exactly the pollution that hid this bug initially. cleanup()
-    // unmounts every render() from this test file.
     cleanup();
   });
 
-  // Pane already has a thread_id (existing pane reopened, or app restart
-  // hydrated the pane snapshot but the in-memory store is empty). Slice
-  // exists with model: null. The mount effect that starts a session
-  // short-circuits in this branch, so the seed effect must compensate.
-  // `agentChatGetSession` resolves null → the pane provider's own default
-  // (a codex pane must not get the claude default).
   it.each([
-    // defaultModelForProvider("claude") falls back to the CLI's "default"
-    // alias when capabilities aren't in the test environment.
     ["claude", "default"],
     ["codex", "gpt-5.4"],
   ] as const)("falls back to the %s provider default when no persisted row exists", async (provider, expected) => {
@@ -2828,9 +2600,6 @@ describe("AgentChatPane mount-seed effect (design F)", () => {
     expect(setModelMock.mock.calls[0]).toEqual(["thread-x", expected]);
   });
 
-  // Bug #2: after restart the picker must show the user's chosen model,
-  // not the Opus default. The persisted row wins, along with its other
-  // picker fields.
   it("seeds model / effort / contextWindow / permissionMode from the record", async () => {
     vi.mocked(agentChatGetSession).mockResolvedValue(
       makeRecord({
@@ -2875,11 +2644,6 @@ describe("AgentChatPane mount-seed effect (design F)", () => {
   });
 
   it("does not clobber a permission-mode change the user made during the in-flight fetch", async () => {
-    // Finding 2: the post-fetch re-check must guard EACH field, not just
-    // `model`. Here the slice's model is still null (so the effect
-    // proceeds and seeds the model), but the user changed permission mode
-    // to "acceptEdits" while `agent_chat_get_session` was in flight. The
-    // stale persisted "plan" must NOT be written back over it.
     currentSliceOverrides = { "thread-x": { permissionMode: "acceptEdits" } };
     vi.mocked(agentChatGetSession).mockResolvedValue(
       makeRecord({ model: "claude-sonnet-4-6", permission_mode: "plan" }),
@@ -2887,20 +2651,15 @@ describe("AgentChatPane mount-seed effect (design F)", () => {
     const existingPane = { ...pane, thread_id: "thread-x" };
     render(<AgentChatPane pane={existingPane} />);
     await act(async () => {});
-    // The model still seeds (the user didn't touch it).
     await waitFor(() =>
       expect(setModelMock).toHaveBeenCalledWith(
         "thread-x",
         "claude-sonnet-4-6",
       ),
     );
-    // ...but the user's in-flight permission-mode pick is preserved.
     expect(setPermissionModeMock).not.toHaveBeenCalledWith("thread-x", "plan");
   });
 
-  // Bug #1 support: a picker-triggered silent restart must resume the
-  // durable SDK session rather than start fresh, so the mount seed
-  // rebuilds { resume: sdk_session_id } into the slice.
   it.each([
     ["sdk-abc", { resume: "sdk-abc" }],
     [null, null],
@@ -2930,14 +2689,6 @@ describe("AgentChatPane mount-seed effect (design F)", () => {
   });
 
   it("does not fetch the session row when there is no thread_id yet", async () => {
-    // The "new pane" mount path takes a different branch — it starts
-    // a session and the .then() handler seeds the model. The seed
-    // effect must not fire its fetch pre-thread, otherwise we'd read
-    // (and later write) the wrong key. Assert synchronously: the seed
-    // effect calls `agentChatGetSession` before its first await, so a
-    // guard failure surfaces without yielding — and yielding here would
-    // race the null-thread start path, which legitimately seeds a model
-    // once its own session resolves.
     const draftlessPane = {
       ...pane,
       thread_id: null as unknown as string,
@@ -2963,8 +2714,6 @@ describe("AgentChatPane picker-config persistence (design G)", () => {
     useProviderCapabilities.setState({ codex: null, codexError: null, cursor: null, cursorError: null });
   });
 
-  // The context-window patch is exact: it must not drag other session
-  // settings (model, permission mode) along with it.
   it.each([
     ["model-change", expect.objectContaining({ model: "claude-sonnet-4-6" })],
     ["context-window-change", { context_window: "1m" }],
@@ -3164,8 +2913,6 @@ describe("AgentChatPane Grok live capability reconciliation", () => {
     expect(agentChatUpdateSessionConfig).toHaveBeenCalledWith("thread-x", {
       effort: "high",
     });
-    // Omitting `_meta.reasoningEffort` on Grok's session/set_model makes
-    // the CLI resolve its current catalogue default for this model.
     expect(agentChatSetModel).toHaveBeenCalledWith(
       "grok",
       "thread-x",
@@ -3278,9 +3025,6 @@ describe("AgentChatPane Grok live capability reconciliation", () => {
           fresh_session: true,
           effort: "low",
         }),
-        // We own this pane and just stopped its session: name the thread
-        // it is still bound to so the backend's claim check lets our own
-        // re-start through while still refusing another client's.
         "thread-x",
       ),
     );
@@ -3466,10 +3210,6 @@ describe("AgentChatPane Grok live capability reconciliation", () => {
   });
 
   it("rolls the picker back when the restart-required recovery cannot run", async () => {
-    // `grok_model_restart_required` recovery depends on the restart helper
-    // to make the pick real. When the helper declines — another restart
-    // owns the session — the optimistic pick must not be left showing a
-    // model the native session never accepted.
     currentSliceOverrides = {
       "thread-x": { model: "grok-4.6", effort: "low" },
     };
@@ -3487,8 +3227,6 @@ describe("AgentChatPane Grok live capability reconciliation", () => {
           rejectSetModel = reject;
         }),
     );
-    // Hold the provider switch open so its restart guard is still owned
-    // when the stale model change reports back.
     vi.mocked(agentChatSwitchProvider).mockImplementationOnce(
       () => new Promise<string>(() => {}),
     );
@@ -3617,7 +3355,6 @@ describe("AgentChatPane Stop preserves its durable thread", () => {
         "data-thread-key",
         "thread-x",
       );
-      // A successful interrupt leaves settling to the provider.
       expect(applyEventMock).not.toHaveBeenCalledWith(
         "thread-x",
         expect.objectContaining({ type: "session_state_changed" }),
@@ -3626,11 +3363,6 @@ describe("AgentChatPane Stop preserves its durable thread", () => {
   );
 
   it("blocks a silent restart while the interrupt is still in flight, and allows one once it settles", async () => {
-    // The auto-heal effects (stale Fast mode, retired Grok model) call the
-    // restart helper from a capability tick, not from a click — so nothing
-    // upstream guarantees the user isn't mid-Stop. If a restart slipped
-    // through here, Stop's own `finally` would clear `restarting` and hand
-    // the composer back a "ready" session that is still being rebuilt.
     let releaseInterrupt!: () => void;
     vi.mocked(agentChatInterruptTurn).mockImplementationOnce(
       () =>
@@ -3668,22 +3400,12 @@ describe("AgentChatPane Stop preserves its durable thread", () => {
       ),
     );
 
-    // The guard is released, not leaked: the same picker change works
-    // normally once the interrupt has settled.
     fireEvent.click(getByTestId("context-window-change"));
     await waitFor(() =>
       expect(agentChatStopSession).toHaveBeenCalledWith("claude", "thread-x"),
     );
   });
 
-  // Stop has to be an escape hatch when there was no live session to stop.
-  // The command reports that as `false` — NOT a rejection: a dead session
-  // is swallowed into `Ok` so a stale Stop click cannot toast. Without a
-  // local settle the pane is trapped: no provider settlement event is
-  // coming, `streaming` stays true, which hides the Continue chip and
-  // re-renders a Stop button that can never do anything. This matters most
-  // for a run the liveness probe is holding open on a subagent that never
-  // reported a terminal snapshot.
   it("settles the thread locally when the interrupt reaches no live session", async () => {
     applyEventMock.mockClear();
     vi.mocked(agentChatInterruptTurn).mockClear().mockResolvedValue(false);
@@ -3702,12 +3424,6 @@ describe("AgentChatPane Stop preserves its durable thread", () => {
     );
   });
 
-  // The other direction, and the one the escape hatch must NOT take. A
-  // rejection is a transport/gating failure — a busy sidecar answering
-  // `interrupt RPC failed`, a registry miss — and the turn may still be
-  // streaming. Settling on it clears `streaming` for the rest of the turn
-  // (only a fresh `running` re-arms it), so text keeps arriving into a
-  // transcript with no spinner and no Stop button.
   it("does not settle the thread when the interrupt rejects", async () => {
     applyEventMock.mockClear();
     vi.mocked(agentChatInterruptTurn)
@@ -3719,8 +3435,6 @@ describe("AgentChatPane Stop preserves its durable thread", () => {
     fireEvent.click(getByTestId("composer-stop"));
 
     await waitFor(() => expect(agentChatInterruptTurn).toHaveBeenCalled());
-    // Flush the rejection's catch/finally so "never settled" is a real
-    // observation rather than an assertion that simply ran too early.
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
@@ -3774,7 +3488,6 @@ describe("AgentChatPane provider handoff", () => {
     await waitFor(() =>
       expect(vi.mocked(agentChatSwitchProvider)).toHaveBeenCalledTimes(1),
     );
-    // The backend switch stops the old provider itself.
     expect(vi.mocked(agentChatStopSession)).not.toHaveBeenCalled();
     expect(vi.mocked(agentChatSwitchProvider)).toHaveBeenCalledWith(
       "pane-1",
@@ -4041,7 +3754,6 @@ describe("AgentChatPane handleModeRemove silent-restart", () => {
     };
     expect(await sendWith("plan")).toBe("plan");
     expect(await sendWith("ask")).toBe("ask");
-    // With the pill off the send names the thread's own mode, leaving Plan.
     expect(await sendWith("default")).toBe("workspace-write");
 
     currentSliceOverrides = {
@@ -4057,7 +3769,6 @@ describe("AgentChatPane handleModeRemove silent-restart", () => {
     await waitFor(() =>
       expect(setModeMock).toHaveBeenCalledWith("thread-x", "default"),
     );
-    // No permission change, restart or persisted "plan" at any point.
     expect(agentChatSetPermissionMode).not.toHaveBeenCalled();
     expect(agentChatStopSession).not.toHaveBeenCalled();
     expect(agentChatStartSession).not.toHaveBeenCalled();
@@ -4065,8 +3776,6 @@ describe("AgentChatPane handleModeRemove silent-restart", () => {
   });
 
   describe("leaving Plan through Ask or Debug restores the mode Plan was entered from", () => {
-    // Setters write back into the mocked store, so one render can walk the
-    // whole Shift+Tab cycle the way the real store would.
     const liveSlice = () => {
       const patch = (next: SliceOverrides) => {
         currentSliceOverrides = {
@@ -4160,7 +3869,6 @@ describe("AgentChatPane handleModeRemove silent-restart", () => {
       );
       await act(async () => {});
       await click(container, "mode-activate-debug");
-      // Pressed again before OpenCode answered: must not start a second change.
       await click(container, "mode-remove");
       await act(async () => finish());
 
@@ -4213,12 +3921,6 @@ describe("AgentChatPane handleModeRemove silent-restart", () => {
   });
 
   it("activating the Plan pill re-persists the durable permission mode so a restart isn't left plan-locked (finding 6)", async () => {
-    // The pill flips the LIVE session to read-only "plan" (in-memory
-    // only), but `agent_chat_set_permission_mode` just wrote "plan" to
-    // the DB row. Without the re-persist, a restart auto-resumes a
-    // read-only "plan" session with the pill gone and the prior mode
-    // unrecoverable. The handler must write the user's DURABLE mode back
-    // to the DB.
     vi.mocked(agentChatUpdateSessionConfig).mockClear().mockResolvedValue(
       undefined,
     );
@@ -4276,12 +3978,6 @@ describe("AgentChatPane handleModeRemove silent-restart", () => {
   });
 });
 
-// ─────────────────────────────────────────────────────────────────────
-// Cursor — the first provider that combines real permission modes with
-// PER-TURN granularity, and the first whose plan approval is a blocking
-// RPC rather than a synthetic follow-up turn.
-// ─────────────────────────────────────────────────────────────────────
-
 const cursorPane = { ...pane, provider: "cursor" as const };
 
 function seedCursorCapabilities() {
@@ -4338,10 +4034,6 @@ describe("AgentChatPane — Cursor per-turn permission + plan accept", () => {
   });
 
   it("pushes a per-turn permission mode onto the LIVE session instead of only persisting it", async () => {
-    // Persisting alone stranded the choice: every sendTurn call site
-    // passes `permission_mode_override: null`, so flipping Full access →
-    // Ask first never reached the adapter and the picker lied for the
-    // rest of the session.
     currentSliceOverrides = {
       "thread-x": { permissionMode: "agent", sessionLaunchMode: "agent" },
     };
@@ -4366,15 +4058,11 @@ describe("AgentChatPane — Cursor per-turn permission + plan accept", () => {
         permission_mode: "ask",
       }),
     );
-    // Per-turn granularity means no session teardown.
     expect(agentChatStopSession).not.toHaveBeenCalled();
     expect(agentChatStartSession).not.toHaveBeenCalled();
   });
 
   it("accepting a Cursor plan drops the read-only Plan pill and restores the prior mode", async () => {
-    // Answering the create_plan RPC is consent to IMPLEMENT the plan.
-    // Leaving `mode: "plan"` in the slice kept the composer showing the
-    // read-only Plan pill while Cursor edited files.
     currentSliceOverrides = {
       "thread-x": {
         mode: "plan",
@@ -4399,16 +4087,11 @@ describe("AgentChatPane — Cursor per-turn permission + plan accept", () => {
     expect(setModeMock).toHaveBeenCalledWith("thread-x", "default");
     expect(setModePriorMock).toHaveBeenCalledWith("thread-x", null);
     expect(setPermissionModeMock).toHaveBeenCalledWith("thread-x", "agent");
-    // Cursor applies the mode live — no restart, and no synthetic
-    // "Proceed with the plan." turn (the RPC answer is the go-ahead).
     expect(agentChatStopSession).not.toHaveBeenCalled();
     expect(agentChatSendTurn).not.toHaveBeenCalled();
   });
 
   it("sanitizes a foreign stashed mode against Cursor's own table", async () => {
-    // A thread handed over from Claude carries Claude's vocabulary in
-    // `modePriorPermissionMode`. Restoring it verbatim made the adapter
-    // reject the mode and the session stayed read-only.
     currentSliceOverrides = {
       "thread-x": {
         mode: "plan",
@@ -4427,16 +4110,12 @@ describe("AgentChatPane — Cursor per-turn permission + plan accept", () => {
       expect(agentChatSetPermissionMode).toHaveBeenCalledWith(
         "cursor",
         "thread-x",
-        // Cursor's advertised default, not Claude's Full-access spelling.
         "agent",
       ),
     );
   });
 
   it("keeps the Plan pill when the live mode change fails", async () => {
-    // Clearing the pill first would unlock the composer while the
-    // session was still read-only — the desync this branch exists to
-    // prevent, inverted.
     vi.mocked(agentChatSetPermissionMode).mockRejectedValueOnce(
       new Error("session gone"),
     );
@@ -4455,20 +4134,10 @@ describe("AgentChatPane — Cursor per-turn permission + plan accept", () => {
     ).click();
 
     await waitFor(() => expect(agentChatSetPermissionMode).toHaveBeenCalled());
-    // The pill survives: mode stays "plan" and the stash is not dropped,
-    // so the user can retry (or exit via the pill) instead of facing a
-    // composer that lies about being writable.
     expect(setModeMock).not.toHaveBeenCalledWith("thread-x", "default");
     expect(setModePriorMock).not.toHaveBeenCalledWith("thread-x", null);
   });
 });
-
-// ─────────────────────────────────────────────────────────────────────
-// Stage 6 — Debug-mode cleanup affordances. These tests cover the
-// grep-on-mount hook that seeds hasDebugActivity, the exit-dialog
-// branch on pill-removal, the cleanup turn synthesis, and the banner
-// visibility gate.
-// ─────────────────────────────────────────────────────────────────────
 
 describe("AgentChatPane Stage 6 — Debug-mode cleanup", () => {
   beforeEach(() => {
@@ -4554,7 +4223,6 @@ describe("AgentChatPane Stage 6 — Debug-mode cleanup", () => {
     removeBtn.click();
     await Promise.resolve();
     expect(lastDebugExitOpen).toBe(true);
-    // Cancel keeps the pill: setMode("default") never fires for this thread.
     setModeMock.mockClear();
     lastDebugExitOnChoose?.("cancel");
     await Promise.resolve();
@@ -4594,8 +4262,6 @@ describe("AgentChatPane Stage 6 — Debug-mode cleanup", () => {
         debugActivityResolved: true,
       },
     };
-    // setMode("default") must precede the send so the debug wrapper is not
-    // re-applied to the cleanup prompt itself.
     const callOrder: string[] = [];
     setModeMock.mockImplementation((_tid: string, mode: string) => {
       if (mode === "default") callOrder.push("setMode(default)");
@@ -4612,7 +4278,6 @@ describe("AgentChatPane Stage 6 — Debug-mode cleanup", () => {
     removeBtn.click();
     await Promise.resolve();
     lastDebugExitOnChoose?.("cleanup");
-    // Two awaits for setMode + send-turn promise + finally.
     await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
@@ -4626,7 +4291,6 @@ describe("AgentChatPane Stage 6 — Debug-mode cleanup", () => {
   });
 
   it("DebugCleanupBanner only renders when mode=debug AND hasDebugActivity AND debugActivityResolved", async () => {
-    // Combo 1: all three true → banner visible.
     currentSliceOverrides = {
       "thread-x": {
         mode: "debug",
@@ -4640,7 +4304,6 @@ describe("AgentChatPane Stage 6 — Debug-mode cleanup", () => {
       container.querySelector('[data-testid="debug-cleanup-banner"]'),
     ).not.toBeNull();
 
-    // Combo 2: resolution still pending → banner hidden.
     currentSliceOverrides = {
       "thread-x": {
         mode: "debug",
@@ -4653,8 +4316,6 @@ describe("AgentChatPane Stage 6 — Debug-mode cleanup", () => {
       container.querySelector('[data-testid="debug-cleanup-banner"]'),
     ).toBeNull();
 
-    // Combo 3: mode=debug, resolved=true, but hasDebugActivity=false
-    // (no markers in workspace) → banner hidden.
     currentSliceOverrides = {
       "thread-x": {
         mode: "debug",
@@ -4667,9 +4328,6 @@ describe("AgentChatPane Stage 6 — Debug-mode cleanup", () => {
       container.querySelector('[data-testid="debug-cleanup-banner"]'),
     ).toBeNull();
 
-    // Combo 4: mode=default with markers → still hidden (banner is
-    // strictly debug-mode-only — it's an exit affordance, not a global
-    // janitor).
     currentSliceOverrides = {
       "thread-x": {
         mode: "default",
@@ -4691,8 +4349,6 @@ describe("AgentChatPane Stage 6 — Debug-mode cleanup", () => {
         debugActivityResolved: true,
       },
     };
-    // Slow-walk the send-turn promise so the second click definitely
-    // lands while the first is still in flight.
     const sendDeferred: {
       resolve: ((v: { turn_id: string; queued_id: string | null }) => void) | null;
     } = {
@@ -4710,8 +4366,6 @@ describe("AgentChatPane Stage 6 — Debug-mode cleanup", () => {
       '[data-testid="debug-cleanup-banner"]',
     ) as HTMLButtonElement;
     expect(banner).not.toBeNull();
-    // Two synchronous clicks — same tick. The ref guard must reject
-    // the second.
     banner.click();
     banner.click();
     expect(agentChatSendTurn).toHaveBeenCalledTimes(1);
@@ -4719,7 +4373,6 @@ describe("AgentChatPane Stage 6 — Debug-mode cleanup", () => {
   });
 
   it("grep cancellation: the cancelled-flag cleanup prevents stale slice writes after unmount", async () => {
-    // Hold the grep promise so we can unmount BEFORE it resolves.
     const grepDeferred: { resolve: ((v: number) => void) | null } = {
       resolve: null,
     };
@@ -4731,14 +4384,9 @@ describe("AgentChatPane Stage 6 — Debug-mode cleanup", () => {
     );
     const { unmount } = render(<AgentChatPane pane={pane} />);
     await act(async () => {});
-    // Effect ran and called setDebugActivityResolved(threadId, false)
-    // synchronously to mark "in flight". Clear the spy so we only
-    // observe writes that happen AFTER unmount.
     setHasDebugActivityMock.mockClear();
     setDebugActivityResolvedMock.mockClear();
     unmount();
-    // Now resolve the grep — the cleanup ran, `cancelled` is true,
-    // and neither setter should fire.
     grepDeferred.resolve?.(7);
     await Promise.resolve();
     await Promise.resolve();

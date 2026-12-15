@@ -58,8 +58,6 @@ function snapshot(revision: number, titles: string[]): AppStateSnapshot {
   };
 }
 
-/** A machine at the far end of the stream: answers the account handshake,
- *  records `listen` frames and serves `get_app_state`. */
 class FakeMachine implements IrohByteStream {
   readonly frames: Array<Record<string, unknown>> = [];
   closed = false;
@@ -370,7 +368,6 @@ describe("openEnvironmentConnection", () => {
     expect(peer.requests).toHaveLength(3);
     peer.reply(2, { ...snapshot(2, ["restarted"]), snapshot_instance: "instance-2" });
     await settle();
-    // An older in-flight response cannot resurrect the previous process.
     peer.reply(1, snapshot(501, ["old"]));
     await settle();
     expect(state()).toMatchObject({ snapshot_instance: "instance-2", snapshot_revision: 2 });

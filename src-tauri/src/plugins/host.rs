@@ -1,5 +1,3 @@
-//! Desktop plugin resources. Tokens identify one loaded owner; paths always
-//! refer to this machine, independently of the selected workspace.
 use std::collections::HashMap;
 use std::sync::{
     atomic::{AtomicU64, AtomicUsize, Ordering},
@@ -140,8 +138,6 @@ impl PluginHostState {
     pub async fn shutdown(&self) {
         self.invalidate_page(u64::MAX);
         let owners = self.retired.lock().unwrap().clone();
-        // A blocking filesystem operation on a dead mount cannot be cancelled.
-        // Cancel children immediately, but bound the overall app-exit wait.
         if tokio::time::timeout(std::time::Duration::from_secs(3), async {
             for owner in owners {
                 owner.wait_idle().await;
@@ -202,7 +198,6 @@ pub async fn plugins_process_run<R: Runtime>(
     super::commands::gui(&app)?;
     workspace_context(&state, input.workspace_id.as_deref())?;
     let permit = host.begin(&plugin_id, &token)?;
-    // The supervisor outlives cancellation of the renderer's IPC future.
     tokio::spawn(process::run(input, permit))
         .await
         .map_err(|e| e.to_string())?
@@ -258,7 +253,6 @@ pub fn plugins_tool_status<R: Runtime>(
     let _permit = host.begin(&plugin_id, &token)?;
     tools::status(&tool)
 }
-/// Install an app-pinned helper program; returns its executable path.
 #[tauri::command]
 pub async fn plugins_tool_install<R: Runtime>(
     app: AppHandle<R>,
@@ -271,7 +265,6 @@ pub async fn plugins_tool_install<R: Runtime>(
     super::commands::gui(&app)?;
     let permit = host.begin(&plugin_id, &token)?;
     let cancelled = permit.cancellation();
-    // Finish (or clean up) even if the renderer stops awaiting.
     tokio::spawn(async move {
         let _permit = permit;
         tools::install(&tool, cancelled, |progress| {

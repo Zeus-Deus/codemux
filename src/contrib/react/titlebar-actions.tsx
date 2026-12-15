@@ -7,10 +7,8 @@ import { Slot } from "./slot";
 import { useContributions } from "./use-contributions";
 
 const useActionWidth = create(() => ({ width: 0 }));
-/** Extra room needed by the shared plugin action island, including its gap. */
 export function useTitlebarActionsWidth() { return useActionWidth((s) => s.width); }
 
-/** The same slot in regular, covered and standalone window chrome. */
 export function TitlebarActions({ className, style, floating = false }: {
   className?: string;
   style?: CSSProperties;
@@ -37,7 +35,5 @@ export function TitlebarActions({ className, style, floating = false }: {
     onPointerDown={(e) => e.stopPropagation()}>
     <Slot area={TITLEBAR_ACTIONS_AREA} />
   </div>;
-  // The regular bar and peeks both own stacking contexts. Keep safety
-  // actions above a peek without raising the bar's full-width drag layer.
   return floating ? createPortal(actions, document.body) : actions;
 }

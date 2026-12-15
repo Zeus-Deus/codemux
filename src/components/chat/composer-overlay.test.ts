@@ -15,8 +15,6 @@ const geometry = (scrollTop: number) => ({
   scrollTop,
 });
 
-/** Distance from the live edge is `scrollHeight - scrollTop - clientHeight`,
- *  so the tail sits at scrollTop 9200 for this geometry. */
 const AT_EDGE = 9_200;
 
 describe("isReadingBack", () => {
@@ -51,9 +49,6 @@ describe("COMPOSER_OVERLAY_CARD", () => {
     expect(rule).toContain("--composer-overlay-height: initial");
   });
   it("dissolves the transcript before it reaches the floating title band", () => {
-    // The viewport runs under the band, but the mask keeps a clear zone over
-    // the controls, so they need no plates; jump and send targets add the
-    // band height (see transcript-top-inset.ts).
     const bandRule = stylesheet.match(/\[data-under-titlebar="true"\] \[data-transcript-edge-fade\]\s*\{([^}]+)\}/)?.[1];
     expect(bandRule).not.toContain("padding-top");
     expect(bandRule).toContain("--transcript-top-clear: 32px");
@@ -77,8 +72,6 @@ describe("COMPOSER_OVERLAY_CARD", () => {
     expect(COMPOSER_OVERLAY_CARD).toContain("composer-overlay-card");
   });
 
-  // The region is `pointer-events-none` so the empty column gutters stay
-  // transparent to clicks and selection on the transcript rows behind it.
   it("re-enables pointer events on the opaque docked controls", () => {
     expect(COMPOSER_OVERLAY_CARD).toContain("pointer-events-auto");
   });

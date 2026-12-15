@@ -13,29 +13,20 @@ import { Input } from "../ui/input";
 import { CHAT_COLUMN_INNER, CHAT_COLUMN_OUTER } from "./chat-column";
 import { COMPOSER_OVERLAY_CARD } from "./composer-overlay";
 
-/** What the card promises: the agent's commands can read the file, so it
- *  must not claim the agent never can. */
 export const SECRET_PRIVACY_NOTE =
   "Kept out of chat, in a private file this agent's commands can read for 24 hours";
 
 const SECRET_SUBMISSION_UNAVAILABLE =
   "Secret entry is unavailable on this connection. Use the Codemux desktop app, or connect over HTTPS or the relay.";
 
-// Masking a text field keeps password managers from offering to save a
-// secret that is not a login. Without the property, fall back to a password
-// field so the value is still hidden.
 const MASKS_TEXT =
   typeof CSS !== "undefined" && CSS.supports?.("-webkit-text-security", "disc");
 
-/** The chat's first open secret card, docked above the composer like a
- *  question. Answering removes it; the transcript's tool row keeps the
- *  record. */
 export function SecretRequestPanel({ requests }: { requests: SecretRequest[] }) {
   const request = requests[0];
   if (!request) return null;
   return (
     <SecretRequestCard
-      // A new request starts with an empty field.
       key={request.id}
       request={request}
       more={requests.length - 1}
@@ -57,7 +48,6 @@ function SecretRequestCard({
   const [secret, setSecret] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // Enter and a click can both submit before a render.
   const inFlight = useRef(false);
   const remoteCanSubmit = useRemoteConnectionStore((state) => state.canSubmitSecrets);
   const canSubmit = !isRemoteClient() || remoteCanSubmit;
@@ -77,8 +67,6 @@ function SecretRequestCard({
       await agentSecretRequestAnswer(request.id, answer);
       setSecret("");
     } catch (cause) {
-      // Commands reject with Codemux's own message, which never holds the
-      // value; anything else gets generic copy.
       setError(
         typeof cause === "string" && cause.trim()
           ? cause
@@ -130,7 +118,6 @@ function SecretRequestCard({
           <div className="flex min-w-0 items-center gap-2">
             <Input
               id={inputId}
-              // A password field would offer to save the secret as a login.
               type={MASKS_TEXT ? "text" : "password"}
               className={cn("min-w-0 flex-1 font-mono", MASKS_TEXT && "[-webkit-text-security:disc]")}
               autoComplete="off"

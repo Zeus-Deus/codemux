@@ -7,18 +7,6 @@ import type { ToolCallItem } from "@/lib/agent-chat/types";
 import { isRecord } from "@/lib/is-record";
 import { nonEmptyStringField } from "@/lib/agent-chat/tool-fields";
 
-/**
- * Task-list receipt line. Rendered for `TodoWrite`-style tool calls — a
- * tool whose input carries a `todos` array. The full list used to be
- * printed here, duplicating the Tasks panel with a copy that never
- * updated; now the thread just records that a plan landed ("Task list
- * created · 3 items") and the panel stays the single live truth.
- * Clicking the receipt flips the right panel to the Tasks tab when a
- * `workspaceId` is available (same pattern as `WorkflowRunCard`'s
- * "Open panel"); absent → the row is inert rather than throwing. We
- * never fabricate a receipt from prose: no `todos` array → this
- * component is not used (see `extractTodos` / the MessageList dispatch).
- */
 export const TaskSummaryCard = memo(function TaskSummaryCard({
   item,
   workspaceId = null,
@@ -81,10 +69,6 @@ export interface TodoEntry {
   status: "pending" | "in_progress" | "completed";
 }
 
-/** Pull a normalized todo list out of a `TodoWrite` tool input. Accepts
- *  either `content` or `activeForm` for the label text and tolerates
- *  unknown status strings (treated as pending). Returns `[]` when the
- *  input carries no usable `todos` array. */
 export function extractTodos(input: unknown): TodoEntry[] {
   if (!isRecord(input)) return [];
   const raw = input.todos;
@@ -107,8 +91,6 @@ export function extractTodos(input: unknown): TodoEntry[] {
   return out;
 }
 
-/** Whether a tool call should render as a task summary rather than a
- *  generic tool card. */
 export function isTaskSummaryTool(item: ToolCallItem): boolean {
   return item.tool_name === "TodoWrite" && extractTodos(item.input).length > 0;
 }

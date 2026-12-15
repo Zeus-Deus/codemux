@@ -15,8 +15,6 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-/** Synthetic IPC DTOs derived from Journal::cancel/app::project_task and the
- * receiver's terminal projection, not a native-runtime capture. */
 function stopSnapshots() {
   const running = taskFixture({ remote: remoteFixture() });
   const stopping = { ...running, updated_at: '2026-10-08T10:00:01Z', status: 'stopping' as const, cancel_requested: true, wake_state: 'suppressed' as const, delivery: { outcome: 'not_attempted' as const, eligible: false, reason: 'cancelled' as const } };
@@ -71,7 +69,6 @@ it('F6 preserves a newer cancelled shared-list publication when an older Stop re
   expect(screen.getByRole('article')).toBe(article);
   expect(screen.getByRole('button', { name: 'View task' })).toBe(open);
   expect(delegationResponseReadBoundary('pane', 'thread-1', running.id)!.owner).toBe(owner);
-  // No additional invalidation or corrective refresh after this old response.
   await act(async () => read.resolve({ task: stopping, events: [], next_cursor: 0, has_more: false }));
   expect(state.tasks[0], 'F6: old Stop read must not replace a fully settled cancelled list').toEqual(cancelled);
   expect(screen.getByText('Stopped')).toBeInTheDocument();
@@ -376,7 +373,6 @@ it.each(stopWaitingCases)('native question presentation card restores genuine ac
   expect(stop).toBeEnabled();
   fireEvent.click(stop);
   fireEvent.click(stop);
-  // Cancel is genuinely unresolved here; no readback has even started.
   expect(stop).toHaveTextContent('Requesting stop…');
   expect(stop).toBeDisabled();
   expect(native.invoke.mock.calls.filter(([cmd]) => cmd === 'delegation_cancel')).toEqual([['delegation_cancel', { paneId: 'pane', taskId: task.id }]]);

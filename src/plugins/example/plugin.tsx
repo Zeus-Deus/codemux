@@ -1,8 +1,3 @@
-/**
- * The example plugin: one contribution in every area, so turning it on and
- * off exercises the whole plugin surface. It is deliberately plain. Off by
- * default; for development and the plugin gates only.
- */
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   APP_OVERLAY_AREA,

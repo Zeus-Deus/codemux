@@ -46,17 +46,11 @@ import { Inflate } from "fflate";
 
 export type ConnectionStatus = "connecting" | "connected" | "reconnecting";
 
-/** Callbacks the transport fires into the shim. */
 export interface TransportHooks {
-  /** A channel body arrived (JSON `chan` frame or a binary frame). */
   onChannelMessage(callbackId: number, index: number, message: unknown): void;
-  /** A backend event arrived for a subscribed event name. */
   onEvent(event: string, payload: unknown): void;
-  /** Connection state changed (drives the reconnecting banner). */
   onStatusChange(status: ConnectionStatus): void;
-  /** The current socket confirmed or lost permission to carry secrets. */
   onSecretSubmissionChange?(allowed: boolean): void;
-  /** The session is no longer valid (revoked / rejected). */
   onUnauthorized(): void;
 }
 
@@ -72,32 +66,21 @@ export interface WebSocketLike {
   onclose: ((ev: { code?: number; reason?: string }) => void) | null;
   onerror: ((ev: unknown) => void) | null;
   onmessage: ((ev: { data: unknown }) => void) | null;
-  /**
-   * Optional: bytes arrived, even if no whole message has yet. The iroh
-   * adapter fires it per chunk; a browser `WebSocket` has no such signal.
-   * Counts as liveness, so a large frame still downloading isn't mistaken
-   * for a dead socket.
-   */
   onactivity?: (() => void) | null;
 }
 
-/** Injectable seams (defaults use the browser globals). */
 export interface TransportDeps {
   fetchImpl?: typeof fetch;
   wsFactory?: (url: string) => WebSocketLike;
 }
 
 export interface TransportOptions {
-  /** Server origin, e.g. `https://box.tailnet.ts.net` or `http://…:4377`. */
   baseUrl: string;
-  /** Current session bearer token, or `null` (cookie fallback then). */
   getToken(): string | null;
   hooks: TransportHooks;
   deps?: TransportDeps;
 }
 
-/** Rejected-invoke / ticket errors carry a flag so the loop can decide
- *  between "retry with backoff" and "give up, session is dead". */
 class UnauthorizedError extends Error {
   constructor() {
     super("web-remote: session unauthorized");
@@ -116,29 +99,15 @@ const MAX_RECONNECT_MS = 16000;
  * iroh path doesn't carry them, so a probe has to be an ordinary frame.
  */
 const LIVENESS_PROBE_CMD = "__codemux_ping";
-/** The server answers using the same per-socket policy as the secret command. */
 const SECRET_SUBMISSION_PROBE_CMD = "__codemux_can_submit_secrets";
 
 function canCarrySecrets(baseUrl: string): boolean {
   const { protocol, hostname } = new URL(baseUrl);
   if (protocol === "https:") return true;
-  // Even a positive response over network HTTP would be untrustworthy.
-  // Local HTTP still needs the host's explicit opt-in to receive secrets.
   return protocol === "http:"
     && (hostname === "localhost" || hostname === "[::1]" || /^127(?:\.\d{1,3}){3}$/.test(hostname));
 }
-/**
- * Silence after which the transport probes the socket. Together with
- * `PROBE_TIMEOUT_MS` and `LIVENESS_TICK_MS` this bounds how long an idle
- * socket can sit silently dead: at most 5 + 1 + 10 + 1 ≈ 17s after the last
- * frame, about 15s after it actually died. The cost is one ~60-byte probe and
- * reply per 5s of silence, which the server answers inline.
- */
 const IDLE_PROBE_MS = 5_000;
-/** How long a probe may go without any inbound frame before the socket is
- *  declared dead, when nothing else is awaiting a reply. Kept at 10s so a slow
- *  mobile link (multi-second RTT, a pushed event ahead of the reply) is not
- *  mistaken for a dead one. */
 const PROBE_TIMEOUT_MS = 10_000;
 /**
  * The same, while a real invoke is outstanding. Its reply can be one large
@@ -150,17 +119,11 @@ const PROBE_TIMEOUT_MS = 10_000;
  * the iroh path reports chunks (`onactivity`) and so sees progress sooner.
  */
 const BUSY_PROBE_TIMEOUT_MS = 120_000;
-/** Cadence of the idle/deadline check while a socket is open. */
 const LIVENESS_TICK_MS = 1_000;
-/** How long a ws-ticket request may take before the attempt is retried. */
 const TICKET_TIMEOUT_MS = 8_000;
-/** How long a new socket may take to open (over iroh: dial plus the
- *  desktop's `welcome`) before it is abandoned and the attempt retried. */
 const OPEN_TIMEOUT_MS = 15_000;
-/** A wake event restarts a connection attempt in flight at least this long. */
 const STALE_ATTEMPT_MS = 3_000;
 
-/** Minimum length of a binary channel frame: tag(1) + cb(4) + idx(8). */
 const BINARY_HEADER_LEN = 13;
 const BINARY_FRAME_TAG = 0x01;
 
@@ -182,8 +145,6 @@ export function parseBinaryChannelFrame(
   const view = new DataView(buffer);
   if (view.getUint8(0) !== BINARY_FRAME_TAG) return null;
   const callbackId = view.getUint32(1, false);
-  // u64 big-endian index read as hi*2^32 + lo. PTY indices stay well
-  // under 2^53, so a JS number preserves ordering exactly.
   const hi = view.getUint32(5, false);
   const lo = view.getUint32(9, false);
   const index = hi * 2 ** 32 + lo;
@@ -191,10 +152,8 @@ export function parseBinaryChannelFrame(
   return { callbackId, index, payload };
 }
 
-/** Compressed envelopes: an inflated text frame / an inflated binary frame. */
 const COMPRESSED_TEXT_TAG = 0x02;
 const COMPRESSED_BINARY_TAG = 0x03;
-/** Compressed envelope header: tag(1) + u32 BE uncompressed length. */
 const COMPRESSED_HEADER_LEN = 5;
 
 const textDecoder = new TextDecoder();
@@ -257,7 +216,6 @@ export class FrameInflater {
       return null;
     }
     const expected = new DataView(frame).getUint32(1, false);
-    // Validate before allocating: see `MAX_INFLATED_BYTES`.
     if (expected > MAX_INFLATED_BYTES) {
       this.poison(
         `compressed frame declares ${expected} inflated bytes, above the ${MAX_INFLATED_BYTES} cap`,
@@ -266,16 +224,9 @@ export class FrameInflater {
     }
     const stream = (this.stream ??= new Inflate());
     try {
-      // Belt and braces: the cap above already rules out a hostile length, and
-      // an allocation failure here is caught rather than escaping `onmessage`
-      // with the dictionary silently desynced.
       const out = new Uint8Array(expected);
       let written = 0;
       let overflowed = false;
-      // `ondata` fires synchronously inside `push`, so arrival order is
-      // preserved with no async hop. Each chunk is already a fresh allocation;
-      // copying into `out` is what assembles one contiguous frame and enforces
-      // the declared length.
       stream.ondata = (chunk) => {
         if (written + chunk.length > expected) {
           overflowed = true;
@@ -300,7 +251,6 @@ export class FrameInflater {
     }
   }
 
-  /** Start over — the server opens a fresh deflate stream per connection. */
   reset(): void {
     this.stream = null;
     this.poisoned = false;
@@ -316,7 +266,6 @@ export class FrameInflater {
 interface PendingInvoke {
   resolve(value: unknown): void;
   reject(reason: unknown): void;
-  /** A liveness probe rather than a real command. */
   probe?: boolean;
 }
 
@@ -332,27 +281,20 @@ export class RemoteTransport {
   private secretSubmissionAllowed = false;
   private closed = false;
 
-  /** Inbound-compression state; reset for every socket (see `FrameInflater`). */
   private readonly inflater = new FrameInflater(() => this.dropPoisonedSocket());
 
   private nextInvokeId = 1;
   private readonly pending = new Map<number, PendingInvoke>();
-  /** Active event subscriptions, re-sent on every (re)connect. */
   private readonly subscriptions = new Set<string>();
 
   private reconnectDelay = BASE_RECONNECT_MS;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
-  /** When the in-flight connection attempt started; `null` when none is. */
   private attemptStartedAt: number | null = null;
-  /** Aborts the in-flight ws-ticket request. */
   private ticketAbort: AbortController | null = null;
-  /** Deadline for the current socket to open. */
   private openTimer: ReturnType<typeof setTimeout> | null = null;
 
-  /** When the open socket last delivered a frame (any frame). */
   private lastFrameAt = 0;
-  /** Deadline of the outstanding liveness probe, if one is in flight. */
   private probeDeadline: number | null = null;
   private livenessTimer: ReturnType<typeof setInterval> | null = null;
   private wakeListening = false;
@@ -372,11 +314,6 @@ export class RemoteTransport {
       ((url) => new WebSocket(url) as unknown as WebSocketLike);
   }
 
-  /**
-   * Open the socket. Resolves once the first connection is live; rejects
-   * if the session is unauthorized or the transport is explicitly closed.
-   * Transient failures keep retrying (the caller shows a connecting/waiting state).
-   */
   connect(): Promise<void> {
     if (this.connectPromise) return this.connectPromise;
     this.closed = false;
@@ -389,7 +326,6 @@ export class RemoteTransport {
     return this.connectPromise;
   }
 
-  /** Tear down intentionally (no reconnect). */
   close(): void {
     this.closed = true;
     this.listenForWake(false);
@@ -410,7 +346,6 @@ export class RemoteTransport {
     this.detachSocket();
   }
 
-  /** Send an invoke; reject immediately if the socket is down. */
   invoke(cmd: string, args: Record<string, unknown> = {}): Promise<unknown> {
     if (!this.socketOpen || !this.ws) {
       return Promise.reject(
@@ -427,9 +362,6 @@ export class RemoteTransport {
     return new Promise<unknown>((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
       try {
-        // JSON.stringify converts `Channel` args to "__CHANNEL__:<id>"
-        // strings via their `toJSON`; the shim's transformCallback minted
-        // those ids and holds the callbacks.
         this.ws!.send(JSON.stringify({ t: "invoke", id, cmd, args: { ...args, __remoteClientId: remoteClientId() } }));
       } catch (err) {
         this.pending.delete(id);
@@ -438,7 +370,6 @@ export class RemoteTransport {
     });
   }
 
-  /** Register a backend event subscription (first subscriber only). */
   subscribe(event: string): void {
     if (this.subscriptions.has(event)) return;
     this.subscriptions.add(event);
@@ -447,7 +378,6 @@ export class RemoteTransport {
     }
   }
 
-  /** Drop a backend event subscription (last subscriber only). */
   unsubscribe(event: string): void {
     if (!this.subscriptions.has(event)) return;
     this.subscriptions.delete(event);
@@ -455,8 +385,6 @@ export class RemoteTransport {
       this.ws.send(JSON.stringify({ t: "unlisten", event }));
     }
   }
-
-  // ── Internals ──────────────────────────────────────────────────────
 
   private async attemptConnect(): Promise<void> {
     if (this.closed) return;
@@ -466,9 +394,6 @@ export class RemoteTransport {
     try {
       ticket = await this.fetchTicket();
     } catch (err) {
-      // Closed while the ticket was in flight: a late 401 belongs to a torn
-      // down attempt (e.g. a withdrawn pairing), not to whatever session the
-      // caller holds now, so it must not trigger the unauthorized hook.
       if (this.closed || generation !== this.generation) return;
       if (err instanceof UnauthorizedError) {
         this.closed = true;
@@ -490,13 +415,10 @@ export class RemoteTransport {
       this.scheduleReconnect();
       return;
     }
-    // A fresh socket means a fresh server-side deflate stream.
     this.inflater.reset();
     ws.binaryType = "arraybuffer";
     ws.onopen = () => this.handleOpen();
     ws.onmessage = (ev) => {
-      // Once a replacement is installed, the old socket cannot answer its
-      // invokes, including capability queries.
       if (!this.ws || this.ws === ws) this.handleMessage(ev.data);
     };
     ws.onactivity = () => this.noteActivity();
@@ -547,8 +469,6 @@ export class RemoteTransport {
       credentials: "include",
       signal,
     });
-    // 401 → the session is gone (revoked / invalid). 403 → valid but not
-    // yet approved: transient, keep polling until the desktop approves.
     if (res.status === 401) throw new UnauthorizedError();
     if (!res.ok) throw new Error(`web-remote: ws-ticket failed (${res.status})`);
     const body = (await res.json()) as { ticket?: unknown };
@@ -560,10 +480,6 @@ export class RemoteTransport {
 
   private wsUrl(ticket: string): string {
     const wsBase = this.baseUrl.replace(/^http/i, "ws");
-    // `compress=deflate` *offers* application-level compression; its mere
-    // presence is the whole negotiation. A server that doesn't know the
-    // param just never sends `0x02`/`0x03` frames, so an older desktop keeps
-    // working untouched. C→S frames are never compressed.
     return `${wsBase}/ws?ticket=${encodeURIComponent(ticket)}&compress=deflate`;
   }
 
@@ -573,8 +489,6 @@ export class RemoteTransport {
     this.attemptStartedAt = null;
     this.reconnectDelay = BASE_RECONNECT_MS;
     this.startLiveness();
-    // Re-send every active subscription so the server re-registers its
-    // `listen_any` hooks for this fresh socket.
     for (const event of this.subscriptions) {
       this.ws?.send(JSON.stringify({ t: "listen", event }));
     }
@@ -602,7 +516,6 @@ export class RemoteTransport {
     this.ws = null;
     this.clearOpenTimer();
     this.stopLiveness();
-    // Reject in-flight invokes — their responses will never arrive.
     if (this.pending.size > 0) {
       const err = new Error("web-remote: connection lost");
       for (const p of this.pending.values()) p.reject(err);
@@ -619,14 +532,6 @@ export class RemoteTransport {
     this.hooks.onSecretSubmissionChange?.(allowed);
   }
 
-  /**
-   * The inflate stream desynced, so nothing else on this socket can be
-   * trusted or even parsed. Close it and let the normal drop path do the
-   * recovery: `handleClose` rejects in-flight invokes (a dropped `ok`/`err`
-   * frame would otherwise hang forever — there is no invoke timeout), reports
-   * `reconnecting`, and schedules the reconnect whose `attemptConnect` resets
-   * the inflater against the server's fresh deflate stream.
-   */
   private dropPoisonedSocket(): void {
     try {
       this.ws?.close();
@@ -634,8 +539,6 @@ export class RemoteTransport {
       /* already gone — `handleClose` still runs, or already ran */
     }
   }
-
-  // ── Liveness ──────────────────────────────────────────────────────
 
   private startLiveness(): void {
     this.stopLiveness();
@@ -661,8 +564,6 @@ export class RemoteTransport {
     if (now - this.lastFrameAt >= IDLE_PROBE_MS) this.sendProbe();
   }
 
-  /** Ask the server for a reply. Only the arrival of *some* frame matters
-   *  (see `handleMessage`), so the reply itself is discarded. */
   private sendProbe(): void {
     if (!this.socketOpen || !this.ws || this.probeDeadline !== null) return;
     let busy = false;
@@ -677,25 +578,16 @@ export class RemoteTransport {
     }
   }
 
-  /**
-   * The socket stopped delivering anything. A half-open socket's `close()`
-   * may not fire `onclose` for minutes, so detach from it and run the drop
-   * path directly: reject in-flight invokes, report `reconnecting`, reconnect.
-   */
   private replaceDeadSocket(): void {
     if (!this.ws) return;
     console.warn("[web-remote] connection stopped responding; reconnecting");
     this.replaceSocket();
   }
 
-  /** Detach from the current socket and run the drop path, which schedules
-   *  the reconnect. Shared by the liveness and open-deadline checks. */
   private replaceSocket(): void {
     if (this.detachSocket()) this.handleClose();
   }
 
-  /** Silence and close the current socket so none of its late callbacks
-   *  reach the transport. Returns whether there was one. */
   private detachSocket(): boolean {
     const ws = this.ws;
     if (!ws) return false;
@@ -704,13 +596,11 @@ export class RemoteTransport {
     try {
       ws.close();
     } catch {
-      /* already gone */
+      // External: WebSocket.close() is asynchronous. Cleanup cannot wait for an event on a detached socket.
     }
     return true;
   }
 
-  /** Cancel the in-flight connection attempt, if any. Bumping the generation
-   *  makes a late ticket from it a no-op; the caller decides what's next. */
   private abandonAttempt(): void {
     this.generation += 1;
     this.attemptStartedAt = null;
@@ -726,9 +616,6 @@ export class RemoteTransport {
     }
   }
 
-  /** Page shown again or network back: check the socket now, skip the rest
-   *  of a reconnect backoff, or restart an attempt that may have started on
-   *  a network that's gone. */
   private readonly handleWake = (): void => {
     if (this.closed) return;
     if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
@@ -782,9 +669,6 @@ export class RemoteTransport {
     }, delay);
   }
 
-  /** Both transports (WS and iroh) surface strings and `ArrayBuffer`s here. */
-  /** Any frame (or, on iroh, any bytes) proves the socket alive, even when
-   *  it's traffic queued ahead of a probe's reply. */
   private noteActivity(): void {
     this.lastFrameAt = Date.now();
     this.probeDeadline = null;
@@ -800,11 +684,6 @@ export class RemoteTransport {
     this.handleTextMessage(data);
   }
 
-  /**
-   * Route a binary message: the plain `[0x01]` channel framing, or a
-   * compressed envelope that unwraps to a text or binary frame and is then
-   * handled exactly as if it had arrived in that uncompressed shape.
-   */
   private handleBinaryMessage(buffer: ArrayBuffer): void {
     if (buffer.byteLength > 0) {
       const tag = new DataView(buffer).getUint8(0);
@@ -814,7 +693,6 @@ export class RemoteTransport {
         return;
       }
       if (tag === COMPRESSED_BINARY_TAG) {
-        // Inflates to a whole binary frame, `0x01` tag included.
         const inflated = this.inflater.decode(buffer);
         if (inflated) this.deliverBinaryChannelFrame(inflated.buffer);
         return;

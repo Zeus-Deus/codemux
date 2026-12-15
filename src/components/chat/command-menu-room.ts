@@ -1,7 +1,5 @@
 import { useLayoutEffect, useState, type RefObject } from "react";
 
-/** Space kept free between a composer menu and its anchor (the menus'
- *  `mb-2`) plus the same again above it, so it never touches the edge. */
 const MENU_MARGINS_PX = 16;
 
 /** Desktop keeps a few rows visible even in a short pane. A touch
@@ -10,12 +8,6 @@ const MIN_ROOM_PX = 120;
 
 const TITLE_BAR_SELECTOR = '[data-testid="floating-titlebar"]';
 
-/**
- * Height available to a menu that rises from `bottom-full` of its anchor
- * (the composer card) before a clipping ancestor — the chat's scroll area
- * under the header — the visible viewport or the floating title bar cuts it
- * off. `undefined` without layout (jsdom), so callers keep their CSS caps.
- */
 export function roomAbove(menu: HTMLElement): number | undefined {
   const anchor = menu.offsetParent ?? menu.parentElement;
   if (!anchor) return undefined;
@@ -27,17 +19,12 @@ export function roomAbove(menu: HTMLElement): number | undefined {
       clipTop = Math.max(clipTop, el.getBoundingClientRect().top);
     }
   }
-  // The floating title bar overlays the window's top edge instead of
-  // clipping it — a new chat's pane starts at 0 underneath it — so no
-  // ancestor reports it. Stop the menu at its bottom.
   const titleBar = document.querySelector(TITLE_BAR_SELECTOR);
   if (titleBar) clipTop = Math.max(clipTop, titleBar.getBoundingClientRect().bottom);
   const floor = document.documentElement.hasAttribute("data-mobile") ? 44 : MIN_ROOM_PX;
   return Math.max(floor, Math.floor(rect.top - clipTop - MENU_MARGINS_PX));
 }
 
-/** {@link roomAbove}, kept current while the menu is open: the card grows
- *  as the draft wraps, and a phone keyboard resizes the visible viewport. */
 export function useRoomAbove(
   ref: RefObject<HTMLElement | null>,
   open: boolean,

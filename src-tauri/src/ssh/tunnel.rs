@@ -65,16 +65,8 @@ fn local_socket_ready(path: &Path) -> bool {
 
 pub struct TunnelOptions<'a> {
     pub ssh_target: &'a str,
-    /// Where the daemon should bind its socket on the remote side.
-    /// The production path is inside a private per-workspace directory.
     pub remote_socket: &'a str,
-    /// Where the SSH tunnel should expose that socket locally.
-    /// Defaults to a temp file per call.
     pub local_socket: &'a Path,
-    /// Path to the `codemux-remote` binary on the remote. Defaults
-    /// to whatever's first on `PATH`; the bootstrap step installs
-    /// to `~/.local/bin/codemux-remote` which is on the default
-    /// PATH for most shells.
     pub remote_binary: &'a str,
 }
 
@@ -140,7 +132,6 @@ exec sleep 2147483647"#,
     format!("exec sh -c {}", sh_quote(&script))
 }
 
-/// Build the tunnel arguments shared by SSH clients after option detection.
 pub fn build_tunnel_argv(opts: &TunnelOptions<'_>) -> Vec<String> {
     build_forward_argv(
         opts.ssh_target,
@@ -169,8 +160,6 @@ fn build_forward_argv(
         "StreamLocalBindUnlink=yes".into(),
         "-o".into(),
         "StreamLocalBindMask=0177".into(),
-        // -L local:remote — forward the local Unix socket to the
-        // remote Unix socket the daemon binds.
         "-L".into(),
         format!("{}:{remote_socket}", local_socket.display()),
         "--".into(),
@@ -180,9 +169,6 @@ fn build_forward_argv(
     args
 }
 
-/// Keep SSH in the foreground and preserve the probe's stdin. Check which
-/// options exist without changing IgnoreUnknown on the real connection,
-/// then check the route for `argv`.
 pub(super) async fn supervised_ssh_command(
     program: &Path,
     argv: &[String],
@@ -209,7 +195,6 @@ pub(super) async fn supervised_ssh_command(
         .map(|output| String::from_utf8_lossy(&output.stdout))
         .filter(|config| config.lines().any(|line| line == "hostname localhost"));
     let mut args = Vec::new();
-    // If detection fails, preserve the overrides and let SSH report errors.
     for (setting, option) in FORWARD_PROCESS_OPTIONS {
         if settings.as_ref().is_none_or(|config| {
             config.lines().any(|line| line.starts_with(setting))
@@ -337,24 +322,14 @@ fn protocol_mismatch(probed: ProbedDaemon, version: &str, protocol: u32) -> Stri
     )
 }
 
-/// Reinstalling replaces the helper on disk but never stops a running PTY
-/// daemon, so its sessions survive. An incompatible daemon is retired only
-/// by its own idle reaper: one hour after its last terminal closes.
 pub(crate) const RUNNING_DAEMON_RECOVERY: &str = "Setting up the device again does not restart a daemon that is already running. It exits on its own once it has had no open terminals for about an hour; retry the move after that. Other workspaces' terminals on the device are not affected.";
 
-/// The cold probe's scratch daemon has already exited, so waiting changes
-/// nothing: the next probe would start the same binary. Setting the device
-/// up again installs this desktop's helper, which the next probe starts.
 pub(crate) const INSTALLED_HELPER_RECOVERY: &str =
     "Set up the device again to install a compatible helper, then retry the move.";
 
-/// Which daemon a preflight probe reached, so its error names a step that
-/// can clear it.
 #[derive(Clone, Copy)]
 enum ProbedDaemon {
-    /// The workspace's live daemon, which reinstalling leaves running.
     Running,
-    /// A scratch daemon started from the installed helper and then stopped.
     Installed,
 }
 
@@ -369,9 +344,6 @@ fn incompatible_daemon(probed: ProbedDaemon, version: &str, problem: &str) -> St
     }
 }
 
-/// Check the live daemon that normal discovery would reuse. This probe
-/// sends only Hello and neither starts daemons nor changes remote paths.
-/// Returns false if no live daemon is present.
 pub(crate) async fn verify_workspace_daemon(
     ssh_target: &str,
     workspace_id: &str,
@@ -390,8 +362,6 @@ pub(crate) async fn verify_workspace_daemon(
     result.map(|()| true)
 }
 
-/// Verify the installed daemon and SSH socket forwarding on a cold device.
-/// The scratch daemon uses isolated workspace, manifest, and plugin paths.
 pub(crate) async fn verify_installed_workspace_daemon(ssh_target: &str) -> Result<(), String> {
     validate_ssh_target(ssh_target)?;
     let directory_name = format!("cmx-hello-{}", uuid::Uuid::new_v4().simple());
@@ -399,7 +369,6 @@ pub(crate) async fn verify_installed_workspace_daemon(ssh_target: &str) -> Resul
     let (local_socket, mut child) = spawn_daemon_probe(
         ssh_target,
         &remote_socket,
-        // The remote process ends even if the network never delivers EOF.
         build_installed_daemon_probe_command(&directory_name, INSTALLED_PROBE_POLL_LIMIT),
     )
     .await?;
@@ -438,8 +407,6 @@ async fn verify_daemon_forward(
     child: &mut Child,
     probed: ProbedDaemon,
 ) -> Result<(), String> {
-    // Child::wait closes its stdin immediately. Keep the probe command's
-    // lifetime bound to this handle until we finish checking the listener.
     let _stdin = child.stdin.take();
     timeout(PROBE_TIMEOUT, async {
         wait_for_socket(path, child, PROBE_TIMEOUT).await?;
@@ -461,9 +428,6 @@ async fn verify_daemon_forward(
     .map_err(|_| "The device's running terminal daemon did not answer the probe in time")?
 }
 
-/// Wait for both the SSH forward and the remote daemon's authenticated
-/// readiness message. The local forward can appear before the remote shell
-/// has checked the directory and daemon.
 pub(super) async fn wait_for_socket(
     path: &Path,
     child: &mut Child,
@@ -479,7 +443,6 @@ pub(super) async fn wait_for_socket(
         loop {
             line.clear();
             if reader.read_until(b'\n', &mut line).await.map_err(|e| e.to_string())? == 0 {
-                // Wait for the process exit so SSH failures include its status.
                 return std::future::pending().await;
             }
             if line.strip_suffix(b"\n") == Some(TUNNEL_READY.as_bytes()) {
@@ -509,9 +472,6 @@ mod tests {
 
     fn options() -> (PathBuf, TunnelOptions<'static>) {
         let path = PathBuf::from("/tmp/codemux-test-local.sock");
-        // Leak the PathBuf into a static-lifetime reference via Box::leak
-        // so the test closure can borrow it. Acceptable because each
-        // test runs once and the leak is bounded.
         let leaked: &'static Path = Box::leak(path.clone().into_boxed_path());
         let opts = TunnelOptions {
             ssh_target: "user@host",
@@ -526,14 +486,6 @@ mod tests {
     fn build_tunnel_argv_locks_in_required_ssh_flags() {
         let (_path, opts) = options();
         let argv = build_tunnel_argv(&opts);
-        // Critical flags. Losing any of these silently regresses the
-        // tunnel's reliability:
-        // - BatchMode prevents hangs on a password prompt
-        // - ExitOnForwardFailure makes tunnel-binding failures hard
-        //   errors instead of "ssh is alive but useless"
-        // - StreamLocalBindUnlink unblocks a re-bind after a stale
-        //   local socket from a previous run
-        // - ServerAlive keeps the tunnel from going stale under NAT
         for must_have in [
             "-T",
             "BatchMode=yes",
@@ -639,9 +591,6 @@ printf '%s\n' 'hostname localhost' 'stricthostkeychecking ask'
         let target_idx = argv.iter().position(|a| a == "user@host").unwrap();
         assert_eq!(argv[target_idx - 1], "--");
         assert!(target_idx < argv.len() - 1, "target must come before the remote command");
-        // The remote command must include the binary + pty-daemon
-        // subcommand + matching socket path. A drift here is
-        // exactly the kind of bug a quick visual diff would miss.
         let last = argv.last().unwrap();
         assert!(last.contains("codemux-remote"));
         assert!(last.contains("pty-daemon"));
@@ -649,21 +598,11 @@ printf '%s\n' 'hostname localhost' 'stricthostkeychecking ask'
         assert!(last.contains("exec "));
     }
 
-    // ── Persistence-aware remote command (the "survive app close + reattach"
-    //    mechanism). These lock in the contract that lets a host agent
-    //    outlive the SSH connection and be reused on reconnect. ──
-
     #[test]
     fn remote_command_reuses_or_detaches_the_daemon_and_holds_the_forward() {
         let cmd = build_remote_command("/tmp/codemux-ptyd-abc.sock", "codemux-remote");
-        // Liveness probe: the pidfile + kill -0 check is what tells a
-        // reconnect "a detached daemon is already serving — don't respawn,
-        // just hold the forward." Losing this regresses reattach into
-        // "fresh daemon, sessions lost."
         assert!(cmd.contains("$1.pid"), "must probe the per-socket pidfile");
         assert!(cmd.contains("kill -0"), "must verify the pid is alive");
-        // The daemon is invoked via the `$BIN` var so the literal is
-        // `"$BIN" pty-daemon --socket "$SOCK"`.
         assert!(cmd.contains("/tmp/codemux-ptyd-abc.sock"));
         assert!(cmd.contains("codemux-remote"));
         assert!(cmd.contains("pty-daemon --socket \"$SOCK\""));
@@ -675,11 +614,7 @@ printf '%s\n' 'hostname localhost' 'stricthostkeychecking ask'
             cmd.contains("nohup"),
             "fall back to nohup on hosts without setsid (e.g. macOS)"
         );
-        // stdin detached so the daemon can't be wedged on a closed channel.
         assert!(cmd.contains("</dev/null"));
-        // The SSH `-L` forward only lives as long as the remote command
-        // does. Since the daemon is detached (not the foreground exec),
-        // a long-lived `exec sleep` holds the forward.
         assert!(cmd.contains("exec sleep"), "must hold the -L forward open");
     }
 
@@ -799,7 +734,6 @@ exec sleep 60
                 drop(stdin);
                 timeout(Duration::from_secs(5), child.wait()).await
             } else {
-                // Keep stdin open so the remote-side deadline has to clean up.
                 let result = timeout(Duration::from_secs(5), child.wait()).await;
                 drop(stdin);
                 result
@@ -877,8 +811,6 @@ exec sleep 60
             if let Some(expected_error) = expected_error {
                 let error = result.0.unwrap_err();
                 assert!(error.contains(expected_error), "{error}");
-                // Reinstalling never restarts a running daemon, so the
-                // message must not send the user to "set up again" as a fix.
                 assert!(error.contains(RUNNING_DAEMON_RECOVERY), "{error}");
                 assert!(!error.contains("Close its terminals and set up"), "{error}");
             } else {

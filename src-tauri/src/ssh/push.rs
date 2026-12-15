@@ -32,24 +32,15 @@ use tokio::time::timeout;
 use super::exec::{rsync_transport, validate_ssh_target, verified_ssh_command};
 use super::pulled_repo::PullStaging;
 
-/// Outcome of a push attempt. Serializable so it crosses the Tauri IPC
-/// boundary for the workspace push button.
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PushResult {
-    /// Worktree transferred and the remote workspace path is ready.
-    /// `remote_path` is what the daemon should `cd` into.
     Pushed {
         remote_path: String,
         rsync_summary: String,
     },
-    /// Rsync failed. `reason` is captured stderr so the user can debug.
     RsyncFailed { reason: String },
-    /// SSH could not reach the host, or the prepare step (mkdir) failed.
-    /// Wraps the underlying error verbatim.
     HostUnreachable { reason: String },
-    /// The local worktree path doesn't exist (corrupted state, deleted
-    /// directory). Doesn't try to push.
     LocalNotFound { path: String },
 }
 
@@ -67,12 +58,7 @@ pub enum PullResult {
 
 pub struct PushOptions<'a> {
     pub ssh_target: &'a str,
-    /// Absolute local path of the worktree to push.
     pub local_worktree: &'a Path,
-    /// The remote-side path the worktree should land at. The desktop
-    /// computes this from the same convention codemux uses locally
-    /// (`~/.codemux/worktrees/<project>/<branch>`) so the agents inside
-    /// see identical paths on either side.
     pub remote_path: &'a str,
     /// Per-step timeout. The mkdir is fast; the rsync can be slow for
     /// large worktrees. We use the same timeout for both for simplicity;
@@ -116,8 +102,6 @@ impl<'a> PullOptions<'a> {
         }
     }
 
-    /// Authenticate the host and confirm this source before the caller
-    /// stops chat sessions or creates any local transfer files.
     pub(crate) async fn verify_source(self) -> Result<VerifiedPull<'a>, PullResult> {
         if let Err(reason) = validate_ssh_target(self.ssh_target) {
             return Err(PullResult::HostUnreachable { reason });
@@ -171,7 +155,6 @@ impl<'a> PullOptions<'a> {
     }
 }
 
-/// A selected pull source whose path was checked over verified SSH.
 pub(crate) struct VerifiedPull<'a>(PullOptions<'a>);
 
 /// Build the rsync argv for `push`. Extracted for unit testing — getting
@@ -187,21 +170,10 @@ pub fn build_push_rsync_argv(opts: &PushOptions<'_>) -> Result<Vec<String>, Stri
     }
     let remote_spec = format!("{}:{}/", rsync_ssh_target(opts.ssh_target)?, opts.remote_path);
     Ok(vec![
-        // -a = archive (recursive + preserve perms/times/owner/group)
-        // -z = compress in transit (worth it for source code)
-        // --partial = resume interrupted transfers on retry
-        // --human-readable = friendlier --stats output
         "-az".into(),
         "--partial".into(),
         "--human-readable".into(),
-        // --delete makes the remote MIRROR the local — files removed
-        // locally also disappear remotely. Without this, a stale build
-        // artifact removed locally would haunt the remote forever.
         "--delete".into(),
-        // Exclude the few things we never want to ship: git's lock
-        // files (transient, source of races), and the codemux scrollback
-        // cache (~/.local/share/codemux is symlinked from the workspace
-        // in some setups; never the right thing to copy).
         "--exclude=.git/index.lock".into(),
         "--exclude=.git/COMMIT_EDITMSG.swp".into(),
         // Skip the noisy stuff every modern project has. The user can
@@ -211,7 +183,6 @@ pub fn build_push_rsync_argv(opts: &PushOptions<'_>) -> Result<Vec<String>, Stri
         "--exclude=target/".into(),
         "--exclude=dist/".into(),
         "--exclude=.next/".into(),
-        // Require the same verified host key as the SSH preflight.
         "-e".into(),
         rsync_transport(),
         local,
@@ -219,13 +190,8 @@ pub fn build_push_rsync_argv(opts: &PushOptions<'_>) -> Result<Vec<String>, Stri
     ])
 }
 
-/// Directories a pull never copies from the host, at any depth. What is in
-/// them locally stays local, so the pulled-repository check skips them.
 pub(crate) const PULL_EXCLUDED_DIRS: &[&str] = &["node_modules", "target", "dist", ".next"];
 
-/// Paths a pull neither copies from the host nor deletes in the destination.
-/// Hooks are among them, for the checkout and its submodules: a host's hooks
-/// never arrive, and the destination keeps its own.
 fn pull_exclude_args() -> Vec<String> {
     let mut args: Vec<String> = vec![
         "--exclude=.git/index.lock".into(),
@@ -237,7 +203,6 @@ fn pull_exclude_args() -> Vec<String> {
     args
 }
 
-/// Directory operand rsync reads as "the contents of".
 fn dir_contents(path: &Path) -> String {
     let mut path = path.to_string_lossy().to_string();
     if !path.ends_with('/') {
@@ -246,10 +211,6 @@ fn dir_contents(path: &Path) -> String {
     path
 }
 
-/// Mirror of `build_push_rsync_argv` for the reverse direction. The copy
-/// lands in `staging`, never in the destination; files unchanged from the
-/// destination (`opts.local_worktree`, absolute) are hard-linked from it
-/// instead of transferred.
 pub fn build_pull_rsync_argv(opts: &PullOptions<'_>, staging: &Path) -> Result<Vec<String>, String> {
     let remote_spec = format!("{}:{}/", rsync_ssh_target(opts.ssh_target)?, opts.remote_path);
     let mut argv: Vec<String> = vec![
@@ -344,7 +305,6 @@ pub(crate) fn unsafe_remote_path_reason(path: &str) -> String {
     format!("refusing remote path {path:?}: expected an absolute or ~/ path with no shell syntax or whitespace")
 }
 
-/// Push the worktree to the remote host.
 pub async fn push_workspace(opts: PushOptions<'_>) -> PushResult {
     if let Err(reason) = validate_ssh_target(opts.ssh_target) {
         return PushResult::HostUnreachable { reason };
@@ -380,7 +340,6 @@ pub async fn push_workspace(opts: PushOptions<'_>) -> PushResult {
         };
     }
 
-    // Actual rsync.
     let mut cmd = Command::new("rsync");
     for arg in &argv {
         cmd.arg(arg);
@@ -427,7 +386,6 @@ pub async fn push_workspace(opts: PushOptions<'_>) -> PushResult {
     pushed
 }
 
-/// Pull the worktree back from the remote host.
 pub async fn pull_workspace_back(opts: PullOptions<'_>) -> PullResult {
     match opts.verify_source().await {
         Ok(verified) => verified.transfer().await,
@@ -439,7 +397,6 @@ impl VerifiedPull<'_> {
     pub(crate) async fn transfer(self) -> PullResult {
         let opts = self.0;
         if !opts.local_worktree.exists() {
-            // Surface local preparation errors before invoking rsync.
             if let Err(error) = std::fs::create_dir_all(opts.local_worktree) {
                 return PullResult::RsyncFailed {
                     reason: format!(
@@ -465,8 +422,6 @@ impl VerifiedPull<'_> {
                 }
             }
         };
-        // The preflight and rsync are separate SSH connections. Retain the
-        // verified transport on rsync itself.
         let argv = match build_pull_rsync_argv(&opts, &staging.tree()) {
             Ok(argv) => argv,
             Err(reason) => return PullResult::RsyncFailed { reason },
@@ -478,12 +433,6 @@ impl VerifiedPull<'_> {
     }
 }
 
-/// A pulled repository keeps no hooks or program-valued config, and its
-/// destination receives nothing that has not been through
-/// [`super::pulled_repo::sanitize_pulled_tree`]. A transfer that fails, or a
-/// staged copy that cannot be made safe, leaves the destination untouched. A
-/// failure while publishing can leave it partly updated, with sanitized
-/// content only.
 async fn finish_pull(
     staging: PullStaging,
     local: &Path,
@@ -497,8 +446,6 @@ async fn finish_pull(
             return PullResult::RsyncFailed { reason };
         }
     };
-    // A blocking task runs to completion even if this future is dropped; it
-    // owns the staging directory meanwhile, so removal waits for it.
     let published = local.to_path_buf();
     let checked = tokio::task::spawn_blocking(move || {
         let sanitized = super::pulled_repo::sanitize_pulled_tree(
@@ -538,9 +485,6 @@ async fn finish_pull(
     }
 }
 
-/// Remove a staging directory before the pull returns. Failure to remove it
-/// does not change the pull's outcome; a pull made after the app restarts
-/// clears what is left.
 async fn discard_staging(staging: PullStaging) {
     match tokio::task::spawn_blocking(move || staging.remove()).await {
         Ok(Ok(())) => {}
@@ -571,11 +515,6 @@ pub(crate) fn shell_escape(path: &str) -> String {
     if path == "~" {
         return path.to_string();
     }
-    // `~user/...` (or bare `~user`) — less common but legitimate for
-    // paths into another user's home. Tilde + user must stay unquoted
-    // for the shell to expand it, so the user part is only left bare
-    // when it is a plain user name. Anything else (`~$(cmd)/x`,
-    // `~-/x`) is quoted whole and stays a literal path.
     if let Some(after_tilde) = path.strip_prefix('~') {
         let (user, rest) = match after_tilde.split_once('/') {
             Some((user, rest)) => (user, Some(rest)),
@@ -591,18 +530,12 @@ pub(crate) fn shell_escape(path: &str) -> String {
     super::exec::sh_quote(path)
 }
 
-/// A user name the shell's tilde expansion can take literally. Starts
-/// with a letter, digit or `_` so `~-` / `~+` (OLDPWD / PWD) never slip
-/// through, then only portable user-name characters.
 fn is_plain_user_name(user: &str) -> bool {
     let mut bytes = user.bytes();
     matches!(bytes.next(), Some(b) if b.is_ascii_alphanumeric() || b == b'_')
         && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-/// Trim rsync's noisy progress output to the last few summary lines.
-/// The full output is in the captured stdout but rendering 200 lines of
-/// per-file progress in the success toast is bad UX.
 fn trim_rsync_output(stdout: &str) -> String {
     let lines: Vec<&str> = stdout.lines().filter(|l| !l.is_empty()).collect();
     if lines.len() <= 8 {
@@ -687,10 +620,6 @@ pub fn claude_project_dir_name(absolute_path: &std::path::Path) -> String {
         .collect()
 }
 
-/// Cross-platform — see `crate::workspace_paths::conventional_remote_path`.
-/// Kept as a Unix-side re-export so existing call sites compile
-/// unchanged. Windows builds reach the underlying function through
-/// `crate::workspace_paths` directly.
 pub use crate::workspace_paths::{
     conventional_remote_path, conventional_remote_path_keyed,
 };
@@ -714,7 +643,6 @@ mod tests {
 
         fn command(&self) -> Command {
             let mut cmd = Command::new("sh");
-            // exec keeps the recorded PID attached to the child under test.
             cmd.arg("-c")
                 .arg("echo $$ > \"$1\"; exec sleep 30")
                 .arg("codemux-transfer-test")
@@ -755,7 +683,6 @@ mod tests {
 
     impl Drop for SleepingChild {
         fn drop(&mut self) {
-            // Clean up only this fixture's child, including on a failing RED run.
             if let Ok(contents) = std::fs::read_to_string(self.dir.path().join("pid")) {
                 if let Ok(pid) = contents.trim().parse::<libc::pid_t>() {
                     unsafe { libc::kill(pid, libc::SIGKILL) };
@@ -797,7 +724,6 @@ mod tests {
                 pid = child.pid() => pid,
                 result = &mut run => panic!("test child exited before cancellation: {result:?}"),
             }
-            // Leaving this scope cancels the pending output future.
         };
         child.assert_terminated(pid).await;
     }
@@ -848,9 +774,6 @@ mod tests {
         let local = PathBuf::from("/tmp/foo");
         let opts = PushOptions::new("u@h", &local, "~/.codemux/worktrees/proj/branch");
         let argv = build_push_rsync_argv(&opts).unwrap();
-        // Trailing slash on source means "copy contents". Without it
-        // we'd nest the worktree dir one level deep on the remote,
-        // which would break path-aware agents.
         let src = argv.iter().find(|a| a.starts_with("/tmp/foo")).unwrap();
         assert!(src.ends_with('/'), "source must have trailing slash, got {src}");
         let e_idx = argv.iter().position(|a| a == "-e").expect("has -e");
@@ -859,8 +782,6 @@ mod tests {
         assert!(spec.contains("StrictHostKeyChecking=yes"), "spec={spec}");
         assert!(spec.contains("ControlPath=none"), "spec={spec}");
         assert!(spec.contains("ConnectTimeout"), "spec={spec}");
-        // --delete is load-bearing: without it, files removed locally
-        // would persist on the remote forever.
         assert!(argv.iter().any(|a| a == "--delete"));
         assert!(argv.iter().any(|a| a == "--exclude=node_modules/"));
         assert!(argv.iter().any(|a| a == "--exclude=target/"));
@@ -914,7 +835,6 @@ mod tests {
         }
     }
 
-    /// A git directory a host could send: a hook and a program-valued config.
     fn write_host_git_dir(git_dir: &Path) {
         std::fs::create_dir_all(git_dir.join("hooks")).unwrap();
         std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
@@ -934,8 +854,6 @@ mod tests {
             .collect()
     }
 
-    /// An existing local checkout, with a file only the destination has and
-    /// a directory pulls never copy.
     fn existing_destination() -> (tempfile::TempDir, PathBuf) {
         let parent = tempfile::tempdir().unwrap();
         let local = parent.path().join("worktree");
@@ -1011,9 +929,6 @@ mod tests {
             let tree = staging.tree();
             write_host_git_dir(&tree.join(".git"));
             if transferred.is_ok() {
-                // A staged copy the check cannot finish is never published:
-                // here the hooks cannot be removed, since the check does not
-                // open up directories pulls never copy.
                 let stuck = tree.join(".git/hooks/node_modules");
                 std::fs::create_dir(&stuck).unwrap();
                 std::fs::write(stuck.join("f"), "").unwrap();
@@ -1041,14 +956,12 @@ mod tests {
         let (parent, local) = existing_destination();
         let original = "[core]\n\tfsmonitor = run-me\n";
         std::fs::write(local.join(".git/config"), original).unwrap();
-        // Another name for the destination's config inode.
         let other_name = parent.path().join("config-link");
         std::fs::hard_link(local.join(".git/config"), &other_name).unwrap();
         let staging = PullStaging::create(&local).unwrap();
         let tree = staging.tree();
         std::fs::create_dir_all(tree.join(".git")).unwrap();
         std::fs::write(tree.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
-        // What `--link-dest` does for a file the host left unchanged.
         std::fs::hard_link(local.join(".git/config"), tree.join(".git/config")).unwrap();
 
         let result = finish_pull(staging, &local, Ok(String::new()), Duration::from_secs(60)).await;
@@ -1063,7 +976,6 @@ mod tests {
         let (parent, local) = existing_destination();
         let staging = PullStaging::create(&local).unwrap();
         write_host_git_dir(&staging.tree().join(".git"));
-        // A host directory the owner cannot write to still goes.
         std::fs::create_dir(staging.tree().join("ro")).unwrap();
         std::fs::write(staging.tree().join("ro/f"), "x").unwrap();
         std::fs::set_permissions(staging.tree().join("ro"), std::fs::Permissions::from_mode(0o500)).unwrap();
@@ -1115,10 +1027,6 @@ mod tests {
 
     #[test]
     fn conventional_remote_path_sanitizes_branch_names() {
-        // Branch names can contain slashes (`feature/foo`) which would
-        // create unintended subdirs on the remote. The convention
-        // collapses non-safe chars to `-` to match what the local
-        // codemux does.
         let p = conventional_remote_path("my-proj", "feature/login-bug");
         assert_eq!(
             p,
@@ -1130,13 +1038,6 @@ mod tests {
 
     #[test]
     fn shell_escape_quotes_everything_but_a_valid_tilde_prefix() {
-        // Regression guard: a naive quote like `'~/foo'` tells the shell
-        // to use a LITERAL `~` directory instead of the user's home, so a
-        // push to a remote whose username differs from the local one
-        // silently created `cwd/~/.codemux/...`. `~` and `~user` stay
-        // bare; the body after them is still quoted (inner quotes
-        // escaped). The `~user` part used to be emitted unquoted whatever
-        // it held, so a prefix that is not a user name is quoted whole.
         for (raw, expected) in [
             ("simple", "'simple'"),
             ("with space", "'with space'"),
@@ -1210,7 +1111,6 @@ mod tests {
             assert!(status.success());
             assert!(!marker.exists(), "{path} ran a command");
         }
-        // `~/` still expands to the remote home.
         let out = std::process::Command::new("sh")
             .arg("-c")
             .arg(format!("printf %s {}", shell_escape("~/a b")))

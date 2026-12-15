@@ -181,8 +181,8 @@ describe("host reduced motion", () => {
     const seen: boolean[] = [];
     const off = host.onReducedMotionChange((value) => seen.push(value));
     os.set(true);
-    settings.put("appearance.reduce_motion", "true"); // still reduced: no call
-    os.set(false); // the setting keeps it reduced: no call
+    settings.put("appearance.reduce_motion", "true");
+    os.set(false);
     settings.put("appearance.reduce_motion", "false");
     expect(seen).toEqual([true, false]);
     off();

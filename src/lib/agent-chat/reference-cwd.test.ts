@@ -236,9 +236,6 @@ describe("assistantReferencePaths", () => {
       assistant("a1", 3),
     ];
     const first = assistantReferencePaths(items);
-    // A streaming delta rebuilds the transcript array and replaces the live
-    // assistant item with a new object of the same id; the reference map and
-    // every row's array must keep their identity so the memoized rows skip.
     const second = assistantReferencePaths(
       [items[0], items[1], assistant("a1", 3)],
       first,

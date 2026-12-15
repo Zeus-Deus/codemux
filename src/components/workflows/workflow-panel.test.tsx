@@ -45,7 +45,6 @@ function mount() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   return render(<QueryClientProvider client={client}><WorkflowPanel workspaceId="fixture-workspace" /></QueryClientProvider>);
 }
-/** Mounts the panel with `snapshot` selected and listed. */
 function showRun(snapshot: WorkflowRunSnapshot) {
   mocks.get.mockResolvedValue(snapshot); mocks.list.mockResolvedValue([snapshot]);
   useWorkflowUIStore.getState().selectRun("fixture-workspace", snapshot.id);
@@ -197,7 +196,6 @@ describe("dynamic workflow panel", () => {
     mount();
     await screen.findByTestId("workflow-run-inspector");
     await waitFor(() => expect(changeListener).toBeDefined());
-    // Wait for the initial terminal selection's history invalidation to settle.
     await waitFor(() => expect(mocks.list).toHaveBeenCalledTimes(2));
     const historyRequests = mocks.list.mock.calls.length;
     const snapshotRequests = mocks.get.mock.calls.length;
@@ -248,7 +246,6 @@ describe("dynamic workflow panel", () => {
     expect(mocks.integrate).not.toHaveBeenCalled();
   });
 
-  // Retry and apply are gated on the run being cancelled, whichever way it was recorded.
   it.each([
     ["cancel_requested", "cancelled"],
     ["cancel_requested", "failed"],

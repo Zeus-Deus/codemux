@@ -36,8 +36,6 @@ use super::exec::verified_ssh_command;
 /// host — silent corruption. See `plausible_remote_binary`.
 pub(crate) const MIN_PLAUSIBLE_REMOTE_BINARY_BYTES: u64 = 1024 * 1024;
 
-/// Upper bound for streaming a binary to a host. The Claude runtime is
-/// ~100 MB, which takes minutes on a slow uplink.
 pub(crate) const UPLOAD_DEADLINE: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -116,8 +114,6 @@ pub fn bundled_binary_path<R: tauri::Runtime>(
     app: Option<&tauri::AppHandle<R>>,
     target: &str,
 ) -> Option<PathBuf> {
-    // Tauri resource dir — the installed-mode path. Skipped in
-    // tests / non-Tauri contexts where `app` is None.
     if let Some(app) = app {
         use tauri::Manager;
         if let Ok(resource_dir) = app.path().resource_dir() {
@@ -171,16 +167,6 @@ pub fn bundled_binary_path<R: tauri::Runtime>(
     None
 }
 
-/// True only when `path` points at a regular file that is at least
-/// `MIN_PLAUSIBLE_REMOTE_BINARY_BYTES` in size — i.e. a candidate that
-/// could actually be a real `codemux-remote`.
-///
-/// Returns false for a missing path, a directory, or an empty/truncated
-/// file. This is the guard that stops a 0-byte dev placeholder (or a
-/// half-written file) from ever being uploaded over a working host
-/// binary (issue #133). A `metadata` error (permission denied, broken
-/// symlink) also yields false — if we can't confirm the size, we don't
-/// trust the candidate.
 pub(crate) fn plausible_remote_binary(path: &std::path::Path) -> bool {
     match std::fs::metadata(path) {
         Ok(meta) => meta.is_file() && meta.len() >= MIN_PLAUSIBLE_REMOTE_BINARY_BYTES,
@@ -193,10 +179,6 @@ pub(crate) fn plausible_remote_binary(path: &std::path::Path) -> bool {
 /// a linux-built codemux must NOT scp its own codemux-remote to a
 /// macOS host even when one happens to be sitting next to it.
 fn target_matches_build_host(target: &str) -> bool {
-    // Cover the four release targets. cfg-gated rather than reading
-    // a build-time TARGET env var because rust doesn't set one
-    // reliably and target_arch/target_os are the source of truth at
-    // compile time.
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     return target == "x86_64-unknown-linux-gnu";
     #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
@@ -289,7 +271,6 @@ pub async fn bootstrap_remote<R: tauri::Runtime>(opts: BootstrapOptions<'_, R>) 
         return BootstrapResult::UploadFailed { reason };
     }
 
-    // Step 4: verify by re-probing the version subcommand.
     let verify = async {
         run_capture_with_timeout(
             checked_ssh(opts.ssh_target)
@@ -320,7 +301,6 @@ pub async fn bootstrap_remote<R: tauri::Runtime>(opts: BootstrapOptions<'_, R>) 
     }
 }
 
-/// The verified one-shot SSH client for `ssh_target`, after its route check.
 async fn checked_ssh(ssh_target: &str) -> Result<Command, String> {
     verified_ssh_command(ssh_target, 10)
         .await
@@ -389,8 +369,6 @@ pub async fn provision_scheduler(
 ) -> Result<(), String> {
     use crate::automations::service;
 
-    // Token + host-identity files. `umask 077` lands them 0600 — the
-    // token is account-bearing.
     ssh_write_file(
         ssh_target,
         "~/.local/share/codemux/scheduler-token",
@@ -421,8 +399,6 @@ pub async fn provision_scheduler(
     .await
     .map_err(|e| format!("writing systemd unit: {e}"))?;
 
-    // Enable lingering (so the service runs without an active login)
-    // and start the unit.
     async {
         run_with_timeout(
             checked_ssh(ssh_target)
@@ -540,15 +516,9 @@ pub async fn register_workspace_on_remote(
     .await
     .map_err(|e| format!("ssh workspace register: {e}"))?;
 
-    // The remote prints the workspace JSON (with id, name, branch, …)
-    // on stdout. Return it verbatim so the caller can parse if it
-    // wants — for now the desktop just records "registered" and the
-    // user can list via MCP.
     Ok(out.trim().to_string())
 }
 
-/// Single-quote a string for safe inclusion in a remote shell command.
-/// Embedded single quotes are escaped via the standard `'\''` dance.
 fn shell_arg(s: &str) -> String {
     let escaped = s.replace('\'', "'\\''");
     format!("'{escaped}'")
@@ -583,12 +553,6 @@ fn shell_arg(s: &str) -> String {
 /// previously-working binary at `{p}` is never touched, because it's
 /// only replaced by the final `mv` which only runs on full success.
 fn upload_script(remote_path: &str, expected_len: u64) -> String {
-    // `umask 077` lands the tmpfile 0600 the moment it's created;
-    // `chmod +x` then bumps it to 0700 before the rename. `mv -f`
-    // overwrites whatever was at the destination — important when a
-    // stale older binary from a previous Codemux install is there.
-    // Note the `{{`/`}}` escaping: they emit literal `{`/`}` for the
-    // shell's `|| { … }` group command.
     let p = crate::ssh::push::shell_escape(remote_path);
     format!(
         "umask 077 && mkdir -p \"$(dirname {p})\" && \
@@ -633,8 +597,6 @@ pub(crate) async fn ssh_upload_executable(
     local_binary: &std::path::Path,
     deadline: Duration,
 ) -> Result<(), String> {
-    // Stream from the file instead of reading it into memory: the Claude
-    // runtime uploaded through here is ~100 MB.
     let mut source = tokio::fs::File::open(local_binary)
         .await
         .map_err(|e| format!("read {}: {e}", local_binary.display()))?;
@@ -644,10 +606,6 @@ pub(crate) async fn ssh_upload_executable(
         .map_err(|e| format!("read {}: {e}", local_binary.display()))?
         .len();
 
-    // Refuse an empty source outright. An empty file would trivially
-    // satisfy the remote `[ … -eq 0 ]` size check, defeating the whole
-    // guard — never even attempt the upload. Belt-and-braces on top of
-    // the ≥1 MB plausibility gate in `bundled_binary_path` (issue #133).
     if len == 0 {
         return Err(format!(
             "refusing to upload empty binary {} (0 bytes)",
@@ -663,7 +621,6 @@ pub(crate) async fn ssh_upload_executable(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        // A timed-out upload drops the child; don't leave ssh streaming.
         .kill_on_drop(true)
         .spawn()
         .map_err(|e| format!("ssh spawn failed: {e}"))?;
@@ -674,9 +631,6 @@ pub(crate) async fn ssh_upload_executable(
 
     let upload = async move {
         let streamed = tokio::io::copy(&mut source, &mut stdin).await;
-        // Closing the pipe sends `cat` EOF so the chained size check,
-        // `chmod` and `mv` run. After a partial stream the size check is
-        // the backstop that keeps the truncated file out of place.
         drop(stdin);
         let out = child
             .wait_with_output()
@@ -687,8 +641,6 @@ pub(crate) async fn ssh_upload_executable(
     let (streamed, out) = timeout(deadline, upload)
         .await
         .map_err(|_| "operation timed out".to_string())??;
-    // Prefer the remote's reason: a stream that broke because the remote
-    // side failed (mkdir, auth, …) is better explained by its stderr.
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(if stderr.is_empty() {
@@ -701,9 +653,6 @@ pub(crate) async fn ssh_upload_executable(
     Ok(())
 }
 
-/// `ssh <target> 'umask 077; mkdir -p <dir>; cat > <path>'` with
-/// `content` streamed over stdin so a secret never appears in an
-/// argv the host's process list could expose.
 async fn ssh_write_file(
     ssh_target: &str,
     remote_path: &str,
@@ -715,9 +664,6 @@ async fn ssh_write_file(
     let mut child = checked_ssh(ssh_target)
         .await?
         .arg({
-            // Tilde-aware shell quoting (see ssh_upload_executable):
-            // keeps `~/` expandable, quotes the body, neutralizes any
-            // metacharacters in a future caller's path.
             let p = crate::ssh::push::shell_escape(remote_path);
             format!("umask 077 && mkdir -p \"$(dirname {p})\" && cat > {p}")
         })
@@ -732,7 +678,6 @@ async fn ssh_write_file(
             .write_all(content.as_bytes())
             .await
             .map_err(|e| format!("failed to stream content: {e}"))?;
-        // `stdin` drops here, closing the pipe so `cat` sees EOF.
     }
 
     let out = timeout(deadline, child.wait_with_output())
@@ -814,8 +759,6 @@ mod tests {
 
     #[test]
     fn shell_arg_escapes_embedded_single_quotes() {
-        // Standard sh quoting dance for embedded single quotes.
-        // Output looks ugly but is safe in any POSIX shell.
         assert_eq!(
             shell_arg("it's"),
             "'it'\\''s'",
@@ -847,19 +790,11 @@ mod tests {
         // *some* bytes to upload + roundtrip.
         let tmp = tempfile::TempDir::new().unwrap();
         let src = tmp.path().join("payload.bin");
-        // Write a unique payload so we can verify byte-equality on
-        // the round-trip read.
         let payload: Vec<u8> = (0..=255u8).cycle().take(4096).collect();
         std::fs::write(&src, &payload).unwrap();
 
-        // Destination: an absolute path under /tmp on this same
-        // machine so the test cleans up after itself.
         let dst_dir = tmp.path().join("dst");
         let dst = dst_dir.join("uploaded-binary");
-        // The function we're testing expects the tilde to be handled
-        // by the remote shell — but for a localhost test we just use
-        // an absolute path. Either path shape exercises the same
-        // shell-pipeline code path.
         let dst_str = dst.to_string_lossy().to_string();
 
         let result = ssh_upload_executable(
@@ -871,18 +806,14 @@ mod tests {
         .await;
         assert!(result.is_ok(), "upload failed: {:?}", result);
 
-        // Round-trip the bytes back.
         let on_disk = std::fs::read(&dst).expect("dest read");
         assert_eq!(on_disk, payload, "uploaded bytes differ from source");
 
-        // Executable bit is set.
         let perms = std::fs::metadata(&dst).unwrap().permissions();
         use std::os::unix::fs::PermissionsExt;
         let mode = perms.mode() & 0o111;
         assert_ne!(mode, 0, "executable bit must be set on uploaded binary");
 
-        // Atomic-replace: re-upload a different payload, dest should
-        // now have the new bytes.
         let payload2: Vec<u8> = vec![0xab; 1024];
         std::fs::write(&src, &payload2).unwrap();
         let result = ssh_upload_executable(
@@ -896,10 +827,6 @@ mod tests {
         let on_disk2 = std::fs::read(&dst).unwrap();
         assert_eq!(on_disk2, payload2, "second upload didn't replace");
 
-        // Issue #133: an empty source must be rejected locally with Err
-        // and must NOT create or replace the destination. The dest here
-        // already holds `payload2`; after a rejected empty upload it must
-        // still hold `payload2` untouched.
         let empty_src = tmp.path().join("empty-payload.bin");
         std::fs::write(&empty_src, b"").unwrap();
         let empty_result = ssh_upload_executable(
@@ -919,8 +846,6 @@ mod tests {
             "rejected empty upload must not touch the destination"
         );
 
-        // And a brand-new destination path must never be created by an
-        // empty upload either.
         let fresh_dst = dst_dir.join("never-created");
         let fresh_result = ssh_upload_executable(
             "localhost",
@@ -938,32 +863,22 @@ mod tests {
 
     #[test]
     fn plausible_remote_binary_gates_on_size_and_file_type() {
-        // Issue #133: only a real, sufficiently-large regular file may
-        // ever be uploaded. Exercise every reject reason plus the pass.
         let tmp = tempfile::TempDir::new().unwrap();
 
-        // Missing path → false (nothing to upload).
         assert!(!plausible_remote_binary(&tmp.path().join("does-not-exist")));
 
-        // 0-byte file → false. This is the exact dev-placeholder shape
-        // that bricked hosts before the fix.
         let empty = tmp.path().join("empty");
         std::fs::write(&empty, b"").unwrap();
         assert!(!plausible_remote_binary(&empty));
 
-        // Small (4 KB) file → false. A truncated / half-written binary
-        // is still far below the 1 MB floor.
         let small = tmp.path().join("small");
         std::fs::write(&small, vec![0u8; 4 * 1024]).unwrap();
         assert!(!plausible_remote_binary(&small));
 
-        // A directory → false (must be a regular file).
         let dir = tmp.path().join("a-dir");
         std::fs::create_dir(&dir).unwrap();
         assert!(!plausible_remote_binary(&dir));
 
-        // File at exactly the 1 MB floor → true (real binary is ~16 MB,
-        // this stands in for it without writing 16 MB to disk).
         let big = tmp.path().join("big");
         std::fs::write(&big, vec![0u8; MIN_PLAUSIBLE_REMOTE_BINARY_BYTES as usize]).unwrap();
         assert!(plausible_remote_binary(&big));
@@ -971,30 +886,21 @@ mod tests {
 
     #[test]
     fn upload_script_verifies_byte_count_and_cleans_up() {
-        // Lock in the integrity-check pipeline shape (issue #133).
         let script = upload_script("~/.local/bin/codemux-remote", 16_777_216);
 
-        // The size check reads the received tmpfile back with `wc -c`
-        // and compares against the exact expected byte count.
         assert!(script.contains("wc -c"), "must read back byte count");
         assert!(
             script.contains("-eq 16777216"),
             "must compare against the exact expected length: {script}"
         );
 
-        // On any failure the tmpfile is removed and we exit non-zero so
-        // the prior binary is left untouched and the error propagates.
         assert!(script.contains("rm -f"), "must clean up the tmpfile on failure");
         assert!(script.contains("exit 1"), "must exit non-zero on failure");
 
-        // The core atomic-install chain is preserved.
         assert!(script.contains("umask 077"), "tmpfile must land 0600");
         assert!(script.contains("chmod +x"), "must mark executable");
         assert!(script.contains("mv -f"), "must atomically replace");
 
-        // Tilde-aware escaping: a `~/`-prefixed path keeps the leading
-        // `~/` unquoted (so the remote shell expands it) with the body
-        // single-quoted — exactly what `shell_escape` produces.
         assert!(
             script.contains("~/'.local/bin/codemux-remote'"),
             "must preserve tilde-aware escaping: {script}"
@@ -1033,13 +939,10 @@ mod tests {
 
     #[test]
     fn shell_arg_handles_shell_metachars() {
-        // A pathological remote path including $(, `, &, ;, etc. The
-        // single-quoted body must contain them as literal bytes.
         let nasty = "$(rm -rf /); echo pwned; `evil`";
         let quoted = shell_arg(nasty);
         assert!(quoted.starts_with('\''));
         assert!(quoted.ends_with('\''));
-        // Inner content is unchanged (no embedded ' to escape).
         assert!(quoted.contains(nasty));
     }
 }

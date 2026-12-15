@@ -1,11 +1,6 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import type { AppStateSnapshot, PaneNodeSnapshot } from "@/tauri/types";
 
-/**
- * The stress fixture resolves once per module lifetime (the seed is built at
- * module evaluation and must not shift under the running app), so each case
- * re-imports the fixtures module with a different selection.
- */
 async function loadSeed(spec: string | null): Promise<AppStateSnapshot> {
   vi.resetModules();
   localStorage.clear();
@@ -24,9 +19,6 @@ afterEach(() => {
   localStorage.clear();
 });
 
-/** How many hand-written workspaces the dev mock seeds. The stress presets
- *  fill up to a fixed total, so this is also what the generated count is
- *  derived from — adding a curated workspace means changing this one number. */
 const CURATED_WORKSPACES = 34;
 
 describe("dev mock seed — stress fixture scaling", () => {
@@ -39,7 +31,6 @@ describe("dev mock seed — stress fixture scaling", () => {
   it("grows the seed to the requested workspace count", async () => {
     const seed = await loadSeed("large");
     expect(seed.workspaces).toHaveLength(270);
-    // The curated workspaces stay first and keep their identities.
     expect(seed.workspaces[0].workspace_id).toBe("ws-codemux-main");
     const ids = seed.workspaces.map((w) => w.workspace_id);
     expect(new Set(ids).size).toBe(ids.length);
@@ -62,8 +53,6 @@ describe("dev mock seed — stress fixture scaling", () => {
       expect(workspace.active_surface_id).toBe(workspace.surfaces[0].surface_id);
     }
 
-    // Every third generated workspace opens on a chat pane, so a switch sweep
-    // crosses the chat mount path as well as the terminal one.
     const chatPanes = generated
       .flatMap((w) => collectPanes(w.surfaces[0].root))
       .filter((p) => p.kind === "agent_chat");
@@ -75,7 +64,6 @@ describe("dev mock seed — stress fixture scaling", () => {
       }
     }
 
-    // Terminal-backed generated workspaces contribute sessions to the snapshot.
     const sessionIds = new Set(seed.terminal_sessions.map((s) => s.session_id));
     const terminalPanes = generated
       .flatMap((w) => collectPanes(w.surfaces[0].root))

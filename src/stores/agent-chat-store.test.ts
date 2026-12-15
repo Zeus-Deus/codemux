@@ -100,7 +100,6 @@ describe("agent-chat-store", () => {
       store.setInputDraft("t", "typed now");
       queue("t", "q1", "first queued");
       queue("t", "q2", "second queued");
-      // A session error cancels the whole queue.
       cancel("t", "q1");
       cancel("t", "q2");
       const slice = useAgentChatStore.getState().threads.t;
@@ -171,8 +170,6 @@ describe("agent-chat-store", () => {
 
   describe("migrateThreadId (silent restart)", () => {
     it("carries config, context usage and staged attachments to the new id", () => {
-      // The context-usage snapshot lives inside the reducer thread state, so
-      // the meter must not blank out when the session id changes.
       const store = useAgentChatStore.getState();
       store.ensureThread("old-thread");
       store.setEffort("old-thread", "xhigh");
@@ -195,9 +192,6 @@ describe("agent-chat-store", () => {
     });
   });
 
-  // End-to-end over the store action, which is where the `previousUnsettled`
-  // seed actually lives. Nothing here was covered before: this file had zero
-  // assertions on `interrupted`.
   describe("applyPayloadsTail — interrupted across a remount", () => {
     function rows(startId: number, ...payloads: string[]) {
       return payloads.map((payload, index) => ({
@@ -212,9 +206,6 @@ describe("agent-chat-store", () => {
         subagent: { subagent_id: "sub-1", name: "Explore", status },
       });
 
-    /** Drive a thread into an interim hold through the live event path,
-     *  then park a cursor on it — a pane that watched a delegated `Task`
-     *  start and is about to be unmounted by a tab switch. */
     function seedInterimHold() {
       const store = useAgentChatStore.getState();
       store.ensureThread("t");
@@ -244,8 +235,6 @@ describe("agent-chat-store", () => {
       expect(before.streaming).toBe(true);
       expect(before.turnUnsettled).toBe(false);
 
-      // Remount: the tail is the subagent rows persisted while unmounted,
-      // and the backend reports the run live because delegated work holds it.
       useAgentChatStore
         .getState()
         .applyPayloadsTail("t", rows(11, subagentRow("running")), {
@@ -260,9 +249,6 @@ describe("agent-chat-store", () => {
     });
 
     it("does not resurrect an unsettled tail from the streaming flag alone", () => {
-      // The narrow regression: even if the probe comes back false (a stale
-      // read, a slow tracker), the tail scan must not INVENT an unsettled
-      // turn — history genuinely ended on a `turn_completed`.
       seedInterimHold();
       useAgentChatStore
         .getState()
@@ -303,8 +289,6 @@ describe("agent-chat-store", () => {
   });
 
   describe("hydrateThread", () => {
-    /** Wrap raw payloads as cursor rows (ids ascending from 1), the shape
-     *  `agent_chat_list_messages_after` returns. */
     function rows(...payloads: string[]) {
       return payloads.map((payload, index) => ({ id: index + 1, payload }));
     }
@@ -332,7 +316,6 @@ describe("agent-chat-store", () => {
       expect(slice.messages).toHaveLength(2);
       expect(slice.messages[0].kind).toBe("user_message");
       expect(slice.messages[1].kind).toBe("assistant_message");
-      // Defaults preserved on the slice's UI fields.
       expect(slice.permissionMode).toBe(DEFAULT_THREAD_PERMISSION_MODE);
       expect(slice.model).toBeNull();
       expect(slice.streaming).toBe(false);
@@ -340,9 +323,6 @@ describe("agent-chat-store", () => {
     });
 
     it("preserves UI-only fields on an existing slice", () => {
-      // The user picked a model, mode, etc. Resume populates the
-      // transcript but must not bulldoze those choices, otherwise
-      // the picker pills would silently revert on every resume.
       useAgentChatStore.getState().ensureThread("t");
       useAgentChatStore.getState().setModel("t", "claude-opus-4-7");
       useAgentChatStore.getState().setPermissionMode("t", "acceptEdits");
@@ -362,14 +342,10 @@ describe("agent-chat-store", () => {
       expect(after.effort).toBe("high");
       expect(after.contextWindow).toBe("1m");
       expect(after.inputDraft).toBe("wip text");
-      // Replayed transcript replaced.
       expect(after.messages).toHaveLength(1);
     });
 
     it("replaces the messages list — does not append to existing transcript", () => {
-      // If the user resumed onto an already-populated slice (rare:
-      // SessionSelector resets first, but we still guarantee the
-      // contract for clarity), the new transcript fully overwrites.
       useAgentChatStore.getState().ensureThread("t");
       useAgentChatStore.getState().appendUserMessage("t", "stale");
       expect(useAgentChatStore.getState().threads["t"].messages).toHaveLength(
@@ -390,8 +366,6 @@ describe("agent-chat-store", () => {
 
     it("clears ephemeral turn-state fields", () => {
       useAgentChatStore.getState().ensureThread("t");
-      // Simulate a stale active turn from a prior session that
-      // never sealed cleanly.
       useAgentChatStore.setState((s) => ({
         threads: {
           ...s.threads,
@@ -403,7 +377,6 @@ describe("agent-chat-store", () => {
     });
 
     it("ignores malformed payloads instead of throwing", () => {
-      // A single corrupt row must not block resume.
       expect(() =>
         useAgentChatStore
           .getState()
@@ -416,13 +389,6 @@ describe("agent-chat-store", () => {
   });
 
   describe("user turns fanned out to a second client", () => {
-    // Providers never echo user turns, so the persisted row is the only
-    // record of one. The backend now fans that row out live to every client
-    // attached to the thread. What these tests pin is WHY: without the
-    // fan-out, a second client received only the assistant reply — persisted
-    // at a HIGHER id — and `applyLiveEvents` walked its cursor past a user
-    // row it had never seen, after which every `id > cursor` tail read
-    // skipped that row permanently.
 
     function userEvent(text: string, clientNonce?: string) {
       return {
@@ -449,8 +415,6 @@ describe("agent-chat-store", () => {
         .map((m) => (m.kind === "user_message" ? m.text : ""));
     }
 
-    /** A warm, synced slice — the state a second client is in while it
-     *  watches a thread someone else is typing into. */
     function warmSlice(cursor: number) {
       useAgentChatStore.getState().hydrateThread("t", []);
       useAgentChatStore.setState((s) => ({
@@ -461,8 +425,6 @@ describe("agent-chat-store", () => {
     it("renders the other client's turn and advances the cursor over its row", () => {
       warmSlice(10);
 
-      // The phone sends; the desktop receives the persisted row live, then
-      // the assistant reply that follows it.
       useAgentChatStore
         .getState()
         .applyLiveEvents("t", [
@@ -473,20 +435,16 @@ describe("agent-chat-store", () => {
       const slice = useAgentChatStore.getState().threads["t"];
       expect(userTexts("t")).toEqual(["from the phone"]);
       expect(slice.messages).toHaveLength(2);
-      // The cursor moved over the user row, not past it — so the next tail
-      // read starts at 12 having actually seen 11.
       expect(slice.lastPersistedEventId).toBe(12);
     });
 
     it("the sending client dedups its own turn by nonce", () => {
       warmSlice(10);
-      // The composer already painted this bubble optimistically.
       useAgentChatStore
         .getState()
         .appendUserMessage("t", "from this client", "nonce-mine");
       expect(userTexts("t")).toEqual(["from this client"]);
 
-      // The same turn comes back as the fan-out of its persisted row.
       useAgentChatStore
         .getState()
         .applyLiveEvents("t", [
@@ -494,17 +452,11 @@ describe("agent-chat-store", () => {
         ]);
 
       const slice = useAgentChatStore.getState().threads["t"];
-      expect(userTexts("t")).toEqual(["from this client"]); // not doubled
-      // Deduped in the transcript, but the cursor still owns the row — the
-      // sender must not re-read a row it has already rendered.
+      expect(userTexts("t")).toEqual(["from this client"]);
       expect(slice.lastPersistedEventId).toBe(11);
     });
 
     it("a tail read that overlaps the live fan-out does not double the bubble", () => {
-      // The other client's turn arrives live at id 11, and a hydrate tail
-      // read straddling the same instant returns row 11 again. The
-      // persisted-id guard drops the replay; the nonce guard is the second
-      // net under it.
       warmSlice(10);
       useAgentChatStore
         .getState()
@@ -526,9 +478,6 @@ describe("agent-chat-store", () => {
     });
 
     it("a nonce-less turn from another client still lands", () => {
-      // Older senders (and any caller that supplies no correlation token)
-      // must not be invisible to other clients just because they cannot be
-      // deduped — insertion is the correct default.
       warmSlice(10);
       useAgentChatStore
         .getState()
@@ -541,9 +490,6 @@ describe("agent-chat-store", () => {
     });
 
     it("hydrating the same rows afterwards reproduces one bubble, not two", () => {
-      // Live fan-out and replay share one reducer case, so a client that saw
-      // the turn live and a client that only ever replays the rows must end
-      // up with identical transcripts.
       warmSlice(10);
       useAgentChatStore
         .getState()

@@ -4,12 +4,6 @@ import { usePrWatch } from "@/hooks/use-pr-watch";
 import { PR_WATCH_TONE_CLASS, describePrWatch } from "@/lib/pr-watch";
 import { cn } from "@/lib/utils";
 
-/**
- * Context Row chip beside the PR chip, for a chat that watches its pull
- * request. Shown only while a watch exists (watching, stopped or ended) so
- * an unwatched chat's row stays as it was; arming lives in the workspace
- * details card. Clicking stops an active watch or re-arms a stopped one.
- */
 export function PrWatchChip({ threadId }: { threadId: string }) {
   const { watch, busy, toggle } = usePrWatch(threadId);
   if (!watch) return null;

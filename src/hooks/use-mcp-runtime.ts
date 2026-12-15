@@ -8,17 +8,6 @@ import {
   type McpServerRuntime,
 } from "@/tauri/commands";
 
-/**
- * Live MCP runtime snapshot. Hydrates once via `getMcpRuntimeStatus`
- * on mount, then listens to `mcp-status-changed` events so the UI
- * doesn't poll. Each event payload is one server's row; we merge it
- * into the existing list keyed by `id`.
- *
- * Returns:
- *   - `runtimes`: keyed by server id for O(1) row lookups.
- *   - `loaded`: `true` once the initial fetch returns. Lets the UI
- *     show a transitional state without flickering.
- */
 export function useMcpRuntime() {
   const [runtimes, setRuntimes] = useState<Map<string, McpServerRuntime>>(
     () => new Map(),
@@ -35,8 +24,6 @@ export function useMcpRuntime() {
       .then((rows) => {
         if (cancelled) return;
         const snapshot = new Map(rows.map((r) => [r.id, r]));
-        // Events received after the read began are newer for their server;
-        // hydrate untouched rows without rolling those live updates back.
         for (const [id, row] of liveDuringHydration) snapshot.set(id, row);
         setRuntimes(snapshot);
         setLoaded(true);

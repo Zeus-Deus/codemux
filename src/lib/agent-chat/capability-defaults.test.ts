@@ -78,8 +78,6 @@ describe("capability-defaults", () => {
     });
 
     it("falls back to the CLI's own default alias when caps are unhydrated", () => {
-      // A concrete id would pin new drafts to a model the CLI may no
-      // longer recommend.
       expect(defaultModelId("claude")).toBe("default");
     });
 
@@ -174,10 +172,6 @@ describe("capability-defaults", () => {
     });
 
     it("resolves a dangling 'default' id to the first model's label", () => {
-      // Persisted drafts from before the alias fold store the id
-      // "default"; the roster no longer carries that row when a
-      // concrete twin exists, and models[0] is the model the alias
-      // resolved to.
       useProviderCapabilities.setState({
         claude: makeClaudeCaps([
           makeModel({ id: "claude-opus-4-8", label: "Claude Opus 4.8" }),
@@ -242,9 +236,6 @@ describe("capability-defaults", () => {
     });
 
     it("returns the highest-is-default context window (production rule)", () => {
-      // Mirrors `capabilities.rs`'s post-Stage-C flip: on multi-
-      // option models, 1m is `is_default: true`. The helper should
-      // propagate that without any extra logic.
       useProviderCapabilities.setState({
         claude: makeClaudeCaps([
           makeModel({

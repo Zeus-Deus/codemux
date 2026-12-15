@@ -38,7 +38,6 @@ describe("plugin keybinds", () => {
     });
     const all = allKeybindEntries();
     expect(all.length).toBe(KEYBIND_REGISTRY.length + 1);
-    // Written "Ctrl+Alt+D"; stored in the canonical order keydown produces.
     expect(all[all.length - 1]).toMatchObject({ id: "plugin:demo:key", defaultKeys: "Alt+Ctrl+D", category: "general" });
     expect(allKeybindEntries()).toBe(all);
     expect(runPluginKeybind("plugin:demo:key")).toBe(true);

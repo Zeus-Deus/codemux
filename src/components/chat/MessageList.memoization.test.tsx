@@ -1,8 +1,4 @@
 /// <reference types="@testing-library/jest-dom/vitest" />
-/** Prop-stability contract for the virtual list: every value handed to
- *  LegendList that is not derived from the transcript itself must keep its
- *  identity across renders, or the list re-does work the memo boundaries
- *  above it were meant to prevent. */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 

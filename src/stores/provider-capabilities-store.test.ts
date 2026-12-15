@@ -1,20 +1,4 @@
 /// <reference types="@testing-library/jest-dom/vitest" />
-//
-// Step 12 Stage 3 — pin the multi-provider capabilities store
-// behaviour. Two surfaces matter:
-//
-// 1. Each provider has its own `caps` slot + `error` slot, refreshed
-//    independently. A failure on one provider must NOT clobber the
-//    other slots — that's the regression class the Stage 3 refactor
-//    introduced (the previous codebase's `selectCapabilities`
-//    ternary silently misrouted OpenCode → Codex).
-// 2. `selectCapabilities` / `selectError` are exhaustive switches
-//    over `AgentChatProviderKind`; adding a fourth provider in the
-//    future has to fail at compile time rather than fall through to
-//    a stale slot.
-//
-// The store talks to the Tauri layer via `listChatProviderCapabilities`
-// — mocked here so jsdom never reaches a real `invoke`.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -136,7 +120,6 @@ describe("provider-capabilities-store", () => {
     await useProviderCapabilities.getState().refresh("opencode");
     const state = useProviderCapabilities.getState();
     expect(state.opencode?.models[0]?.id).toBe("model-opencode");
-    // Cross-slot isolation — claude / codex stay null.
     expect(state.claude).toBeNull();
     expect(state.codex).toBeNull();
     expect(state.opencodeError).toBeNull();
@@ -246,7 +229,6 @@ describe("provider-capabilities-store", () => {
     const state = useProviderCapabilities.getState();
     expect(state.opencode).toBeNull();
     expect(state.opencodeError).toBe("opencode_not_installed");
-    // Other providers untouched.
     expect(state.claudeError).toBeNull();
     expect(state.codexError).toBeNull();
     expect(selectProviderCapabilitiesLoaded(state, "opencode")).toBe(true);
@@ -264,9 +246,6 @@ describe("provider-capabilities-store", () => {
   });
 
   it("one provider's failure does not block the others from settling", async () => {
-    // Critical Stage 3 invariant: an OpenCode-not-installed failure
-    // must not block Claude/Codex from loading. `Promise.all` is
-    // safe here because each `refresh()` swallows its own error.
     mockList.mockImplementation(async (provider: AgentChatProviderKind) => {
       if (provider === "opencode") throw new Error("opencode_not_installed");
       return makeCaps(`model-${provider}`);
@@ -310,10 +289,6 @@ describe("provider-capabilities-store", () => {
   });
 
   it("discards a refresh that resolves after resetProviderCapabilities", async () => {
-    // A model-picker harvest can spend seconds in a CLI. If the user signs
-    // out mid-flight, the late result must not be written back — neither to
-    // memory nor (via the persist middleware) to localStorage, which reset
-    // just cleared.
     let resolveHarvest!: (caps: ProviderChatCapabilities) => void;
     mockList.mockReturnValue(
       new Promise<ProviderChatCapabilities>((done) => {
@@ -329,7 +304,6 @@ describe("provider-capabilities-store", () => {
     const state = useProviderCapabilities.getState();
     expect(state.claude).toBeNull();
     expect(state.claudeError).toBeNull();
-    // The doomed flight must not mark its slot settled either.
     expect(state.loadedProviders).toEqual({});
     expect(localStorage.getItem(PROVIDER_CAPABILITIES_STORAGE_KEY)).toBeNull();
   });
@@ -367,8 +341,6 @@ describe("provider-capabilities-store", () => {
     resetProviderCapabilities();
     const fresh = useProviderCapabilities.getState().refresh("claude");
 
-    // The post-reset (post-sign-in) refresh must be a new flight with a new
-    // invoke, not a join on the pre-reset one.
     expect(fresh).not.toBe(stale);
     expect(mockList).toHaveBeenCalledTimes(2);
 
@@ -377,8 +349,6 @@ describe("provider-capabilities-store", () => {
     await stale;
 
     const state = useProviderCapabilities.getState();
-    // The stale flight settles last but must not clobber the fresh result
-    // or the fresh flight's lifecycle bookkeeping.
     expect(state.claude?.models[0]?.id).toBe("claude-fresh");
     expect(selectProviderCapabilitiesLoaded(state, "claude")).toBe(true);
   });
@@ -414,9 +384,6 @@ describe("provider-capabilities-store", () => {
     expect(selectCapabilities(updated, "codex")).toBe(codexCaps);
     expect(selectCapabilities(updated, "cursor")).toBe(cursorCaps);
     expect(selectCapabilities(updated, "grok")).toBe(grokCaps);
-    // The Stage 2 bug: a non-exhaustive ternary returned `state.codex`
-    // for any non-claude provider. Pin the fix here so a regression
-    // can't reintroduce it silently.
     expect(selectCapabilities(updated, "opencode")).toBe(opencodeCaps);
     expect(selectCapabilities(updated, "opencode")).not.toBe(codexCaps);
   });
@@ -446,15 +413,8 @@ describe("provider-capabilities-store", () => {
   });
 
   it("selectModel resolves a dangling 'default' id to models[0]", () => {
-    // Persisted drafts/threads from before the backend folded the
-    // `"default"` alias row out of the roster still carry that id.
-    // When the alias is absent, models[0] is the concrete model it
-    // resolved to — selectModel must fall back to it rather than
-    // returning null and stranding the UI on a raw "default" string.
     const caps = makeCaps("claude-opus-4-8");
     expect(selectModel(caps, "default")?.id).toBe("claude-opus-4-8");
-    // The fallback is scoped to the literal historical alias. A genuinely
-    // unknown id must stay null so callers can surface it as unresolved.
     expect(selectModel(caps, "claude-future-9000")).toBeNull();
     expect(selectModel({ ...caps, models: [] }, "default")).toBeNull();
   });
@@ -477,9 +437,6 @@ describe("provider-capabilities-store", () => {
 
 describe("cursor capability polling", () => {
   it("polls past the Rust TTL so every tick is a real refresh", () => {
-    // Polling exactly at the TTL makes roughly every other tick land
-    // inside the still-valid server cache, silently doubling the
-    // effective refresh period the comment above the constant promises.
     expect(CURSOR_CAPABILITY_REFRESH_MS).toBeGreaterThan(
       CURSOR_CAPABILITY_TTL_MS,
     );
@@ -495,8 +452,6 @@ describe("cursor capability polling", () => {
     });
     expect(shouldRefreshCursorCapabilities(report(false))).toBe(false);
     expect(shouldRefreshCursorCapabilities(report(true))).toBe(true);
-    // Never probed yet — the harvest is how the picker learns Cursor
-    // exists, so an unknown slot must still refresh.
     expect(shouldRefreshCursorCapabilities(null)).toBe(true);
   });
 });

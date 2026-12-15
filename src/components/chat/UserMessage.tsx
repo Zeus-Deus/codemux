@@ -20,25 +20,9 @@ import { agentChatGetSession, readChatImage } from "@/tauri/commands";
 import type { UserMessageImage, UserMessageItem } from "@/lib/agent-chat/types";
 import { cn } from "@/lib/utils";
 
-/**
- * Blob URLs for images that couldn't load via the asset protocol and
- * had to be read back over IPC (`readChatImage`). Keyed by the original
- * absolute fs path so every card referencing the same hydrated image
- * shares one object URL. Deliberately not revoked (a shared URL a live
- * `<img>` may still point at); bounded so a very long session can't leak
- * unboundedly.
- */
 const blobUrlCache = new Map<string, string>();
 const BLOB_CACHE_MAX = 64;
 
-/**
- * Resolve an image `src` to something the webview can render, with an
- * IPC-read fallback. `data:` URLs and successfully asset-converted paths
- * render directly; when an absolute fs path fails to load (dev mock /
- * web-remote can't reach the asset protocol) we read the bytes over IPC
- * and render a blob URL instead, only surfacing the broken-image
- * placeholder when that also fails.
- */
 function useImageWithFallback(rawSrc: string): {
   src: string | undefined;
   failed: boolean;
@@ -51,8 +35,6 @@ function useImageWithFallback(rawSrc: string): {
   const [failed, setFailed] = useState(false);
 
   const onError = useCallback(() => {
-    // The blob URL itself failed, or the source isn't a local path we can
-    // read back — give up and show the placeholder.
     if (blobSrc || !isAbsoluteFsPath(rawSrc)) {
       setFailed(true);
       return;
@@ -81,33 +63,6 @@ function useImageWithFallback(rawSrc: string): {
   return { src: blobSrc ?? resolved, failed, onError };
 }
 
-/**
- * Right-aligned user bubble (design D3). Card fill, soft border, the
- * asymmetric `14px 14px 5px 14px` radius that tucks the bottom-right
- * corner toward the composer, and pre-wrapped text so pasted snippets
- * keep their line breaks. Width is capped so long turns don't span the
- * whole 760px column.
- *
- * Attached images (paste / drop / picker) render as a wrapping
- * thumbnail row above the text; clicking one opens it near-fullscreen
- * in a lightbox. Sources are either `data:` URLs (fresh optimistic
- * send) or absolute filesystem paths (hydrated) — `resolveAssetSrc`
- * normalises both into a webview-loadable URL, so the bubble never has
- * to know which form it got.
- *
- * Follow-up queueing: while `item.queued` is set the bubble renders
- * visually muted with a quiet "Queued" footer anchored to the bubble's
- * right edge. Visible actions let the user steer where supported, explicitly
- * interrupt and send, or cancel and restore the text into the composer.
- * Delivery is handled by the parent. All colors are theme tokens.
- *
- * Settled turns get a footer strip under the bubble that fades in on hover or
- * keyboard focus, holding Copy (the original prompt back on the clipboard
- * verbatim, for re-running it elsewhere) and, where the turn has a checkpoint,
- * Revert. A queued turn keeps its own footer instead — its Cancel action
- * already returns the text to the composer, so a copy there would be
- * redundant.
- */
 export const UserMessage = memo(function UserMessage({
   item,
   onCancelQueued,
@@ -137,27 +92,17 @@ export const UserMessage = memo(function UserMessage({
   }, [attribution, item.sender_thread_id]);
   const steer = item.input_intent === "steer" || item.input_intent === "promoted_queued_to_steer";
   const images = item.images ?? [];
-  // Index of the image currently shown in the lightbox, or `null` when
-  // it's closed. Tracked here (not per-thumbnail) so the same dialog
-  // instance serves every image in the turn.
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const lightboxImage =
     lightboxIndex !== null ? images[lightboxIndex] : undefined;
 
   return (
-    // Two group names on one root: the queued turn's inline actions have always
-    // revealed off the unnamed `group`, while the footer strip uses the named
-    // one shared with assistant messages, whose prose runs unnamed groups of
-    // its own.
     <div className={cn(MESSAGE_GROUP_CLASS, "group flex justify-end")}>
       <div className="flex max-w-[78%] flex-col items-end gap-1">
         {attribution && <p className="me-1 max-w-full text-caption text-subtle-foreground" data-user-message-attribution={attribution}>
           {attribution === "agent" ? (item.sender_thread_id && senderExists === true
             ? <InlineButton tone="muted" aria-label="Open sending chat" title={item.sender_title} onClick={() => { if (item.sender_thread_id) void openDelegatedChat(item.sender_thread_id); }}>Sent by another agent</InlineButton>
             : <span title={item.sender_title}>Sent by another agent{item.sender_title ? ` · ${item.sender_title}` : ""}</span>)
-            // A client names itself, so only the name truncates: the
-            // "outside assistant" qualifier must stay visible however long
-            // the name is, or a self-chosen name could pass for the user.
             : attribution === "outside" ? (item.sender_title
               ? <span className="inline-flex max-w-full align-bottom" title={item.sender_title}>
                   <span className="shrink-0 whitespace-pre">Sent by </span>
@@ -228,10 +173,6 @@ export const UserMessage = memo(function UserMessage({
             </span>
           </div>
         ) : item.text || onRevert ? (
-          // Shared footer strip. Revert stays anchored to the bubble's right
-          // edge where it has always been, and Copy takes the slot to its
-          // left, so gaining the second action doesn't move the first. Both
-          // reveal off the same rule, so they fade in together.
           <div className={MESSAGE_ACTION_ROW_CLASS}>
             {item.text ? (
               <MessageCopyButton text={item.text} label="Copy prompt" />
@@ -245,9 +186,6 @@ export const UserMessage = memo(function UserMessage({
                 onClick={onRevert}
                 className={cn(
                   MESSAGE_ACTION_CLASS,
-                  // An in-flight revert pins itself visible: the pointer has
-                  // usually moved on by the time it lands, and a turn quietly
-                  // rewinding with no visible cause is alarming.
                   reverting && "pointer-events-auto cursor-wait opacity-60",
                 )}
                 data-testid="revert-turn-button"
@@ -273,9 +211,6 @@ export const UserMessage = memo(function UserMessage({
   );
 });
 
-/** A single clickable thumbnail. Owns its own broken-image state so one
- *  unreadable path can't blank the others; the fallback keeps the same
- *  footprint so the row layout doesn't jump. */
 function ImageThumbnail({
   image,
   onOpen,
@@ -313,9 +248,6 @@ function ImageThumbnail({
   );
 }
 
-/** The blown-up image inside the lightbox. Keeps its own error state so
- *  a path that reads at thumbnail size but fails at full size still
- *  degrades to a placeholder rather than a browser broken-image icon. */
 function LightboxImage({ image }: { image: UserMessageImage }) {
   const { src, failed, onError } = useImageWithFallback(image.src);
 

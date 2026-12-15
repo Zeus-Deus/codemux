@@ -1,4 +1,3 @@
-//! Package review state is separate from plugin data and from the application's database.
 use super::{
     platform_manifest::{valid_identifier, PlatformManifest},
     platform_package::{PlatformPackageSource, PlatformSnapshot},
@@ -61,7 +60,6 @@ pub struct ManagementRecord {
     pub pending_configuration: Option<PreviousConfiguration>,
     pub previous: Option<PreviousConfiguration>,
     pub repair_directory: Option<String>,
-    /// A local repair must not erase the source used to check publisher updates.
     pub publisher_source: Option<PlatformPackageSource>,
     pub removed: bool,
     pub updated_at: String,

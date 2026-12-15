@@ -24,20 +24,12 @@ export interface TranscriptPresentation {
   readonly alwaysRenderKeys: string[];
 }
 
-// Store transcript arrays and their items are copy-on-write (including live
-// deltas, approvals and hydration). Identity is the invalidation token, just
-// as for MessageList's useMemo. No thread-id map, previous-snapshot chain, DOM,
-// measurements or interaction state is retained here. Treat results as read-only.
 const histories = new WeakMap<readonly ChatViewItem[], TranscriptHistory>();
 const collapsedPresentations = new WeakMap<
   TranscriptHistory,
   { idle?: TranscriptPresentation; streaming?: TranscriptPresentation }
 >();
 
-/** Same immutable snapshot, including a remount: O(1), no history traversal.
- * A new snapshot still sorts and derives everything. `previous` only seeds
- * structural sharing so unchanged file-link props survive streaming updates;
- * it is never retained by the cache. */
 export function getTranscriptHistory(
   messages: readonly ChatViewItem[],
   previous?: TranscriptHistory,
@@ -75,12 +67,6 @@ export function getTranscriptHistory(
   return history;
 }
 
-/** Cache only the default (collapsed) presentation, at most two variants per
- * live snapshot, keyed separately by streaming. Empty disclosure sets from
- * different mounts share this result. Expanded folds remain mount-owned and
- * use the original builder + slot reuse; we do not retain disclosure histories
- * or enumerate their combinations. Provider/workspace/cwd are render props,
- * not inputs to these pure builders, and intentionally are not cache keys. */
 export function getTranscriptPresentation(
   history: TranscriptHistory,
   streaming: boolean,

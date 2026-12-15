@@ -33,8 +33,6 @@ function pr(
   };
 }
 
-/** The real shape from the nine-PR workspace that motivated this: one PR on
- *  `main` and eight chained on their predecessors. */
 function stackOfNine(states: string[]): WorkspacePrRef[] {
   return states.map((state, i) =>
     pr(
@@ -47,7 +45,6 @@ function stackOfNine(states: string[]): WorkspacePrRef[] {
   );
 }
 
-/** Four of nine merged, five still open. */
 const PARTLY_MERGED = [...Array(4).fill("MERGED"), ...Array(5).fill("OPEN")];
 
 type PrFields = Pick<
@@ -72,8 +69,6 @@ describe("workspacePrs", () => {
   });
 
   it("falls back to the scalars for a snapshot persisted before the field", () => {
-    // Not dead code: this is also every provider whose set discovery is the
-    // default single-PR delegation.
     expect(workspacePrs(scalarsOnly)).toEqual([
       {
         number: 371,
@@ -99,8 +94,6 @@ describe("workspacePrs", () => {
 
 describe("prSetSummary", () => {
   it("counts each state and reads a partly merged stack as open, not merged", () => {
-    // The bug this exists to prevent: reporting the set by its earliest PR
-    // settles the card out of the sidebar with five reviews still to come.
     const summary = prSetSummary(stackOfNine(PARTLY_MERGED));
     expect(summary.total).toBe(9);
     expect(summary.merged).toBe(4);
@@ -138,9 +131,6 @@ describe("prSetSummary", () => {
 
 describe("prsDescribeThisCheckout", () => {
   it("trusts worktree-owned PRs even when HEAD is on none of them", () => {
-    // Exactly the stack case: the agent cut nine branches with `git branch`
-    // and left the worktree on its original branch. The backend attributed
-    // them by reachability from HEAD, so they are this checkout's own work.
     const prs = stackOfNine(Array(9).fill("MERGED"));
     expect(prsDescribeThisCheckout(prs, "goal-passpage-space-task")).toBe(true);
   });
@@ -157,8 +147,6 @@ describe("prsDescribeThisCheckout", () => {
   });
 
   it("still guards the current branch's PR against a stale association", () => {
-    // Right after a branch switch the minute-long PR poll can still be
-    // describing the branch the user just left.
     expect(
       prsDescribeThisCheckout([pr(1, "MERGED", "old", "main", "branch")], "new"),
     ).toBe(false);
@@ -177,8 +165,6 @@ describe("prsDescribeThisCheckout", () => {
   });
 
   it("requires every PR to qualify, so one weak association can't carry the rest", () => {
-    // Does not depend on the set's size: the backend only adds a side-branch
-    // PR when nothing else was found, but the rule no longer relies on that.
     const prs = [
       pr(1, "MERGED", "stack/01", "main", "worktree"),
       pr(2, "MERGED", "elsewhere", "main", "side_branch"),
@@ -192,8 +178,6 @@ describe("prsDescribeThisCheckout", () => {
   });
 
   it("treats an unknown branch on either side as a match", () => {
-    // A detached HEAD during a rebase must not un-associate a workspace from
-    // its own PR for the length of the rebase.
     expect(prsDescribeThisCheckout([pr(1, "OPEN", "b", "main", "branch")], null)).toBe(true);
     expect(prsDescribeThisCheckout([], "my-branch")).toBe(true);
   });

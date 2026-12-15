@@ -67,7 +67,7 @@ describe("HostedFlow: sign-in → list", () => {
     const signIn = vi.fn(() => new Promise<RegisteredDevice[]>((r) => (resolve = r)));
     const flow = new HostedFlow({ signIn, connect: async () => {} });
     const p1 = flow.submitSignIn("a@b.c", "pw");
-    const p2 = flow.submitSignIn("a@b.c", "pw"); // ignored (busy)
+    const p2 = flow.submitSignIn("a@b.c", "pw");
     resolve([device("a")]);
     await Promise.all([p1, p2]);
     expect(signIn).toHaveBeenCalledTimes(1);
@@ -119,13 +119,11 @@ describe("HostedFlow: select → connect", () => {
         new Promise<void>((resolve) => {
           handlers = h;
           h.onPending("Relay browser 1234ABCD");
-          // resolve once "approved"
           setTimeout(resolve, 0);
         }),
     });
     await flow.submitSignIn("me@example.com", "pw");
     const p = flow.select(device("a"));
-    // synchronously after onPending the state reflects waiting
     expect(flow.getState().connectStatus).toBe("waiting-approval");
     expect(flow.getState().browserLabel).toBe("Relay browser 1234ABCD");
     handlers.onConnecting();
@@ -173,7 +171,6 @@ describe("HostedFlow: select → connect", () => {
     await flow.select(device("a"));
     expect(flow.getState().phase).toBe("devices");
     expect(flow.getState().error).toMatch(/unavailable/);
-    // The device list is preserved so the user can retry.
     expect(flow.getState().devices).toHaveLength(2);
   });
 });
@@ -190,7 +187,6 @@ describe("HostedFlow: GitHub OAuth", () => {
     flow.startGithubSignIn();
     expect(beginGithubSignIn).toHaveBeenCalledTimes(1);
     expect(flow.getState().busy).toBe(true);
-    // A second click while busy is ignored (no double redirect).
     flow.startGithubSignIn();
     expect(beginGithubSignIn).toHaveBeenCalledTimes(1);
   });

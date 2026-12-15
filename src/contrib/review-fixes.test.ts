@@ -1,8 +1,3 @@
-/**
- * Regressions for the plugin lifecycle edge cases: ownership across async
- * registration, late ctx resources, host callback isolation, and decisions
- * re-read after install/remove.
- */
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const invoke = vi.fn(async (..._args: unknown[]): Promise<unknown> => undefined);
@@ -87,7 +82,6 @@ describe("plugin ownership", () => {
     });
     activatePlugin(plugin("a"), { ...record, id: "a" });
     activatePlugin(plugin("b"), { ...record, id: "b" });
-    // A resumes while B is still waiting; then B.
     gates.a();
     await tick();
     gates.b();
@@ -145,10 +139,8 @@ describe("plugin ownership", () => {
       },
     };
     activatePlugin(plugin, record);
-    // Probe the owner through the module's live set size.
     ownerSize = () => liveDisposers("demo");
     vi.advanceTimersByTime(200);
-    // One registration-free timer is live at any moment.
     expect(ownerSize()).toBe(1);
   });
 
@@ -177,7 +169,7 @@ describe("plugin ownership", () => {
     const plugin: CodemuxPlugin = {
       id: "demo",
       async register(ctx) {
-        ctx.setTimeout(() => {}, 1); // an earlier resource, already cleaned up
+        ctx.setTimeout(() => {}, 1);
         await gate;
         ctx.setInterval(fired, 5);
         ctx.addEventListener(target, "ping", heard);
@@ -223,7 +215,6 @@ describe("decisions after install and remove", () => {
 
   it("a reinstall left off does not run on the removed copy's old 'on'", async () => {
     usePluginsStore.setState({ decisionsLoaded: true, decisions: { hello: true } });
-    // Native truth after remove + plain Install: off.
     invoke.mockImplementation(async (cmd: unknown) => {
       if (cmd === "plugins_get_decisions") return { hello: false };
       if (cmd === "plugins_list") return [entry];
@@ -281,7 +272,6 @@ describe("decisions after install and remove", () => {
     usePluginsStore.setState({ decisionsLoaded: true, decisions: { hello: true } });
     const first = scanDiskPlugins();
     await vi.waitFor(() => expect(finishRead).toBeTypeOf("function"));
-    // The catalog now blocks it; the native side emits { id: null }.
     blocked = true;
     const second = scanDiskPlugins();
     finishRead("export default { id: 'hello', register() {} }");
@@ -309,7 +299,6 @@ describe("decisions after install and remove", () => {
     await setPluginEnabled("hello", false);
     await setPluginEnabled("hello", true);
     await setPluginEnabled("hello", false);
-    // Writes are serialized: complete them one at a time, in order.
     await vi.waitFor(() => expect(saves.length).toBe(1));
     saves[0].resolve();
     await vi.waitFor(() => expect(saves.length).toBe(2));
@@ -323,7 +312,6 @@ describe("decisions after install and remove", () => {
   });
 
   it("queued saves of a removed copy land before the reinstall, never after", async () => {
-    // Native registry fake: a write is an upsert, remove forgets the row.
     const native: Record<string, boolean> = { hello: true };
     const order: string[] = [];
     let releaseFirst!: () => void;
@@ -338,9 +326,8 @@ describe("decisions after install and remove", () => {
       order.push(`save:${on}`);
     });
     usePluginsStore.setState({ decisionsLoaded: true, decisions: { hello: true } });
-    await setPluginEnabled("hello", false); // pending
-    await setPluginEnabled("hello", true); // queued behind it
-    // Remove + plain Install: the change waits for the queue to drain first.
+    await setPluginEnabled("hello", false);
+    await setPluginEnabled("hello", true);
     const begun = beginInstallationChange("hello");
     let ready = false;
     void begun.then(() => (ready = true));
@@ -349,7 +336,6 @@ describe("decisions after install and remove", () => {
     releaseFirst();
     const change = await begun;
     expect(order).toEqual(["save:false", "save:true"]);
-    // Native remove + fresh install (off) happen only now.
     delete native.hello;
     native.hello = false;
     order.push("install:false");
@@ -378,7 +364,7 @@ describe("decisions after install and remove", () => {
     await setPluginEnabled("hello", true);
     await vi.waitFor(() => expect(usePluginsStore.getState().unsavedDecisions.hello).toBe("disk full"));
     const change = await beginInstallationChange("hello");
-    change.commit(); // remove + plain Install succeeded; natively it's off
+    change.commit();
     invoke.mockImplementation(async (cmd: unknown) => {
       if (cmd === "plugins_get_decisions") return { hello: false };
       if (cmd === "plugins_list") return [entry];
@@ -401,16 +387,14 @@ describe("decisions after install and remove", () => {
     await setPluginEnabled("hello", false);
     await vi.waitFor(() => expect(usePluginsStore.getState().unsavedDecisions.hello).toBe("disk full"));
     invoke.mockImplementation(async (cmd: unknown) => {
-      if (cmd === "plugins_get_decisions") return { hello: true }; // native still on
-      if (cmd === "plugins_list") return [entry]; // the folder is still there
+      if (cmd === "plugins_get_decisions") return { hello: true };
+      if (cmd === "plugins_list") return [entry];
       if (cmd === "plugins_read_source") throw new Error("must stay off");
       return undefined;
     });
     const change = await beginInstallationChange("hello");
-    // A save event or Reload plugins while the remove is pending:
     await scanDiskPlugins(true);
     expect(pluginActive("hello", false)).toBe(false);
-    // The remove is rejected; the folder stays, and so does the failed "off".
     change.rollback();
     await scanDiskPlugins(true);
     expect(pluginActive("hello", false)).toBe(false);

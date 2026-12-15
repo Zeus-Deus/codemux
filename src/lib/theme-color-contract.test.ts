@@ -3,11 +3,6 @@ import { join, relative, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { BUILT_IN_THEMES, contrastRatio, normalizeColor, subtleForeground } from "./themes";
 
-// Faded muted ink composites under 4.5:1 (and below the subtle floor on
-// selected fills) and reads as disabled. `text-subtle-foreground` is the
-// quietest legal text ink; foreground keeps its alphas down to 50%. Status
-// and semantic tones are tuned per scheme to clear 4.5:1 only at full
-// strength, so they take no alpha either.
 const FADED_TEXT_INK = /(?<![\w-])text-(?:(?:muted-foreground|success|danger|warning|destructive|status-[a-z]+)\/\d+|foreground\/(?:[1-4]\d|[0-9]))\b/g;
 
 // Fading a text span with opacity bypasses the ink floor the same way an
@@ -26,7 +21,6 @@ function sourceFiles(directory: string): string[] {
   });
 }
 
-// Read the tree once for all three source scans.
 const root = resolve(process.cwd());
 const sources = sourceFiles(resolve(root, "src")).map((file) => ({
   file,
@@ -61,8 +55,6 @@ describe("theme color contract", () => {
         .map((surface) => normalizeColor(surface, backdrop) ?? "#000000");
       const subtle = subtleForeground(roles);
       for (const surface of surfaces) {
-        // Muted ink is also the keyboard focus outline, so 4.5:1 text
-        // contrast covers the 3:1 non-text floor for the ring as well.
         expect(contrastRatio(roles.mutedForeground, surface)).toBeGreaterThanOrEqual(4.5);
         expect(contrastRatio(subtle, surface)).toBeGreaterThanOrEqual(4.5);
       }

@@ -19,7 +19,6 @@ const setMcpDisabledIdsMock =
   setMcpDisabledIds as unknown as ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
-  // Reset persisted state between tests.
   useMcpStore.setState({ disabledIds: [] });
   setMcpDisabledIdsMock.mockClear();
   localStorage.clear();
@@ -62,7 +61,7 @@ describe("useMcpStore", () => {
 
   it("toggle syncs to backend with the new disabledIds", async () => {
     useMcpStore.getState().toggleDisabled("github");
-    await Promise.resolve(); // let the fire-and-forget promise settle
+    await Promise.resolve();
     expect(setMcpDisabledIdsMock).toHaveBeenCalledWith(["github"]);
   });
 

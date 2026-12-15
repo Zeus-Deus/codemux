@@ -78,7 +78,6 @@ describe("stepMeta / toStepView", () => {
     expect(toStepView(timed(4_200)).meta).toBe("ok · 3s");
     expect(toStepView(tool("Bash", { status: "error", started_at: 0, completed_at: 75_000 })).meta)
       .toBe("failed · 1m 15s");
-    // Hydrated rows replay at one instant; a sub-second span is noise.
     expect(toStepView(timed(1_400)).meta).toBe("ok");
     expect(toStepView(think({ duration_ms: 2_000 })).meta).toBe("2s");
     expect(stepDurationMs(tool("Bash", { status: "running", started_at: 0 }))).toBeNull();
@@ -120,7 +119,6 @@ describe("traceStepTitle / traceStepDescription", () => {
     });
     expect(traceStepDescription(edit)).toBe("+1 −0");
     expect(traceStepDescription(tool("memory", { status: "unconfirmed" }))).toBe("outcome unconfirmed");
-    // A call left hanging in a settled transcript still says so.
     expect(traceStepDescription(tool("Bash", { status: "running" }))).toBe("running");
   });
 });

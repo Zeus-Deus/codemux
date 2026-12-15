@@ -1,103 +1,3 @@
-//! Background host-inventory poller.
-//!
-//! Sister task to `hosts_upgrade.rs`. Where that module keeps every
-//! host's `codemux-remote` binary at the same version as the desktop app
-//! (and this poller is one of its triggers), this poller keeps every
-//! host's *workspace inventory* visible to the user's account.
-//!
-//! ## Why this exists
-//!
-//! Before this poller, a workspace only showed up in the cross-device
-//! overview if some device explicitly pushed it to the host. That works
-//! for the "I'm closing my laptop, continue on my server" flow, but it
-//! misses the "I asked my agent on pandora to start a project last
-//! night" flow: the agent created the workspace on the host via the
-//! `workspace_create` MCP tool, the host's daemon recorded it, but no
-//! desktop ever knew about it — so no desktop ever published it to the
-//! cloud, so no other device ever saw it.
-//!
-//! This poller closes that gap. On a 60-second cadence (sooner when
-//! `request_poll` wakes it), for every configured host, all at once so
-//! one dead host doesn't hold up the rest:
-//!
-//! 1. Probe the host is reachable AND has the right `codemux-remote`
-//!    binary installed (re-using `ssh::probe::probe_host`). A working
-//!    helper older than this build is upgraded in the background
-//!    (`hosts_upgrade::auto_upgrade_for`), and the card says "Updating"
-//!    meanwhile; a current one gets its Claude runtime checked.
-//! 2. SSH and run `codemux-remote workspace list` — a thin CLI we
-//!    added that reads the daemon's SQLite registry and prints
-//!    `{"host_id":"…","workspaces":[…]}` on stdout, plus the host facts
-//!    the Devices page shows (`disk_bytes`, `remote_control_serving`).
-//!    It resolves the helper like the probe does: the
-//!    `~/.local/bin/codemux-remote` bootstrap installs comes first,
-//!    because non-interactive SSH on Arch/Ubuntu/etc. doesn't source
-//!    `~/.profile` and an older copy on PATH must not shadow it.
-//! 3. Reconcile the result into `workspaces_sync` (only for hosts that
-//!    have synced their identity, `server_id`):
-//!    - Each remote workspace gets a sibling-only row keyed by
-//!      `(host_server_id, origin_uid=remote_workspace.id)`.
-//!    - Repeated polls UPDATE in place (the row's cloud `server_id`
-//!      survives).
-//!    - Disappeared rows (origin_uid no longer in the inventory) are
-//!      soft-deleted so the next push DELETEs the cloud row.
-//! 4. Record what the tick learned about the host itself: the live
-//!    bits (reachable or not, why not, whether a Remote Control server
-//!    is up) go to `hosts_status::HostStatusStore`; `last_seen_at` and
-//!    the disk figure are stamped on the `hosts` row so they survive a
-//!    restart. `hosts-status-changed` is emitted when any card would
-//!    look different. The disk walk is the expensive part of the
-//!    envelope, so it is requested per host only when the last
-//!    measurement is older than `DISK_REFRESH_SECS`.
-//! 5. The existing `workspaces_sync::push` tick (every 30s) uploads
-//!    every dirty row, so other devices of the same account see the
-//!    workspace within ~30-90 seconds of it appearing on the host.
-//!
-//! ## Failure model
-//!
-//! Best-effort. Per-call budgets cap SSH stalls. Any of:
-//!
-//! - host offline / SSH refused / probe timed out → recorded as
-//!   unreachable with the reason, continue
-//! - host reachable but binary missing, damaged or outdated → recorded
-//!   as seen-with-error (the card asks for setup), continue (we don't
-//!   try to install it; that's the user's explicit consent in Settings
-//!   → Devices). An outdated binary is upgraded in the background, at
-//!   most once per ~10 minutes after a failed attempt, and still answers
-//!   `workspace list` meanwhile, so its workspaces and facts are read as
-//!   usual.
-//! - host reachable with a current binary but the inventory failed or
-//!   timed out → logged, and the host still counts as online with the
-//!   facts from its last good read: setup wouldn't fix a dropped
-//!   session or a slow walk
-//! - host removed or re-pointed at another target while its probe ran
-//!   → the result is dropped; it describes the old target, and the
-//!   edit already probed the new one
-//! - host has no `server_id` yet (signed out, or the host record hasn't
-//!   synced to the account) → probed and its status recorded like any
-//!   other, but its inventory is not reconciled: we'd have no stable
-//!   identity to tag the rows with, and the host_sync loop is the one
-//!   in charge of fixing that.
-//! - JSON parse failure → log the host + the first 200 chars of
-//!   stdout, continue
-//! - daemon predates the host facts → they are simply absent from the
-//!   envelope; the workspace list is still reconciled
-//!
-//! The task never fails the app.
-//!
-//! ## Cross-device dedupe caveat (v1)
-//!
-//! `origin_uid` is local-only. The cloud schema doesn't carry it. So
-//! if two of the user's devices both poll the same host before either
-//! has pulled the other's cloud row, both will publish a sync row for
-//! the same physical workspace and the user will briefly see two
-//! entries in the overview. They converge on the next pull tick
-//! because the cloud row Device A published shows up on Device B with
-//! the same `host_server_id`, `project_remote`, and `git_branch`.
-//! Single-device users (the common case) never hit this.
-//!
-//! This is a known limitation.
-
 #![cfg(unix)]
 
 use std::collections::HashSet;
@@ -118,44 +18,18 @@ use crate::remote::host_status::{DISK_WALK_BUDGET, SKIP_DISK_ENV};
 use crate::ssh::exec::{codemux_remote_command, one_shot_args};
 use crate::ssh::probe::{probe_host, ProbeOptions, ProbeOutcome};
 
-/// How often the poller runs after the first 5-second warm-up.
-/// 60 seconds is the floor: combined with the 30-second push loop,
-/// the worst-case "agent created a workspace on a host → seen on
-/// another device" latency is ~90 seconds. Bumping this lower
-/// burns SSH connections (one per host per tick) without a
-/// proportional UX win.
 const POLL_INTERVAL: Duration = Duration::from_secs(60);
 
-/// Ceiling on the inventory SSH call (connect + `workspace list`) on a
-/// tick that skips the disk walk. Ticks that ask for a walk get
-/// `DISK_WALK_BUDGET` on top, matching the host-side cap. The probe has
-/// its own, shorter budget inside `probe_host`.
 const INVENTORY_BUDGET: Duration = Duration::from_secs(20);
 
-/// Re-measure a host's workspace disk footprint when the last
-/// measurement is older than this. The number moves slowly, and the
-/// walk is the one expensive piece of the envelope.
 const DISK_REFRESH_SECS: i64 = 5 * 60;
 
-/// Wakes the poll loop before its next tick. A request that arrives
-/// while a pass is running leaves a permit, so the loop runs again
-/// right after it.
 static POLL_REQUESTS: Notify = Notify::const_new();
 
-/// Spawn the background inventory poller. Must be called once during
-/// app setup. Like `hosts_upgrade`, it delays a few seconds so the
-/// app's initial paint isn't competing with us for resources.
 pub fn spawn<R: Runtime>(app: AppHandle<R>) {
     tauri::async_runtime::spawn(async move {
-        // Warm-up: let the UI settle, and give `hosts_upgrade::spawn`
-        // (which fires at +5s) a head start so any host whose binary
-        // is mid-upgrade has already become consistent before we
-        // start polling its registry. Otherwise we'd race against
-        // the upgrade and might briefly see an empty/half-migrated
-        // inventory. `request_poll` doesn't cut this short.
         tokio::time::sleep(Duration::from_secs(12)).await;
         loop {
-            // Requests made before this pass starts are served by it.
             let _ = POLL_REQUESTS.notified().now_or_never();
             run_once(&app).await;
             tokio::select! {
@@ -166,14 +40,10 @@ pub fn spawn<R: Runtime>(app: AppHandle<R>) {
     });
 }
 
-/// Ask the poller for a pass now rather than at the next tick, e.g.
-/// after the host sync pulled devices this install hasn't seen.
 pub fn request_poll() {
     POLL_REQUESTS.notify_one();
 }
 
-/// Probe one host now and push its status to the UI, so a device that
-/// was just added or edited doesn't wait for the next tick.
 pub async fn refresh_host<R: Runtime>(app: AppHandle<R>, host_id: i64) {
     let Some(db) = app.try_state::<DatabaseStore>() else {
         return;
@@ -187,8 +57,6 @@ pub async fn refresh_host<R: Runtime>(app: AppHandle<R>, host_id: i64) {
     }
 }
 
-/// Record what a connection test or install learned about a host and
-/// push it to the UI at once.
 pub(crate) fn record_observation<R: Runtime>(
     app: &AppHandle<R>,
     host_id: i64,
@@ -247,9 +115,6 @@ pub(crate) fn probe_observation(outcome: &ProbeOutcome) -> Observation {
     }
 }
 
-/// Whether this tick should ask the host to walk its workspace
-/// directories: never measured (or an unparseable stamp), or measured
-/// longer ago than `DISK_REFRESH_SECS`.
 pub fn disk_walk_due(disk_measured_at: Option<&str>, now: DateTime<Utc>) -> bool {
     match disk_measured_at.and_then(|s| DateTime::parse_from_rfc3339(s).ok()) {
         None => true,
@@ -261,8 +126,6 @@ pub fn disk_walk_due(disk_measured_at: Option<&str>, now: DateTime<Utc>) -> bool
     }
 }
 
-/// One pass over every configured host. Public so tests / debug
-/// surfaces can drive a single cycle without the loop.
 pub async fn run_once<R: Runtime>(app: &AppHandle<R>) {
     let Some(db) = app.try_state::<DatabaseStore>() else {
         eprintln!("[hosts_inventory] database state unavailable; skipping inventory poll");
@@ -273,8 +136,6 @@ pub async fn run_once<R: Runtime>(app: &AppHandle<R>) {
         return;
     }
     let status = app.state::<HostStatusStore>();
-    // Concurrent, so one offline host's probe timeout doesn't delay
-    // every other card.
     let changed = join_all(
         hosts
             .iter()
@@ -286,9 +147,6 @@ pub async fn run_once<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// Poll one host and record the outcome, then start what the probe calls
-/// for: an upgrade of an older helper, or a check of a current device's
-/// Claude runtime. Returns whether its card would look different.
 async fn observe_host<R: Runtime>(
     app: &AppHandle<R>,
     db: &DatabaseStore,
@@ -297,12 +155,8 @@ async fn observe_host<R: Runtime>(
 ) -> bool {
     let now = Utc::now();
     let walk_disk = disk_walk_due(host.disk_measured_at.as_deref(), now);
-    // Step 1: probe so we don't spend the inventory budget on a host
-    // that's offline or doesn't have the binary.
     let probe = probe_host(ProbeOptions::new(&host.ssh_target)).await;
     let (observation, seen_disk) = poll_one_host(host, db, &probe, walk_disk).await;
-    // Only for the target this probe reached; a device removed or
-    // re-pointed meanwhile was already probed at its new target.
     let follow_up = match current_record(db, host) {
         Some(_) => auto_upgrade_for(&probe, &host.ssh_target),
         None => AutoUpgrade::Nothing,
@@ -317,10 +171,6 @@ async fn observe_host<R: Runtime>(
     changed
 }
 
-/// While the helper is being upgraded the card says so, rather than
-/// asking the user to set the device up. The frontend keys "Updating…" off
-/// this text's "Updating Codemux" prefix (`isUpdating` in
-/// `src/lib/devices-attention.ts`).
 fn updating(observation: Observation) -> Observation {
     match observation {
         Observation::Degraded { facts, .. } => Observation::Degraded {
@@ -334,20 +184,12 @@ fn updating(observation: Observation) -> Observation {
     }
 }
 
-/// The host's record as it is now, if it is still configured with the
-/// target `host` was read with. A probe can take seconds; a device
-/// removed or re-pointed meanwhile has already been probed at its new
-/// target (`refresh_host`), and what this probe saw belongs to the old
-/// one.
 fn current_record(db: &DatabaseStore, host: &HostRecord) -> Option<HostRecord> {
     db.list_hosts()
         .into_iter()
         .find(|h| h.id == host.id && h.ssh_target == host.ssh_target)
 }
 
-/// Fold one poll's outcome into the live status and the host's row,
-/// unless the device changed while it ran. Returns whether its card
-/// would look different.
 fn record_poll(
     db: &DatabaseStore,
     status: &HostStatusStore,
@@ -373,9 +215,6 @@ fn record_poll(
     if matches!(observation, Observation::Unreachable { .. }) {
         return changed;
     }
-    // The host answered: stamp last_seen_at (and the disk figure when
-    // the envelope carried one) on its row. A new disk number changes
-    // the card even though the live bits didn't move.
     if seen_disk.is_some() && seen_disk != host.disk_bytes {
         changed = true;
     }
@@ -385,19 +224,13 @@ fn record_poll(
     changed
 }
 
-/// Send every host's current status to the UI.
 fn emit_status<R: Runtime>(app: &AppHandle<R>, db: &DatabaseStore, status: &HostStatusStore) {
-    // Re-read so the payload carries the columns just stamped.
     let payload = status.views_for(&db.list_hosts());
     if let Err(e) = app.emit(HOSTS_STATUS_CHANGED_EVENT, payload) {
         eprintln!("[hosts_inventory] emit {HOSTS_STATUS_CHANGED_EVENT}: {e}");
     }
 }
 
-/// Per-host counters, returned by `poll_one_host` so the run-loop
-/// can decide whether the host did any meaningful work this tick
-/// (we only log when something changed, to keep steady-state logs
-/// quiet).
 #[derive(Default, Debug, Clone, Copy)]
 pub struct PollStats {
     pub inserted: usize,
@@ -411,8 +244,6 @@ impl PollStats {
     }
 }
 
-/// One host's tick after its probe: what its card should say and, when
-/// the envelope carried one, a fresh disk figure.
 async fn poll_one_host(
     host: &HostRecord,
     db: &DatabaseStore,
@@ -420,8 +251,6 @@ async fn poll_one_host(
     walk_disk: bool,
 ) -> (Observation, Option<u64>) {
     let probed = probe_observation(outcome);
-    // An outdated helper still answers `workspace list`, so its
-    // workspaces stay visible while the card asks for setup.
     let installed = matches!(
         outcome,
         ProbeOutcome::Reachable {
@@ -433,22 +262,16 @@ async fn poll_one_host(
         return (probed, None);
     }
 
-    // Step 2: fetch the envelope (inventory + host facts) in one session.
     let parsed = match fetch_inventory(&host.ssh_target, walk_disk).await.and_then(|stdout| {
         parse_inventory_json(&stdout).map_err(|e| format!("parse inventory: {e}"))
     }) {
         Ok(parsed) => parsed,
         Err(reason) => {
-            // The probe already answered, so the host is up and the probe
-            // alone says whether it needs setup. A failed read (a dropped
-            // second session, a timeout) isn't something setup would fix;
-            // the facts from the last good read stand.
             eprintln!("[hosts_inventory] {} inventory failed: {reason}", host.name);
             return (probed, None);
         }
     };
 
-    // Step 3: reconcile.
     let stats = reconcile_if_current(db, host, &parsed);
     if stats.changed() {
         eprintln!(
@@ -459,9 +282,6 @@ async fn poll_one_host(
     (with_inventory_facts(probed, &parsed), parsed.disk_bytes)
 }
 
-/// Combine the probe's verdict with what the envelope reported. An
-/// outdated helper still needs setup, but the facts it reports (a
-/// running Remote Control server) are as true as a current one's.
 fn with_inventory_facts(probed: Observation, inventory: &InventoryEnvelope) -> Observation {
     match probed {
         Observation::Alive => Observation::Reachable {
@@ -475,10 +295,6 @@ fn with_inventory_facts(probed: Observation, inventory: &InventoryEnvelope) -> O
     }
 }
 
-/// Reconcile an inventory read from `host`'s target, unless the device
-/// was removed or re-pointed while it was fetched: those rows belong to
-/// whatever machine the old target reached. Tags rows with the current
-/// `server_id`, which the host sync may have assigned meanwhile.
 fn reconcile_if_current(
     db: &DatabaseStore,
     host: &HostRecord,
@@ -490,11 +306,6 @@ fn reconcile_if_current(
     }
 }
 
-/// Reconcile a host's inventory only once it has synced its identity.
-/// Without a `server_id` there is no stable cross-device tag for the
-/// rows, and they would never match `WorkspaceSnapshot.host_id` on this
-/// device or any other, so an unsynced host is probed for its status
-/// but writes no rows until the host sync assigns one.
 pub fn apply_inventory(
     db: &DatabaseStore,
     host_server_id: Option<&str>,
@@ -506,10 +317,6 @@ pub fn apply_inventory(
     }
 }
 
-/// SSH into the host and capture `codemux-remote workspace list`
-/// stdout. Same SSH flags as the probe (BatchMode, ConnectTimeout,
-/// StrictHostKeyChecking) but a different remote command. The child is
-/// killed if the budget elapses so a wedged SSH never outlives the tick.
 async fn fetch_inventory(ssh_target: &str, walk_disk: bool) -> Result<String, String> {
     let budget = if walk_disk {
         INVENTORY_BUDGET + DISK_WALK_BUDGET
@@ -518,7 +325,6 @@ async fn fetch_inventory(ssh_target: &str, walk_disk: bool) -> Result<String, St
     };
     let argv = build_inventory_argv(ssh_target, INVENTORY_BUDGET.as_secs(), walk_disk);
     let output = match timeout(budget, async {
-        // A timed-out poll stops the client's whole process group.
         let mut cmd = crate::ssh_policy::checked_ssh(&argv).await?;
         crate::ssh_policy::owned_output(&mut cmd, None).await
     })
@@ -544,14 +350,7 @@ async fn fetch_inventory(ssh_target: &str, walk_disk: bool) -> Result<String, St
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
 
-/// Build the argv for the inventory SSH call. Extracted so unit
-/// tests can lock in the exact flags + remote command (especially
-/// which `codemux-remote` runs: the `~/.local/bin` copy bootstrap
-/// installs, which non-interactive SSH shells on Arch/Ubuntu/etc.
-/// don't have on PATH).
 pub fn build_inventory_argv(ssh_target: &str, timeout_secs: u64, walk_disk: bool) -> Vec<String> {
-    // An env variable rather than a flag: a daemon that predates the
-    // disk walk ignores the variable instead of rejecting the command.
     let env_prefix = if walk_disk {
         String::new()
     } else {
@@ -559,23 +358,15 @@ pub fn build_inventory_argv(ssh_target: &str, timeout_secs: u64, walk_disk: bool
     };
     let mut args = one_shot_args(timeout_secs);
     args.extend([
-        // Ends option parsing: a target can never be read as a flag.
         "--".into(),
         ssh_target.into(),
-        // The helper the probe's version check inspects: the
-        // `~/.local/bin` copy wins over PATH, so an older copy on PATH
-        // can't answer for a device the probe just reported current.
         format!("{env_prefix}{}", codemux_remote_command("workspace list")),
     ]);
     args
 }
 
-/// Wire shape produced by `codemux-remote workspace list` on the
-/// host. Matches `bin/codemux_remote.rs::run_workspace_list` —
-/// any change there must be mirrored here.
 #[derive(Debug, Clone, Deserialize)]
 pub struct InventoryEnvelope {
-    /// The host's `gethostname`.
     pub host_id: String,
     pub workspaces: Vec<RemoteWorkspace>,
     /// Host facts for the Devices page (`remote::host_status`). Older
@@ -618,15 +409,8 @@ pub struct RemoteWorkspace {
     /// desktop falls back to resolving it locally at pull time.
     #[serde(default)]
     pub default_branch: Option<String>,
-    // `owner_id`, `origin_host_id`, `notes`, `created_at`,
-    // `updated_at` are accepted by serde but not used by the
-    // reconcile — they live on the remote daemon and have no
-    // mapping on this side today. Leaving them off the struct
-    // (with serde's default of ignoring unknown fields) keeps
-    // the parser robust to future remote-side schema additions.
 }
 
-/// Parse the daemon's `workspace list` stdout. Public for tests.
 pub fn parse_inventory_json(stdout: &str) -> Result<InventoryEnvelope, String> {
     serde_json::from_str(stdout.trim()).map_err(|e| {
         let preview: String = stdout.chars().take(200).collect();
@@ -634,21 +418,6 @@ pub fn parse_inventory_json(stdout: &str) -> Result<InventoryEnvelope, String> {
     })
 }
 
-/// Apply a freshly-fetched inventory snapshot to the local
-/// `workspaces_sync` table for one host. Returns counts the run
-/// loop uses to decide whether to log this tick.
-///
-/// Algorithm:
-///
-/// 1. Index local "remote-discovered for this host" rows by
-///    `origin_uid` so we can tell INSERT from UPDATE in one pass.
-/// 2. For each inventory row, INSERT (if no match) or UPDATE in
-///    place (if matched — `server_id` survives, `dirty` is set).
-/// 3. Any local rows whose `origin_uid` is no longer in the
-///    inventory get soft-deleted so the next push DELETEs the
-///    cloud row.
-///
-/// Public so tests can drive it directly without an SSH stub.
 pub fn reconcile_host_inventory(
     db: &DatabaseStore,
     host_server_id: &str,
@@ -656,7 +425,6 @@ pub fn reconcile_host_inventory(
 ) -> PollStats {
     let mut stats = PollStats::default();
 
-    // Index local rows by origin_uid for O(1) lookup during the walk.
     let local_rows = db.list_remote_discovered_for_host(host_server_id);
     let local_by_uid: std::collections::HashMap<String, &crate::database::WorkspaceSyncRecord> =
         local_rows
@@ -666,54 +434,22 @@ pub fn reconcile_host_inventory(
 
     let mut seen_uids: HashSet<String> = HashSet::new();
     for ws in &inventory.workspaces {
-        // Guard against a single inventory envelope listing the same id
-        // twice: `local_by_uid` is built once before the loop and never
-        // updated, so without this a duplicate id would INSERT a second
-        // row (it misses the live map on the second pass). `insert`
-        // returns false when the id was already present this envelope.
         if !seen_uids.insert(ws.id.clone()) {
             continue;
         }
 
-        // We use `project_root` (the originating repo root on the
-        // host) as a `project_path` analog — it's the closest the
-        // remote daemon's schema has to "where this workspace
-        // came from." Better than nothing for the UI's "open in
-        // file manager" affordance.
-        //
-        // Fallback: a host workspace created via the `workspace_create`
-        // MCP tool only records `project_root` when it's a worktree of
-        // an origin repo. A plain root/main checkout leaves it null,
-        // which used to leave the overview row with an empty project
-        // name and the pull dialog with a generic
-        // `~/.codemux/worktrees/workspace/main` landing path. For a
-        // root checkout the workspace's own working dir (`path`) IS the
-        // project root, so its basename is the project name — fall back
-        // to it so every remote-discovered workspace surfaces a
-        // meaningful project.
         let project_path = ws
             .project_root
             .as_deref()
             .or(Some(ws.path.as_str()));
-        // The daemon now reports a canonical git remote (Phase 1 of the
-        // project-identity work); older daemons send null. This finally
-        // populates `project_remote` for remote-discovered rows, which
-        // used to be hardcoded null.
         let project_remote = ws.repo_remote.as_deref();
         let project_uid = ws.project_uid.as_deref();
         let workspace_kind = ws.kind.as_deref();
         let branch = ws.branch.as_deref();
         let default_branch = ws.default_branch.as_deref();
-        // The workspace's REAL absolute path on the host. Unlike
-        // `project_path` (which collapses to the project root for a
-        // worktree), this is the authoritative rsync source for pulling
-        // the workspace back. Always present — it's the daemon's `path`.
         let origin_path = Some(ws.path.as_str());
 
         if let Some(existing) = local_by_uid.get(&ws.id) {
-            // Only push an UPDATE when something actually changed —
-            // otherwise we'd flip `dirty=1` on every tick and waste
-            // a cloud PATCH per workspace per minute.
             let changed = existing.title != ws.name
                 || existing.project_path.as_deref() != project_path
                 || existing.project_remote.as_deref() != project_remote
@@ -745,12 +481,6 @@ pub fn reconcile_host_inventory(
         } else if let Some(tomb) =
             db.find_remote_discovered_tombstone(host_server_id, &ws.id)
         {
-            // Not in the live map, but a soft-deleted tombstone exists for
-            // this (host, origin_uid) — left behind when a previously
-            // adopted-then-closed workspace's row was tombstoned. Resurrect
-            // it (clearing the stale workspace_id link) instead of inserting
-            // a duplicate, so the cloud identity survives the close/reopen
-            // and other devices don't see a vanish-then-reappear.
             if let Err(e) = db.undelete_remote_discovered_workspace_sync(
                 tomb.id,
                 &ws.name,
@@ -791,9 +521,6 @@ pub fn reconcile_host_inventory(
         }
     }
 
-    // Soft-delete any local row whose origin_uid is no longer in
-    // the inventory. The next push DELETEs the cloud row so other
-    // devices learn of the disappearance.
     for local in &local_rows {
         if let Some(uid) = &local.origin_uid {
             if !seen_uids.contains(uid) {
@@ -855,14 +582,9 @@ mod tests {
         }
     }
 
-    // ── status / reconcile gating / disk cadence ────────────────
-
     #[test]
     #[serial]
     fn hosts_without_server_id_get_status_but_write_no_rows() {
-        // Every host is probed so its dot is live even when signed out,
-        // but only a synced host's inventory lands in workspaces_sync:
-        // without a server_id the rows would have no cross-device tag.
         let db = fresh_db();
         let envelope = make_envelope(vec![make_remote("uid-1", "alpha", Some("main"))]);
 
@@ -965,9 +687,6 @@ mod tests {
 
     #[test]
     fn failed_inventory_read_on_a_current_helper_stays_online() {
-        // A failed read returns the probe's own verdict. For a current
-        // helper that is `Alive`: online, no setup prompt, and the facts
-        // from the last good read stand.
         let db = fresh_db();
         let host = db.insert_host("box", "u@box").unwrap();
         let status = HostStatusStore::default();
@@ -1020,7 +739,6 @@ mod tests {
         let db = fresh_db();
         let envelope = make_envelope(vec![make_remote("uid-1", "alpha", Some("main"))]);
 
-        // Re-pointed mid-fetch: the rows belong to the old machine.
         let edited = db.insert_host("box", "u@old").unwrap();
         db.mark_host_synced(&edited, Some("srv-box")).unwrap();
         let snapshot = db.list_hosts().into_iter().find(|h| h.id == edited.id).unwrap();
@@ -1028,7 +746,6 @@ mod tests {
         assert!(!reconcile_if_current(&db, &snapshot, &envelope).changed());
         assert!(db.list_remote_discovered_for_host("srv-box").is_empty());
 
-        // Synced mid-fetch: the rows take the server_id it was just given.
         let fresh = db.insert_host("lab", "u@lab").unwrap();
         db.mark_host_synced(&fresh, Some("srv-lab")).unwrap();
         assert_eq!(reconcile_if_current(&db, &fresh, &envelope).inserted, 1);
@@ -1054,14 +771,8 @@ mod tests {
         assert!(disk_walk_due(Some("2026-08-27T09:00:00Z"), now), "an hour old");
     }
 
-    // ── argv lock-in ────────────────────────────────────────────
-
     #[test]
     fn build_inventory_argv_has_path_fallback_and_batch_mode() {
-        // The ~/.local/bin/codemux-remote lookup is the entire reason
-        // this poller works on a freshly-installed host — losing it
-        // would silently break the feature for every user who
-        // installed via Settings → Hosts → Install.
         let argv = build_inventory_argv("user@10.0.0.7", 15, true);
         assert!(argv.iter().any(|a| a == "BatchMode=yes"));
         assert!(argv.iter().any(|a| a == "ConnectTimeout=15"));
@@ -1093,8 +804,6 @@ mod tests {
     fn build_inventory_argv_skips_disk_walk_via_env_prefix() {
         let argv = build_inventory_argv("user@10.0.0.7", 15, false);
         let cmd = argv.last().unwrap();
-        // Exported ahead of the lookup, so the walk is skipped
-        // regardless of where the binary was found.
         assert!(
             cmd.starts_with("export CODEMUX_SKIP_DISK=1 ; if "),
             "{cmd}"
@@ -1103,9 +812,6 @@ mod tests {
 
     #[test]
     fn inventory_runs_the_helper_the_version_check_inspects() {
-        // The probe's version check prefers ~/.local/bin; if inventory
-        // preferred PATH, an older copy there would answer for a device
-        // the probe reported current.
         for walk_disk in [true, false] {
             let cmd = build_inventory_argv("user@10.0.0.7", 15, walk_disk).pop().unwrap();
             let local = cmd.find("$HOME/.local/bin/codemux-remote").unwrap();
@@ -1114,8 +820,6 @@ mod tests {
             assert!(cmd.ends_with("\"$CMR\" workspace list"), "{cmd}");
         }
     }
-
-    // ── parse ──────────────────────────────────────────────────
 
     #[test]
     fn parse_inventory_json_round_trip() {
@@ -1153,7 +857,6 @@ mod tests {
         assert_eq!(facts.disk_bytes, Some(42));
         assert_eq!(facts.remote_control_serving, Some(true));
 
-        // A skipped or over-budget walk reports an explicit null.
         let stdout = r#"{"host_id":"pandora","workspaces":[],"disk_bytes":null,"remote_control_serving":false}"#;
         let facts = parse_inventory_json(stdout).unwrap().facts();
         assert_eq!(facts.disk_bytes, None);
@@ -1177,8 +880,6 @@ mod tests {
              actually returned: got {err}"
         );
     }
-
-    // ── reconcile ───────────────────────────────────────────────
 
     #[test]
     #[serial]
@@ -1205,10 +906,6 @@ mod tests {
 
     #[test]
     fn parse_inventory_json_reads_project_identity_fields() {
-        // The daemon's `workspace list` now emits project_uid /
-        // project_name / kind / repo_remote. The poller's parser must
-        // read them (and still tolerate their absence — see the
-        // round-trip test above, whose payload omits them).
         let stdout = r#"{
           "host_id": "pandora",
           "workspaces": [
@@ -1234,10 +931,6 @@ mod tests {
     #[test]
     #[serial]
     fn e2e_daemon_to_sync_row_carries_project_identity() {
-        // End-to-end across the wire: a workspace the daemon created
-        // (with first-class identity) → JSON envelope → poller parse →
-        // reconcile → local sync row. The desktop overview then groups
-        // by project_uid and labels the kind.
         let daemon_json = r#"{
           "host_id": "pandora",
           "workspaces": [
@@ -1274,15 +967,11 @@ mod tests {
         let rows = db.list_remote_discovered_for_host("pandora");
         assert_eq!(rows.len(), 2);
 
-        // Both rows landed with the SAME project_uid → the overview
-        // clusters them as one project, across main + worktree.
         let uids: std::collections::HashSet<_> =
             rows.iter().filter_map(|r| r.project_uid.clone()).collect();
         assert_eq!(uids.len(), 1, "main + worktree share one project_uid");
         assert!(uids.contains("shared-passpage-uid"));
 
-        // kind is preserved per row; project_remote is now populated
-        // (it used to be hardcoded null for remote-discovered rows).
         let kinds: std::collections::HashSet<_> =
             rows.iter().filter_map(|r| r.workspace_kind.clone()).collect();
         assert!(kinds.contains("main") && kinds.contains("worktree"));
@@ -1294,14 +983,6 @@ mod tests {
     #[test]
     #[serial]
     fn reconcile_falls_back_to_path_when_project_root_is_missing() {
-        // A root/main checkout created via the `workspace_create` MCP
-        // tool has no `project_root` (that field is only stamped for
-        // worktrees). Before the fallback, its sync row got a null
-        // project_path, which surfaced as an empty project name and a
-        // generic `~/.codemux/worktrees/workspace/<branch>` landing path
-        // in the overview + pull dialog. The reconcile now uses the
-        // workspace's own `path` as the project_path so a meaningful
-        // project name survives.
         let db = fresh_db();
         let mut ws = make_remote("uid-root", "passpage", Some("main"));
         ws.project_root = None;
@@ -1323,10 +1004,6 @@ mod tests {
     #[test]
     #[serial]
     fn reconcile_prefers_project_root_over_path_for_worktrees() {
-        // When the host DID record a project_root (the worktree case)
-        // it stays authoritative — a worktree's own path basename is
-        // the BRANCH, not the project, so falling back to it would
-        // mislabel the project. Locks in the precedence.
         let db = fresh_db();
         let mut ws =
             make_remote("uid-wt", "passpage-ui-polish", Some("ui-polish-v1"));
@@ -1376,9 +1053,6 @@ mod tests {
     #[test]
     #[serial]
     fn reconcile_updates_origin_path_when_host_path_changes() {
-        // A daemon that re-homes a workspace (rare, but possible) must
-        // update origin_path in place — otherwise pull-back keeps using
-        // the stale source.
         let db = fresh_db();
         let mut ws = make_remote("uid-move", "proj", Some("main"));
         ws.path = "/srv/old/proj".into();
@@ -1393,14 +1067,10 @@ mod tests {
     #[test]
     #[serial]
     fn reconcile_is_idempotent_when_nothing_changed() {
-        // Two identical polls back-to-back must NOT mark every row
-        // dirty again — otherwise steady-state syncing would burn
-        // one PATCH per workspace per poll for no reason.
         let db = fresh_db();
         let envelope = make_envelope(vec![make_remote("uid-1", "alpha", Some("main"))]);
         let first = reconcile_host_inventory(&db, "host-99", &envelope);
         assert_eq!(first.inserted, 1);
-        // Simulate the first push clearing dirty.
         let row = db
             .find_workspace_sync_by_host_and_origin_uid("host-99", "uid-1")
             .unwrap();
@@ -1410,7 +1080,6 @@ mod tests {
             .unwrap()
             .dirty);
 
-        // Re-poll with identical inventory.
         let second = reconcile_host_inventory(&db, "host-99", &envelope);
         assert_eq!(second.inserted, 0, "no inserts on identical re-poll");
         assert_eq!(second.updated, 0, "no updates on identical re-poll");
@@ -1428,14 +1097,11 @@ mod tests {
         let db = fresh_db();
         let initial = make_envelope(vec![make_remote("uid-1", "original-name", Some("main"))]);
         reconcile_host_inventory(&db, "host-99", &initial);
-        // Pretend the first push assigned a server_id.
         let row = db
             .find_workspace_sync_by_host_and_origin_uid("host-99", "uid-1")
             .unwrap();
         db.mark_workspace_sync_synced(row.id, Some("cloud-7")).unwrap();
 
-        // The host renamed the workspace (e.g. via the `workspace_update`
-        // MCP tool). Same UUID, new title.
         let renamed =
             make_envelope(vec![make_remote("uid-1", "renamed-on-host", Some("main"))]);
         let stats = reconcile_host_inventory(&db, "host-99", &renamed);
@@ -1466,20 +1132,16 @@ mod tests {
         reconcile_host_inventory(&db, "host-99", &initial);
         assert_eq!(db.list_remote_discovered_for_host("host-99").len(), 2);
 
-        // Re-poll with uid-2 missing — e.g. the host's daemon
-        // received `workspace_close uid-2`.
         let after = make_envelope(vec![make_remote("uid-1", "kept", Some("main"))]);
         let stats = reconcile_host_inventory(&db, "host-99", &after);
         assert_eq!(stats.inserted, 0);
         assert_eq!(stats.updated, 0);
         assert_eq!(stats.soft_deleted, 1);
 
-        // The remaining live row is uid-1.
         let live = db.list_remote_discovered_for_host("host-99");
         assert_eq!(live.len(), 1);
         assert_eq!(live[0].origin_uid.as_deref(), Some("uid-1"));
 
-        // The doomed row is a tombstone visible to the sync-loop list.
         let tombstone = db
             .list_workspaces_sync_for_sync()
             .into_iter()
@@ -1494,14 +1156,6 @@ mod tests {
 
     #[test]
     fn reconcile_undeletes_tombstone_on_reappear_instead_of_duplicating() {
-        // Models the adopt → close → re-poll race that used to leak a
-        // duplicate sibling row (and churn the cloud row). A
-        // remote-discovered workspace is adopted (workspace_id linked),
-        // then the local workspace is CLOSED — the close-path reconcile
-        // soft-deletes the row BY workspace_id, leaving a tombstone that
-        // still carries the host's origin_uid. The host still has the
-        // workspace, so the next poll must RESURRECT the same row (cloud
-        // server_id preserved, stale link cleared), not insert a second.
         let db = fresh_db();
         let env = make_envelope(vec![make_remote("uid-1", "proj", Some("main"))]);
 
@@ -1509,20 +1163,16 @@ mod tests {
         let row = db
             .find_workspace_sync_by_host_and_origin_uid("host-99", "uid-1")
             .expect("first poll inserts the row");
-        // Simulate the first cloud push assigning a server_id.
         db.mark_workspace_sync_synced(row.id, Some("srv-1")).unwrap();
-        // Simulate ADOPTION (link) then CLOSE (soft-delete by workspace_id).
         db.link_workspace_sync_to_local("srv-1", "workspace-7").unwrap();
         db.soft_delete_workspace_sync_by_workspace_id("workspace-7")
             .unwrap();
 
-        // Now: zero live remote rows, one tombstone still keyed by uid-1.
         assert!(db.list_remote_discovered_for_host("host-99").is_empty());
         assert!(db
             .find_remote_discovered_tombstone("host-99", "uid-1")
             .is_some());
 
-        // Re-poll: the host still reports uid-1.
         let stats = reconcile_host_inventory(&db, "host-99", &env);
         assert_eq!(stats.inserted, 0, "must NOT insert a duplicate row");
         assert_eq!(stats.updated, 1, "must resurrect the tombstone in place");
@@ -1547,9 +1197,6 @@ mod tests {
 
     #[test]
     fn reconcile_dedupes_duplicate_ids_within_one_envelope() {
-        // Defensive guard: `local_by_uid` is built once before the loop,
-        // so if a daemon ever reported the same id twice in one envelope
-        // the second pass would miss the live map and INSERT again.
         let db = fresh_db();
         let env = make_envelope(vec![
             make_remote("dup", "proj", Some("main")),
@@ -1563,11 +1210,6 @@ mod tests {
     #[test]
     #[serial]
     fn reconcile_scope_is_per_host() {
-        // Two hosts can legitimately have the same UUID in their
-        // registries (UUIDs are unique within a registry, never
-        // assumed unique across hosts). The reconcile must never
-        // confuse Host A's workspace with Host B's because they
-        // happen to share an `id`.
         let db = fresh_db();
         let env_a = make_envelope(vec![make_remote("uid-shared", "from-A", Some("main"))]);
         let env_b = make_envelope(vec![make_remote("uid-shared", "from-B", Some("main"))]);
@@ -1585,8 +1227,6 @@ mod tests {
         assert_eq!(row_a.title, "from-A");
         assert_eq!(row_b.title, "from-B");
 
-        // And a poll for host-A with the workspace gone must NOT
-        // soft-delete host-B's row.
         let empty = make_envelope(Vec::new());
         let stats = reconcile_host_inventory(&db, "host-A", &empty);
         assert_eq!(stats.soft_deleted, 1);

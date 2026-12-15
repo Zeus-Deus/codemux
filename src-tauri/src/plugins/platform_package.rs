@@ -1,4 +1,3 @@
-//! Content-addressed packages. Staging/review never replaces active bytes or runs install scripts.
 use super::platform_manifest::{
     safe_package_path, valid_identifier, PlatformManifest, MANIFEST_FILE,
 };
@@ -209,7 +208,6 @@ fn valid_digest(digest: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 impl PlatformPackageStore {
-    /// Construction is side-effect free; callers can keep core startup independent of this store.
     pub fn new(root: PathBuf) -> Self {
         Self { root }
     }
@@ -310,8 +308,6 @@ impl PlatformPackageStore {
         Ok(Some(promotion))
     }
 
-    /// Only the reviewed digest is promoted; an update remains staged until this explicit step.
-    /// The service must revoke the old runtime generation when changing its own active record.
     pub fn promote(
         &self,
         installation_id: &str,
@@ -387,7 +383,6 @@ impl PlatformPackageStore {
             private_dir(parent)?;
         }
         write_files(&snapshot, destination, true)?;
-        // Only our fixed git baseline commands execute. Plugin build/install scripts never do.
         for args in [
             vec!["init", "--quiet", "--template=", "--initial-branch=main"],
             vec!["add", "--all", "--force", "--", "."],
@@ -544,8 +539,6 @@ pub fn validate_git_source(source: &str, git_ref: Option<&str>) -> Result<(), St
 async fn git_run(directory: &Path, args: &[&str], limit: usize) -> Result<Vec<u8>, String> {
     git_run_bounded(directory, args, limit, true).await
 }
-/// Local workflow ref validation needs the same cancellation/deadline/output bounds,
-/// without applying the small package-download quota to an existing project checkout.
 pub(crate) async fn git_run_bounded(
     directory: &Path,
     args: &[&str],
@@ -564,8 +557,6 @@ pub(crate) async fn git_run_bounded(
             cmd.env(key, v);
         }
     }
-    // `env_clear` dropped the constructor's marker. Workflow ref checks run
-    // in a project checkout, whose `.git/config` an agent can write.
     cmd.env(crate::control_identity::AGENT_PROCESS_ENV, crate::git::GIT_PROCESS_KIND)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env(
@@ -619,7 +610,6 @@ pub(crate) async fn git_run_bounded(
         }
         Ok(out)
     };
-    // A pack download is bounded by a deadline and checked disk budget, independently of stdout.
     let budget = async {
         if !check_disk_budget {
             std::future::pending::<()>().await;
@@ -839,7 +829,6 @@ mod tests {
         std::fs::create_dir_all(tmp.path().join("objects/ab")).unwrap();
         std::fs::write(tmp.path().join("objects/ab/small"), b"small").unwrap();
         assert!(!directory_budget_exceeded(tmp.path()));
-        // Sparse: its length counts without writing the bytes.
         let big = std::fs::File::create(tmp.path().join("objects/ab/big")).unwrap();
         big.set_len(MAX_GIT_BYTES + 1).unwrap();
         assert!(directory_budget_exceeded(tmp.path()));

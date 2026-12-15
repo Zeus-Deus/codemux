@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
-// ── Mock Tauri commands + toast + remote path picker ──
 vi.mock("@/tauri/commands", () => ({
   pickFolderDialog: vi.fn(),
   pickFilesDialog: vi.fn(),
@@ -27,7 +26,6 @@ const mockPickFilesDialog = vi.mocked(pickFilesDialog);
 const mockToastError = vi.mocked(toast.error);
 const mockOpenRemotePathPicker = vi.mocked(openRemotePathPicker);
 
-/** Toggle the web-remote flag `isRemoteClient()` reads. */
 function setRemote(on: boolean): void {
   (window as unknown as { __CODEMUX_REMOTE__?: boolean }).__CODEMUX_REMOTE__ =
     on;
@@ -49,7 +47,6 @@ describe("pickFolder", () => {
     await expect(pickFolder("Open project")).resolves.toBe(
       "/home/user/project",
     );
-    // On desktop the remote path browser is never involved.
     expect(mockOpenRemotePathPicker).not.toHaveBeenCalled();
     mockPickFolderDialog.mockResolvedValue(null);
     await expect(pickFolder("Open project")).resolves.toBeNull();
@@ -57,9 +54,6 @@ describe("pickFolder", () => {
   });
 
   it("surfaces the cause-specific backend message as the toast description", async () => {
-    // The Rust preflight rejects with the marker plus a cause-specific
-    // remediation (issue #95). The wrapper must surface that detail
-    // verbatim, not a fixed "install packages" hint.
     mockPickFolderDialog.mockRejectedValue(
       `${NO_FILE_PICKER_BACKEND}: The xdg-desktop-portal is installed but is not starting in this session. Export it to D-Bus and restart Codemux. Alternatively, install zenity and Codemux will use it as a fallback file picker.`,
     );
@@ -69,7 +63,6 @@ describe("pickFolder", () => {
     expect(mockToastError).toHaveBeenCalledTimes(1);
     const [headline, opts] = mockToastError.mock.calls[0];
     expect(headline).toMatch(/file picker/i);
-    // The marker prefix is stripped; the actionable detail survives.
     expect(opts?.description).not.toContain(NO_FILE_PICKER_BACKEND);
     expect(opts?.description).toMatch(/not starting in this session/);
     expect(opts?.description).toMatch(/xdg-desktop-portal/);
@@ -104,11 +97,6 @@ describe("pickFiles", () => {
   });
 });
 
-// ── Web remote client routing ──
-//
-// On the web remote client there is no native OS dialog to reach, so the
-// chokepoint must route to the in-app path browser instead of invoking the
-// `pick_*_dialog` commands, while returning the identical shape.
 describe("remote client routing", () => {
   it("pickFolder uses the path browser, not the native command", async () => {
     setRemote(true);

@@ -74,7 +74,6 @@ describe("detectPrEvents", () => {
       { kind: "review-requested", row: expect.objectContaining({ number: 285 }) },
     ]);
 
-    // The next poll reports the same thing. It is not news twice.
     const second = detectPrEvents(after, after, first.fired);
     expect(second.events).toEqual([]);
   });
@@ -82,8 +81,6 @@ describe("detectPrEvents", () => {
   it("says nothing about a repository it is seeing for the first time", () => {
     const before = snapshotRows([], new Map());
     const after = snap([row({ review_requested_from: ["mock-dev"] })]);
-    // A project opened mid-session arrives with a backlog, and none of
-    // that backlog just happened.
     expect(detectPrEvents(before, after, new Set()).events).toEqual([]);
   });
 
@@ -197,18 +194,8 @@ describe("usePrEventToasts", () => {
   });
 });
 
-// ── The two-phase fetch and the carried paint ────────────────────────
-//
-// Both of these introduce a state the detector never used to see: a row
-// on screen whose CI is not "green" or "red" but *not yet asked*. Toasts
-// are transitions, and neither an unmeasured row nor a row restored from
-// storage is evidence that anything transitioned.
-
 describe("detectPrEvents — rows whose checks have not landed", () => {
   it("does not fire when a row's checks go from unknown to failing", () => {
-    // Every failing pull request passes through this on the way onto the
-    // page: the listing paints, then the rollup arrives. If that fired,
-    // the split fetch would announce the whole backlog once a session.
     const before = snap([row({ checks: null })]);
     const after = snap([row({ checks: "failing" })]);
     expect(detectPrEvents(before, after, new Set()).events).toEqual([]);
@@ -217,8 +204,6 @@ describe("detectPrEvents — rows whose checks have not landed", () => {
   it("does not count an unmeasured row as failing", () => {
     const before = snap([row({ checks: "failing" })]);
     const after = snap([row({ checks: null })]);
-    // Going the other way is not a recovery either — it is a row that
-    // stopped saying anything, and it must not re-arm a second toast.
     const result = detectPrEvents(before, after, new Set());
     expect(result.events).toEqual([]);
   });
@@ -243,8 +228,6 @@ describe("usePrEventToasts — carried data", () => {
     overviewRows.current = [row({ checks: "passing" })];
     const { rerender } = renderHook(() => usePrEventToasts());
 
-    // The host answers, and disagrees with what was carried. That is not
-    // a transition this session watched happen.
     carriedFlag.current = false;
     overviewRows.current = [
       row({ checks: "failing" }),
@@ -255,7 +238,6 @@ describe("usePrEventToasts — carried data", () => {
     await waitFor(() => expect(toastInfo).not.toHaveBeenCalled());
     expect(toastError).not.toHaveBeenCalled();
 
-    // …and the poll after that is measured against it normally.
     overviewRows.current = [
       row({ checks: "failing" }),
       row({ number: 9, review_requested_from: ["mock-dev"] }),

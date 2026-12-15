@@ -117,10 +117,8 @@ describe("Composer Stage 7 polish", () => {
       const { getByTestId } = renderControlled();
       const wrapper = getByTestId("composer-wrapper");
       expect(wrapper.getAttribute("data-dragging")).toBeNull();
-      // The drop target is the box's line turning to ink, never a colour.
       expect(wrapper.className).not.toContain("border-foreground ");
 
-      // Non-Files drags (text selection) never trigger it.
       fireEvent.dragEnter(wrapper, { dataTransfer: { types: ["text/plain"] } });
       expect(wrapper.getAttribute("data-dragging")).toBeNull();
 
@@ -130,7 +128,6 @@ describe("Composer Stage 7 polish", () => {
       fireEvent.dragLeave(wrapper, { dataTransfer: { types: ["Files"] } });
       expect(wrapper.getAttribute("data-dragging")).toBeNull();
 
-      // A drop clears it even when no images are present.
       fireEvent.dragEnter(wrapper, { dataTransfer: { types: ["Files"] } });
       fireEvent.drop(wrapper, { dataTransfer: { types: ["Files"], files: [] } });
       expect(wrapper.getAttribute("data-dragging")).toBeNull();
@@ -195,14 +192,6 @@ describe("Composer Stage 7 polish", () => {
     expect(input).not.toHaveClass("text-transparent");
   });
 
-  // Long-prompt scroll bug (bug/chat-agent-empty companion fix).
-  // The composer paints a transparent textarea on top of a colored
-  // "mirror" div that owns the visible glyphs. Without the scroll-sync
-  // wired up, the textarea would scroll its own (invisible) content
-  // while the mirror stayed clipped at scrollTop=0 — the user saw a
-  // working scrollbar that revealed nothing. The fix: textarea's
-  // `onScroll` mirrors `scrollTop` onto the mirror so both layers
-  // move together.
   describe("long-prompt scroll sync", () => {
     it("mirrors textarea scrollTop onto the highlight overlay on scroll", () => {
       const { getByTestId, container } = renderControlled({
@@ -212,8 +201,6 @@ describe("Composer Stage 7 polish", () => {
       const textarea = container.querySelector("textarea");
       const mirror = getByTestId("composer-highlight-mirror");
       if (!textarea) throw new Error("textarea missing from composer");
-      // jsdom doesn't compute layout, so we set scrollTop manually and
-      // dispatch the scroll event the browser would fire.
       textarea.scrollTop = 87;
       fireEvent.scroll(textarea);
       expect(mirror.scrollTop).toBe(87);

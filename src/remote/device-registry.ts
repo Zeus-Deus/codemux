@@ -22,38 +22,26 @@
  * {@link DeviceRegistryError} the bootstrap maps to friendly copy.
  */
 
-/** A desktop registered for relay access under the signed-in account. */
 export interface RegisteredDevice {
-  /** Server row id (used in the `:id/connect` path). */
   id: string;
-  /** Stable per-install device id. */
   deviceId: string;
-  /** The desktop's iroh `node_id` (what the browser dials). */
   nodeId: string;
-  /** Human label ("MacBook Pro"). */
   name: string;
-  /** OS/platform tag. */
   platform: string;
-  /** ISO timestamp of the last registration heartbeat, or `null`. */
   lastSeenAt: string | null;
 }
 
-/** A minted connection grant for one device. */
 export interface DeviceGrant {
   nodeId: string;
-  /** Optional relay URL hint to speed up the first connection. */
   relayUrlHint?: string | null;
-  /** Opaque `v1.<payload>.<sig>` grant the desktop verifies. */
   grant: string;
-  /** ISO expiry — grants are short-lived and re-minted on every (re)connect. */
   expiresAt: string;
 }
 
-/** Classified failure so the bootstrap can react (re-auth vs retry vs message). */
 export type DeviceRegistryErrorKind =
-  | "unauthorized" // account session invalid/expired → re-sign-in
-  | "not_found" // the device was removed
-  | "offline" // the device isn't currently reachable
+  | "unauthorized"
+  | "not_found"
+  | "offline"
   | "rate_limited"
   | "network"
   | "server";
@@ -70,7 +58,6 @@ export class DeviceRegistryError extends Error {
 }
 
 export interface DeviceRegistryOptions {
-  /** Control-plane base URL, e.g. `https://api.codemux.org`. */
   baseUrl: string;
   fetchImpl?: typeof fetch;
 }
@@ -78,7 +65,6 @@ export interface DeviceRegistryOptions {
 export class DeviceRegistry {
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
-  /** Bearer captured from sign-in; also sent as a cookie via `credentials`. */
   private token: string | null = null;
 
   constructor(opts: DeviceRegistryOptions) {
@@ -86,16 +72,10 @@ export class DeviceRegistry {
     this.fetchImpl = opts.fetchImpl ?? ((...a) => fetch(...a));
   }
 
-  /** True once a sign-in has succeeded this session. */
   get isSignedIn(): boolean {
     return this.token !== null;
   }
 
-  /**
-   * Adopt a bearer obtained out-of-band — the GitHub OAuth code exchange
-   * (`/api/auth/web/exchange`) hands back the same account bearer the
-   * email/password `signIn` captures, so the rest of the flow is identical.
-   */
   setToken(token: string): void {
     this.token = token;
   }
@@ -120,7 +100,6 @@ export class DeviceRegistry {
     this.token = typeof body?.token === "string" ? body.token : "cookie";
   }
 
-  /** List the account's registered desktops. */
   async listDevices(): Promise<RegisteredDevice[]> {
     const res = await this.request("/api/devices", { method: "GET" });
     if (!res.ok) {
@@ -131,8 +110,6 @@ export class DeviceRegistry {
     return raw.filter(isRegisteredDevice);
   }
 
-  /** Mint a fresh grant for `deviceId`, bound to `browserNonce`. `signal`
-   *  cancels the request when the connection attempt is abandoned. */
   async connectDevice(
     deviceId: string,
     browserNonce: string,
@@ -169,8 +146,6 @@ export class DeviceRegistry {
       expiresAt: typeof body.expiresAt === "string" ? body.expiresAt : "",
     };
   }
-
-  // ── Internals ──────────────────────────────────────────────────────
 
   private async request(path: string, init: RequestInit): Promise<Response> {
     const headers = new Headers(init.headers);
@@ -250,7 +225,6 @@ async function safeJson(res: Response): Promise<unknown> {
   }
 }
 
-/** Pull a machine error `code` out of a JSON error body, if any. */
 async function safeErrorCode(res: Response): Promise<string | null> {
   const body = (await safeJson(res)) as
     | { error?: unknown; code?: unknown; message?: unknown }

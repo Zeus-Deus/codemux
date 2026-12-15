@@ -39,8 +39,6 @@ describe("theme registry", () => {
     const light = BUILT_IN_THEMES.find((theme) => theme.id === "graphite-light");
     expect(light?.label).toBe("Graphite Light");
     expect(light?.scheme).toBe("light");
-    // The brand accent has to survive directly on the canvas as inline code
-    // and as a status dot, which is why it is not Graphite's own ember.
     expect(contrastRatio(light!.roles.brandAccent, light!.roles.background)).toBeGreaterThanOrEqual(3);
     expect(contrastRatio(light!.roles.foreground, light!.roles.background)).toBeGreaterThanOrEqual(7);
     expect(contrastRatio(light!.roles.mutedForeground, light!.roles.background)).toBeGreaterThanOrEqual(4.5);
@@ -57,7 +55,6 @@ describe("theme registry", () => {
     expect(contrastRatio(theme.roles.mutedForeground, theme.roles.background)).toBeGreaterThanOrEqual(4.5);
     expect(contrastRatio(theme.roles.primaryForeground, theme.roles.primary)).toBeGreaterThanOrEqual(4.5);
     expect(Object.keys(theme.ansi)).toHaveLength(16);
-    // A dark canvas stays dark, deltas and all.
     const canvas = relativeLuminance(theme.roles.background);
     for (const role of ["card", "secondary", "border", "input"] as const) {
       expect(relativeLuminance(theme.roles[role])).toBeGreaterThan(canvas);
@@ -71,17 +68,13 @@ describe("theme registry", () => {
     expect(contrastRatio(theme.roles.foreground, theme.roles.background)).toBeGreaterThanOrEqual(7);
     expect(contrastRatio(theme.roles.mutedForeground, theme.roles.background)).toBeGreaterThanOrEqual(4.5);
 
-    // Surfaces step *away* from the canvas, which on white means downward.
     const canvas = relativeLuminance(theme.roles.background);
     for (const role of ["card", "secondary", "border", "input"] as const) {
       expect(relativeLuminance(theme.roles[role])).toBeLessThan(canvas);
     }
-    // …and the ramp still has to be legible as a ramp.
     expect(relativeLuminance(theme.roles.border)).toBeLessThan(relativeLuminance(theme.roles.card));
     expect(relativeLuminance(theme.roles.input)).toBeLessThan(relativeLuminance(theme.roles.border));
 
-    // Only the terminal's default pair follows the scheme; the named slots
-    // keep their names' meaning so `\e[30m` never paints white on white.
     expect(relativeLuminance(theme.ansi.black)).toBeLessThan(0.1);
     expect(relativeLuminance(theme.ansi.white)).toBeGreaterThan(0.5);
     expect(relativeLuminance(theme.ansi.brightWhite)).toBeGreaterThan(relativeLuminance(theme.ansi.white));
@@ -93,7 +86,6 @@ describe("theme registry", () => {
     expect(serialized.scheme).toBe("light");
     expect(parseCustomTheme(serialized)?.scheme).toBe("light");
 
-    // The palette is the truth: a file can claim whatever it likes.
     const lying = parseCustomTheme({
       version: 1,
       id: "custom-lying",
@@ -199,7 +191,6 @@ describe("no-flash boot parity", () => {
   });
 
   it("replays the stored scheme before the first frame, defaulting to dark", () => {
-    // Static default: nothing in storage must still paint Graphite.
     expect(html).toContain('<html lang="en" class="dark">');
     expect(html).toContain('stored.scheme === "light"');
     expect(html).toContain('root.classList.toggle("dark", bootScheme === "dark")');
@@ -261,7 +252,6 @@ describe("importThemeDetailed", () => {
     expect(result.mapped).toEqual(
       expect.arrayContaining(["background", "foreground", "primary"]),
     );
-    // Nothing in that block says what a popover or a sidebar looks like.
     expect(result.derived).toEqual(expect.arrayContaining(["popover", "sidebar"]));
     // Every role is accounted for exactly once — the studio prints these counts.
     expect(result.mapped.length + result.derived.length).toBe(THEME_ROLES.length);
@@ -302,7 +292,6 @@ describe("importThemeDetailed", () => {
 });
 
 describe("createGeneratedTheme — which input owns which role", () => {
-  /** Hue in degrees, or NaN for an achromatic color. */
   function hueOf(value: string): number {
     const raw = (normalizeColor(value) ?? "#000000").replace("#", "");
     const [r, g, b] = [0, 2, 4].map((i) => Number.parseInt(raw.slice(i, i + 2), 16) / 255);
@@ -317,10 +306,6 @@ describe("createGeneratedTheme — which input owns which role", () => {
     return (h * 60 + 360) % 360;
   }
 
-  // Regression: every surface used to be derived from the ACCENT's hue, so a
-  // blue-black canvas with a warm accent produced a brown app — the
-  // background you picked survived only in the role literally named
-  // `background`. The two seeds are "the room" and "the highlight".
   const theme = createGeneratedTheme("Night Signal", "#11161a", "#e8956a");
 
   it("keeps surfaces and body text in the background's hue family", () => {
@@ -337,17 +322,12 @@ describe("createGeneratedTheme — which input owns which role", () => {
 
   it("does not invent saturation a neutral background never had", () => {
     const neutral = createGeneratedTheme("Slate", "#121212", "#e8956a");
-    // Achromatic in, achromatic out — hueOf returns NaN for a pure grey.
     expect(Number.isNaN(hueOf(neutral.roles.card))).toBe(true);
     expect(Number.isNaN(hueOf(neutral.roles.sidebar))).toBe(true);
   });
 });
 
 describe("VS Code import — picking the theme's identity colour", () => {
-  // Regression: `focusBorder` was tried FIRST, and real themes very often set
-  // it to a translucent grey. Tokyo Night's is `#545c7e33`, which flattened
-  // over its canvas to a brown-grey — a mud accent for a theme everyone
-  // recognises as blue.
   const tokyoNightish = {
     name: "Tokyo Nightish",
     colors: {
@@ -391,8 +371,6 @@ describe("VS Code import — picking the theme's identity colour", () => {
 });
 
 describe("VS Code light import", () => {
-  // A trimmed VS Code Light Modern: white canvas, dark ink, and the blue
-  // button colour every Microsoft light theme uses as its identity.
   const lightModernish = {
     name: "Light Modernish",
     type: "light",
@@ -413,16 +391,11 @@ describe("VS Code light import", () => {
     const bg = theme.roles.background;
     expect(contrastRatio(theme.roles.foreground, bg)).toBeGreaterThanOrEqual(7);
     expect(contrastRatio(theme.roles.mutedForeground, bg)).toBeGreaterThanOrEqual(4.5);
-    // The accent has to survive as inline code on the canvas, whichever way
-    // the canvas points.
     expect(contrastRatio(theme.roles.brandAccent, bg)).toBeGreaterThanOrEqual(3);
-    // Surfaces step *down* from a white canvas, not up past it.
     expect(relativeLuminance(theme.roles.card)).toBeLessThan(relativeLuminance(bg));
   });
 
   it("lifts an illegible accent by darkening it, not lightening it", () => {
-    // Every brand token is a near-white the canvas swallows; on a light theme
-    // the only way out is down.
     const { theme } = importThemeDetailed(
       JSON.stringify({
         type: "light",
@@ -436,8 +409,6 @@ describe("VS Code light import", () => {
   });
 
   it("composites a translucent canvas over white when the file declares light", () => {
-    // Flattened over black — the dark-theme assumption — `#ffffffcc` lands on
-    // a mid grey and the whole import comes back dark.
     const { theme } = importThemeDetailed(
       JSON.stringify({
         type: "light",
@@ -460,7 +431,6 @@ describe("VS Code light import", () => {
 });
 
 describe("dividers", () => {
-  // A divider separates regions; past ~1.3:1 it reads as a heavy rule.
   const quiet = (line: string, surface: string) => {
     const ratio = contrastRatio(line, surface);
     expect(ratio).toBeGreaterThan(1.1);
@@ -492,10 +462,7 @@ describe("Carbon and Daylight", () => {
     expect(carbon.scheme).toBe("dark");
     expect(daylight.scheme).toBe("light");
     for (const theme of [carbon, daylight]) {
-      // The window and sidebar recede behind the panel.
       expect(theme.roles.sidebar).not.toBe(theme.roles.background);
-      // The accent means "needs you" and has to read as text on every
-      // surface a status word sits on.
       for (const surface of [theme.roles.background, theme.roles.sidebar, theme.roles.popover]) {
         expect(contrastRatio(theme.roles.brandAccent, surface)).toBeGreaterThanOrEqual(4.5);
       }

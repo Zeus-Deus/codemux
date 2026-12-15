@@ -9,8 +9,6 @@ import type {
   WorkspaceSnapshot,
 } from "@/tauri/types";
 
-// ── Mocks — `vi.mock()` factories are hoisted, so mutable state they
-// close over lives in `vi.hoisted`. ──
 const mocks = vi.hoisted(() => ({
   workspace: null as WorkspaceSnapshot | null,
   homeDir: "/home/dev" as string | null,
@@ -25,14 +23,11 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/stores/app-store", () => ({
   useActiveWorkspace: () => mocks.workspace,
   useHomeDir: () => mocks.homeDir,
-  // `useBackgroundBrowserSession` (shared with the terminal header) reads
-  // `agent_browser_sessions` off the app state via `useAppStore`.
   useAppStore: Object.assign(
     (sel: (s: Record<string, unknown>) => unknown) =>
       sel({
         appState: { agent_browser_sessions: mocks.agentBrowserSessions },
       }),
-    // The PR chip's link routing reads the workspace list outside React.
     { getState: () => ({ appState: { workspaces: [] } }) },
   ),
 }));
@@ -57,8 +52,6 @@ vi.mock("@/lib/toast", () => ({
   },
 }));
 
-// The chip's own behaviour is covered in pr-watch-row.test.tsx; here only
-// whether the cluster mounts it matters.
 vi.mock("./PrWatchChip", () => ({
   PrWatchChip: ({ threadId }: { threadId: string }) => (
     <span data-testid="pr-watch-chip-mount" data-thread={threadId} />
@@ -102,7 +95,6 @@ function makeWorkspace(
   };
 }
 
-// A live agent browser session detached from any pane (the "background" state).
 function makeBackgroundSession(
   overrides: Partial<AgentBrowserSession> = {},
 ): AgentBrowserSession {
@@ -151,8 +143,6 @@ describe("WorkspaceStatusCluster", () => {
   });
 
   it("keeps the pane's watch chip without a PR badge", () => {
-    // A watch is pinned to its PR; after the workspace loses the association
-    // (e.g. back on the default branch) its stop control must remain.
     mocks.workspace = makeWorkspace({ git_branch: "main", pr_number: null, pr_state: null });
     render(<WorkspaceStatusCluster threadId="thread-1" />);
     expect(screen.getByTestId("pr-watch-chip-mount")).toHaveAttribute("data-thread", "thread-1");
@@ -172,7 +162,6 @@ describe("WorkspaceStatusCluster", () => {
       { git_branch: null, is_git: false, cwd: "/home/dev", project_root: "/home/dev", worktree_path: null },
       "/home/dev",
     ],
-    // Git initialization waits for the home directory.
     ["the home directory is unknown for a non-git folder", { git_branch: null, is_git: false }, null],
   ] as const)("renders nothing when %s", (_, workspace, homeDir) => {
     mocks.workspace = workspace ? makeWorkspace(workspace) : null;
@@ -205,7 +194,6 @@ describe("WorkspaceStatusCluster", () => {
     expect(screen.getByTitle("5 commits behind")).toHaveClass(
       "group-data-[hide-git-counts]/ctx:hidden",
     );
-    // The dot that stands in for them only shows once they fold away.
     expect(screen.getByTestId("workspace-details-git-dot")).toHaveClass(
       "hidden",
       "group-data-[hide-git-counts]/ctx:block",
@@ -253,9 +241,6 @@ describe("WorkspaceStatusCluster", () => {
     render(<WorkspaceStatusCluster />);
     await user.click(screen.getByRole("button", { name: "Workspace details" }));
     expect(screen.getByText("Branch")).toBeInTheDocument();
-    // The header title and the Branch row's value are both
-    // "feature/19-cloud-push" in this fixture (a workspace named after
-    // its branch, matching the retired bar's visibility contract).
     expect(screen.getAllByText("feature/19-cloud-push")).toHaveLength(2);
     expect(screen.getByText("Behind base")).toBeInTheDocument();
     expect(screen.getByText("↓5")).toBeInTheDocument();
@@ -375,10 +360,6 @@ describe("WorkspaceStatusCluster", () => {
     );
   });
 
-  // ── GUI-mode background browser indicator ──
-  // Retained from the retired bottom context bar — same shared
-  // `BackgroundBrowserIndicator` chip, same session predicate.
-
   it("shows the background-browser indicator for a live detached session, and opens the peek on click", async () => {
     mocks.workspace = makeWorkspace();
     mocks.agentBrowserSessions = [makeBackgroundSession()];
@@ -443,11 +424,6 @@ describe("WorkspaceStatusCluster", () => {
     ).toBeInTheDocument();
   });
 
-  // ── Linked-issue chip ──
-  // Retained from the retired bottom context bar — same shared `IssueDetailPopover`
-  // (chip variant, opening upward), so a thread's linked issue stays
-  // visible on the Context Row (regression from PR #144).
-
   const LINKED_ISSUE = {
     number: 146,
     title: "Context Row loses the linked-issue chip",
@@ -460,7 +436,6 @@ describe("WorkspaceStatusCluster", () => {
     render(<WorkspaceStatusCluster />);
     const chip = screen.getByText("Issue #146").closest("button")!;
     expect(chip).toBeInTheDocument();
-    // It never folds away: the details popover can't open the issue.
     expect(chip.closest('[class*="hide-git-counts"]')).toBeNull();
     await userEvent.click(chip);
     const content = await waitFor(() => {
@@ -470,7 +445,6 @@ describe("WorkspaceStatusCluster", () => {
       expect(el).not.toBeNull();
       return el as HTMLElement;
     });
-    // The popover opens upward (`side="top"`, mirroring the old bar).
     expect(content.closest("[data-side]")).toHaveAttribute("data-side", "top");
     expect(mocks.getGithubIssue).toHaveBeenCalledWith("ws-1", 146);
   });
@@ -507,8 +481,6 @@ describe("WorkspaceStatusCluster", () => {
   });
 });
 
-// ── Provider-aware chip ──
-
 describe("provider-aware change-request chip", () => {
   it("uses GitLab's `!` sigil, MR noun, and product name", () => {
     mocks.workspace = makeWorkspace({
@@ -526,8 +498,6 @@ describe("provider-aware change-request chip", () => {
   });
 
   it("keeps GitHub's `#` sigil and wording when provider_kind is absent", () => {
-    // Back-compat: snapshots predating detection carry no kind and must
-    // render exactly what they always did.
     mocks.workspace = makeWorkspace({
       pr_number: 5,
       pr_state: "OPEN",

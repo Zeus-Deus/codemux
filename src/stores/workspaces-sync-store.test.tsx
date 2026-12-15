@@ -5,8 +5,6 @@ import { StrictMode } from "react";
 
 import type { WorkspaceSyncView } from "@/tauri/commands";
 
-// Each call resolves with the current IPC snapshot unless a test
-// supplies a pending request or transient error.
 let mockNextRows: WorkspaceSyncView[] = [];
 const listSpy = vi.fn<() => Promise<WorkspaceSyncView[]>>(() =>
   Promise.resolve(mockNextRows),
@@ -120,7 +118,6 @@ describe("useWorkspacesSync subscriber wiring", () => {
   });
 
   it("compares nested fields by reference without hiding future IPC fields", async () => {
-    // Extra metadata models a future IPC field without weakening the row type.
     const row = { ...makeRow({ id: 1 }), metadata: { device: "laptop" } };
     mockNextRows = [row];
     await useWorkspacesSyncStore.getState().refresh();
@@ -227,7 +224,6 @@ describe("useWorkspacesSync subscriber wiring", () => {
     expect(useWorkspacesSyncStore.getState().rows).toEqual([]);
     expect(useWorkspacesSyncStore.getState().loaded).toBe(true);
 
-    // Now the Rust background poller inserts a sibling row.
     mockNextRows = [
       makeRow({ id: 31, host_server_id: "2", title: "passpage-ui-polish" }),
     ];
@@ -235,7 +231,6 @@ describe("useWorkspacesSync subscriber wiring", () => {
     listSpy.mockClear();
     const { result } = renderHook(() => useWorkspacesSync());
 
-    // Let the mount-effect's refresh resolve.
     await act(async () => {
       await Promise.resolve();
     });
@@ -254,7 +249,6 @@ describe("useWorkspacesSync subscriber wiring", () => {
     expect(listSpy).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(1);
 
-    // Advance past two polling intervals — each should fire one call.
     mockNextRows = [makeRow({ id: 1 })];
     await act(async () => {
       vi.advanceTimersByTime(5_000);
@@ -268,7 +262,6 @@ describe("useWorkspacesSync subscriber wiring", () => {
     });
     expect(listSpy).toHaveBeenCalledTimes(3);
 
-    // Unmount: remove the interval when no subscriber is watching.
     unmount();
     expect(vi.getTimerCount()).toBe(0);
     await act(async () => {
@@ -335,14 +328,11 @@ describe("useWorkspacesSync subscriber wiring", () => {
     mockNextRows = [];
     const a = renderHook(() => useWorkspacesSync());
     const b = renderHook(() => useWorkspacesSync());
-    // Both mounts kicked a refresh; in-flight dedupe collapses them
-    // to a single fetch.
     await act(async () => {
       await Promise.resolve();
     });
     expect(listSpy).toHaveBeenCalledTimes(1);
 
-    // Unmount one — the other still drives polling.
     a.unmount();
     expect(vi.getTimerCount()).toBe(1);
     await act(async () => {
@@ -351,7 +341,6 @@ describe("useWorkspacesSync subscriber wiring", () => {
     });
     expect(listSpy).toHaveBeenCalledTimes(2);
 
-    // Unmount the last subscriber — polling stops.
     b.unmount();
     expect(vi.getTimerCount()).toBe(0);
     await act(async () => {

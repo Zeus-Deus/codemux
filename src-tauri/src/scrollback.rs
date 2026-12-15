@@ -1,12 +1,3 @@
-//! Terminal scrollback persistence.
-//!
-//! Saves and restores serialized xterm.js terminal buffers so that terminal
-//! panes can show previous session content after an app restart.
-//!
-//! Storage layout:
-//!   ~/.local/share/codemux/scrollback/{workspace_id}/{pane_id}.dat   — serialized terminal buffer
-//!   ~/.local/share/codemux/scrollback/{workspace_id}/{pane_id}.json  — pane metadata sidecar
-
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::Dir;
 use serde::{Deserialize, Serialize};
@@ -15,9 +6,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-// ── Types ──────────────────────────────────────────────────────
-
-/// Metadata stored alongside each scrollback file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScrollbackMeta {
     pub pane_id: String,
@@ -27,21 +15,17 @@ pub struct ScrollbackMeta {
     pub original_command: Option<String>,
     pub cols: u16,
     pub rows: u16,
-    /// Adapter-captured key-value pairs (e.g. session_id for resume).
     #[serde(default)]
     pub adapter_captures: std::collections::HashMap<String, String>,
-    /// Which adapter matched (if any).
     pub adapter_id: Option<String>,
     /// True if the terminal was in alternate screen buffer mode when serialized.
     /// TUI apps (vim, htop, Claude Code) use the alternate buffer.
     /// Scrollback from alternate buffer mode is garbled and should not be restored.
     #[serde(default)]
     pub alternate_buffer: bool,
-    /// Epoch millis when the scrollback was saved.
     pub saved_at: u64,
 }
 
-/// What the frontend sends back when serializing a single pane.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScrollbackPayload {
     pub pane_id: String,
@@ -51,38 +35,26 @@ pub struct ScrollbackPayload {
     pub original_command: Option<String>,
     pub cols: u16,
     pub rows: u16,
-    /// The serialized xterm buffer content.
     pub data: String,
-    /// Adapter-captured key-value pairs.
     #[serde(default)]
     pub adapter_captures: std::collections::HashMap<String, String>,
     pub adapter_id: Option<String>,
-    /// True if the terminal was in alternate screen buffer mode when serialized.
     #[serde(default)]
     pub alternate_buffer: bool,
 }
 
-/// What the frontend receives when restoring a pane.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScrollbackRestore {
     pub data: String,
     pub meta: ScrollbackMeta,
 }
 
-// ── In-memory scrollback cache ──────────────────────────────────
-//
-// When a TerminalPane unmounts (tab switch, workspace switch), it caches its
-// serialized buffer here. On close, the serialization flow uses cached data
-// for unmounted panes and live serialization for mounted panes.
-
-/// Tauri-managed state holding the in-memory scrollback cache.
 #[derive(Default, Clone)]
 pub struct ScrollbackCache {
     inner: Arc<Mutex<HashMap<String, ScrollbackPayload>>>,
 }
 
 impl ScrollbackCache {
-    /// Cache a pane's scrollback data. Key is the session_id.
     pub fn put(&self, session_id: &str, payload: ScrollbackPayload) {
         self.inner
             .lock()
@@ -90,24 +62,19 @@ impl ScrollbackCache {
             .insert(session_id.to_string(), payload);
     }
 
-    /// Remove cached data for a session (e.g. when re-mounting).
     pub fn remove(&self, session_id: &str) {
         self.inner.lock().unwrap().remove(session_id);
     }
 
-    /// Take all cached entries, draining the cache.
     pub fn take_all(&self) -> Vec<ScrollbackPayload> {
         let mut guard = self.inner.lock().unwrap();
         guard.drain().map(|(_, v)| v).collect()
     }
 
-    /// Return the number of cached entries (for testing/diagnostics).
     pub fn len(&self) -> usize {
         self.inner.lock().unwrap().len()
     }
 }
-
-// ── Paths ──────────────────────────────────────────────────────
 
 pub(crate) fn scrollback_base() -> PathBuf {
     #[cfg(test)]
@@ -138,16 +105,9 @@ fn meta_path(workspace_id: &str, pane_id: &str) -> PathBuf {
     workspace_dir(workspace_id).join(format!("{pane_id}.json"))
 }
 
-/// Public accessor for the meta path — used by spawn_pty_for_session to check
-/// if a pane has resumable scrollback before the frontend loads it.
 pub fn meta_path_for(workspace_id: &str, pane_id: &str) -> PathBuf {
     meta_path(workspace_id, pane_id)
 }
-
-// ── Write ──────────────────────────────────────────────────────
-//
-// Scrollback is full terminal output, which often holds tokens and `env`
-// dumps, so the tree is owner-only: directories 0700 and files 0600.
 
 /// Tighten only the directory held by this handle, never a symlink target.
 /// Existing directories that cannot be chmodded remain usable.
@@ -173,7 +133,6 @@ fn tighten_open_dir(dir: &Dir, path: &Path) {
     let _ = (dir, path);
 }
 
-/// Open the known scrollback root without following its final component.
 fn open_scrollback_base(base: &Path, create: bool) -> std::io::Result<Dir> {
     use std::io::{Error, ErrorKind};
     let name = base
@@ -266,9 +225,6 @@ fn write_private(dir: &Dir, name: &str, contents: &[u8]) -> std::io::Result<()> 
     result
 }
 
-/// Read a regular file through the opened workspace directory. Opening a
-/// FIFO for reading blocks until a writer connects, so on Unix the open is
-/// non-blocking and anything but a regular file is rejected from its handle.
 fn read_private(dir: &Dir, name: &str) -> std::io::Result<String> {
     use std::io::Read;
     let mut options = cap_std::fs::OpenOptions::new();
@@ -290,14 +246,10 @@ fn read_private(dir: &Dir, name: &str) -> std::io::Result<String> {
     Ok(contents)
 }
 
-/// Tighten the scrollback tree left by versions that wrote it with the
-/// default umask. The base directory is the boundary, so making it 0700 is
-/// enough for files that are not rewritten again. Does not create it.
 fn secure_existing_base(base: &Path) -> bool {
     open_scrollback_base(base, false).is_ok()
 }
 
-/// Save a single pane's scrollback to disk.
 pub fn save_scrollback(payload: &ScrollbackPayload) -> Result<(), String> {
     if !valid_id(&payload.workspace_id) || !valid_id(&payload.pane_id) {
         return Err("Invalid scrollback workspace or pane ID".into());
@@ -339,9 +291,6 @@ pub fn save_scrollback(payload: &ScrollbackPayload) -> Result<(), String> {
     Ok(())
 }
 
-// ── Read ───────────────────────────────────────────────────────
-
-/// Load a single pane's scrollback from disk. Returns None if not found.
 pub fn load_scrollback(workspace_id: &str, pane_id: &str) -> Option<ScrollbackRestore> {
     if !valid_id(workspace_id) || !valid_id(pane_id) {
         return None;
@@ -355,7 +304,6 @@ pub fn load_scrollback(workspace_id: &str, pane_id: &str) -> Option<ScrollbackRe
     Some(ScrollbackRestore { data, meta })
 }
 
-/// Read a predecessor's metadata only from the pane it previously owned.
 pub(crate) fn load_scrollback_meta_for_predecessor(
     workspace_id: &str,
     pane_id: &str,
@@ -374,8 +322,6 @@ pub(crate) fn load_scrollback_meta_for_predecessor(
         .then(|| (workspace_id.to_owned(), pane_id.to_owned(), meta))
 }
 
-/// Find scrollback metadata for a live session by session_id.
-/// Scans all workspace scrollback metadata files on disk.
 pub fn find_scrollback_meta_for_session(
     session_id: &str,
 ) -> Option<(String, String, ScrollbackMeta)> {
@@ -384,14 +330,6 @@ pub fn find_scrollback_meta_for_session(
     find_scrollback_meta_for_sessions(&wanted).remove(session_id)
 }
 
-/// Batch form of [`find_scrollback_meta_for_session`]: one walk of the
-/// scrollback tree resolves every session in `session_ids`, keyed by session
-/// id. Hydrating a workspace with N panes used to walk (and parse) every
-/// meta file on disk N times — O(sessions × files) reads of the same JSON.
-///
-/// Same semantics per session as the single-id lookup: directory iteration
-/// order, first match wins, unreadable or unparsable files are skipped. The
-/// walk stops as soon as every requested id has been found.
 pub fn find_scrollback_meta_for_sessions(
     session_ids: &HashSet<&str>,
 ) -> HashMap<String, (String, String, ScrollbackMeta)> {
@@ -456,9 +394,6 @@ pub fn find_scrollback_meta_for_sessions(
     found
 }
 
-// ── Cleanup ────────────────────────────────────────────────────
-
-/// Remove scrollback files for a specific workspace.
 pub fn remove_workspace_scrollback(workspace_id: &str) {
     if valid_id(workspace_id) {
         if let Ok(base) = open_scrollback_base(&scrollback_base(), false) {
@@ -467,8 +402,6 @@ pub fn remove_workspace_scrollback(workspace_id: &str) {
     }
 }
 
-/// Both cleanup passes can remove whole workspace directories. While the
-/// layout is set aside, any directory could belong to a recoverable workspace.
 pub(crate) fn cleanup_on_startup(
     base: &Path,
     layout_loaded: bool,
@@ -497,17 +430,10 @@ pub(crate) fn cleanup_on_startup(
     }
 }
 
-/// Remove scrollback directories that don't correspond to any known workspace.
-/// Returns the list of removed workspace IDs.
 pub fn cleanup_orphan_scrollbacks(active_workspace_ids: &[String]) -> Vec<String> {
     cleanup_orphan_scrollbacks_in(&scrollback_base(), active_workspace_ids)
 }
 
-/// Same as `cleanup_orphan_scrollbacks` but reads from a caller-supplied
-/// base. Split out so the test can exercise the wiping logic in a
-/// private tempdir; without this, the test had to call the shared
-/// `scrollback_base()` and races against any peer test mid-write
-/// inside `save_scrollback`.
 pub(crate) fn cleanup_orphan_scrollbacks_in(
     base: &Path,
     active_workspace_ids: &[String],
@@ -536,7 +462,6 @@ fn enforce_disk_limit_in(base: &Path, max_bytes: u64) -> u64 {
         return 0;
     }
 
-    // Collect (workspace_dir, total_size, oldest_mtime)
     let mut workspaces: Vec<(PathBuf, u64, u64)> = Vec::new();
 
     if let Ok(entries) = fs::read_dir(base) {
@@ -571,7 +496,6 @@ fn enforce_disk_limit_in(base: &Path, max_bytes: u64) -> u64 {
         return 0;
     }
 
-    // Sort oldest first
     workspaces.sort_by_key(|(_, _, mtime)| *mtime);
 
     let mut freed = 0u64;
@@ -589,29 +513,20 @@ fn enforce_disk_limit_in(base: &Path, max_bytes: u64) -> u64 {
     freed
 }
 
-// ── Tauri Commands ─────────────────────────────────────────────
-
-/// Enrich a scrollback payload with adapter captures from multiple sources:
-/// 1. Pane-level adapter captures (written by hooks during the session)
-/// 2. PTY output scanner captures (for tools that print session IDs)
-/// 3. Command matching to tag the adapter_id even without captures
 fn enrich_with_adapter_captures(
     payload: &mut ScrollbackPayload,
     adapter_state: &crate::session_adapters::AdapterState,
     app_state: &crate::state::AppStateStore,
 ) {
-    // Source 1: pane-level captures (from hook callbacks during the active session).
     let pane_captures = app_state.get_terminal_adapter_captures(&payload.session_id);
     if !pane_captures.is_empty() {
         payload.adapter_captures.extend(pane_captures);
     }
 
-    // Source 2: scanner captures (from PTY output regex matching)
     if let Some((adapter_id, captures)) = adapter_state.get_captures(&payload.session_id) {
         payload.adapter_id = Some(adapter_id);
         payload.adapter_captures.extend(captures);
     } else if payload.original_command.is_some() {
-        // No scanner captures. Match against adapter detect_pattern to tag adapter_id.
         let config = adapter_state.config.lock().unwrap();
         for (id, adapter) in &config.adapters {
             if let Ok(re) = regex::Regex::new(&adapter.detect_pattern) {
@@ -624,11 +539,6 @@ fn enrich_with_adapter_captures(
     }
 }
 
-/// Refresh scrollback metadata files with fresh adapter captures from the
-/// in-memory snapshot.  Called during the close sequence so that sessions whose
-/// panes were never mounted (inactive workspaces) still get up-to-date captures
-/// written to disk.  Only the metadata sidecar is touched — scrollback content
-/// is left as-is.
 pub fn refresh_stale_scrollback_metadata(store: &crate::state::AppStateStore) {
     let snapshot = store.snapshot();
     let wanted: HashSet<&str> = snapshot
@@ -647,7 +557,6 @@ pub fn refresh_stale_scrollback_metadata(store: &crate::state::AppStateStore) {
             continue;
         };
         let mut meta = stored_meta.clone();
-        // Merge snapshot captures into the metadata (snapshot wins on conflict).
         let mut changed = false;
         for (key, value) in captures {
             if meta.adapter_captures.get(key) != Some(value) {
@@ -674,7 +583,6 @@ pub fn refresh_stale_scrollback_metadata(store: &crate::state::AppStateStore) {
                         ws_id, pane_id
                     );
                 } else {
-                    // Repeated snapshot entries merge in order and can retry failed writes.
                     *stored_meta = meta;
                 }
             }
@@ -704,7 +612,6 @@ pub fn get_terminal_scrollback(
     Ok(result)
 }
 
-/// Cache a pane's scrollback in memory (called on TerminalPane unmount).
 #[tauri::command]
 pub fn cache_terminal_scrollback(
     cache: tauri::State<'_, ScrollbackCache>,
@@ -718,7 +625,6 @@ pub fn cache_terminal_scrollback(
     Ok(())
 }
 
-/// Remove a pane's cached scrollback (called when TerminalPane re-mounts).
 #[tauri::command]
 pub fn uncache_terminal_scrollback(
     cache: tauri::State<'_, ScrollbackCache>,
@@ -763,9 +669,6 @@ pub fn flush_cache_to_disk(cache: &ScrollbackCache) -> u32 {
     saved
 }
 
-/// Flush all cached scrollback entries to disk. Called during the close
-/// sequence AFTER live panes have been serialized, so that cached (unmounted)
-/// panes also get persisted.
 #[tauri::command]
 pub fn flush_scrollback_cache(cache: tauri::State<'_, ScrollbackCache>) -> Result<u32, String> {
     Ok(flush_cache_to_disk(&cache))
@@ -815,14 +718,9 @@ pub fn should_run_orphan_cleanup(layout_loaded: bool) -> bool {
     if cfg!(windows) {
         layout_loaded
     } else {
-        // Linux/macOS: the historical behavior is preserved verbatim.
-        // `layout_loaded` is referenced in the `if cfg!(windows)` arm
-        // above, so the compiler sees it as used on every platform.
         true
     }
 }
-
-// ── Tests ──────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
@@ -851,7 +749,6 @@ mod tests {
         fs::metadata(path).unwrap().permissions().mode() & 0o777
     }
 
-    /// Scrollback is full terminal output, so a save keeps it owner-only.
     #[cfg(unix)]
     #[test]
     fn save_writes_owner_only_dirs_and_files() {
@@ -893,7 +790,6 @@ mod tests {
         assert_eq!(fs::read_to_string(&data).unwrap(), test_payload("ws-old", "pane-1").data);
     }
 
-    /// An existing workspace symlink cannot redirect a save or a chmod.
     #[cfg(unix)]
     #[test]
     fn save_rejects_workspace_symlink() {
@@ -931,7 +827,6 @@ mod tests {
         assert!(!outside.path().join("ws").exists());
     }
 
-    /// A FIFO in place of a scrollback file is skipped, not waited on.
     #[cfg(unix)]
     #[test]
     fn load_rejects_fifo_without_waiting_for_a_writer() {
@@ -990,7 +885,6 @@ mod tests {
     fn scrollback_roundtrip() {
         let ws = format!("test-ws-{}", std::process::id());
         let mut payload = test_payload(&ws, "pane-1");
-        // Serialized xterm data with ANSI colors, plus adapter captures.
         payload.data = "\x1b[32mgreen text\x1b[0m\r\n\x1b[1;31mbold red\x1b[0m\r\n".into();
         payload.adapter_id = Some("claude-code".into());
         payload.adapter_captures.insert("session_id".into(), "abc-123".into());
@@ -1015,22 +909,12 @@ mod tests {
         assert!(restored_empty.data.is_empty());
         assert_eq!(restored_empty.meta.pane_id, "pane-empty");
 
-        // Cleanup
         remove_workspace_scrollback(&ws);
         assert!(load_scrollback(&ws, "pane-1").is_none());
     }
 
     #[test]
     fn cleanup_orphan_scrollbacks_works() {
-        // Drive the wiping logic against a private tempdir, NOT the
-        // shared `scrollback_base()`. The previous version called
-        // `save_scrollback` (writes to the shared base) followed by
-        // `cleanup_orphan_scrollbacks` (wipes everything in the
-        // shared base not in the keep list). When tests ran in
-        // parallel, the wipe could fire between another test's
-        // data-write and meta-write, corrupting that peer mid-flight.
-        // Using a tempdir + the `_in` core function isolates the
-        // wipe and exercises the same logic.
         let base = tempfile::tempdir().unwrap();
         let ws_keep = "ws-keep-isolated";
         let ws_orphan = "ws-orphan-isolated";
@@ -1053,7 +937,6 @@ mod tests {
         let payload = test_payload(&ws, "pane-1");
         save_scrollback(&payload).unwrap();
 
-        // Corrupt the meta file
         let meta = meta_path(&ws, "pane-1");
         fs::write(&meta, "not valid json").unwrap();
 
@@ -1111,7 +994,6 @@ mod tests {
         let sid_missing = format!("sess-batch-missing-{pid}");
         save_scrollback(&test_payload_with_session(&ws_a, "pane-a", &sid_a)).unwrap();
         save_scrollback(&test_payload_with_session(&ws_b, "pane-b", &sid_b)).unwrap();
-        // A sibling that must not be returned: it was not asked for.
         save_scrollback(&test_payload_with_session(
             &ws_b,
             "pane-other",
@@ -1132,7 +1014,6 @@ mod tests {
         assert_eq!((ws.as_str(), pane.as_str()), (ws_b.as_str(), "pane-b"));
         assert!(!found.contains_key(&sid_missing));
 
-        // Batch and single lookups agree, entry for entry.
         for sid in [&sid_a, &sid_b] {
             let single = find_scrollback_meta_for_session(sid).unwrap();
             let batch = &found[sid.as_str()];
@@ -1167,13 +1048,9 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert!(entries.iter().any(|entry| entry.data == "new data"));
         assert!(!entries.iter().any(|entry| entry.data == "old data"));
-        assert_eq!(cache.len(), 0); // drained
+        assert_eq!(cache.len(), 0);
     }
 
-    // ── Bug 3: refresh_stale_scrollback_metadata tests ────────────
-
-    /// Build a test payload with a unique session ID to avoid collisions when
-    /// `find_scrollback_meta_for_session` scans all workspace directories.
     fn test_payload_with_session(ws: &str, pane: &str, session_id: &str) -> ScrollbackPayload {
         ScrollbackPayload {
             pane_id: pane.into(),
@@ -1220,19 +1097,16 @@ mod tests {
         let ws = format!("test-ws-rfrsh-upd-{pid}");
         let sid = format!("sess-rfrsh-upd-{pid}");
 
-        // Save scrollback with old capture
         let mut payload = test_payload_with_session(&ws, "pane-1", &sid);
         payload.adapter_captures.insert("claude_session_id".into(), "old-uuid".into());
         save_scrollback(&payload).unwrap();
 
-        // Build store where the snapshot has a fresh capture
         let mut captures = HashMap::new();
         captures.insert("claude_session_id".into(), "new-uuid".into());
         let store = store_with_session(&ws, &sid, captures);
 
         refresh_stale_scrollback_metadata(&store);
 
-        // Verify metadata on disk was updated
         let restored = load_scrollback(&ws, "pane-1").unwrap();
         assert_eq!(
             restored.meta.adapter_captures.get("claude_session_id").unwrap(),
@@ -1270,8 +1144,6 @@ mod tests {
             saved.push((payload, fs::read(meta_path(ws, pane)).unwrap()));
         }
 
-        // Duplicate metadata must use the same first match as a single lookup,
-        // without depending on the filesystem's directory iteration order.
         let (selected_ws, selected_pane, _) = find_scrollback_meta_for_session(&sid_a).unwrap();
         let store = store_with_session(
             &ws_a,
@@ -1286,7 +1158,6 @@ mod tests {
             (&sid_b, HashMap::from([("session_id".into(), "fresh-b".into())])),
             (&sid_missing, HashMap::from([("session_id".into(), "missing".into())])),
             (&sid_empty, HashMap::new()),
-            // Repeated snapshot entries still merge in snapshot order.
             (&sid_a, HashMap::from([("session_id".into(), "last".into())])),
         ] {
             snapshot.terminal_sessions.extend(
@@ -1327,17 +1198,14 @@ mod tests {
         let ws = format!("test-ws-rfrsh-keep-{pid}");
         let sid = format!("sess-rfrsh-keep-{pid}");
 
-        // Save scrollback with existing capture
         let mut payload = test_payload_with_session(&ws, "pane-1", &sid);
         payload.adapter_captures.insert("claude_session_id".into(), "old-uuid".into());
         save_scrollback(&payload).unwrap();
 
-        // Store with empty captures — simulates dead PTY
         let store = store_with_session(&ws, &sid, HashMap::new());
 
         refresh_stale_scrollback_metadata(&store);
 
-        // Old capture should be preserved (not wiped)
         let restored = load_scrollback(&ws, "pane-1").unwrap();
         assert_eq!(
             restored.meta.adapter_captures.get("claude_session_id").unwrap(),
@@ -1349,12 +1217,10 @@ mod tests {
 
     #[test]
     fn refresh_skips_sessions_without_scrollback_on_disk() {
-        // Store has a session but no scrollback file exists — should not crash
         let mut captures = HashMap::new();
         captures.insert("claude_session_id".into(), "uuid".into());
         let store = store_with_session("nonexistent-ws", "sess-no-disk", captures);
 
-        // Should complete without error
         refresh_stale_scrollback_metadata(&store);
     }
 
@@ -1364,7 +1230,6 @@ mod tests {
         let ws = format!("test-ws-rfrsh-noop-{pid}");
         let sid = format!("sess-rfrsh-noop-{pid}");
 
-        // Save with captures that already match the snapshot
         let mut payload = test_payload_with_session(&ws, "pane-1", &sid);
         payload.adapter_captures.insert("claude_session_id".into(), "same-uuid".into());
         save_scrollback(&payload).unwrap();
@@ -1372,18 +1237,15 @@ mod tests {
         let original_meta_json = std::fs::read_to_string(meta_path(&ws, "pane-1")).unwrap();
         let original: ScrollbackMeta = serde_json::from_str(&original_meta_json).unwrap();
         let original_saved_at = original.saved_at;
-        // A redundant refresh would replace this compact JSON with pretty JSON.
         let original_meta_json = serde_json::to_string(&original).unwrap();
         fs::write(meta_path(&ws, "pane-1"), &original_meta_json).unwrap();
 
-        // Store with identical captures
         let mut captures = HashMap::new();
         captures.insert("claude_session_id".into(), "same-uuid".into());
         let store = store_with_session(&ws, &sid, captures);
 
         refresh_stale_scrollback_metadata(&store);
 
-        // saved_at should NOT have changed (no write occurred)
         let after_meta_json = std::fs::read_to_string(meta_path(&ws, "pane-1")).unwrap();
         let after: ScrollbackMeta = serde_json::from_str(&after_meta_json).unwrap();
         assert_eq!(after.saved_at, original_saved_at);
@@ -1391,13 +1253,6 @@ mod tests {
 
         remove_workspace_scrollback(&ws);
     }
-
-    // ── flush_cache_to_disk tests ─────────────────────────────────
-    //
-    // These test the helper that the Windows close-handler backstop
-    // calls in `lib.rs`. The helper itself is cross-platform; the
-    // backstop call site is `#[cfg(windows)]`. Tests run on every
-    // platform via the cross-platform helper interface.
 
     #[test]
     fn flush_cache_to_disk_writes_only_non_empty_payloads_and_drains() {
@@ -1435,17 +1290,9 @@ mod tests {
         remove_workspace_scrollback(&ws);
     }
 
-    // ── should_run_orphan_cleanup gate tests ──────────────────────
-    //
-    // The Windows fix for "terminals start fresh" closes the
-    // force-close cascade by skipping orphan cleanup when the layout
-    // file failed to load. Linux preserves historical behavior.
-
     #[cfg(windows)]
     #[test]
     fn should_run_orphan_cleanup_windows_requires_a_loaded_layout() {
-        // Without a loaded layout the workspace ID list is untrustworthy, and
-        // cleanup_orphan_scrollbacks(&[]) would wipe every scrollback dir.
         assert!(!should_run_orphan_cleanup(false));
         assert!(should_run_orphan_cleanup(true));
     }
@@ -1453,10 +1300,6 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn should_run_orphan_cleanup_unix_always_runs_regardless_of_layout() {
-        // Linux/macOS preserves historical behavior. The cascade
-        // isn't observed on Linux in practice (close handler is
-        // reliable), so cleanup runs unconditionally — same as
-        // before this fix.
         assert!(
             should_run_orphan_cleanup(false),
             "Linux must preserve historical behavior — cleanup always runs"

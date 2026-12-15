@@ -122,9 +122,6 @@ export const delegationDeliver = (paneId: string, taskId: string) => invoke<Loca
 export const onDelegationChanged = (callback: (payload: { parent_thread_id: string }) => void): Promise<UnlistenFn> =>
   listen<{ parent_thread_id: string }>('delegation-changed', (event) => callback(event.payload));
 
-/** Inserts app-owned receipts after their durable parent event. Parent rows
- * retain both their identity and order; missing anchors remain visible at tail.
- * Status/updated_at never affect placement, including settled/attention tasks. */
 export function mergeDelegationItems(messages: readonly ChatViewItem[], tasks: readonly LocalTask[]): (ChatViewItem | RemoteTaskItem)[] {
   if (!tasks.length) return messages as ChatViewItem[];
   const unique = [...new Map(tasks.map(task => [task.id, task])).values()]

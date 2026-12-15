@@ -19,26 +19,16 @@ use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DaemonManifest {
-    /// PID of the running `codemux pty-daemon` process.
     pub pid: u32,
     /// Absolute path to the daemon's listening socket (Unix sockets only,
     /// for now — Windows named-pipe support tracked in `mod.rs`).
     pub socket_path: PathBuf,
-    /// Daemon binary version (matches `CARGO_PKG_VERSION`). Drives the
-    /// "your daemon is older than your app, restart it" path.
     pub daemon_version: String,
     /// Wire protocol version (see `protocol::PROTOCOL_VERSION`).
     pub protocol_version: u32,
-    /// Unix epoch seconds. Diagnostic only.
     pub started_at: i64,
 }
 
-/// Returns the canonical manifest path under the per-build data dir.
-///
-/// Debug builds use the `codemux-dev` data dir (see `lib.rs::APP_DIR_NAME`)
-/// so a locally-running dev build doesn't clobber the release build's
-/// daemon manifest. Tests can override the parent dir via the
-/// `CODEMUX_PTY_DAEMON_DIR` env var.
 pub fn manifest_path() -> Option<PathBuf> {
     if let Ok(override_dir) = std::env::var("CODEMUX_PTY_DAEMON_DIR") {
         return Some(PathBuf::from(override_dir).join("pty-daemon-manifest.json"));
@@ -47,8 +37,6 @@ pub fn manifest_path() -> Option<PathBuf> {
     Some(data_dir.join("pty-daemon-manifest.json"))
 }
 
-/// Returns the directory the daemon should put its socket in. Same parent
-/// as the manifest, so cleanup is one `rm -r` away.
 pub fn socket_dir() -> Option<PathBuf> {
     manifest_path().and_then(|p| p.parent().map(|p| p.to_path_buf()))
 }
@@ -95,7 +83,6 @@ pub fn write_manifest(manifest: &DaemonManifest) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Best-effort manifest deletion. Called on clean daemon shutdown.
 pub fn remove_manifest() {
     if let Some(path) = manifest_path() {
         let _ = fs::remove_file(path);

@@ -28,13 +28,9 @@ describe("file kind classification", () => {
   it.each([
     "a.png", "a.jpg", "a.jpeg", "a.gif", "a.webp", "a.avif", "a.bmp", "a.ico",
     "logo.svg", "Photo.PNG", "Photo.JpG",
-    // The last extension wins on dotted filenames.
     "backup.zip.png",
   ])("treats %s as an image", (file) => {
     expect(isImageExtension(file)).toBe(true);
-    // The image viewer short-circuits before the binary check, but every
-    // other consumer of `isBinaryExtension` must keep seeing images as
-    // binary or they'll start trying to read PNG bytes as UTF-8.
     expect(isBinaryExtension(file)).toBe(true);
   });
 

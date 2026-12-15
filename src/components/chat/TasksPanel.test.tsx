@@ -48,7 +48,6 @@ describe("TasksPanel", () => {
     );
     expect(screen.getByText("Blocked by Build the panel")).toBeInTheDocument();
     expect(screen.getByText("Research providers")).toHaveClass("line-through");
-    // Rows are numbered so "step 2" in the thread can be matched up.
     expect(screen.getByText("2")).toBeInTheDocument();
   });
 

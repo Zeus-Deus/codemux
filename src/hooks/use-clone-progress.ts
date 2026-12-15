@@ -5,20 +5,6 @@ import {
   type GitCloneProgress,
 } from "@/tauri/events";
 
-/**
- * True when a `git-clone-progress` payload's `targetDir` refers to the
- * clone this UI started with `targetDir`.
- *
- * The frontend can hand git a `~`-relative path (the Add project sheet
- * does until the home dir is known), but the backend runs
- * `expand_tilde` before echoing the dir back in the event — so
- * `~/projects/repo` comes back as `/home/user/projects/repo`. A plain
- * equality/endsWith check on the tilde form never matches (the `~` is
- * gone from the expanded path), which would silently filter out every
- * event. Normalize the tilde to its `/...` suffix before comparing.
- *
- * Exported for unit tests.
- */
 export function matchesCloneTarget(
   payloadDir: string,
   targetDir: string,
@@ -26,8 +12,6 @@ export function matchesCloneTarget(
   if (!targetDir) return true;
   if (payloadDir === targetDir) return true;
   if (targetDir.startsWith("~/")) {
-    // `~/projects/repo` → match on the `/projects/repo` suffix of the
-    // backend's expanded absolute path.
     return payloadDir.endsWith(targetDir.slice(1));
   }
   return payloadDir.endsWith(targetDir);

@@ -42,18 +42,12 @@ import {
 import { StepElapsed } from "./StepElapsed";
 import { toolIcon } from "./tool-visuals";
 
-/** The opened history shows this many recent entries before "Show earlier". */
 export const WORK_LOG_HISTORY_WINDOW = 10;
 
-/** Durations, counts and outcome notes: data, but not code, so sans. */
 const META_CLASS = "text-label tabular-nums";
 
-/** Opened detail sits indented under its line, with no rule beside it. */
 const NESTED_CONTENT_CLASS = "ml-0 border-l-0 pl-6";
 
-/** The live step reads in full ink. A failed one keeps the quiet ink: its
- *  cross and its words ("Failed to run") carry the failure. A pending one is
- *  dimmed with the quiet ink, not with opacity. */
 const LINE_TONE_CLASS = cn(
   "[&_[data-slot=trace-line][data-status=running]]:font-medium [&_[data-slot=trace-line][data-status=running]]:text-foreground",
   "[&_[data-slot=trace-line][data-status=error]]:text-muted-foreground [&_[data-slot=trace-collapsible-trigger]:has([data-status=error])]:text-muted-foreground",
@@ -61,22 +55,6 @@ const LINE_TONE_CLASS = cn(
   "[&_[data-slot=trace-line][data-status=pending]]:text-subtle-foreground [&_[data-slot=trace-line][data-status=pending]]:opacity-100",
 );
 
-/**
- * One line for one uninterrupted stretch of mechanical work: tool calls,
- * thoughts and subagent runs alike, drawn with shadcn's Trace. Collapsed and
- * live, the line names the running tool or reads "Thinking…"; settled, it is
- * the newest entry plus stretch totals. Pressing it opens the chronological
- * history as nested Trace lines. There is deliberately no
- * surrounding card, status banner or settled header—the turn fold owns
- * completion and the final assistant answer owns the hierarchy.
- *
- * Every disclosure here is the user's own choice, so the block never closes
- * itself when the turn ends: someone reading a diff mid-run keeps reading it.
- * `onKeepOpen` tells the transcript that the user opened this log while the
- * turn ran, so the turn fold that settles over it stays expanded too. That
- * holds for every log in the running turn (`turnLive`), not just the one with
- * the live row: agents often write a message between two stretches of work.
- */
 export const ActivityBlock = memo(function ActivityBlock({
   items,
   working,
@@ -86,10 +64,8 @@ export const ActivityBlock = memo(function ActivityBlock({
 }: {
   items: WorkEntry[];
   working: boolean;
-  /** The block belongs to the turn still running (implied by `working`). */
   turnLive?: boolean;
   workspaceId?: string | null;
-  /** Keyed by the block's first entry id, which is stable for its life. */
   onKeepOpen?: (entryId: string, keep: boolean) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -107,18 +83,12 @@ export const ActivityBlock = memo(function ActivityBlock({
   const latest = items[items.length - 1];
   if (!latest) return null;
   const blockId = items[0].id;
-  // Only a live turn needs the hint. A settled block already sits under an
-  // expanded fold, and dropping the hint there would fold the turn away
-  // under the cursor.
   const keepOpen = (keep: boolean) => {
     if (working || turnLive) onKeepOpen?.(blockId, keep);
   };
 
   const runs = items.filter(isSubagentRun);
 
-  // `inHistory`: the entry is a row of the opened log rather than the
-  // block's one collapsed line. The live line stays quiet; the history the
-  // user opened shows each running step's own clock.
   const renderEntry = (entry: WorkEntry, inHistory = false) => {
     const live = working && !inHistory && entry.id === latest.id;
     if (isSubagentRun(entry)) {
@@ -140,7 +110,6 @@ export const ActivityBlock = memo(function ActivityBlock({
         expanded={expandedStepId === entry.id}
         onToggle={(expanding) => {
           setExpandedStepId(expanding ? entry.id : null);
-          // A lone step is the whole log, so its detail is what to keep.
           if (items.length === 1) keepOpen(expanding);
         }}
       />
@@ -200,8 +169,6 @@ export const ActivityBlock = memo(function ActivityBlock({
       className={cn("-mx-1 select-text px-1 py-0.5", LINE_TONE_CLASS)}
       data-subagent-card={runs[0]?.id}
     >
-      {/* Subagent jump requests address run ids. These zero-size anchors keep
-          every run in the stretch findable while the line is collapsed. */}
       {runs.map((run) => (
         <span key={run.id} data-subagent-run-id={run.id} className="hidden" />
       ))}
@@ -216,8 +183,6 @@ function traceStatus(status: StepStatus): TraceStatus | undefined {
   return undefined;
 }
 
-/** Icon slot for a step: the tool's own glyph, a bulb for a thought, a
- *  spinner while the step runs. */
 function StepIcon({ step, running = false }: { step: ActivityStep; running?: boolean }) {
   if (running && step.kind !== "reasoning") {
     return (
@@ -248,11 +213,6 @@ function StepIcon({ step, running = false }: { step: ActivityStep; running?: boo
   );
 }
 
-/**
- * The live line names a tool only while that tool runs. A thought, or the
- * gap after a step settles, reads as one steady "Thinking…" instead of
- * streaming the thought's text or flashing the last call's past tense.
- */
 function isLiveThinking(step: ActivityStep, live: boolean): boolean {
   return live && (step.kind === "reasoning" || stepStatus(step) !== "running");
 }
@@ -268,7 +228,6 @@ function ThinkingLine() {
   );
 }
 
-/** Verb in prose, target in mono, argument dimmed: "Ran `cargo test`". */
 function StepTitle({ step }: { step: ActivityStep }) {
   const { verb, target, argument } = traceStepTitle(step);
   return (
@@ -301,8 +260,6 @@ function CollapsedLine({
   live: boolean;
   totals: WorkLogTotals;
 }) {
-  // The stretch totals count up with every call, so they wait for the
-  // stretch to settle.
   const settledTotals = live ? null : <TotalsLabel totals={totals} />;
   if (isSubagentRun(entry)) {
     const status = subagentRunStatus(entry);
@@ -357,12 +314,7 @@ function StepLine({
 }: {
   step: ActivityStep;
   live: boolean;
-  /** The step's turn is still running, so a `running` step really is. A
-   *  settled transcript can hold a call that never reported back (crash,
-   *  quit); its start time is no longer meaningful, so it keeps the static
-   *  meta instead of counting forever. */
   turnLive: boolean;
-  /** A row of the opened log, where a running step shows its elapsed time. */
   inHistory: boolean;
   expanded: boolean;
   onToggle: (expanding: boolean) => void;
@@ -401,8 +353,6 @@ function StepLine({
   );
 }
 
-/** A tool step's opened body: a plugin renderer for this tool when one is
- *  enabled (`transcript.toolRenderer`), otherwise the core body. */
 function StepBody({ step }: { step: Extract<ActivityStep, { kind: "tool_call" }> }) {
   const plugin = usePluginToolRenderer(step.tool_name);
   if (plugin) {
@@ -415,7 +365,6 @@ function StepBody({ step }: { step: Extract<ActivityStep, { kind: "tool_call" }>
   return <ToolCallBody item={step} />;
 }
 
-/** One spawn wave in the work log. An individual row opens its transcript. */
 function SubagentRunLine({
   run,
   workspaceId,

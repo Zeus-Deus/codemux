@@ -14,7 +14,6 @@ const { openProjectMock, openAddProjectMock, openProjectAtPathMock, recentProjec
   recentProjectsMock: vi.fn(),
   toastErrorMock: vi.fn(),
 }));
-// Hermes profiles and custom agents are listed straight through `invoke`.
 vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tauri-apps/api/core")>()),
   invoke: invokeMock,
@@ -49,7 +48,6 @@ import { useProviderAccounts } from "@/stores/provider-accounts-store";
 import type { ProviderAccount } from "@/tauri/commands";
 import { emptyHealthSlot, HEALTH_REPROBE_MS, useProviderHealth } from "@/stores/provider-health-store";
 import type { AgentChatProviderKind, ProviderHealthReport, AppStateSnapshot } from "@/tauri/types";
-/** What `hermes_profiles` rejects with when Hermes isn't installed. */
 const HERMES_NOT_INSTALLED = "setup_required: install official Hermes with ACP dependencies";
 afterEach(() => {
   cleanup();
@@ -64,14 +62,10 @@ beforeEach(() => {
       opencode: emptyHealthSlot(),
     },
   });
-  // A fresh window session on a device that has never had a project open.
   useFirstRunSession.setState({
     pastProjectsChecked: true, listFailed: {}, accountsFailed: false, accountsProbedAt: 0, connectDismissed: false,
   });
   useUIStore.setState({ firstRunDone: false });
-  // A fresh machine: Hermes is enabled but not installed, so listing its
-  // profiles fails the way the backend does, and no custom agent is set up.
-  // Only the CLIs' own sign-ins exist.
   invokeMock.mockReset().mockImplementation(async (cmd: string) => {
     if (cmd === "hermes_profiles") throw HERMES_NOT_INSTALLED;
     if (cmd === "acp_agents") return [];
@@ -125,8 +119,6 @@ describe("ChatHomeLanding", () => {
     );
     const root = container.firstElementChild as HTMLElement;
     expect(root.className).toContain("items-center");
-    // Vertical centring via auto margins, so a short pane scrolls instead
-    // of clipping the headline.
     expect(root.className).toContain("overflow-y-auto");
     expect((root.firstElementChild as HTMLElement).className).toContain("my-auto");
   });
@@ -211,7 +203,6 @@ describe("ChatHomeLanding", () => {
     });
 
     it("offers the project actions with only Home open", () => {
-      // A returning user who closed every project, leaving Home.
       useUIStore.setState({ firstRunDone: true });
       useAppStore.setState({
         appState: { workspaces: [{ workspace_type: "home" }] } as unknown as AppStateSnapshot,
@@ -221,7 +212,6 @@ describe("ChatHomeLanding", () => {
     });
 
     it("gives a returning user with every workspace closed the tiles, not onboarding", async () => {
-      // Nothing could run here, which would ask a first run to connect one.
       mockProbe.mockImplementation(async (provider: AgentChatProviderKind) => ({
         provider, status: "error", installed: false, message: "Not on PATH.", version: null,
       }));
@@ -256,7 +246,6 @@ describe("ChatHomeLanding", () => {
           provider, status: "ready", installed: true, message: null, version: null,
         }));
       });
-      /** The first-run check's lookups; the landing lists its own six. */
       const pastProjectsLookups = () =>
         recentProjectsMock.mock.calls.filter(([limit]) => limit === 10).length;
 
@@ -298,7 +287,6 @@ describe("ChatHomeLanding", () => {
         useAppStore.setState({ appState: null });
         useAppStore.setState({ appState: { workspaces: [] } as unknown as AppStateSnapshot });
         await vi.advanceTimersByTimeAsync(0);
-        // The failure is not taken as "no projects": onboarding waits.
         expect(useFirstRunSession.getState().pastProjectsChecked).toBe(false);
         render(<ChatHomeLanding composer={<div />} agents={{ selected: "claude" }} />);
         expect(screen.queryByTestId("agent-status-line")).toBeNull();
@@ -374,7 +362,6 @@ describe("ChatHomeLanding", () => {
       login_command: `${provider} login`,
     });
     const MISSING: Answer = { status: "error", installed: false, message: "Not on PATH." };
-    // Installed, but the probe couldn't check the sign-in.
     const UNVERIFIED: Answer = {
       status: "warning",
       installed: true,
@@ -566,7 +553,6 @@ describe("ChatHomeLanding", () => {
         expect(codex).toHaveTextContent("Finish signing in in your browser");
         expect(within(codex).queryByRole("alert")).toBeNull();
 
-        // The browser flow expires well after `start` resolved.
         act(() => useChatGptStore.setState({ status: status("error", "The sign-in request expired.") }));
         expect(within(codex).getByRole("alert")).toHaveTextContent("The sign-in request expired.");
         expect(within(codex).getByRole("button", { name: "Use ChatGPT plan" })).toBeInTheDocument();
@@ -583,7 +569,6 @@ describe("ChatHomeLanding", () => {
         expect(screen.getByTestId("connect-agent")).toBeInTheDocument();
         expect(mockProbe).toHaveBeenCalledTimes(6);
 
-        // Too soon after the last answer: no CLI spawned.
         await act(async () => {
           window.dispatchEvent(new Event("focus"));
         });
@@ -634,13 +619,11 @@ describe("ChatHomeLanding", () => {
         expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "hermes_profiles")).toHaveLength(1);
         first.unmount();
 
-        // Opened again soon after: the failure is remembered, not retried.
         const second = await renderWithAgents();
         expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "hermes_profiles")).toHaveLength(1);
         expect(screen.queryByTestId("connect-agent")).toBeNull();
         second.unmount();
 
-        // Half a minute later it is listed again; an empty answer is conclusive.
         invokeMock.mockImplementation(async (cmd: string) =>
           cmd === "hermes_profiles" || cmd === "acp_agents" ? [] : Promise.reject(new Error(cmd)),
         );

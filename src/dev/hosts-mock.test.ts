@@ -11,7 +11,6 @@ beforeAll(async () => {
 });
 afterEach(() => { vi.useRealTimers(); });
 
-/** Run a mock command past its simulated SSH latency without waiting for it. */
 async function settled(command: string, args?: Record<string, unknown>): Promise<unknown> {
   const result = invoke(command, args);
   await vi.advanceTimersByTimeAsync(2_000);

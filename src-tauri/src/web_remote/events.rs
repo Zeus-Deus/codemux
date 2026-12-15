@@ -1,19 +1,3 @@
-//! Global event fan-out for the web-remote server.
-//!
-//! Browsers subscribe to app events with `{"t":"listen","event":…}` and
-//! unsubscribe with `unlisten`. The hub multiplexes all subscribers onto
-//! a single `AppHandle::listen_any` registration **per event name**,
-//! reference-counted by subscriber:
-//!
-//! - first subscriber to an event name registers the `listen_any` handler,
-//! - the handler forwards every emission verbatim as
-//!   `{"t":"event","event":…,"payload":<json>}` to each current subscriber,
-//! - the last subscriber to leave (or disconnect) unregisters it.
-//!
-//! This keeps exactly one desktop-side listener alive per active event
-//! regardless of how many browsers are watching it, and none once no one
-//! is — the desktop's own event bus sees no extra churn.
-
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -24,22 +8,16 @@ use tauri::{AppHandle, Listener, Runtime};
 use super::server::OutboundTx;
 
 struct EventEntry {
-    /// The single `listen_any` registration backing this event name.
     handler_id: tauri::EventId,
-    /// Current subscribers, keyed by connection id.
     subscribers: HashMap<u64, OutboundTx>,
 }
 
-/// Per-event subscription registry. Cloneable (shares one inner map) so the
-/// `listen_any` handler closure can reach back in to fan a payload out.
 #[derive(Clone, Default)]
 pub struct EventHub {
     inner: Arc<Mutex<HashMap<String, EventEntry>>>,
 }
 
 impl EventHub {
-    /// Subscribe `conn_id` to `event`, registering the backing desktop
-    /// listener if this is the first subscriber for that event name.
     pub fn subscribe<R: Runtime>(&self, app: &AppHandle<R>, conn_id: u64, event: &str, out: OutboundTx) {
         // The name comes straight off the wire, and Tauri panics on a name
         // it would refuse — here, with the hub lock held, which would
@@ -47,8 +25,6 @@ impl EventHub {
         if !is_listenable_event(event) {
             return;
         }
-        // Desktop-only surfaces: plugin file changes and the plugin chat tap
-        // never reach a web client.
         if !matches!(event,"plugins_platform_changed"|"plugins_platform_catalogue_changed")
             && (event.starts_with("plugins_")
             || event.starts_with("plugin_")
@@ -71,8 +47,6 @@ impl EventHub {
         entry.subscribers.insert(conn_id, out);
     }
 
-    /// Unsubscribe `conn_id` from `event`; tear the desktop listener down
-    /// when the last subscriber leaves.
     pub fn unsubscribe<R: Runtime>(&self, app: &AppHandle<R>, conn_id: u64, event: &str) {
         let mut map = lock(&self.inner);
         if let Some(entry) = map.get_mut(event) {
@@ -84,8 +58,6 @@ impl EventHub {
         }
     }
 
-    /// Drop every subscription held by a connection (WS closed). Any event
-    /// left with no subscribers has its desktop listener removed.
     pub fn remove_conn<R: Runtime>(&self, app: &AppHandle<R>, conn_id: u64) {
         let mut map = lock(&self.inner);
         let mut emptied = Vec::new();
@@ -100,7 +72,6 @@ impl EventHub {
         }
     }
 
-    /// Live subscriber count for an event (test/introspection).
     #[cfg(test)]
     pub fn subscriber_count(&self, event: &str) -> usize {
         self.inner
@@ -112,8 +83,6 @@ impl EventHub {
     }
 }
 
-/// Longest event name a remote client may subscribe to. Codemux's own
-/// names are far shorter; the cap keeps the map's keys bounded.
 const MAX_EVENT_NAME_LEN: usize = 128;
 
 /// Whether `event` is a name Tauri accepts (alphanumerics, `-`, `/`, `:`,
@@ -137,9 +106,6 @@ fn lock(
     inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Forward one emission to every current subscriber of `event`. The
-/// payload string is the JSON the emitter serialised; we re-embed it
-/// verbatim (parsed back to a value so it nests, not double-encodes).
 fn fan_out(inner: &Arc<Mutex<HashMap<String, EventEntry>>>, event: &str, payload: &str) {
     let mut data: Value = serde_json::from_str(payload).unwrap_or(Value::Null);
     if event == crate::mcp::registry::MCP_STATUS_CHANGED_EVENT {
@@ -162,8 +128,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    // fan_out is exercised directly here; the full listen_any registration
-    // path needs a live AppHandle and is covered by the Stage-4 e2e drive.
     #[test]
     fn fan_out_delivers_event_frame_to_all_subscribers() {
         let inner: Arc<Mutex<HashMap<String, EventEntry>>> = Arc::new(Mutex::new(HashMap::new()));
@@ -208,7 +172,6 @@ mod tests {
             assert_eq!(hub.subscriber_count(bad), 0, "{bad:?} must not register");
         }
 
-        // The hub still works for a real event afterwards.
         let (out, _rx) = crate::web_remote::server::test_outbound();
         hub.subscribe(app.handle(), 1, "app-state-changed", out);
         assert_eq!(hub.subscriber_count("app-state-changed"), 1);
@@ -238,7 +201,6 @@ mod tests {
     #[test]
     fn fan_out_unknown_event_is_a_noop() {
         let inner: Arc<Mutex<HashMap<String, EventEntry>>> = Arc::new(Mutex::new(HashMap::new()));
-        // Must not panic when no one is listening.
         fan_out(&inner, "nobody-home", "{}");
     }
 }

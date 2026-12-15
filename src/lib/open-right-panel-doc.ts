@@ -5,7 +5,6 @@ import {
 import { useEditorStore } from "@/stores/editor-store";
 import { useUIStore } from "@/stores/ui-store";
 
-/** Open or focus one source file in the existing right-panel doc deck. */
 export function openRightPanelDoc(
   workspaceId: string,
   filePath: string,

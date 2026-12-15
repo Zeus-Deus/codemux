@@ -1,41 +1,25 @@
-/**
- * Import-specifier handling for disk plugins, ported from Hermes Desktop's
- * runtime loader. A plain regex finds every `from '…'`, `import '…'` and
- * `import('…')`, but a match only counts when it sits in CODE: strings,
- * template text, comments and regex literals are excluded, so a plugin's own
- * copy (`'Copy keys from'`) is never read as an import or rewritten.
- */
-
 const importSpecifierRe = () => /(from\s*|import\s*\(\s*|import\s+)(['"])([^'"]+)\2/g;
 
-/** Keywords after which a `/` opens a regex literal, never a division. */
 const regexKeywordRe =
   /^(?:await|case|delete|do|else|in|instanceof|new|of|return|throw|typeof|void|yield)$/;
 
-/** True when the `/` at `slash` opens a regex literal (the previous
- *  significant char cannot end a value). Standard heuristic. */
 function isRegexStart(source: string, slash: number): boolean {
   let j = slash - 1;
   while (j >= 0 && /\s/.test(source[j])) j -= 1;
   if (j < 0) return true;
   const prev = source[j];
-  // Postfix `++`/`--` ends a value (division); a lone `+`/`-` cannot.
   if (prev === "+" || prev === "-") return source[j - 1] !== prev;
   if (prev === ")" || prev === "]" || prev === "'" || prev === '"' || prev === "`") return false;
-  // `} /re/` at statement start is real code; dividing a block is not.
   if (prev === "}") return true;
   if (/[A-Za-z0-9_$]/.test(prev)) {
     let k = j;
     while (k >= 0 && /[A-Za-z0-9_$]/.test(source[k])) k -= 1;
-    // `x.return / 2` divides a property.
     if (source[k] === ".") return false;
     return regexKeywordRe.test(source.slice(k + 1, j + 1));
   }
   return true;
 }
 
-/** End offset (exclusive) of the regex literal opened at `slash`, or -1 when
- *  it never closes on this line (so the `/` was a division). */
 function regexEnd(source: string, slash: number): number {
   let j = slash + 1;
   let inClass = false;
@@ -62,7 +46,6 @@ function regexEnd(source: string, slash: number): number {
   return -1;
 }
 
-/** Character ranges of `source` that are code. */
 export function codeRanges(source: string): Array<[number, number]> {
   const ranges: Array<[number, number]> = [];
   const stack: Array<"expr" | "template"> = [];
@@ -147,8 +130,6 @@ export function codeRanges(source: string): Array<[number, number]> {
         state = "code";
         codeStart = i;
       } else if (ch === "\n") {
-        // Unterminated literal: recover as code so one stray quote can't
-        // swallow the rest of the file.
         i += 1;
         state = "code";
         codeStart = i;
@@ -158,7 +139,6 @@ export function codeRanges(source: string): Array<[number, number]> {
       continue;
     }
 
-    // Template-literal text.
     if (ch === "\\") {
       i += 2;
     } else if (ch === "$" && next === "{") {
@@ -188,7 +168,6 @@ function inCode(ranges: Array<[number, number]>, at: number): boolean {
   return false;
 }
 
-/** Every import specifier in code that `allowed` doesn't contain. */
 export function unsupportedImports(source: string, allowed: (spec: string) => boolean): string[] {
   const out = new Set<string>();
   const ranges = codeRanges(source);
@@ -200,7 +179,6 @@ export function unsupportedImports(source: string, allowed: (spec: string) => bo
   return [...out];
 }
 
-/** Rewrite only in-code mapped specifiers to their shim URLs. */
 export function rewriteSpecifiers(source: string, map: Record<string, string>): string {
   const ranges = codeRanges(source);
   return source.replace(importSpecifierRe(), (whole, pre, quote, spec, offset) =>

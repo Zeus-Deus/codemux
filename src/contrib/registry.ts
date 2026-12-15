@@ -4,15 +4,6 @@ type Listener = () => void;
 
 const EMPTY: readonly Contribution[] = Object.freeze([]);
 
-/**
- * The one registry every plugin area reads from (port of Hermes Desktop's
- * contrib registry). Snapshots are cached per area and only invalidated on
- * mutation, so the value is referentially stable for `useSyncExternalStore`.
- *
- * Invalidation is area-scoped: registering a palette command never
- * re-renders the title bar. `registerMany`/the returned disposer collapse a
- * batch into one notification per touched area.
- */
 class ContributionRegistry {
   private byArea = new Map<string, Contribution[]>();
   private snapshot = new Map<string, readonly Contribution[]>();
@@ -20,10 +11,8 @@ class ContributionRegistry {
   private globalListeners = new Set<Listener>();
   private version = 0;
 
-  /** Register one contribution. Returns a disposer that removes it. */
   register = (c: Contribution): (() => void) => this.registerMany([c]);
 
-  /** Register several at once; the disposer removes all of them. */
   registerMany = (cs: Contribution[]): (() => void) => {
     cs.forEach((c) => this.put(c));
     this.invalidate(cs.map((c) => c.area));
@@ -35,7 +24,6 @@ class ContributionRegistry {
     };
   };
 
-  /** Resolved, sorted, filtered entries for an area. Stable until mutated. */
   getArea = (area: string): readonly Contribution[] => {
     const cached = this.snapshot.get(area);
     if (cached) return cached;
@@ -60,7 +48,6 @@ class ContributionRegistry {
     return stable;
   };
 
-  /** Fires on every mutation; prefer `subscribeArea` in React. */
   subscribe = (fn: Listener): (() => void) => {
     this.globalListeners.add(fn);
     return () => {
@@ -78,7 +65,6 @@ class ContributionRegistry {
     };
   };
 
-  /** Monotonic mutation counter for non-React consumers. */
   getVersion = (): number => this.version;
 
   private removeMany(entries: readonly Contribution[]) {
@@ -94,8 +80,6 @@ class ContributionRegistry {
     this.byArea.set(c.area, [...list.filter((e) => e.id !== c.id), c]);
   }
 
-  /** Remove exactly this registration. A later same-id replacement survives
-   *  the earlier registration's disposer. */
   private take(c: Contribution): boolean {
     const list = this.byArea.get(c.area);
     if (!list) return false;

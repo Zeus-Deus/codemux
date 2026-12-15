@@ -35,7 +35,6 @@ export interface AcpCatalog {
 }
 export interface AcpThreadCatalog {
   catalog: AcpCatalog;
-  /** Current native owner status, read atomically with its catalog; never durable. */
   live: boolean;
 }
 export interface AcpBinding {

@@ -35,49 +35,12 @@ import { useEffect, useSyncExternalStore } from "react";
 
 import { githubRateLimit } from "@/tauri/commands";
 
-/**
- * Never pause for less than this, even if the host says the budget has
- * already refilled.
- *
- * A reset in the past means the clocks disagree or the reply was stale,
- * and resuming instantly on that reading is how a gate turns into a
- * retry loop with extra steps.
- */
 export const MIN_PAUSE_MS = 60_000;
 
-/**
- * Bound a reset inferred from the quota endpoint to one hourly window.
- * An explicit backend cooldown is authoritative and is not shortened.
- */
 export const MAX_PAUSE_MS = 60 * 60_000;
 
-/**
- * What we wait when the host won't say. Long enough to be a real
- * back-off, short enough that a transient refusal doesn't cost the rest
- * of the hour.
- */
 export const DEFAULT_PAUSE_MS = 5 * 60_000;
 
-/**
- * A refusal for spending too much, as opposed to any other failure.
- *
- * Matched on wording because that is what the host gives us: `gh` exits
- * non-zero with the API's own sentence, and the two GitHub uses are
- * "API rate limit exceeded" and "API rate limit already exceeded". The
- * secondary-limit wording ("exceeded a secondary rate limit") is caught
- * too — it is the same instruction to back off, on a shorter clock.
- *
- * Narrow by intent rather than by construction: this is a substring
- * match on prose, so it recognises the refusals the host actually sends
- * and nothing that merely fails. What it cannot do is tell a primary
- * budget from a secondary block — both say "rate limit" — which is why
- * `noteRateLimited` re-reads the remaining budget before deciding how
- * long to wait rather than trusting this to have classified it.
- *
- * An unreachable repository must stay a footer line rather than pausing
- * every other repository with it, and it does: "could not resolve host"
- * says nothing about limits.
- */
 export function isRateLimitError(error: unknown): boolean {
   return /\b(rate limit|ratelimit)\b/i.test(String(error ?? ""));
 }
@@ -96,7 +59,6 @@ export function newestRefusalAt(
   );
 }
 
-/** Every read, including conversation queries, can be the first to see a refusal. */
 export function usePrRefusal(
   path: string,
   providerKind: string | null | undefined,
@@ -129,42 +91,14 @@ export function budgetApplies(providerKind: string | null | undefined): boolean 
   return (providerKind ?? "github") === "github";
 }
 
-/**
- * When to resume, given what the host said about the refill.
- *
- * `resetEpochSec` of zero or less means it said nothing, which is the
- * default's case rather than an instruction to resume now.
- */
 export function pauseUntil(resetEpochSec: number, now: number): number {
   const raw = resetEpochSec > 0 ? resetEpochSec * 1000 : now + DEFAULT_PAUSE_MS;
   return Math.min(Math.max(raw, now + MIN_PAUSE_MS), now + MAX_PAUSE_MS);
 }
 
-// ── The gate itself ──────────────────────────────────────────────────
-//
-// Module scope, for the same reason the snapshot write guard is: these
-// are three components sharing one query cache and, underneath it, one
-// account's budget. A per-component gate would let the badge keep
-// spending while the page waits.
-
 let pausedUntil = 0;
 let backendDeadlineVersion = 0;
 let backendDeadlineUntil = 0;
-/**
- * When the newest refusal this gate has acted on landed, epoch ms.
- *
- * A refusal outlives the pause it raised. A query that already holds
- * rows keeps its error — and the error's timestamp — for as long as its
- * refetch is in flight, so for a moment after the gate lifts the page
- * is still showing refusals from before it went up, and as the other
- * roots recover any one of them can become the "newest" on screen and
- * be handed back here. The pause that just ended already answered for
- * them; re-raising the gate on one would pause the page on news from
- * before the pause, and do it again on every lift.
- *
- * Deliberately *not* cleared when the gate lifts, for that reason. A
- * refusal that is genuinely new is newer than this by construction.
- */
 let lastRefusalAt = 0;
 const listeners = new Set<() => void>();
 
@@ -181,29 +115,15 @@ export function subscribe(listener: () => void): () => void {
   };
 }
 
-/** Epoch ms the gate lifts at, or 0 when nothing is paused. */
 export function getPausedUntil(): number {
   return pausedUntil;
 }
 
-/** Lift the gate when its timer expires.
- *
- *  Leaves `lastRefusalAt` alone: the refusals still on screen were
- *  answered for by the pause this is ending, and forgetting that is how
- *  the gate would go straight back up on one of them. */
 export function clearRateLimitPause(): void {
   backendDeadlineUntil = 0;
   publish(0);
 }
 
-/** Test seam: a fresh gate without reloading the module — the pause
- *  lifted *and* the refusal memory cleared, which is the one thing
- *  `clearRateLimitPause` must not do.
- *
- *  Goes through `publish` rather than assigning: a subscriber that is
- *  still mounted would otherwise keep the old snapshot and never
- *  re-render, which is the one way to produce the permanently-stuck gate
- *  this file is written to avoid. */
 export function _resetRateLimitGate(): void {
   lastRefusalAt = 0;
   backendDeadlineVersion = 0;
@@ -250,46 +170,22 @@ export async function noteRateLimited(
     return;
   }
   if (pausedUntil > refusedAt) return;
-  // Pause on the default *first*. Everything below this line is a
-  // request, and until the gate is up the polls it is meant to stop are
-  // still firing.
   publish(refusedAt + DEFAULT_PAUSE_MS);
   const versionAtLookup = backendDeadlineVersion;
   try {
     const limit = await githubRateLimit(path);
-    // A backend deadline received while this lookup was in flight takes
-    // precedence over the inference below.
     if (versionAtLookup !== backendDeadlineVersion) return;
-    // `now` again, not the one captured above: the lookup is a shell-out
-    // with a ten-second budget of its own, and the floor below is only a
-    // floor if it is measured from when it is applied.
     const settled = Date.now();
-    // The reset the host reports is the *primary* hourly window's, and
-    // it reports it whether or not that window is the one that refused
-    // us. A secondary limit — the short block GitHub applies for asking
-    // too fast, which `isRateLimitError` deliberately also catches — can
-    // arrive with three-quarters of the hourly budget still unspent, and
-    // waiting for an hourly rollover that was never the problem would
-    // turn a sixty-second block into fifty-nine minutes of dark page.
-    // Headroom remaining means it was not the hourly budget: wait the
-    // minimum and find out.
     publish(
       limit.graphql_remaining > 0
         ? settled + MIN_PAUSE_MS
         : pauseUntil(limit.graphql_reset, settled),
     );
   } catch {
-    // The host wouldn't say. The default stands, which is the whole
-    // reason it is set before the asking rather than after it.
+    // External: When GitHub cannot report the reset time, the existing pause still applies.
   }
 }
 
-/**
- * The gate, as a React value: epoch ms to resume at, or 0 when open.
- *
- * Also owns the timer that lifts it, so the queries re-enable and the
- * page refreshes on its own the moment the budget refills.
- */
 export function useRateLimitPause(): number {
   const until = useSyncExternalStore(subscribe, getPausedUntil, getPausedUntil);
 
@@ -304,7 +200,5 @@ export function useRateLimitPause(): number {
     return () => clearTimeout(timer);
   }, [until]);
 
-  // A pause whose moment has passed is already open, even if the timer
-  // above has not run yet — so a render never gates on a stale value.
   return until > Date.now() ? until : 0;
 }

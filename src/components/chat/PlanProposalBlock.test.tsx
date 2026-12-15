@@ -36,12 +36,9 @@ describe("PlanProposalBlock", () => {
         onReject={vi.fn()}
       />,
     );
-    // Heading renders as emphasized prose text, not a heading tag.
     expect(screen.getByText("Refactor")).toBeInTheDocument();
-    // Bullet list items are rendered.
     expect(screen.getByText("Step one")).toBeInTheDocument();
     expect(screen.getByText("Step two")).toBeInTheDocument();
-    // And the subtle "Plan proposed" label is present.
     expect(screen.getByText("Plan proposed")).toBeInTheDocument();
   });
 
@@ -70,8 +67,6 @@ describe("PlanProposalBlock", () => {
     fireEvent.click(screen.getByText("Reject"));
     expect(onReject).toHaveBeenCalledTimes(1);
     expect(onReject).toHaveBeenCalledWith();
-    // No feedback textarea or Send feedback button should appear —
-    // matches Cursor / VS Code plan UIs.
     expect(
       screen.queryByPlaceholderText(/What should the plan do differently/),
     ).toBeNull();
@@ -82,14 +77,12 @@ describe("PlanProposalBlock", () => {
     render(
       <PlanProposalBlock
         item={makePlanItem({
-          // Defensive path: SDK drift shouldn't drop the proposal.
           payload: { plan: { structured: "weird" }, notes: "nope" },
         })}
         onAccept={vi.fn()}
         onReject={vi.fn()}
       />,
     );
-    // Raw payload text surfaces inside the tier-3 monospace block.
     expect(screen.getByText(/"structured"/)).toBeInTheDocument();
     expect(screen.getByText(/"weird"/)).toBeInTheDocument();
   });
@@ -157,7 +150,6 @@ describe("PlanProposalBlock", () => {
     );
     const btn = screen.getByText("Accept & execute") as HTMLButtonElement;
     fireEvent.click(btn);
-    // Fire again immediately — still disabled, handler only invoked once.
     fireEvent.click(btn);
     expect(onAccept).toHaveBeenCalledTimes(1);
   });

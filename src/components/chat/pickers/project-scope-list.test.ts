@@ -42,7 +42,6 @@ describe("partitionProjectScopes", () => {
 
   it("moves a project to Settled only when ALL of its workspaces are settled", () => {
     const groups = [
-      // Two worktrees, only one settled → still drawing a sidebar card.
       group("/p/partly", ["p1", "p2"]),
       group("/p/fully", ["f1", "f2"]),
     ];
@@ -132,9 +131,6 @@ describe("partitionProjectScopes", () => {
     expect(settled).toEqual([]);
   });
 
-  // Snooze is the sidebar's second parked lifecycle: a snoozed card leaves
-  // the active list just like a settled one, so the partition must fold it
-  // in — otherwise a fully-snoozed project would read as Active here.
   describe("snoozed workspaces fold into the parked partition", () => {
     it("moves a project whose every workspace is snoozed out of Active", () => {
       const groups = [group("/p/napping", ["n1", "n2"]), group("/p/live", ["l1"])];

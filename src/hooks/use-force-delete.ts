@@ -27,13 +27,8 @@ import { toast } from "@/lib/toast";
  * whose confirm UI is a bare `window.confirm` + toast.
  */
 
-/** Single source of truth for detecting the backend's "dirty — retry
- *  with force" rejections. The wording is pinned by a backend test; the
- *  UI only relies on this fragment. */
 export const USE_FORCE_PATTERN = /use force/i;
 
-/** The backend's "Use force …" sentence replaced by the desktop-only note.
- *  Paired browsers and phones cannot force (web_remote/policy.rs). */
 export const DESKTOP_ONLY_FORCE = "Force delete is only available in the Codemux desktop app.";
 export function remoteForceMessage(message: string): string {
   return `${message.replace(/\s*use force[^.]*\.?\s*$/i, "")} ${DESKTOP_ONLY_FORCE}`.trim();
@@ -43,7 +38,6 @@ export interface UseForceDeleteOptions {
   /** Perform the delete. Called with `force: false` first; called again
    *  with `force: true` when the user confirms the escalated state. */
   run: (force: boolean) => Promise<void>;
-  /** Success path — e.g. close the dialog (and toast). */
   onDone?: () => void;
   /** Non-escalating failure path — e.g. error toast + close. Receives
    *  the normalized rejection message. */
@@ -95,9 +89,7 @@ export function useForceDelete({
 }
 
 export interface RunDeleteWithForceToastOptions {
-  /** Perform the delete; same contract as `UseForceDeleteOptions.run`. */
   run: (force: boolean) => Promise<void>;
-  /** Headline for the error toasts. Default: "Delete failed". */
   errorTitle?: string;
 }
 

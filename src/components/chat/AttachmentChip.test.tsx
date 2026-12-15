@@ -9,7 +9,6 @@ import { useRemoteConnectionStore } from "@/remote/remote-connection-store";
 import { AttachmentChip } from "./AttachmentChip";
 import type { Attachment } from "@/stores/agent-chat-store";
 
-// The app mounts one TooltipProvider at the root; tests supply it the same way.
 const render = (ui: ReactElement) => rtlRender(ui, { wrapper: TooltipProvider });
 
 afterEach(() => {
@@ -114,7 +113,6 @@ describe("AttachmentChip", () => {
       expect(chip).toHaveAttribute("data-attachment-kind", "file");
       expect(chip).toHaveAttribute("data-tint", "neutral");
       expect(chip).toHaveClass("text-foreground", "bg-sel", "rounded-sm");
-      // A chip is a soft fill, never a box.
       expect(chip.className.split(/\s+/)).not.toContain("border");
     });
 
@@ -146,19 +144,15 @@ describe("AttachmentChip", () => {
         <AttachmentChip attachment={makeAttachment()} onRemove={onRemove} />
       </div>,
     );
-    // Click the chip body — outer handler fires.
     fireEvent.click(getByRole("status"));
     expect(onChipClick).toHaveBeenCalledTimes(1);
     onChipClick.mockClear();
-    // Click the X — outer handler should NOT fire.
     fireEvent.click(getByLabelText("Remove Composer.tsx"));
     expect(onChipClick).not.toHaveBeenCalled();
     expect(onRemove).toHaveBeenCalledWith("att-1");
   });
 
   describe("kind variants render distinct colors", () => {
-    // Merged PRs use the purple chart-4 token to match the GitMerge icon
-    // tint, not the muted tone shared by closed/draft.
     it.each<[Attachment["kind"], Attachment["metadata"]["state"], string]>([
       ["issue", "open", "bg-ok-soft"],
       ["issue", "closed", "text-muted-foreground"],
@@ -186,8 +180,6 @@ describe("AttachmentChip", () => {
   });
 
   describe("image thumbnail preview", () => {
-    /** jsdom implements neither half of the object-URL API, so patch both
-     *  onto the real `URL` and assert the created URL is used and revoked. */
     function stubObjectUrls() {
       const created: Blob[] = [];
       const revoked: string[] = [];
@@ -200,8 +192,6 @@ describe("AttachmentChip", () => {
     }
 
     afterEach(() => {
-      // Unmount before dropping the stubs — the cleanup effect calls
-      // revokeObjectURL, and this hook runs before the file-level cleanup.
       cleanup();
       Reflect.deleteProperty(URL, "createObjectURL");
       Reflect.deleteProperty(URL, "revokeObjectURL");
@@ -226,7 +216,6 @@ describe("AttachmentChip", () => {
       const chip = getByRole("status");
       expect(chip).toHaveAttribute("data-preview", "true");
       expect(chip).toHaveClass("h-7", "pl-0.5");
-      // Removed chips must not leak their object URL.
       unmount();
       expect(revoked).toEqual(["blob:mock-1"]);
     });
@@ -274,8 +263,6 @@ describe("AttachmentChip", () => {
   });
 
   describe("truncation indicator", () => {
-    // The plain "3000L" line-count slot is suppressed when truncated so the
-    // line count is not rendered twice.
     it.each([
       [{}, "preview/3000L"],
       [{ lineCountLowerBound: true }, "preview/≥3000L"],
@@ -305,7 +292,6 @@ describe("AttachmentChip", () => {
       };
     }
 
-    // Hidden while loading so the user can't double-toggle.
     it.each([
       ["a wired PR", makePrAttachment(), true, true],
       ["no onToggleExpand", makePrAttachment(), false, false],

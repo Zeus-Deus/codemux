@@ -8,9 +8,6 @@ import { selectActiveSkills, useSkillsStore } from "@/stores/skills-store";
 import { refreshSkillSelectionForCwd } from "./skill-selection-refresh";
 import type { TerminalPreset } from "@/tauri/types";
 
-/** Grace period between promoting a draft and sweeping its entry, so
- *  any in-flight UI can still observe the promotion before cleanup.
- *  Matches `CLEAR_AFTER_PROMOTION_MS` in DraftChatSurface. */
 export const CLEAR_AFTER_PROMOTION_MS = 5000;
 
 /**

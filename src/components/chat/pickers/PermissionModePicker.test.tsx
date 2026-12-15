@@ -85,7 +85,6 @@ describe("PermissionModePicker — render", () => {
   ] as const)("trigger shows %s", (_name, modes, value, label) => {
     const { trigger, container } = renderPicker({ modes, value });
     expect(trigger!.textContent).toContain(label);
-    // CommandInput was removed: no search box.
     expect(container.querySelector("input[placeholder*='Search']")).toBeNull();
   });
 });
@@ -142,8 +141,6 @@ describe("PermissionModePicker — interaction", () => {
 
   it("arrow keys navigate + Enter selects after popover open", async () => {
     const user = userEvent.setup();
-    // Open on the first row so ArrowDown has somewhere to move (the list
-    // does not loop, so it would be a no-op from the last row).
     const { trigger, onChange } = renderPicker({
       modes: CLAUDE_MODES,
       value: "default",

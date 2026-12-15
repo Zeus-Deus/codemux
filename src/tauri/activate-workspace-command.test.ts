@@ -1,7 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-// The command wrappers are thin `invoke` calls; mock the Tauri core so we can
-// observe the exact command name + args each wrapper sends over the IPC/WS.
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn().mockResolvedValue(undefined),
   Channel: class {},
@@ -30,10 +28,6 @@ beforeEach(() => {
 });
 
 describe("activateWorkspace", () => {
-  // Every navigation surface bottoms out here, so recording the activation in
-  // the wrapper is what keeps the local-activation record complete — callers
-  // that use the raw command (Open folder, Clone, the new-workspace dialog,
-  // onboarding) would otherwise land on a workspace nothing ever fills.
   it("records the activation as local and invokes activate_workspace", async () => {
     expect(wasActivatedLocally("ws-1")).toBe(false);
 
@@ -52,9 +46,6 @@ describe("activateWorkspace", () => {
 });
 
 describe("workspace removal commands", () => {
-  // Removing the active workspace lets the BACKEND choose the next one, so
-  // there is no activation to record — only this marker, which keeps the
-  // workspace we land on counted as ours to fill.
   it.each([
     ["closeWorkspace", () => closeWorkspace("ws-1", false)],
     [
@@ -111,7 +102,6 @@ describe("remote activation", () => {
       expect(mockInvoke).toHaveBeenCalledWith("agent_chat_open_search_result", { threadId: "sender-thread" });
       expect(mockInvoke).toHaveBeenCalledWith("get_app_state");
       expect(useAppStore.getState().appState?.workspaces[0].active_tab_id).toBe("sender");
-      // A later desktop selection must not undo the link navigation here.
       useAppStore.getState().setAppState(hydrated);
       expect(useAppStore.getState().appState?.workspaces[0].active_tab_id).toBe("sender");
     } finally {

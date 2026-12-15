@@ -4,7 +4,6 @@ import { PAGES_AREA } from "@/sdk/areas";
 import { ContribBoundary, ContribRender } from "./boundary";
 import { useContributions } from "./use-contributions";
 
-/** A plugin page opened with host.openPage(id), in the utility-page area. */
 export function PluginPage({ id }: { id: string }) {
   const page = useContributions(PAGES_AREA).find((c) => c.id === id);
   const close = () => useUIStore.getState().setShowPluginPage(null);

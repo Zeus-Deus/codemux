@@ -29,8 +29,6 @@ beforeEach(() => {
 
 describe("isRateLimitError", () => {
   it("recognises every wording the host actually sends", () => {
-    // The first of these is verbatim what `gh pr list` printed while the
-    // page was locked out; the rest are GitHub's other two phrasings.
     expect(
       isRateLimitError("GraphQL: API rate limit already exceeded for user ID 100132710."),
     ).toBe(true);
@@ -39,8 +37,6 @@ describe("isRateLimitError", () => {
   });
 
   it("leaves every other failure alone", () => {
-    // The narrowness is the point: these are failures retrying *would*
-    // fix, and one unreachable repository must never pause the rest.
     expect(isRateLimitError("could not resolve host github.com")).toBe(false);
     expect(isRateLimitError("gh: command not found")).toBe(false);
     expect(isRateLimitError("no pull requests match your search")).toBe(false);
@@ -56,8 +52,6 @@ describe("pauseUntil", () => {
   });
 
   it("never resumes instantly on a reset that has already passed", () => {
-    // Clock skew, or a reply that sat in a queue. Resuming on this
-    // reading is how a gate turns back into a retry loop.
     const past = Math.floor(NOW / 1000) - 300;
     expect(pauseUntil(past, NOW)).toBe(NOW + MIN_PAUSE_MS);
   });
@@ -67,8 +61,6 @@ describe("pauseUntil", () => {
   });
 
   it("never waits longer than the host's own window", () => {
-    // GitHub's budget is hourly, so a reset a day out is a misread
-    // reply — and the cost of testing that reading is one request.
     const absurd = Math.floor(NOW / 1000) + 86_400;
     expect(pauseUntil(absurd, NOW)).toBe(NOW + MAX_PAUSE_MS);
   });
@@ -80,8 +72,6 @@ describe("noteRateLimited", () => {
     async (host) => {
       const now = Date.now();
       const reset = Math.floor(now / 1000) + 3700;
-      // A reserved primary budget can still have hundreds of points;
-      // an exhausted REST bucket can have a full GraphQL budget.
       mockGithubRateLimit.mockResolvedValue({ graphql_remaining: 500, graphql_reset: reset });
       await noteRateLimited(ROOT, now, `GitHub API rate limit: requests to ${host} paused until ${reset}`);
       expect(getPausedUntil()).toBe(reset * 1000);
@@ -117,9 +107,6 @@ describe("noteRateLimited", () => {
   });
 
   it("raises the gate before it asks how long for", async () => {
-    // The asking is itself a request. A gate that stayed open until the
-    // answer arrived would leave a window for exactly the polls it
-    // exists to stop — one per root, on the cycle that just failed.
     let release!: (value: unknown) => void;
     mockGithubRateLimit.mockReturnValue(
       new Promise((resolve) => {
@@ -130,11 +117,6 @@ describe("noteRateLimited", () => {
     const pending = noteRateLimited(ROOT, NOW);
     expect(getPausedUntil()).toBe(NOW + DEFAULT_PAUSE_MS);
 
-    // A real reset, because the refinement below is measured from the
-    // clock at the moment it lands rather than from the moment the
-    // refusal was seen — the lookup is a shell-out with a budget of its
-    // own, and a floor is only a floor if it is measured from where it
-    // is applied.
     const reset = Math.floor(Date.now() / 1000) + 600;
     release({ graphql_remaining: 0, graphql_reset: reset });
     await pending;
@@ -142,12 +124,6 @@ describe("noteRateLimited", () => {
   });
 
   it("waits the minimum, not the hour, when the budget still has headroom", async () => {
-    // A secondary limit — the short block GitHub applies for asking too
-    // fast — says "rate limit" in the same words as an exhausted hourly
-    // budget, but arrives with the hourly budget largely unspent. The
-    // reset the host reports is the hourly window's rollover either way,
-    // so trusting it here would answer a sixty-second block with most of
-    // an hour of dark page.
     const now = Date.now();
     mockGithubRateLimit.mockResolvedValue({
       graphql_remaining: 4_140,
@@ -191,9 +167,6 @@ describe("noteRateLimited", () => {
   });
 
   it("wakes its subscribers when the gate lifts", async () => {
-    // Assigning the module value without publishing would leave a
-    // mounted subscriber holding the old snapshot forever — the one way
-    // to produce a gate that never lifts.
     mockGithubRateLimit.mockResolvedValue({
       graphql_remaining: 0,
       graphql_reset: Math.floor(NOW / 1000) + 600,
@@ -208,13 +181,6 @@ describe("noteRateLimited", () => {
   });
 
   it("ignores a refusal no newer than the last one it acted on", async () => {
-    // A query that already holds rows keeps its error, and the error's
-    // timestamp, for as long as its refetch is in flight — so after the
-    // gate lifts, the page is briefly still showing refusals from before
-    // it went up, and any of them can be handed back here as the other
-    // roots recover. The pause that just ended already answered for
-    // them; raising the gate again on one would pause the page on news
-    // from before the pause, and again on every lift after.
     mockGithubRateLimit.mockResolvedValue({
       graphql_remaining: 0,
       graphql_reset: Math.floor(NOW / 1000) + 600,
@@ -224,24 +190,18 @@ describe("noteRateLimited", () => {
     clearRateLimitPause();
     expect(getPausedUntil()).toBe(0);
 
-    // Older than the one acted on: not news.
     await noteRateLimited(ROOT, NOW);
     expect(getPausedUntil()).toBe(0);
-    // The same one again: not news either.
     await noteRateLimited("/home/dev/projects/site", NOW + 5);
     expect(getPausedUntil()).toBe(0);
     expect(mockGithubRateLimit).toHaveBeenCalledTimes(1);
 
-    // Newer: the host has refused *since* the lift, and that is news.
     await noteRateLimited(ROOT, NOW + 6);
     expect(getPausedUntil()).toBeGreaterThan(0);
     expect(mockGithubRateLimit).toHaveBeenCalledTimes(2);
   });
 
   it("remembers a refusal it declined to act on", async () => {
-    // A refusal seen *during* a pause does not pay for a lookup, but it
-    // is still a refusal the pause answered for: replayed after the
-    // lift, it must not raise the gate a second time.
     mockGithubRateLimit.mockResolvedValue({
       graphql_remaining: 0,
       graphql_reset: Math.floor(NOW / 1000) + 600,

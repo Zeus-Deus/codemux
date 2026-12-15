@@ -80,7 +80,6 @@ it("keeps a restored extra account isolated until the user interacts", async () 
 });
 
 it("a chat on an extra account sees that account's catalog, not the CLI sign-in's error", async () => {
-  // The CLI sign-in is signed out.
   useProviderCapabilities.setState({ codex: null, codexError: "codex_not_authenticated: Codex is not signed in" });
   const { result } = renderHook(() => useNativeCapabilities("codex", "t1"));
 
@@ -97,7 +96,6 @@ it("a chat on the CLI sign-in keeps the provider's catalog", () => {
 });
 
 it("offers no catalog until the chat's account and its catalog are known", async () => {
-  // The CLI sign-in's catalog is loaded, but the chat runs on Work.
   useProviderCapabilities.setState({ codex: CAPS, codexError: null });
   const seen: (string | undefined)[] = [];
   const { result } = renderHook(() => {

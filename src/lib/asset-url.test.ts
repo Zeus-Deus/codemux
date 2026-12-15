@@ -1,8 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
 
-// Mock convertFileSrc so the test runs outside Tauri and we can
-// observe the exact path the resolver would have handed to the
-// asset protocol.
 vi.mock("@tauri-apps/api/core", () => ({
   convertFileSrc: (path: string) => `mock-asset:${path}`,
 }));

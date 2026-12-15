@@ -10,14 +10,6 @@ import {
   workflowRunningEnvelopes,
 } from "./mock-fixtures";
 
-/**
- * Guards the three seeded "/workflow" demo threads (design fixture
- * `.design/workflow-orchestration.dc.html`, "Audit route auth") against
- * reducer drift: the same hydrate path the mock uses
- * (`agent_chat_list_messages` → JSON strings → `replayPayloads`) must
- * rebuild the pending-approval / running / completed `WorkflowRunItem`
- * shapes the design calls for.
- */
 describe("workflow demo fixtures", () => {
   function replay(
     envelopes: unknown[],
@@ -64,15 +56,7 @@ describe("workflow demo fixtures", () => {
     const state = replay(workflowRunningEnvelopes("t-running"));
     const wf = soleWorkflow(state);
 
-    // The persisted stream ends mid-run (no terminal workflow snapshot),
-    // so the hydrate reconciliation (issue #153) stops the workflow and
-    // interrupts its still-in-flight agents — a resumed transcript never
-    // resurrects a live spinner. The dev mock seeds this pane idle to match.
-    // (A genuinely live run is demoed via the real event stream, not this
-    // persisted-replay path.)
     expect(wf.status).toBe("stopped");
-    // Stays linked after resolution so transcript-slots keeps suppressing
-    // the standalone resolved permission block (no stray "Allowed" row).
     expect(wf.approvalRequestId).toBe("req-workflow-running");
 
     const discover = phase(wf, "Discover route files");
@@ -81,11 +65,9 @@ describe("workflow demo fixtures", () => {
 
     const audit = phase(wf, "Audit each file for missing auth");
     const byId = Object.fromEntries(audit.agents.map((a) => [a.id, a]));
-    // Already-terminal agents are left untouched…
     expect(byId["audit-auth"].status).toBe("completed");
     expect(byId["audit-billing"].status).toBe("completed");
     expect(byId["audit-webhooks"].status).toBe("completed");
-    // …and the running / pending ones are force-settled to interrupted.
     expect(byId["audit-orders"].status).toBe("interrupted");
     expect(byId["audit-reports"].status).toBe("interrupted");
     expect(byId["audit-admin"].status).toBe("interrupted");
@@ -100,7 +82,6 @@ describe("workflow demo fixtures", () => {
       label: "1 issue",
       tone: "red",
     });
-    // billing.ts carries a short read/grep sub-transcript.
     expect(byId["audit-billing"].items.some((i) => i.kind === "tool_call")).toBe(true);
 
     const verify = phase(wf, "Adversarially verify findings");

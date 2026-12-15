@@ -37,8 +37,6 @@ function resetStore() {
     nextRequestId: 1,
     cacheGeneration: 0,
   });
-  // Persist middleware writes to localStorage; clear so a leftover
-  // entry from another test doesn't bleed into the next.
   if (typeof window !== "undefined") {
     try {
       window.localStorage.removeItem("codemux:skills:v1");
@@ -146,8 +144,6 @@ describe("skills-store", () => {
     resolveFirst([makeSkill("a")]);
     await Promise.all([first, second]);
 
-    // Second call returned without invoking listSkills again because
-    // loading was true.
     expect(listSkillsMock).toHaveBeenCalledTimes(1);
     expect(useSkillsStore.getState().skills.map((s) => s.name)).toEqual(["a"]);
   });
@@ -186,7 +182,7 @@ describe("skills-store", () => {
     listSkillsMock.mockResolvedValue([makeSkill("a")]);
     await useSkillsStore.getState().loadSkills(null);
     const loadedAt = useSkillsStore.getState().loadedAt;
-    useSkillsStore.getState().setIncludePlugins(true); // unchanged
+    useSkillsStore.getState().setIncludePlugins(true);
     expect(useSkillsStore.getState().loaded).toBe(true);
     expect(useSkillsStore.getState().loadedAt).toBe(loadedAt);
 
@@ -208,8 +204,6 @@ describe("skills-store", () => {
     const s = useSkillsStore.getState();
     expect(s.loaded).toBe(false);
     expect(s.loadedAt).toBe(0);
-    // Skills array intentionally preserved so the popup still shows
-    // results until the next load completes.
     expect(s.skills.map((sk) => sk.name)).toEqual(["a"]);
     expect(listSkillsMock).toHaveBeenCalledTimes(1);
   });
@@ -226,7 +220,6 @@ describe("skills-store", () => {
     expect(s.loading).toBe(false);
     expect(s.error).toBe("boom");
     expect(s.loaded).toBe(false);
-    // Previously-loaded skills survive a failed re-fetch — UX continuity.
     expect(s.skills.map((sk) => sk.name)).toEqual(["a"]);
   });
 
@@ -377,9 +370,6 @@ describe("skills-store · disable toggle (Stage 5)", () => {
     useSkillsStore.getState().setSkillsDisabled(["foo"], true);
     useSkillsStore.getState().setIncludePlugins(false);
 
-    // Simulate a reload by reading the persisted JSON directly. The
-    // persist middleware writes synchronously after the set call so
-    // localStorage is up to date by the time we read.
     const raw = window.localStorage.getItem("codemux:skills:v1");
     expect(raw).not.toBeNull();
     const parsed = JSON.parse(raw!);
@@ -387,7 +377,6 @@ describe("skills-store · disable toggle (Stage 5)", () => {
       disabledIds: ["foo"],
       includePlugins: false,
     });
-    // Loading/loaded/skills are intentionally NOT persisted.
     expect(parsed.state.skills).toBeUndefined();
     expect(parsed.state.loadedAt).toBeUndefined();
   });

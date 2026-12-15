@@ -43,7 +43,6 @@ import { Eyebrow } from "@/components/ui/eyebrow";
 
 export type QuestionAnswer = string | string[];
 
-/** Text-only provider contracts retain their existing display representation. */
 export function questionAnswerText(answer: QuestionAnswer): string {
   return Array.isArray(answer) ? answer.join(", ") : answer;
 }
@@ -58,16 +57,11 @@ interface Props {
   docked?: boolean;
   initialAnswers?: string[];
   onAnswersChange?: (answers: QuestionAnswer[]) => void;
-  /** Dismiss the whole prompt so the user can answer in the chat instead.
-   *  Absent: no Skip action is offered. */
   onSkip?: () => void;
 }
 
 const OTHER_LABEL = "Other";
 
-/** Questionnaire items are addressed by *name*, and question text is not
- *  unique (the same prompt can legitimately repeat across questions), so
- *  the index is the identity and `q-<i>` is its wire name. */
 const ITEM_NAME_PREFIX = "q-";
 const itemNameFor = (index: number) => `${ITEM_NAME_PREFIX}${index}`;
 function itemIndexFor(name: string): number {
@@ -75,24 +69,6 @@ function itemIndexFor(name: string): number {
   return Number.isNaN(parsed) ? 0 : parsed;
 }
 
-/**
- * Composer-attached panel for `request_kind: "user-input"`. The
- * panel lives with the composer (not inline in the transcript) and
- * follows the one-question-per-page interaction pattern (prev/next
- * paging, numbered option shortcuts, an always-visible "Something
- * else" free-text row, keyboard-driven).
- *
- * The interior is the shadcn Questionnaire component; the panel keeps
- * the composer-docked wrapper (chat column rails + rounded card) so the
- * two visually belong together. The panel does NOT alter the composer
- * itself — branch / worktree / model pickers render exactly as before
- * when the panel is mounted above them.
- *
- * Every question renders at once (the primitive hides the inactive ones
- * with `hidden` + `inert`); `qi` is the single source of truth for which
- * one is active and is wired to the primitive through the controlled
- * `item` / `onItemChange` pair.
- */
 export function QuestionForm({
   questions,
   onSubmit,
@@ -104,11 +80,6 @@ export function QuestionForm({
   onSkip,
   idPrefix = "aq",
 }: Props) {
-  /** Root.items drives paging, validation *and* the auto-rendered
-   *  shortcut chips: the primitive maps `shortcuts="numbers"` onto each
-   *  item's `choices` in order, keyed by choice value. The values must
-   *  therefore be the option labels we actually render, or the chips
-   *  silently disappear and dev-mode logs a mismatch warning. */
   const rootItems = useMemo(
     () =>
       questions.map((q, i) => ({
@@ -147,8 +118,6 @@ export function QuestionForm({
   const submittedRef = useRef(false);
   const formRef = useRef<HTMLFormElement | null>(null);
 
-  // ------- Selection + answer helpers ---------------------------------
-
   const togglePick = useCallback(
     (index: number, label: string, multiSelect: boolean) => {
       setPicks((prev) => {
@@ -158,8 +127,6 @@ export function QuestionForm({
           if (cur.has(label)) cur.delete(label);
           else cur.add(label);
         } else {
-          // Single-select. Re-clicking the already-picked radio is a
-          // no-op (standard radio behavior).
           if (cur.has(label) && cur.size === 1) return prev;
           cur.clear();
           cur.add(label);
@@ -177,13 +144,8 @@ export function QuestionForm({
       if (!q) return false;
       const p = picks[i];
       const free = q.allowOther ? (otherText[i] ?? "").trim() : "";
-      // Typing into "Something else" counts as selecting Other even if
-      // the user never explicitly clicked the row — the free-text row is
-      // an answer in its own right.
       if (free.length > 0) return true;
       if (!p || p.size === 0) return false;
-      // If Other is the only pick but no free text, the question isn't
-      // considered answered yet.
       if (p.size === 1 && p.has(OTHER_LABEL)) return false;
       return true;
     },
@@ -197,7 +159,6 @@ export function QuestionForm({
   const currentAnswered = questionAnswered(qi);
 
   const collectAnswers = useCallback((): QuestionAnswer[] => {
-    // Preserve question order; duplicate question titles are valid.
     const answers: QuestionAnswer[] = [];
     questions.forEach((q, i) => {
       const p = picks[i] ?? new Set<string>();
@@ -218,8 +179,6 @@ export function QuestionForm({
   useEffect(() => {
     onAnswersChange?.(collectAnswers());
   }, [collectAnswers, onAnswersChange]);
-
-  // ------- Navigation -------------------------------------------------
 
   const isLast = qi === questions.length - 1;
 
@@ -248,9 +207,6 @@ export function QuestionForm({
     }
   }, [currentAnswered, isLast, handleSubmit, goNext]);
 
-  /** The primitive owns submission: both the Submit button (`type=submit`)
-   *  and its Cmd/Ctrl+Enter path funnel through the form. We never let the
-   *  browser navigate — the payload is assembled from our own state. */
   const handleFormSubmit = useCallback(
     (e: FormEvent<HTMLFormElement>) => {
       e.preventDefault();
@@ -263,15 +219,6 @@ export function QuestionForm({
     setQi(itemIndexFor(name));
   }, []);
 
-  // ------- Keyboard shortcuts (global, scoped to this pane) -----------
-  //
-  // The primitive already handles digits / arrows / Enter, but only for
-  // events that originate *inside* its form. This document-level layer
-  // keeps the panel drivable when nothing in particular has focus. It
-  // never takes a key from a control (a sidebar button, a tree row, the
-  // composer) or from another pane, so Enter there still does what it
-  // says (see `ownsGlobalKeystroke`).
-
   const advanceOrSubmitRef = useRef(advanceOrSubmit);
   advanceOrSubmitRef.current = advanceOrSubmit;
   const togglePickRef = useRef(togglePick);
@@ -283,12 +230,10 @@ export function QuestionForm({
     const handler = (e: globalThis.KeyboardEvent) => {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
       const form = formRef.current;
-      // A foreign modal owns shortcuts even when the key targets the document.
       const modal = document.querySelector('[role="dialog"]:not([aria-hidden="true"]):not([data-state="closed"]), [role="alertdialog"]:not([aria-hidden="true"]):not([data-state="closed"])');
       if (modal && (!form || !modal.contains(form))) return;
       if (!ownsGlobalKeystroke(e.target, form)) return;
 
-      // Digit 1-9 → toggle Nth option on the current question.
       const digit = Number.parseInt(e.key, 10);
       if (!Number.isNaN(digit) && digit >= 1 && digit <= 9) {
         const q = questions[qi];
@@ -325,8 +270,6 @@ export function QuestionForm({
     if (inSheet && open && formRef.current) formRef.current.scrollTop = 0;
   }, [inSheet, open, qi]);
 
-  // ------- Render -----------------------------------------------------
-
   if (!enabled) return null;
 
   if (questions.length === 0) {
@@ -344,10 +287,6 @@ export function QuestionForm({
   const active = questions[qi]!;
   const nextDisabled = !currentAnswered;
 
-  // Esc anywhere in the form skips the prompt, unless it would throw away
-  // text typed into any question's "Something else". Decided from form
-  // state, not the focused element: choice rows are native inputs whose
-  // value is the option label, and focus may sit outside the text field.
   const handleSkipKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     if (inSheet || !onSkip || e.key !== "Escape" || e.defaultPrevented) return;
     if (Object.values(otherText).some((text) => text.trim())) return;
@@ -540,15 +479,6 @@ export function QuestionForm({
   );
 }
 
-// ---------------------------------------------------------------------------
-// Subcomponents
-// ---------------------------------------------------------------------------
-
-/**
- * An answer row: a boxed choice, 50px tall, with its number key leading. The
- * selected row takes the raised fill and an ink-filled key; the radio or
- * checkbox dot stays only where there is no number key (past nine).
- */
 const CHOICE_CLASS = cn(
   "min-h-12.5 items-center gap-3 rounded-md border-transparent bg-transparent px-3 py-1.75 ring-1 ring-inset ring-line-strong hover:bg-sel dark:bg-transparent",
   "data-checked:border-transparent data-checked:bg-popover dark:data-checked:bg-popover",
@@ -566,20 +496,11 @@ interface OptionChoiceProps {
   optionIndex: number;
   label: string;
   description: string;
-  /** Optional `option.preview` from the SDK. When non-null the row is
-   *  wrapped in a HoverCard so the user can preview the underlying
-   *  payload before committing to the choice. */
   preview: string | null;
   checked: boolean;
   onToggle: () => void;
 }
 
-/**
- * A selectable option row. The primitive renders a `<label>` wrapping a
- * positioned native radio/checkbox (type comes from the Item's
- * `multiple`), so role semantics, focus-visible rings and the numbered
- * shortcut chip all come for free.
- */
 function OptionChoice({
   mobile,
   questionIndex,
@@ -599,10 +520,6 @@ function OptionChoice({
       className={CHOICE_CLASS}
     >
       <span className="text-body font-semibold leading-snug text-foreground">{label}</span>
-      {/* The registry's description slot: besides the muted styling it is
-          what the indicator / shortcut chip alignment classes key off
-          (`group-has-data-[slot=questionnaire-choice-description]`), so a
-          raw span here would misalign both by a fraction of a spacing unit. */}
       {description && (
         <QuestionnaireChoiceDescription className="text-label leading-snug text-subtle-foreground">
           {description}
@@ -627,9 +544,6 @@ function OptionChoice({
 
   return (
     <HoverCard openDelay={300}>
-      {/* `asChild` clones the Choice element: the primitive merges the
-          extra props (and the ref) straight through onto its `<label>`,
-          so the hover target is the whole row. */}
       <HoverCardTrigger asChild>{choice}</HoverCardTrigger>
       <HoverCardContent
         align="start"
@@ -658,14 +572,6 @@ interface OtherRowProps {
   onEnter: () => void;
 }
 
-/**
- * Always-visible "Something else" row. Pencil affordance on the left,
- * inline text input on the right. No radio — typing auto-answers the
- * question. Enter inside the field advances/submits so the user can
- * answer the whole panel without leaving the keyboard; the explicit
- * handler (rather than the primitive's native Enter path) keeps that
- * working even when a choice is also selected.
- */
 function OtherRow({
   mobile,
   questionIndex,
@@ -677,10 +583,6 @@ function OtherRow({
 }: OtherRowProps) {
   const handleKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
     if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
-    // The primitive's form-level handler bails on `defaultPrevented`, so
-    // this replaces (never duplicates) its Enter behavior. Shift+Enter is
-    // swallowed rather than forwarded: it has always been inert in this
-    // field, and letting it reach the form would advance/submit.
     e.preventDefault();
     if (e.shiftKey) return;
     if (mobile) e.currentTarget.blur();
@@ -706,11 +608,6 @@ function OtherRow({
   );
 }
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-/** Anything whose own Enter, arrows or digits mean something. */
 const KEYBOARD_CONTROL = [
   "button",
   "a[href]",
@@ -730,13 +627,6 @@ const KEYBOARD_CONTROL = [
   '[role="gridcell"]',
 ].join(",");
 
-/**
- * Whether the question form's document-level shortcuts may act on a key
- * aimed at `target`: nothing focused at all, or a passive spot (the
- * transcript, the pane background) inside the same chat pane. Inside the
- * form the primitive's own handling is authoritative, so the two layers
- * never apply one keystroke twice.
- */
 export function ownsGlobalKeystroke(
   target: EventTarget | null,
   form: HTMLFormElement | null,

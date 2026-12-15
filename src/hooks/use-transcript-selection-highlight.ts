@@ -36,8 +36,6 @@ function isSelectableText(node: Text, transcript: Element): boolean {
 
 const INLINE_DISPLAY = /^(inline|ruby)/;
 
-/** Does this sibling share an inline formatting context with the whitespace
- *  next to it? Text always does; elements only when they lay out inline. */
 function rendersInline(node: ChildNode | null): boolean {
   if (!node) return false;
   if (node.nodeType === Node.TEXT_NODE) {
@@ -46,8 +44,6 @@ function rendersInline(node: ChildNode | null): boolean {
   if (node.nodeType !== Node.ELEMENT_NODE) return false;
   if ((node as Element).tagName === "BR") return false;
   const display = getComputedStyle(node as Element).display;
-  // A tree with no default style sheet reports no display at all. Treat that
-  // as inline so prose spacing still paints instead of silently dropping out.
   return display === "" || INLINE_DISPLAY.test(display);
 }
 
@@ -175,12 +171,6 @@ export function collectTranscriptSelectionRanges(
   return pieces;
 }
 
-/**
- * Paint transcript selections from exact text-node ranges while leaving the
- * native Selection untouched for copy, keyboard interaction, and assistive
- * technology. Browsers without the Custom Highlight API retain their normal
- * native selection because the CSS suppression class is never installed.
- */
 export function useTranscriptSelectionHighlight(): void {
   useEffect(() => {
     if (
@@ -194,12 +184,6 @@ export function useTranscriptSelectionHighlight(): void {
     const root = document.documentElement;
     let frame = 0;
 
-    // Native paint is suppressed while a selection lives, so rows the
-    // virtualizer remounts mid-selection arrive with text nodes no range
-    // covers and read as unselected until the user moves the caret. Rows come
-    // and go through the DOM, so watching for that is enough — the highlight
-    // ranges themselves are live and follow scrolling on their own. The
-    // observer only runs while something is actually selected.
     const observer = new MutationObserver(() => schedulePaint());
 
     const watchTranscripts = () => {

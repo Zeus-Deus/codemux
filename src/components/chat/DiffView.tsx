@@ -17,11 +17,8 @@ import { useChatFileLinkContext } from "./chat-file-link-context";
 
 type DiffViewSource =
   | { oldText: string; newText: string; patch?: undefined }
-  /** One file's unified diff (from `git diff`), rendered hunk by hunk with
-   *  the file's real line numbers. */
   | { patch: string; oldText?: undefined; newText?: undefined };
 
-/** A rendered row: a diff line with its gutter, or a hunk separator. */
 interface DisplayRow {
   type: DiffRowType | "hunk";
   text: string;
@@ -39,7 +36,6 @@ function textRows(oldText: string, newText: string): DisplayRow[] {
 }
 
 function patchRows(patch: string): DisplayRow[] {
-  // A trailing newline would parse as one more (empty) context line.
   return parseDiff(patch.replace(/\r?\n$/, "")).map((line): DisplayRow => {
     switch (line.type) {
       case "hunk-header":
@@ -54,15 +50,6 @@ function patchRows(patch: string): DisplayRow[] {
   });
 }
 
-/**
- * Diff surface (design D7). Renders a line-level diff computed from the
- * tool input (old/new text), or a file's unified `patch` — context lines
- * dimmed with their line number, removed lines red on a faint red wash with
- * a `−` gutter, added lines green on a faint green wash with a `+` gutter,
- * and a patch's hunks separated by their `@@` header. Horizontal overflow
- * scrolls inside the card. The +N/−N counts and copy target come from the
- * rows, not the model's prose.
- */
 export function DiffView({
   filename,
   copyText,
@@ -190,8 +177,6 @@ function CopyButton({ text }: { text: string }) {
           size="icon-xs"
           aria-label={copyLabel}
           onClick={() => void copyDiff()}
-          // A 24px target in a header sized for 14px glyphs: the negative
-          // margin keeps the header height unchanged.
           className="-my-1 text-subtle-foreground hover:text-foreground"
         >
           {copied ? (
@@ -212,20 +197,8 @@ export interface DiffRow {
   text: string;
 }
 
-// The LCS table holds (old lines + 1) × (new lines + 1) cells; past this,
-// computeLineDiff only aligns the lines both sides share at the start and end.
 export const MAX_LCS_CELLS = 1_000_000;
 
-/**
- * Line-level diff via a longest-common-subsequence table. Lines present
- * in both texts (in order) become context; lines only in `oldText` are
- * removals; lines only in `newText` are additions. Deterministic:
- * removals are emitted before additions at each divergence.
- *
- * Inputs too large for the table keep their common leading and trailing
- * lines as context and diff only the middle, which shows as plain removals
- * then additions if it is still too large.
- */
 export function computeLineDiff(oldText: string, newText: string): DiffRow[] {
   const a = oldText.length ? oldText.split("\n") : [];
   const b = newText.length ? newText.split("\n") : [];

@@ -11,11 +11,8 @@ import { useAppStore } from "@/stores/app-store";
  *  genuinely stuck create surfaces to the user instead of hanging. */
 const DEFAULT_TIMEOUT_MS = 5_000;
 
-/** Interval between direct `get_app_state` fetches on the fallback path. */
 const POLL_INTERVAL_MS = 200;
 
-/** Read a workspace's cwd from the current app-store snapshot, or `null`
- *  when the workspace isn't present yet (or is present but has no cwd). */
 function readCwd(workspaceId: string): string | null {
   const ws = useAppStore
     .getState()
@@ -55,8 +52,6 @@ export async function waitForWorkspaceCwd(
   workspaceId: string,
   timeoutMs: number = DEFAULT_TIMEOUT_MS,
 ): Promise<string | null> {
-  // Fast path: already in the store (e.g. a synchronous emit, or a retry
-  // after the event already landed).
   const immediate = readCwd(workspaceId);
   if (immediate) return immediate;
 
@@ -71,24 +66,17 @@ export async function waitForWorkspaceCwd(
       resolve(value);
     };
 
-    // 1. Store subscription — the normal `app-state-changed` path.
     const unsubscribe = useAppStore.subscribe(() => {
       const cwd = readCwd(workspaceId);
       if (cwd) finish(cwd);
     });
 
-    // 2. Direct-fetch fallback — poll `get_app_state` and hydrate the
-    //    store so a dropped/reordered event can't strand us. Writing the
-    //    fresh snapshot back wakes the subscription above, which does the
-    //    actual resolve.
     const poll = setInterval(() => {
       void getAppState()
         .then((snapshot) => {
           if (!settled) useAppStore.getState().setAppState(snapshot);
         })
-        .catch(() => {
-          /* transient fetch failure — the next tick retries */
-        });
+        .catch(() => {});
     }, POLL_INTERVAL_MS);
 
     const timer = setTimeout(() => finish(null), timeoutMs);

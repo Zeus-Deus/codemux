@@ -58,7 +58,6 @@ function makePendingApproval(
   };
 }
 
-/** A Bash card waiting on its approval request. */
 function pendingCard(onDecide: (decision: unknown) => void = vi.fn(), requestId = "req-1") {
   return (
     <ToolCallCard
@@ -69,8 +68,6 @@ function pendingCard(onDecide: (decision: unknown) => void = vi.fn(), requestId 
   );
 }
 
-/** The `data-state` each Collapse held before it changed while `run` ran. A
- *  body mounted already open never changes, so it records nothing. */
 function revealStatesBefore(run: () => void): (string | null)[] {
   const observer = new MutationObserver(() => {});
   observer.observe(document.body, {
@@ -98,8 +95,6 @@ describe("ToolCallCard", () => {
       />,
     );
     const toggle = screen.getByRole("button", { expanded: false });
-    // Collapse commits a freshly opened body collapsed, then flips it open,
-    // so the height eases in instead of landing in one frame.
     expect(revealStatesBefore(() => fireEvent.click(toggle))).toEqual(["closed"]);
     const body = document.getElementById(toggle.getAttribute("aria-controls") ?? "");
     expect(body).toHaveAttribute("data-state", "open");
@@ -119,8 +114,6 @@ describe("ToolCallCard", () => {
         />,
       ),
     );
-    // An error auto-expands without user action, and mounted open there is
-    // no collapsed frame for the height to ease out of.
     expect(screen.getByText(/boom/)).toBeInTheDocument();
     expect(states).toEqual([]);
     const toggle = screen.getByRole("button", { expanded: true });
@@ -133,15 +126,9 @@ describe("ToolCallCard", () => {
     const onDecide = vi.fn();
     render(pendingCard(onDecide));
     const allow = screen.getByText("Allow");
-    // Two clicks fired before React has a chance to re-render with
-    // approval.resolution = "responding" — without the in-flight ref
-    // the SDK would receive two decisions for the same request_id.
     fireEvent.click(allow);
     fireEvent.click(allow);
-    // Stage 5 contract: one-shot allows omit the field entirely so the
-    // SDK doesn't persist any rule, and only persistent scopes toast.
     expect(onDecide).toHaveBeenCalledExactlyOnceWith({ decision: "allow" });
-    // toHaveBeenCalledWith accepts an own `updated_permissions: undefined`.
     expect(onDecide.mock.calls[0][0]).not.toHaveProperty("updated_permissions");
     expect(toast.success).not.toHaveBeenCalled();
   });
@@ -260,8 +247,6 @@ describe("ToolCallCard", () => {
     const { container } = render(pendingCard());
     const card = container.firstElementChild as HTMLElement;
     expect(card).toHaveAttribute("data-approval-pending", "true");
-    // It reads as a question to the person: a named region whose title
-    // carries the needs-you symbol, not a finished activity line.
     expect(card).toBe(screen.getByRole("region", { name: "Approval request from the agent" }));
     expect(within(card).getByRole("img", { name: "Needs you" })).toBeInTheDocument();
     expect(card.querySelector("[data-tool-call-line]")).toBeNull();
@@ -271,7 +256,6 @@ describe("ToolCallCard", () => {
     const first = render(pendingCard(vi.fn(), "req-focus"));
     expect(document.activeElement).toBe(screen.getByText("Allow"));
     first.unmount();
-    // A virtualized remount of the same request leaves focus alone.
     render(pendingCard(vi.fn(), "req-focus"));
     expect(document.activeElement).toBe(document.body);
   });
@@ -330,7 +314,6 @@ describe("ToolCallCard", () => {
     expect(screen.getByRole("button", { name: "Allow" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Deny" })).toBeTruthy();
     expect(screen.queryByText("Allow always")).toBeNull();
-    // A has no menu to open, so it neither swallows D nor is advertised.
     expect(screen.getByTestId("approval-key-hints").textContent).not.toContain("always");
     fireEvent.keyDown(screen.getByText("Allow"), { key: "a" });
     fireEvent.keyDown(screen.getByText("Allow"), { key: "d" });
@@ -543,7 +526,6 @@ describe("ToolCallCard", () => {
       <ToolCallCard item={item} approval={approval} onDecide={() => {}} />,
     );
     expect(screen.getByText(/Denied: nope/)).toBeInTheDocument();
-    // No allow/deny buttons when resolved.
     expect(container.textContent).not.toContain("Allow always");
   });
 
@@ -557,7 +539,6 @@ describe("ToolCallCard", () => {
       />,
     );
     expect(screen.queryByText("Allow")).toBeNull();
-    // ToolCallStatus renders "Ran" as the verb for Bash.
     expect(screen.getByText("Ran")).toBeInTheDocument();
   });
 
@@ -569,13 +550,10 @@ describe("ToolCallCard", () => {
     const { container } = render(
       <ToolCallCard item={item} approval={null} onDecide={() => {}} />,
     );
-    // Body collapsed by default on success.
     expect(container.textContent).not.toContain("line1");
 
-    // The whole header row is the toggle, named by the command it ran.
     const toggle = screen.getByRole("button", { name: /Ran\s+ls -la/ });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
-    // Nothing to point at until the body mounts on first open.
     expect(toggle).not.toHaveAttribute("aria-controls");
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "true");
@@ -586,8 +564,6 @@ describe("ToolCallCard", () => {
     expect(body).toHaveAttribute("data-state", "open");
     expect(body?.className).toContain("motion-reduce:transition-none");
 
-    // Collapsing keeps the body mounted so it can ease shut, but hides it
-    // from assistive tech and the tab order.
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(body).toHaveAttribute("data-state", "closed");
@@ -646,7 +622,6 @@ describe("ToolCallCard", () => {
   });
 
   it("does not tick a call left running in a settled transcript", () => {
-    // Allowed, then the app quit before the call reported back.
     render(
       <ToolCallCard
         item={makeTool({ approval_request_id: "req-1", started_at: 10_000 })}
@@ -660,7 +635,6 @@ describe("ToolCallCard", () => {
   });
 
   it("times an approval-gated call from its approval, not its request", () => {
-    // Raised at 1s, allowed at 121s, finished at 126s: the call ran for 5s.
     render(
       <ToolCallCard
         item={makeTool({
@@ -737,29 +711,17 @@ describe("ToolCallCard", () => {
         onDecide={() => {}}
       />,
     );
-    // ToolCallStatus fallback renders "Called <tool_name>".
     expect(screen.getByText(/Called BrandNewTool/)).toBeInTheDocument();
   });
-
-  // ─────────────────────────────────────────────────────────────────
-  // Stage 5 hardening — double-submit guard, request_id remount,
-  // soft toast wording. Edge cases identified by the Stage 5 review.
-  // ─────────────────────────────────────────────────────────────────
 
   it("changing approval.request_id remounts the footer and clears the deny textarea", () => {
     const onDecide = vi.fn();
     const { rerender } = render(pendingCard(onDecide));
-    // Open deny on approval #1 and type a reason.
     fireEvent.click(screen.getByText("Deny"));
     fireEvent.change(screen.getByPlaceholderText("Reason (optional)"), {
       target: { value: "leftover text from approval 1" },
     });
-    // A new approval lands (different request_id) on the same
-    // ToolCallCard instance. The footer must remount fresh — the
-    // user should not see stale text from a prior denial.
     rerender(pendingCard(onDecide, "req-2"));
-    // Back to the action row (Allow + Allow always + Deny), no
-    // textarea showing.
     expect(screen.getByText("Allow")).toBeInTheDocument();
     expect(screen.queryByPlaceholderText("Reason (optional)")).toBeNull();
   });

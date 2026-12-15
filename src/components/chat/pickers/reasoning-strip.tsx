@@ -4,21 +4,16 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { resolveServiceTier, serviceTierOptions } from "@/lib/agent-chat/model-resolution";
 import type { ChatModelInfo } from "@/tauri/types";
 
-/** What the model picker needs to show and change the current model's
- *  effort, speed and context size. */
 export interface ReasoningControls {
-  /** The model the chat runs, or null while capabilities load. */
   model: ChatModelInfo | null;
   effortValue: string | null;
   contextWindowValue: string | null;
   labelMap: Record<string, string>;
-  /** The draft says "ultrathink" outside the prefix: effort is locked. */
   ultrathinkInBodyText: boolean;
   serviceTier: string;
   onEffortChange: (nextValue: string) => void;
   onContextWindowChange: (nextValue: string) => void;
   onServiceTierChange: (serviceTier: string) => void;
-  /** Narrow toolbar: the trigger leaves the effort out of its label. */
   hideInTrigger?: boolean;
 }
 
@@ -69,12 +64,6 @@ export interface ResolvedReasoning {
   contextLabelText: string | null;
 }
 
-/**
- * The model's runtime choices with the chat's saved values resolved against
- * them. A null or stale saved value falls back to the model's default, so
- * the trigger and the selected segment never disagree. `null` when the model
- * offers nothing to choose.
- */
 export function resolveReasoning(
   model: ChatModelInfo | null,
   effortValue: string | null,
@@ -128,9 +117,6 @@ export function resolveReasoning(
   };
 }
 
-/** The part of the model button's label that names the runtime choices:
- *  the effort, then the context size whenever the model offers a choice of
- *  one (on its default too, so the label never changes shape). */
 export function reasoningTriggerSuffix(resolved: ResolvedReasoning | null): string | null {
   if (!resolved) return null;
   const parts = [
@@ -140,7 +126,6 @@ export function reasoningTriggerSuffix(resolved: ResolvedReasoning | null): stri
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
-/** Accessible description of every runtime choice, for the trigger. */
 export function reasoningDescription(resolved: ResolvedReasoning | null): string | null {
   if (!resolved) return null;
   return [
@@ -156,7 +141,6 @@ function withDefault(text: string, isDefault: boolean): string {
   return isDefault ? `${text} (default)` : text;
 }
 
-/** One labelled row of segmented choices. */
 function StripRow({
   label,
   children,
@@ -172,11 +156,6 @@ function StripRow({
   );
 }
 
-/**
- * The strip under the model list: the current model's effort, speed and
- * context choices as segmented rows. Each choice applies at once and the
- * picker stays open, so they can be set together.
- */
 export function ReasoningStrip({
   controls,
   disabled = false,
@@ -184,7 +163,6 @@ export function ReasoningStrip({
 }: {
   controls: ReasoningControls;
   disabled?: boolean;
-  /** A quiet line at the strip's end (the provider-switch hint). */
   note?: React.ReactNode;
 }) {
   const { model, labelMap, ultrathinkInBodyText } = controls;

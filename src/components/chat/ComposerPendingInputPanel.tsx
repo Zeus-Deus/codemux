@@ -9,11 +9,9 @@ export interface AskUserQuestionOutput {
   answers: Record<string, QuestionAnswer>;
 }
 
-/** What the agent is told when the user skips its question. */
 export const USER_INPUT_SKIPPED_MESSAGE =
   "The user skipped this question and will answer in the chat instead. Stop and wait for their message.";
 
-/** Preserve structured selections until the provider's reply boundary. */
 export function ComposerPendingInputPanel({
   item,
   panelRef,
@@ -29,13 +27,8 @@ export function ComposerPendingInputPanel({
     () => extractQuestions(item.payload),
     [item.payload],
   );
-  // The panel remounts on tab and session switches; a request seen before
-  // renders in place instead of easing in again.
   const ease = useEaseInOnce(item.id);
-  // A resolved request renders nothing; the transcript marker owns it.
   if (item.resolution.state !== "pending") return null;
-  // Eases up into place so the composer moving to make room reads as the
-  // agent asking something, not a layout jump.
   return (
     <div
       data-testid="pending-input-panel"

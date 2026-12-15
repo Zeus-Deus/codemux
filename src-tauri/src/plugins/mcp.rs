@@ -1,4 +1,3 @@
-//! The supported plugin MCP IPC surface; the remote denies plugins_*.
 use crate::mcp::{
     registry::{McpRegistry, McpServerRuntime, PluginMcpServer},
     runtime::McpTool,

@@ -32,7 +32,6 @@ describe("runtimeNoticeFromWarning", () => {
         rate_limit_info: { status: "allowed" },
       }),
     ).toBeNull();
-    // Missing / malformed payload also stays console-only.
     expect(runtimeNoticeFromWarning("rate limit event", null)).toBeNull();
     expect(runtimeNoticeFromWarning("rate limit event", {})).toBeNull();
     expect(
@@ -58,8 +57,6 @@ describe("runtimeNoticeFromWarning", () => {
   });
 
   it("leaves a rate_limit assistant error to the usage-limit record", () => {
-    // `usage_limit_reached` writes the transcript row and drives the resume
-    // affordance; a second "Provider error: rate_limit" line would be noise.
     expect(
       runtimeNoticeFromWarning("assistant error: rate_limit", null),
     ).toBeNull();

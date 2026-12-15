@@ -105,8 +105,6 @@ describe("parsePaneAlreadyBound", () => {
   });
 
   it("accepts the rejection as an Error whose message is the JSON", () => {
-    // Tauri surfaces command rejections as strings, but anything that
-    // round-trips through a `catch` may arrive wrapped.
     expect(parsePaneAlreadyBound(new Error(raw))).toEqual({
       paneId: "pane-7",
       threadId: "thread-winner",
@@ -151,8 +149,6 @@ describe("parsePaneAlreadyBound", () => {
 
 describe("formatProviderError — pane claim rejections", () => {
   it("turns the bare pane_not_found string into a sentence", () => {
-    // The backend returns `pane_not_found: <pane id>` (not a wire error)
-    // when the claim runs against a pane that was closed mid-start.
     expect(formatProviderError("pane_not_found: pane-7")).toBe(
       "This chat pane was closed before the session could start.",
     );

@@ -83,7 +83,6 @@ function enableFlags() {
   flagsLoaded = true;
 }
 
-/** A snapshot whose single active workspace is empty or has a real pane. */
 function activeWorkspace(
   workspaceId: string,
   empty: boolean,
@@ -113,8 +112,6 @@ describe("useEnsureDraftWhenEmpty", () => {
     homeDirSnapshot = null;
     vi.mocked(agentChatCreatePane).mockClear();
     resetDraftStore();
-    // Locally-activated ids live in a module-level set for the whole
-    // session; clear it so tests don't inherit each other's claims.
     resetLocalWorkspaceActivations();
   });
 
@@ -141,12 +138,7 @@ describe("useEnsureDraftWhenEmpty", () => {
     ["the active workspace's surface has no panes", null, activeWorkspace("ws-restored", true)],
     ["active_workspace_id points to a missing workspace", null, { active_workspace_id: "ws-stale", workspaces: [] }],
     ["the active empty workspace IS home-rooted (legacy path)", "/home/user", activeWorkspace("ws-home", true, project("/home/user"))],
-    // Without a known homeDir we cannot distinguish Home from project
-    // workspaces. The safer default is the legacy Home-draft path; once
-    // homeDir lands, subsequent effect fires can reclassify.
     ["homeDir has not resolved yet, even for a project root", null, activeWorkspace("ws-mystery", true, project("/projects/foo"))],
-    // Some workspaces (historically ad-hoc terminal workspaces) have a null
-    // project_root. Treat cwd as the authoritative root.
     ["an ad-hoc workspace's cwd is $HOME (no project_root)", "/home/user", activeWorkspace("ws-adhoc-home", true, { project_root: null, cwd: "/home/user" })],
   ] as const)("creates a Home draft when %s", (_name, homeDir, snapshot) => {
     enableFlags();
@@ -167,9 +159,6 @@ describe("useEnsureDraftWhenEmpty", () => {
     const firstId = useChatDraftStore.getState().activeHomeDraftId;
     rerender();
     rerender();
-    // Idempotent: the single-slot rule on the draft store means the
-    // second-pass getOrCreateHomeDraft returns the same draft, so
-    // activeDraftId stays stable and only one entry exists.
     expect(useChatDraftStore.getState().activeHomeDraftId).toBe(firstId);
     expect(
       Object.keys(useChatDraftStore.getState().draftsById),
@@ -178,18 +167,13 @@ describe("useEnsureDraftWhenEmpty", () => {
 
   it("creates a Home draft when workspaces transition from 1 to 0 at runtime (close-all regression)", () => {
     enableFlags();
-    // Start: one workspace, one real pane — no draft should fire.
     appStateSnapshot = activeWorkspace("ws-1", false);
     const { rerender } = renderHook(() => useEnsureDraftWhenEmpty());
     expect(useChatDraftStore.getState().activeDraftId).toBeNull();
 
-    // User closes the last workspace → workspaces array empties.
     appStateSnapshot = noWorkspaces;
     rerender();
 
-    // Hook re-fires (no firedRef guard) and creates a Home draft,
-    // so AppShell renders WorkspaceMain → DraftChatSurface instead
-    // of the full-screen EmptyState.
     const state = useChatDraftStore.getState();
     expect(state.activeHomeDraftId).not.toBeNull();
     expect(state.activeDraftId).toBe(state.activeHomeDraftId);
@@ -197,8 +181,6 @@ describe("useEnsureDraftWhenEmpty", () => {
 
   it("does not overwrite an already-active draft when workspaces hit zero", () => {
     enableFlags();
-    // User is already on a draft (e.g., they clicked "+" then closed
-    // some workspace elsewhere).
     const existing = useChatDraftStore.getState().getOrCreateHomeDraft();
     useChatDraftStore.getState().setActiveDraft(existing.draftId);
     appStateSnapshot = noWorkspaces;
@@ -212,13 +194,8 @@ describe("useEnsureDraftWhenEmpty", () => {
   it("spawns one agent_chat pane (NOT a Home draft) for an empty project workspace, even across re-renders", () => {
     enableFlags();
     homeDirSnapshot = "/home/user";
-    // Project workspace on master with no panes — the scenario the
-    // user hit when clicking the default-branch worktree in the
-    // sidebar. Without this branch the legacy Home-draft fallback
-    // would paint "What should we do today?" over their workspace.
     appStateSnapshot = activeWorkspace("ws-foo-master", true, project("/projects/foo"));
     const { rerender } = renderHook(() => useEnsureDraftWhenEmpty());
-    // Home draft must NOT be created for a project workspace.
     expect(useChatDraftStore.getState().activeDraftId).toBeNull();
     expect(agentChatCreatePane).toHaveBeenCalledTimes(1);
     expect(agentChatCreatePane).toHaveBeenCalledWith(
@@ -234,14 +211,6 @@ describe("useEnsureDraftWhenEmpty", () => {
   });
 
   it("does NOT re-spawn when only an irrelevant workspace field changes (perf — fingerprint guard)", () => {
-    // Regression guard for the audit-pass fix that switched this hook
-    // from a `[appState]` dep array to a primitive-fingerprint
-    // selector. Without the fingerprint, every backend
-    // `app-state-changed` tick (agent tokens, git polls, hook events)
-    // re-ran the effect body — walking surface trees and doing
-    // workspace lookups for nothing. The fingerprint is built from
-    // `(active_workspace_id, hasPane, project_root)` — `git_branch`
-    // is intentionally NOT in it.
     enableFlags();
     homeDirSnapshot = "/home/user";
     appStateSnapshot = activeWorkspace("ws-foo", true, { ...project("/projects/foo"), git_branch: "main" });
@@ -258,33 +227,19 @@ describe("useEnsureDraftWhenEmpty", () => {
   it("does not spawn a pane for an empty project workspace that became active without a local activation", () => {
     enableFlags();
     homeDirSnapshot = "/home/user";
-    // First render adopts whatever is active at boot. Give it a
-    // workspace that already has a pane so nothing spawns here.
     appStateSnapshot = activeWorkspace("ws-mine", false, project("/projects/mine"));
     const { rerender } = renderHook(() => useEnsureDraftWhenEmpty());
     expect(agentChatCreatePane).not.toHaveBeenCalled();
 
-    // Another client (desktop window, remote web client) creates a
-    // workspace and switches to it. `active_workspace_id` is shared, so
-    // the switch lands in OUR snapshot too — but that client is already
-    // launching the pane. Spawning one from here duplicates it.
     appStateSnapshot = activeWorkspace("ws-theirs", true, project("/projects/theirs"));
     rerender();
 
     expect(agentChatCreatePane).not.toHaveBeenCalled();
-    // And no consolation Home draft either — the workspace isn't ours
-    // to decide anything about.
     expect(useChatDraftStore.getState().activeDraftId).toBeNull();
   });
 
   it.each([
-    // The user clicked this workspace in OUR window — the one activation
-    // path records it before the snapshot catches up.
     ["a post-boot workspace once THIS client records the activation", () => noteLocalWorkspaceActivation("ws-next")],
-    // Closing or archiving the active workspace never calls
-    // `activateWorkspace`: the backend picks the next workspace itself.
-    // The command wrapper leaves this marker so the fallback still counts
-    // as ours.
     ["the workspace the backend fell back to after THIS client closed one", () => noteLocalActivationFallback()],
   ])("spawns for %s", (_name, noteActivation) => {
     enableFlags();

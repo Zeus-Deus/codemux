@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Host } from "@codemux/sdk";
 import { watchReducedMotion } from "./Backdrop";
 
-/** A host whose reduce-motion setting can be flipped, and a fake OS query. */
 function setup() {
   let appSetting = false;
   const settingListeners = new Set<(v: string) => void>();
@@ -46,8 +45,8 @@ describe("watchReducedMotion", () => {
     const seen: boolean[] = [];
     const off = watchReducedMotion(t.host, (r) => seen.push(r));
     t.setApp(true);
-    t.setOs(true); // still reduced: no repeat
-    t.setApp(false); // OS still reduces
+    t.setOs(true);
+    t.setApp(false);
     t.setOs(false);
     expect(seen).toEqual([true, false]);
     off();

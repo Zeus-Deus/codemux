@@ -144,7 +144,6 @@ it("lets a fresh navigation intent override the restored scroll position", () =>
   view.rerender(app("b"));
   view.rerender(app("a", 900));
   expect(scroll.scrollTop).toBe(900);
-  // No stale saved position is reapplied on subsequent active updates.
   view.rerender(app("a", 1200));
   expect(scroll.scrollTop).toBe(1200);
 });

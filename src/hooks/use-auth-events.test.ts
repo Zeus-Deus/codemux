@@ -43,7 +43,6 @@ import { DEFAULT_SETTINGS, useSyncedSettingsStore } from "@/stores/synced-settin
 
 const storeBootstrapSession = useAuthStore.getState().bootstrapSession;
 
-/** The backend saved the callback's token but could not verify it yet. */
 const unverifiedCallback: AuthStatePayload = {
   authenticated: false,
   user: null,

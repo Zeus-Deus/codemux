@@ -38,8 +38,6 @@ import {
   type ThreadStatus,
 } from "@/contrib/ipc";
 
-// ── Area payload types ────────────────────────────────────────────────
-
 type Icon = ComponentType<{ className?: string }>;
 
 export interface PaletteCommandData {
@@ -114,8 +112,6 @@ export interface LandingBackdropProps {
    *  scroll, a notice appearing). Read `calmRect()` again. Returns an unsubscribe. */
   onCalmChange: (handler: () => void) => () => void;
 }
-
-// ── host ──────────────────────────────────────────────────────────────
 
 export type NotifyKind = "info" | "success" | "warning" | "error";
 

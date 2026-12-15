@@ -1,11 +1,3 @@
-/**
- * Dev-only, real-UI acceptance sweep for workspace switching.
- *
- * This module is lazy-loaded by `main.tsx` only for
- * `?fixture=large&perfSweep=500`. It deliberately drives the production
- * activation function and only observes traces completed by the mounted UI;
- * it never calls the trace-marking APIs itself.
- */
 import { activateWorkspaceInteraction } from "@/lib/perf/instrumented-activate";
 import {
   clearTraces,
@@ -67,8 +59,6 @@ function statusElement(): HTMLElement {
 
   const element = document.createElement("section");
   element.id = STATUS_ID;
-  // A named region is retained by `codemux browser snapshot` (unlike static
-  // status text, which its compact accessibility-tree view prunes).
   element.setAttribute("role", "region");
   element.setAttribute("aria-live", "polite");
   element.setAttribute("aria-atomic", "true");
@@ -365,8 +355,6 @@ async function runPerformanceSweep(): Promise<PerformanceSweepValidationResult> 
       completed === PERFORMANCE_SWEEP_COUNT
     ) {
       runningStatus(completed);
-      // Paint progress before beginning the next measured interaction, so the
-      // status overlay's own DOM work cannot land inside that trace.
       await nextFrame();
     }
   }
@@ -394,8 +382,6 @@ async function runPerformanceSweep(): Promise<PerformanceSweepValidationResult> 
 
 let activeSweep: Promise<PerformanceSweepValidationResult> | null = null;
 
-/** Idempotent across React StrictMode and Vite hot updates. Reloading the URL
- * starts a fresh sweep with cleared trace evidence. */
 export function startPerformanceSweep(): Promise<PerformanceSweepValidationResult> {
   if (activeSweep) return activeSweep;
   activeSweep = runPerformanceSweep().catch((error) => {

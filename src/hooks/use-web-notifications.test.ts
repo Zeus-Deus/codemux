@@ -11,7 +11,6 @@ import { chooseNotificationDelivery, showToast } from "./use-web-notifications";
 
 describe("chooseNotificationDelivery", () => {
   it("uses a toast when the Web Notifications API is unavailable", () => {
-    // Insecure origin / old browser: no `Notification` at all.
     expect(
       chooseNotificationDelivery({
         apiAvailable: false,
@@ -19,7 +18,6 @@ describe("chooseNotificationDelivery", () => {
         pageHidden: true,
       }),
     ).toBe("toast");
-    // Even a nominally-"granted" permission can't win without the API.
     expect(
       chooseNotificationDelivery({
         apiAvailable: false,
@@ -40,8 +38,6 @@ describe("chooseNotificationDelivery", () => {
   });
 
   it("uses a toast when granted but the tab is visible", () => {
-    // User is already looking at the tab — a system notification would be
-    // redundant, so a toast is the right, quieter signal.
     expect(
       chooseNotificationDelivery({
         apiAvailable: true,

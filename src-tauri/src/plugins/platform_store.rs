@@ -1,4 +1,3 @@
-//! Plugin-only persistence. A damaged or future record is retained and refused in isolation.
 use super::platform_manifest::{valid_identifier, PlatformManifest};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -28,7 +27,6 @@ pub struct EffectReceipt {
     pub command_key: String,
     pub method: String,
     pub principal: String,
-    /// Reserved before crossing into the core service. Replays reconcile the core command receipt.
     pub state: String,
     pub result: Option<Value>,
     pub error: Option<String>,
@@ -79,7 +77,6 @@ pub struct InstallationRecord {
 
 pub struct PlatformStore {
     root: PathBuf,
-    // One app-owned store instance serializes read/modify/rename. Never held across an await.
     gate: Mutex<()>,
 }
 
@@ -201,7 +198,6 @@ impl PlatformStore {
         ids.sort();
         ids
     }
-    /// Invalid installations are returned as diagnostics; healthy siblings remain usable.
     pub fn list(&self) -> Vec<(String, Result<InstallationRecord, String>)> {
         self.ids()
             .into_iter()

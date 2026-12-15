@@ -69,7 +69,6 @@ it('does not let an older list erase a confirmed launch inserted during readback
   act(() => store.upsertDelegationTask('launch-pane', 'thread-1', taskFixture()));
   expect(hook.result.current.tasks).toHaveLength(1);
   const lengths: number[] = [];
-  // A hook observer records committed snapshots, not mocked list contents.
   const observer = renderHook(() => { const state = store.useDelegationTasks('launch-pane', 'thread-1'); lengths.push(state.tasks.length); });
   await act(async () => { resolveList([]); });
   await waitFor(() => expect(native.invoke).toHaveBeenCalledTimes(2));
@@ -128,7 +127,6 @@ it('F6 publication boundary observes lists and upserts, permits fresh reads, and
   const approval = store.delegationResponseReadBoundary('fence-pane', 'thread-1', 'task-1');
   expect(store.qualifiesDelegationTaskRead('fence-pane', 'thread-1', first)).toBe(true);
   expect(store.qualifiesDelegationTaskRead('fence-pane', 'thread-1', undefined)).toBe(false);
-  // Even identical authoritative list bytes represent a newer publication.
   await act(async () => invalidate({ payload: { parent_thread_id: 'thread-1' } }));
   await waitFor(() => expect(hook.result.current.loading).toBe(false));
   expect(store.qualifiesDelegationTaskRead('fence-pane', 'thread-1', first)).toBe(false);

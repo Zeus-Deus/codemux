@@ -4,8 +4,6 @@ import type { ChatDraft, DraftId } from "@/stores/chat-draft-store";
 import type { TerminalPreset } from "@/tauri/types";
 import { PartialPresetLaunchError } from "@/lib/partial-preset-launch";
 
-// ── Module mocks ──
-
 function currentMockAppState() {
   return Promise.resolve(
     useAppStore.getState().appState ?? {
@@ -28,15 +26,9 @@ vi.mock("@/tauri/commands", () => ({
   agentChatStartSession: vi.fn().mockResolvedValue("thread-echoed"),
   applyPreset: vi.fn().mockResolvedValue(undefined),
   createTab: vi.fn().mockResolvedValue("tab-cli"),
-  // `createEmptyWorkspace` is called with either `/home/user` (home
-  // targets since Stage C) or a project path. Return ids that
-  // reflect the caller so assertions can distinguish the two.
   createEmptyWorkspace: vi.fn((cwd: string) =>
     Promise.resolve(cwd === "/home/user" ? "ws-home" : "ws-project"),
   ),
-  // `createDeferredWorktree` now calls the *Result variant. Default cwd
-  // to null so the worktree tests keep driving cwd resolution through the
-  // store subscription (`waitForWorkspaceCwd` fallback), unchanged.
   createWorktreeWorkspaceResult: vi
     .fn()
     .mockResolvedValue({ workspaceId: "ws-worktree", cwd: null, adopted: false }),
@@ -50,15 +42,9 @@ vi.mock("@/tauri/commands", () => ({
   generateWorkspaceTitle: vi.fn().mockResolvedValue("AI Workspace Title"),
   getHomeDir: vi.fn().mockResolvedValue("/home/user"),
   renameWorkspace: vi.fn().mockResolvedValue(undefined),
-  // `waitForWorkspaceCwd` (worktree arm) polls this on its direct-fetch
-  // fallback path. Return the store's current snapshot so a poll never
-  // clobbers seeded state; the worktree tests drive resolution via the
-  // store subscription instead.
   getAppState: () => mockGetAppState(),
 }));
 
-// Naming must run on the Utility agent's model; pin a known selection so the
-// tests can assert it is the one handed to the naming IPC.
 vi.mock("@/lib/utility-agent", () => ({
   utilitySelectionFromStores: vi.fn(() => ({
     provider: "claude",
@@ -120,11 +106,6 @@ function makeActions(): SpyActions {
   };
 }
 
-/** Workspace auto-naming is fire-and-forget by design (it must not add
- *  utility-model latency to a send), so it settles AFTER
- *  `materializeAndSend` resolves. Yield to the macrotask queue to let
- *  its promise chain — generateWorkspaceTitle → title re-check → rename —
- *  run to completion before asserting on it. */
 function flushAutoName(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
@@ -184,7 +165,6 @@ describe("materializeAndSend", () => {
       cwd: "/home/deus/.codemux/workspaces/foo/main",
       adopted: false,
     });
-    // Stage C home-branch reads homeDir from the app-store cache.
     useAppStore.setState({ homeDir: "/home/user", appState: null });
   });
 
@@ -237,7 +217,6 @@ describe("materializeAndSend", () => {
       expect(agentChatStartSession).toHaveBeenCalled();
       expect(firstTurn).toHaveBeenCalledWith({ workspaceId: "ws-project", paneId: "pane-new", threadId: draft.threadId });
       expect(agentChatSendTurn).not.toHaveBeenCalled();
-      // The workflow card is the record of this send, not a user bubble.
       expect(actions.appendUserMessage).not.toHaveBeenCalled();
       expect(activateWorkspace).toHaveBeenCalledWith("ws-project");
       expect(actions.markPromoted).toHaveBeenCalled();
@@ -265,9 +244,6 @@ describe("materializeAndSend", () => {
         paneId: "pane-new",
         threadId: draft.threadId,
       });
-      // Stage C: no more getOrCreateHomeWorkspace — home targets go
-      // through createEmptyWorkspace(homeDir, { skipSetup: true })
-      // plus a best-effort rename.
       expect(createEmptyWorkspace).toHaveBeenCalledWith("/home/user", {
         skipSetup: true,
         initialChat: { provider: "claude", thread_id: draft.threadId },
@@ -284,9 +260,6 @@ describe("materializeAndSend", () => {
         "claude",
         "/home/user",
         null,
-        // The pane is published already bound to the draft's pre-minted
-        // thread, so no other client can mount it unbound and start a
-        // second session on it before `start_session` returns.
         draft.threadId,
       );
       expect(activateWorkspace).toHaveBeenCalledWith("ws-home");
@@ -306,9 +279,6 @@ describe("materializeAndSend", () => {
       const result = await materializeAndSend(draft, "hello", "/home/user", actions);
 
       expect(result.success).toBe(true);
-      // A draft submit is the user's intent for that provider; without it a
-      // failed start_session would leave the mounted pane gated until the
-      // user clicked it.
       expect(intentAtCreate).toBe(true);
       expect(useProviderRuntimeIntent.getState().providers.claude).toBeUndefined();
     });
@@ -335,9 +305,6 @@ describe("materializeAndSend", () => {
         null,
         draft.threadId,
       );
-      // A current-checkout workspace creates no branch, so nothing else
-      // would ever name it — without this it keeps the backend default
-      // (`Workspace 58`) forever. The title comes from the Utility agent.
       await flushAutoName();
       expect(generateWorkspaceTitle).toHaveBeenCalledWith("hello", UTILITY);
       expect(generateBranchName).not.toHaveBeenCalled();
@@ -348,10 +315,6 @@ describe("materializeAndSend", () => {
     });
 
     it("auto-naming does not block the send", async () => {
-      // The namer shells out to the utility CLI (seconds). If the send
-      // awaited it, first-send latency on the most common flow would
-      // regress by seconds — so a namer that never settles must still
-      // let the whole send complete.
       const actions = makeActions();
       vi.mocked(generateWorkspaceTitle).mockReturnValueOnce(
         new Promise(() => {}) as Promise<string | null>,
@@ -380,8 +343,6 @@ describe("materializeAndSend", () => {
       const draft = makeDraft({
         target: kind === "home" ? { kind } : { kind, projectPath: cwd },
       });
-      // An empty or whitespace-only first message has no title to derive —
-      // the caller must skip the rename, keeping the default.
       await materializeAndSend(draft, "   ", cwd, actions);
 
       await flushAutoName();
@@ -500,8 +461,6 @@ describe("materializeAndSend", () => {
         skill_ids: [],
         skill_text: null,
         include_plugins: true,
-        // Stage 6 — images default to empty array when no
-        // attachments are passed to materializeAndSend.
         images: [],
         model_override: null,
         effort_override: "high",
@@ -530,10 +489,6 @@ describe("materializeAndSend", () => {
 
       await materializeAndSend(makeDraft(), "hello", "/home/user", actions);
 
-      // Slice seed (at minimum setModel) must land between ensureThread
-      // and appendUserMessage, so the append sees a fully-populated
-      // slice and later subscribers (AgentChatPane) don't find a slice
-      // with `model: null`.
       expect(order).toEqual([
         "ensureThread",
         "setModel",
@@ -549,8 +504,6 @@ describe("materializeAndSend", () => {
       await materializeAndSend(draft, "first turn text", "/home/user", actions);
 
       expect(actions.ensureThread).toHaveBeenCalledWith("tid-7");
-      // The optimistic append now carries a client nonce (for rollback on
-      // a failed first send); images default to `[]`.
       expect(actions.appendUserMessage).toHaveBeenCalledWith(
         "tid-7",
         "first turn text",
@@ -660,9 +613,6 @@ describe("materializeAndSend", () => {
       expect(agentChatStartSession).not.toHaveBeenCalled();
       expect(agentChatSendTurn).not.toHaveBeenCalled();
       expect(activateWorkspace).not.toHaveBeenCalled();
-      // Instant feedback appends the optimistic bubble up front, so a
-      // workspace-create failure rolls it back by nonce rather than
-      // leaving an orphan (the append precedes creation now).
       expect(actions.appendUserMessage).toHaveBeenCalledTimes(1);
       const nonce = actions.appendUserMessage.mock.calls[0][2];
       expect(actions.removeUserMessageByNonce).toHaveBeenCalledWith(
@@ -690,8 +640,6 @@ describe("materializeAndSend", () => {
       expect(agentChatStartSession).not.toHaveBeenCalled();
       expect(agentChatSendTurn).not.toHaveBeenCalled();
       expect(activateWorkspace).not.toHaveBeenCalled();
-      // The workspace was created but not rolled back — matches the
-      // failure policy locked in for Stage C.
       expect(createEmptyWorkspace).toHaveBeenCalled();
     });
 
@@ -714,8 +662,6 @@ describe("materializeAndSend", () => {
         "session boom",
       );
       expect(actions.markPromoted).not.toHaveBeenCalled();
-      // Optimistic write happened before the failing step, and is rolled
-      // back with the same nonce the append used.
       expect(actions.appendUserMessage).toHaveBeenCalledTimes(1);
       const nonce = actions.appendUserMessage.mock.calls[0][2];
       expect(actions.removeUserMessageByNonce).toHaveBeenCalledWith(
@@ -743,15 +689,11 @@ describe("materializeAndSend", () => {
       expect(actions.markSendFailed).toHaveBeenCalledWith("draft-1", "turn boom");
       expect(actions.markPromoted).not.toHaveBeenCalled();
       expect(activateWorkspace).not.toHaveBeenCalled();
-      // Everything before the failing step ran.
       expect(agentChatCreatePane).toHaveBeenCalled();
       expect(agentChatStartSession).toHaveBeenCalled();
       expect(actions.appendUserMessage).toHaveBeenCalled();
     });
 
-    // Provider commands reject with a JSON `SerializableProviderError`. It
-    // lands in `draft.lastSendError`, which the draft composer shows
-    // verbatim — so it must be formatted here, not dumped.
     it.each([
       {
         name: "a plain string verbatim",
@@ -764,7 +706,6 @@ describe("materializeAndSend", () => {
         error: "Claude CLI is not authenticated. Run `claude login`.",
       },
       {
-        // Tauri's JS bridge sometimes wraps the rejection in an Error.
         name: "a provider error delivered as an Error message",
         rejection: new Error(JSON.stringify({ kind: "session_closed", provider: "codex" })),
         error: "The chat session has been closed. Try sending again to restart it.",
@@ -782,11 +723,6 @@ describe("materializeAndSend", () => {
 
   describe("deferred worktree creation (Thread Scope redesign)", () => {
     function seedCreatedWorktreeWorkspace(cwd: string) {
-      // `createDeferredWorktree` resolves the new workspace's real cwd
-      // by reading it back from the app-store — `emit_app_state` fires
-      // synchronously inside `create_worktree_workspace` before the
-      // Tauri invoke resolves in production. Mirrors
-      // `prestart-worktree-session.ts`'s same trick.
       useAppStore.setState({
         homeDir: "/home/user",
         appState: {
@@ -843,10 +779,7 @@ describe("materializeAndSend", () => {
         null,
         { provider: "claude", thread_id: draft.threadId },
       );
-      // The project's own checkout is never touched.
       expect(createEmptyWorkspace).not.toHaveBeenCalled();
-      // Pane + session launch inside the NEW worktree's cwd, not the
-      // caller-supplied `/projects/foo`.
       expect(agentChatCreatePane).toHaveBeenCalledWith(
         "ws-worktree",
         "claude",
@@ -856,7 +789,6 @@ describe("materializeAndSend", () => {
       );
       const [, , startInput] = vi.mocked(agentChatStartSession).mock.calls[0];
       expect(startInput.cwd).toBe("/projects/foo-ai-named-branch");
-      // The branch stays a slug; the workspace gets its own readable title.
       await flushAutoName();
       expect(generateWorkspaceTitle).toHaveBeenCalledWith("fix the login bug", UTILITY);
       expect(renameWorkspace).toHaveBeenCalledWith("ws-worktree", "AI Workspace Title");
@@ -1000,9 +932,7 @@ describe("materializeAndSend", () => {
       expect(result.success).toBe(true);
       expect(createWorktreeWorkspaceResult).not.toHaveBeenCalled();
       expect(generateRandomBranchName).not.toHaveBeenCalled();
-      // Falls through to the ordinary project-target path.
       expect(createEmptyWorkspace).toHaveBeenCalledWith("/projects/foo", { initialChat: { provider: "claude", thread_id: draft.threadId } });
-      // No branch is cut, so the branch namer never runs.
       await flushAutoName();
       expect(generateBranchName).not.toHaveBeenCalled();
       expect(createWorktreeWorkspaceResult).not.toHaveBeenCalled();
@@ -1071,10 +1001,6 @@ describe("materializeAndSend", () => {
     });
 
     it("waits for the app-store to hydrate the worktree AFTER a delay, then launches at the WORKTREE cwd", async () => {
-      // Reproduce the real race (PR #142 deferred-worktree cwd bug): the store does NOT yet
-      // hold the new worktree when `create_worktree_workspace` resolves.
-      // The app-state event lands ~asynchronously; the pane + session
-      // must still launch inside the worktree, never the project root.
       useAppStore.setState({
         homeDir: "/home/user",
         appState: {
@@ -1124,7 +1050,6 @@ describe("materializeAndSend", () => {
       const result = await promise;
 
       expect(result.success).toBe(true);
-      // NEVER the parent `/projects/foo`.
       expect(agentChatCreatePane).toHaveBeenCalledWith(
         "ws-worktree",
         "claude",
@@ -1138,8 +1063,6 @@ describe("materializeAndSend", () => {
 
     it("HARD INVARIANT: never hydrates → fails the send safely, session NEVER started at the project root", async () => {
       vi.useFakeTimers();
-      // Store never gains the worktree workspace — the app-state event
-      // is dropped/never delivered.
       useAppStore.setState({
         homeDir: "/home/user",
         appState: {
@@ -1167,7 +1090,6 @@ describe("materializeAndSend", () => {
         [],
         "/projects/foo",
       );
-      // Drive past the resolver's timeout (default 5s).
       await vi.advanceTimersByTimeAsync(6_000);
       const result = await promise;
       vi.useRealTimers();
@@ -1218,7 +1140,6 @@ describe("materializeAndSend", () => {
       );
       const [, , startInput] = vi.mocked(agentChatStartSession).mock.calls[0];
       expect(startInput.cwd).toBe("/home/deus");
-      // Home threads are titled from the first message.
       expect(renameWorkspace).toHaveBeenCalledWith("ws-device", expect.any(String));
     });
 
@@ -1248,12 +1169,10 @@ describe("materializeAndSend", () => {
         initialChat: { provider: "claude", thread_id: draft.threadId },
         select: false,
       });
-      // Nothing is created on this machine.
       expect(createWorktreeWorkspaceResult).not.toHaveBeenCalled();
       expect(createEmptyWorkspace).not.toHaveBeenCalled();
       const [, , startInput] = vi.mocked(agentChatStartSession).mock.calls[0];
       expect(startInput.cwd).toBe("/home/deus/.codemux/workspaces/foo/main");
-      // The device worktree gets a readable title separate from its branch.
       await flushAutoName();
       expect(renameWorkspace).toHaveBeenCalledWith("ws-device", "AI Workspace Title");
     });
@@ -1272,7 +1191,6 @@ describe("materializeAndSend", () => {
       expect(createWorkspaceOnHost).toHaveBeenCalledWith(
         expect.objectContaining({ projectPath: "/projects/foo", branch: null, newBranch: false }),
       );
-      // Named after the first message, like a local current-checkout thread.
       await flushAutoName();
       expect(renameWorkspace).toHaveBeenCalledWith("ws-device", "AI Workspace Title");
     });
@@ -1305,7 +1223,6 @@ describe("materializeAndSend", () => {
 
       expect(result).toEqual({ success: false, error: DEVICE_SKILLS_UNSUPPORTED });
       expect(actions.markSendFailed).toHaveBeenCalledWith("draft-1", DEVICE_SKILLS_UNSUPPORTED);
-      // Nothing was created or shown, so nothing needs rolling back.
       expect(actions.appendUserMessage).not.toHaveBeenCalled();
       expect(createWorkspaceOnHost).not.toHaveBeenCalled();
       expect(agentChatCreatePane).not.toHaveBeenCalled();
@@ -1394,8 +1311,6 @@ describe("materializeAndSend", () => {
   });
 });
 
-// ── materializeWithPreset ──
-
 function makePreset(overrides: Partial<TerminalPreset> = {}): TerminalPreset {
   return {
     id: "builtin-claude",
@@ -1433,7 +1348,6 @@ describe("materializeWithPreset", () => {
       );
     vi.mocked(getHomeDir).mockClear().mockResolvedValue("/home/user");
     vi.mocked(renameWorkspace).mockClear().mockResolvedValue(undefined);
-    // Stage C home-branch reads homeDir from the app-store cache.
     useAppStore.setState({ homeDir: "/home/user" });
   });
 
@@ -1460,7 +1374,6 @@ describe("materializeWithPreset", () => {
         true,
         "tab-cli",
       );
-      // CLI path does not mint its own chat pane / session / turn.
       expect(agentChatCreatePane).not.toHaveBeenCalled();
       expect(agentChatStartSession).not.toHaveBeenCalled();
       expect(agentChatSendTurn).not.toHaveBeenCalled();
@@ -1550,7 +1463,6 @@ describe("materializeWithPreset", () => {
         "Terminal shell is not writable",
       );
       expect(actions.markPromoted).not.toHaveBeenCalled();
-      // The workspace was created but not rolled back (locked policy).
       expect(createEmptyWorkspace).toHaveBeenCalled();
       expect(activateWorkspace).toHaveBeenCalled();
     });
@@ -1647,7 +1559,6 @@ describe("materializeWithPreset", () => {
       );
 
       expect(result.success).toBe(true);
-      // The same request the composer send builds.
       expect(createWorkspaceOnHost).toHaveBeenCalledWith({
         hostId: 2,
         projectPath: "/projects/foo",
@@ -1666,7 +1577,6 @@ describe("materializeWithPreset", () => {
       );
       const [, , startInput] = vi.mocked(agentChatStartSession).mock.calls[0];
       expect(startInput.cwd).toBe("/home/deus/.codemux/workspaces/foo/fix-login");
-      // Skills are not relisted on this machine for a device thread.
       expect(actions.refreshSkillSelection).not.toHaveBeenCalled();
       expect(agentChatSendTurn).toHaveBeenCalledWith(
         "claude",
@@ -1831,7 +1741,6 @@ describe("materializeWithPreset", () => {
       const [, , startInput] = vi.mocked(agentChatStartSession).mock.calls[0];
       expect(startInput.thread_id).toBe(draft.threadId);
       expect(agentChatSendTurn).toHaveBeenCalledTimes(1);
-      // CLI path must not fire for a ChatAgent preset.
       expect(applyPreset).not.toHaveBeenCalled();
       expect(actions.markPromoted).toHaveBeenCalled();
     });
@@ -1843,11 +1752,7 @@ describe("materializeWithPreset", () => {
 
       await materializeWithPreset(draft, preset, "hi", actions);
 
-      // Cwd for the agent session still comes from `getHomeDir()`
-      // (via `resolveCwdForTarget`).
       expect(getHomeDir).toHaveBeenCalled();
-      // Workspace is created fresh under $HOME (no more
-      // getOrCreateHomeWorkspace) and renamed to the prompt.
       expect(createEmptyWorkspace).toHaveBeenCalledWith("/home/user", {
         skipSetup: true,
         initialChat: { provider: "claude", thread_id: draft.threadId },
@@ -1893,7 +1798,6 @@ describe("materializeWithPreset", () => {
       expect(agentChatStartSession).toHaveBeenCalled();
       expect(agentChatSendTurn).not.toHaveBeenCalled();
       expect(actions.appendUserMessage).not.toHaveBeenCalled();
-      // ensureThread still runs so AgentChatPane picks up a clean slice.
       expect(actions.ensureThread).toHaveBeenCalledWith(draft.threadId);
     });
 
@@ -1928,7 +1832,6 @@ describe("materializeWithPreset", () => {
 
       await materializeWithPreset(draft, preset, "hi", actions);
 
-      // The optimistic user message is seeded BEFORE start_session.
       expect(actions.appendUserMessage).toHaveBeenCalledWith(
         draft.threadId,
         "hi",
@@ -1951,8 +1854,6 @@ describe("materializeWithPreset", () => {
 
       await materializeWithPreset(draft, preset, "", actions);
 
-      // Slice config lands even without a first turn — the picker
-      // state must be available as soon as the pane mounts.
       expect(actions.setModel).toHaveBeenCalledWith(
         draft.threadId,
         "claude-opus-4-7",
@@ -2011,8 +1912,8 @@ describe("materializeWithPreset", () => {
       const actions = makeActions();
       const draft = makeDraft({
         target: { kind: "project", projectPath: "/projects/foo" },
-        permissionMode: "bypassPermissions", // user picker
-        mode: "plan", // pill trumps the picker
+        permissionMode: "bypassPermissions",
+        mode: "plan",
       });
 
       await materializeAndSend(draft, "hi", "/projects/foo", actions);
@@ -2038,7 +1939,6 @@ describe("materializeWithPreset", () => {
 
       await materializeAndSend(draft, "hi", "/projects/foo", actions);
 
-      // Codex has no "plan" sandbox: Plan rides on the turn, not the session.
       expect(agentChatStartSession).toHaveBeenCalledWith(
         "pane-new",
         "codex",
@@ -2139,8 +2039,6 @@ describe("materializeWithPreset", () => {
 
       await materializeAndSend(draft, userText, "/projects/foo", actions);
 
-      // Transcript echo: raw user text (no ASK wrapper). The optimistic
-      // append carries a client nonce (for rollback on a failed send).
       expect(actions.appendUserMessage).toHaveBeenCalledWith(
         draft.threadId,
         userText,
@@ -2148,7 +2046,6 @@ describe("materializeWithPreset", () => {
         [],
       );
 
-      // SDK send: wrapper applied.
       const sendCall = vi.mocked(agentChatSendTurn).mock.calls[0]!;
       const { text: sentText, permission_mode_override } = sendCall[1];
       expect(permission_mode_override).toBe("ask");
@@ -2204,10 +2101,6 @@ describe("materializeWithPreset", () => {
 });
 
 describe("autoNameWorkspace", () => {
-  /** Seed the store with one workspace wearing `title`, so the
-   *  apply-time guard has something real to read. `dirPath` and `branch`
-   *  matter because a backend default title IS the directory name, or the
-   *  branch for a worktree workspace. */
   function seedWorkspace(
     workspaceId: string,
     title: string,
@@ -2241,11 +2134,7 @@ describe("autoNameWorkspace", () => {
 
   it.each([
     { name: "the backend default title", title: "Workspace 58", branch: null },
-    // "Open project" / "Clone" workspaces land on the directory name, so a
-    // first prompt must still be able to upgrade them.
     { name: "the directory-name default", title: "foo", branch: null },
-    // The backend titles a worktree workspace with its branch; the title
-    // and branch are meant to differ, so the branch slug is replaceable.
     { name: "its branch name", title: "fix-sidebar", branch: "fix-sidebar" },
   ])("titles a workspace still wearing $name", async ({ title, branch }) => {
     seedWorkspace("ws-58", title, "/projects/foo", branch);
@@ -2256,9 +2145,6 @@ describe("autoNameWorkspace", () => {
   });
 
   it("never clobbers a user-chosen title", async () => {
-    // The pane path runs against workspaces that may have existed for
-    // days — a name the user already set is the one signal we must not
-    // destroy.
     seedWorkspace("ws-58", "my important work", "/projects/foo", "fix-sidebar");
     autoNameWorkspace("ws-58", "hello");
     await flushAutoName();
@@ -2266,9 +2152,6 @@ describe("autoNameWorkspace", () => {
   });
 
   it("re-checks the title AFTER the AI call, not before", async () => {
-    // The namer takes seconds; a user can rename the workspace during
-    // that window. Reading the guard at call time would race and
-    // overwrite them.
     seedWorkspace("ws-58", "Workspace 58");
     let release!: (title: string) => void;
     vi.mocked(generateWorkspaceTitle).mockReturnValueOnce(
@@ -2279,7 +2162,6 @@ describe("autoNameWorkspace", () => {
 
     autoNameWorkspace("ws-58", "hello");
     await flushAutoName();
-    // User renames mid-flight.
     seedWorkspace("ws-58", "my important work");
     release("Fix Sidebar Ordering");
     await flushAutoName();
@@ -2288,9 +2170,6 @@ describe("autoNameWorkspace", () => {
   });
 
   it("names a workspace the store hasn't hydrated yet", async () => {
-    // A just-created workspace reaches the store via the async
-    // `app-state-changed` event. Absence is not evidence of a
-    // user-chosen name, so naming must still proceed.
     autoNameWorkspace("ws-brand-new", "hello");
     await flushAutoName();
     expect(renameWorkspace).toHaveBeenCalledWith(
@@ -2300,7 +2179,6 @@ describe("autoNameWorkspace", () => {
   });
 
   it.each([
-    // `null` covers no Utility model, a timeout, or an unusable reply.
     { how: "no title is generated", stub: () => vi.mocked(generateWorkspaceTitle).mockResolvedValueOnce(null) },
     { how: "the namer IPC rejects", stub: () => vi.mocked(generateWorkspaceTitle).mockRejectedValueOnce(new Error("no ipc")) },
   ])("falls back to the message text when $how", async ({ stub }) => {
@@ -2311,7 +2189,6 @@ describe("autoNameWorkspace", () => {
     autoNameWorkspace("ws-58", "fix the sidebar");
     await flushAutoName();
 
-    // Truncated message text still beats leaving `Workspace 58`.
     expect(renameWorkspace).toHaveBeenCalledWith("ws-58", "fix the sidebar");
     warnSpy.mockRestore();
   });
@@ -2329,7 +2206,6 @@ describe("autoNameWorkspace", () => {
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     seedWorkspace("ws-58", "Workspace 58");
 
-    // Returns void — a naming failure must never reach the send path.
     expect(autoNameWorkspace("ws-58", "hello")).toBeUndefined();
     await flushAutoName();
 

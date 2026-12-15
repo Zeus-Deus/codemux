@@ -5,17 +5,6 @@ import {
 } from "@/stores/provider-capabilities-store";
 import type { AgentChatProviderKind } from "@/tauri/types";
 
-/**
- * Fallback model id per provider when the capabilities store hasn't
- * hydrated yet (called at draft creation on the first tick of App
- * mount, before the async `listChatProviderCapabilities` round-trip
- * resolves). Kept as a tiny table so the rest of the codebase never
- * reaches for a hardcoded model id.
- *
- * Any entry here is superseded the moment `provider-capabilities-store`
- * reports real data; the fallback's only job is to make `defaultModelId`
- * synchronous and non-null.
- */
 const FALLBACK_DEFAULT_MODEL_BY_PROVIDER: Record<AgentChatProviderKind, string | null> = {
   // The CLI's own `default` alias: it launches whatever the installed
   // Claude Code currently recommends, and `selectModel` resolves it to the
@@ -23,35 +12,17 @@ const FALLBACK_DEFAULT_MODEL_BY_PROVIDER: Record<AgentChatProviderKind, string |
   // stale with every model release and silently pins drafts to it.
   claude: "default",
   codex: "gpt-5.4",
-  // Cursor resolves this provider-native alias until its live ACP model
-  // catalogue has hydrated. No concrete Cursor model is hardcoded.
   cursor: "default",
-  // Grok's ACP server owns the live model catalogue. The bootstrap value
-  // means "leave ACP on its provider-native default" until that catalogue
-  // hydrates, so new Grok releases never require a Codemux update.
   grok: "default",
-  // Antigravity lists the account's models only in a signed-in session;
-  // `default` leaves the session on Antigravity's own choice until then.
   antigravity: "default",
   hermes: "profile_default",
   acp: null,
-  // Step 12 Stage 1 placeholder. OpenCode capabilities are harvested
-  // live in Stage 2 and effectively zero out this fallback once the
-  // store hydrates; the slug here follows OpenCode's own
-  // `${providerId}/${modelId}` shape so any code path that does
-  // happen to read the bare fallback during the brief
-  // pre-hydration window still produces a recognisable identifier.
   opencode: "anthropic/claude-sonnet-4-6",
 };
 
 const CLAUDE_MODEL_ID =
   /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?(?:\[[^\]]+\])?$/;
 
-/** Human label for a model id the roster can't resolve (capabilities not
- *  hydrated yet, or a thread started on a model the CLI no longer lists).
- *  Provider aliases read as "Default" and Claude's versioned ids as
- *  "Claude Opus 4.8"; anything else keeps its id, which is the only
- *  truthful name available. */
 export function fallbackModelLabel(modelId: string): string {
   if (modelId === "default") return "Default";
   const claude = CLAUDE_MODEL_ID.exec(modelId);
@@ -87,23 +58,6 @@ const FALLBACK_DEFAULT_PERMISSION_MODE_BY_PROVIDER: Record<
   opencode: null,
 };
 
-/**
- * Providers Codemux can drive as a ONE-SHOT, non-interactive CLI.
- *
- * Chat providers speak a long-lived session protocol; the background
- * text-generation features (utility agent, commit messages, merge
- * resolution) instead shell out once, pipe a prompt in, and read the
- * answer back. Two Rust dispatchers own that shape —
- * `utility_ai.rs::build_invocation` and `ai.rs::build_resolver_argv` —
- * and both know exactly these three CLIs.
- *
- * Cursor is deliberately absent: `cursor-agent` ships no equivalent
- * non-interactive mode, so a Cursor selection would either fail with
- * `utility_provider_unsupported` or (in the resolver's case) silently
- * fall through to the `claude` binary carrying a Cursor model slug.
- * Every picker bound to one of those backends passes this list as its
- * `allowedProviders` so the choice cannot be made in the first place.
- */
 export const NON_INTERACTIVE_CLI_PROVIDERS: ReadonlyArray<AgentChatProviderKind> =
   ["claude", "codex", "opencode"];
 
@@ -137,9 +91,6 @@ const REQUESTS_SURVIVE_SESSION_RESTART_BY_PROVIDER: Record<
   opencode: true,
 };
 
-/** Predicate form of {@link REQUESTS_SURVIVE_SESSION_RESTART_BY_PROVIDER}.
- *  An unknown / absent provider is treated as NOT surviving, matching the
- *  backend trait default. */
 export function providerRequestsSurviveSessionRestart(
   provider: AgentChatProviderKind | null | undefined,
 ): boolean {
@@ -161,13 +112,6 @@ export function defaultModelId(provider: AgentChatProviderKind): string | null {
   return caps?.models[0]?.id ?? FALLBACK_DEFAULT_MODEL_BY_PROVIDER[provider];
 }
 
-/** Resolve the active provider's native default permission-mode value.
- *
- * This is the single frontend source for launch defaults. Callers must not
- * substitute a provider-agnostic value: an unknown mode is omitted by the
- * Codex adapter, which makes the app-server fall back to prompting even when
- * the picker visually says Full access.
- */
 export function defaultPermissionModeForProvider(
   provider: AgentChatProviderKind,
 ): string | null {
@@ -181,13 +125,6 @@ export function defaultPermissionModeForProvider(
   );
 }
 
-/** List the provider's models as `{ id, label, description }` for
- *  picker rendering. `description` carries the backend's resolved
- *  version + blurb (e.g. Claude's
- *  "Opus 4.8 with 1M context · Best for everyday, complex tasks"),
- *  `null` when none was supplied. Returns `[]` when capabilities
- *  aren't hydrated — the picker renders its CommandEmpty state in
- *  that case. */
 export function modelsForProvider(
   provider: AgentChatProviderKind,
 ): Array<{ id: string; label: string; description: string | null }> {
@@ -204,12 +141,6 @@ export function modelsForProvider(
   );
 }
 
-/** Look up a model's display label by id. Falls back to
- *  {@link fallbackModelLabel} when the model is not in the capabilities
- *  payload (or caps haven't hydrated). Routed through `selectModel` so a persisted `"default"`
- *  id from before the alias fold resolves to `models[0]`'s label — the
- *  concrete model the alias pointed at — instead of showing the raw
- *  string. */
 export function modelLabel(
   provider: AgentChatProviderKind,
   modelId: string,

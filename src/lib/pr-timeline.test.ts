@@ -69,7 +69,6 @@ function run(over: Partial<AgentRunRecord> = {}): AgentRunRecord {
     workspaceId: "ws-1",
     workspaceTitle: "this workspace",
     threadTabId: "tab-9",
-    // Deliberately between the two host events.
     createdAt: T0 + 60 * 60_000,
     ...over,
   };
@@ -101,14 +100,9 @@ describe("the timeline model", () => {
     const everything = buildTimeline({ ...args, filter: "everything" });
     const hostOnly = buildTimeline({ ...args, filter: "host" });
 
-    // Opened is synthesized and always leads; the run interleaves by its
-    // own timestamp rather than being appended to either group.
     expect(ids(everything)).toEqual(["opened", "e1", "run-1", "e2"]);
     expect(everything[2].type).toBe("agent");
-    // The point of the filter: what a teammate would see, with the host
-    // entries in exactly the order they were already in.
     expect(ids(hostOnly)).toEqual(["opened", "e1", "e2"]);
-    // No checks, no synthesized checks row.
     expect(everything.some((e) => e.type === "checks")).toBe(false);
   });
 
@@ -149,11 +143,8 @@ describe("the synthesized checks row", () => {
   it("reads the live checks query rather than the timeline payload, and is always last", () => {
     const entries = buildTimeline({
       pr: pr(),
-      // The host history says nothing at all about checks…
       events: HOST_EVENTS,
-      // A run is newer than the opened row but the checks row still trails it.
       runs: [run()],
-      // …and the row still reflects what the checks query returned.
       checks: [
         check("build", "pass"),
         check("lint", "pass"),

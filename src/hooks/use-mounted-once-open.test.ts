@@ -14,7 +14,6 @@ describe("useMountedOnceOpen", () => {
     rerender({ open: true });
     expect(result.current).toBe(true);
 
-    // Closing keeps it mounted so the dialog's exit animation can play.
     rerender({ open: false });
     expect(result.current).toBe(true);
   });

@@ -11,8 +11,6 @@ describe("relativeTime", () => {
   it.each([
     [0, "just now"],
     [59, "just now"],
-    // Pulled mtime ahead of the local clock: render gracefully instead of
-    // "-1 minute ago".
     [-30, "just now"],
     [60, "1 minute ago"],
     [119, "1 minute ago"],
@@ -32,8 +30,6 @@ describe("relativeTime", () => {
   it("falls back to a locale date string for >= 7 days old", () => {
     const oldDate = new Date("2026-04-01T12:00:00Z");
     const result = relativeTime(oldDate, NOW);
-    // We can't pin the exact format (locale-dependent) but the
-    // result must be the absolute date, not a relative phrase.
     expect(result).not.toContain("ago");
     expect(result).toBe(oldDate.toLocaleDateString());
   });

@@ -46,7 +46,6 @@ export function randomUUID(): string {
 
   const bytes = new Uint8Array(16);
   fillRandomBytes(bytes);
-  // Version 4 in the high nibble of byte 6, variant 10xx in byte 8.
   bytes[6] = (bytes[6] & 0x0f) | 0x40;
   bytes[8] = (bytes[8] & 0x3f) | 0x80;
 

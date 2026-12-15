@@ -116,7 +116,6 @@ describe("invoke routing", () => {
     await expect(internals().invoke("plugin:process|exit")).resolves.toBeNull();
     await expect(internals().invoke("plugin:window|is_maximized")).resolves.toBe(false);
     await expect(internals().invoke("plugin:window|scale_factor")).resolves.toBe(1);
-    // None of these produced an invoke frame.
     expect(ws.parsedSent().some((m) => m.t === "invoke")).toBe(false);
   });
 
@@ -147,8 +146,6 @@ describe("terminal attach serialization", () => {
     const b = internals().invoke("attach_pty_output", { sessionId: "b" });
     await flushMicrotasks();
     expect(attaches(ws)).toHaveLength(1);
-    // Other commands are not held behind the replay. Never answered, so
-    // closing the transport in teardown rejects it.
     void internals().invoke("get_app_state", {}).catch(() => undefined);
     expect(ws.lastSent()).toMatchObject({ cmd: "get_app_state" });
 
@@ -171,8 +168,6 @@ describe("terminal attach serialization", () => {
 
     ws.drop();
     await rejected;
-    // The queued attach is not wedged: it runs next, and fails fast while
-    // the socket is down instead of waiting on the dead one.
     await expect(b).rejects.toThrow(/not connected/);
     const c = internals().invoke("attach_pty_output", { sessionId: "c" });
     await expect(c).rejects.toThrow(/not connected/);
@@ -205,8 +200,6 @@ describe("event listen/unlisten refcounting", () => {
 
     eventInternals().unregisterListener(event, eventId);
     await i.invoke("plugin:event|unlisten", { event, eventId });
-    // A channel frame looks up the same callback table directly. Going
-    // through the event map would only verify the listener row was removed.
     ws.recvText({ t: "chan", ch: cb, idx: 0, data: "late" });
     expect(received).toHaveLength(1);
   });
@@ -238,7 +231,6 @@ describe("event listen/unlisten refcounting", () => {
       ws.parsedSent().filter((m) => m.t === "unlisten" && m.event === "evt"),
     ).toHaveLength(0);
 
-    // Last listener → exactly one unlisten frame.
     eventInternals().unregisterListener("evt", eid2);
     await i.invoke("plugin:event|unlisten", { event: "evt", eventId: eid2 });
     expect(
@@ -276,7 +268,6 @@ describe("channel machinery (real @tauri-apps Channel)", () => {
     const channel = new Channel<unknown>();
     channel.onmessage = (m) => messages.push(m);
 
-    // The channel serializes into invoke args as "__CHANNEL__:<id>".
     const p = internals().invoke("attach_pty_output", {
       sessionId: "s1",
       channel,
@@ -288,8 +279,6 @@ describe("channel machinery (real @tauri-apps Channel)", () => {
     ws.recvText({ t: "ok", id: sent.id, data: 0 });
     await p;
 
-    // Deliver OUT OF ORDER: idx 1 (binary) before idx 0 (JSON). The
-    // Channel must buffer idx 1 until idx 0 arrives, then flush in order.
     ws.recvBinary(buildBinaryFrame(channel.id, 1, new Uint8Array([65, 66])));
     expect(messages).toHaveLength(0);
 

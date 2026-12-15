@@ -46,9 +46,6 @@ import {
   setJumpTargets,
 } from "@/components/layout/sidebar-inbox-jump";
 
-// A fake KeyboardEvent — dispatch only uses the second arg when it needs to
-// call preventDefault via the caller, not inside dispatch itself, so a stub
-// is fine for closeOverlay-path testing.
 const FAKE_EVENT = new KeyboardEvent("keydown", { key: "Escape" });
 
 beforeEach(() => {
@@ -66,8 +63,6 @@ beforeEach(() => {
     themeStudio: null,
     showShortcutsSheet: false,
   });
-  // Restore the store's boot state (GUI on) so a case that opts out
-  // doesn't leak into the next one.
   const initialFlags = useFeatureFlags.getInitialState();
   useFeatureFlags.setState({
     enableAgentChat: initialFlags.enableAgentChat,
@@ -138,9 +133,6 @@ describe("use-keyboard-shortcuts dispatch — workspace cycling", () => {
   });
 
   it("skips activation entirely when the cycle resolves to the current workspace", () => {
-    // Single workspace: next/prev wrap back onto the active id. Running the
-    // activation anyway would clear an open draft composer (and fire an IPC)
-    // for a switch that never happens.
     useAppStore.setState({
       appState: {
         active_workspace_id: "ws-only",
@@ -157,7 +149,6 @@ describe("use-keyboard-shortcuts dispatch — workspace cycling", () => {
 
     expect(activateWorkspace).not.toHaveBeenCalled();
     expect(useAppStore.getState().pendingActiveWorkspaceId).toBeNull();
-    // The open draft view is untouched — no optimistic clear ever ran.
     expect(useChatDraftStore.getState().activeDraftId).toBe(draft.draftId);
   });
 });
@@ -171,7 +162,6 @@ describe("use-keyboard-shortcuts dispatch — closeOverlay precedence", () => {
     expect(dispatch("closeOverlay", consumed)).toBe(false);
     expect(useUIStore.getState().showSettings).toBe(true);
 
-    // A plain Escape still closes it.
     expect(dispatch("closeOverlay", FAKE_EVENT)).toBe(true);
     expect(useUIStore.getState().showSettings).toBe(false);
   });
@@ -204,12 +194,9 @@ describe("use-keyboard-shortcuts dispatch — closeOverlay precedence", () => {
   });
 
   it("returns false for an unknown actionId", () => {
-    // Sanity check — dispatch should not swallow unrelated actions even when
-    // state that closeOverlay cares about is set.
     useUIStore.setState({ showSettings: true });
     const handled = dispatch("someOtherAction", FAKE_EVENT);
     expect(handled).toBe(false);
-    // And settings stays open.
     expect(useUIStore.getState().showSettings).toBe(true);
   });
 
@@ -222,8 +209,6 @@ describe("use-keyboard-shortcuts dispatch — closeOverlay precedence", () => {
       expect(handled).toBe(true);
       const s = useUIStore.getState();
       expect(s.onboardingProjectDir).toBeNull();
-      // And Escape counts as "onboarding seen" so Escape-dismissal doesn't
-      // re-arm on the next project open.
       expect(s.hasSeenOnboarding).toBe(true);
     });
 
@@ -286,7 +271,6 @@ describe("use-keyboard-shortcuts dispatch — closeOverlay precedence", () => {
       } finally {
         sheet.remove();
       }
-      // The next press, with nothing left on top, leaves Settings.
       expect(dispatch("closeOverlay", FAKE_EVENT)).toBe(true);
       expect(useUIStore.getState().showSettings).toBe(false);
     });
@@ -301,9 +285,6 @@ describe("use-keyboard-shortcuts dispatch — closeOverlay precedence", () => {
     });
 
     it("newAgent opens the New Workspace dialog when agent chat is off", () => {
-      // With the Agent Chat GUI opted out, the New agent shortcut falls
-      // back to the dialog (same as the sidebar New agent button). The flags
-      // store boots ON to match the backend default, so opt out here.
       useFeatureFlags.setState({
         enableAgentChat: false,
         enableLazyWorkspaceCreation: false,
@@ -315,8 +296,6 @@ describe("use-keyboard-shortcuts dispatch — closeOverlay precedence", () => {
     });
 
     it("newAgent shows the home draft and asks for its composer focus, with no active workspace", () => {
-      // Runs before the appState guard (appState is null here). A repeat Ctrl+N lands on the empty home draft already on screen, so
-      // the focus request is the only visible effect; it must name that draft.
       const handled = dispatch("newAgent", FAKE_EVENT);
       expect(handled).toBe(true);
       const { activeDraftId, draftsById } = useChatDraftStore.getState();
@@ -396,7 +375,6 @@ describe("use-keyboard-shortcuts dispatch — closeOverlay precedence", () => {
     });
 
     it("leaves the combo unhandled when the slot is empty", () => {
-      // Not swallowed: a jump that resolves nowhere shouldn't eat the key.
       setJumpTargets(["ws-a"]);
       const handled = dispatch("workspaceJump5", FAKE_EVENT);
       expect(handled).toBe(false);
@@ -567,8 +545,6 @@ describe("use-keyboard-shortcuts dispatch — tabs and panes", () => {
 
     dispatch("focusPaneRight", FAKE_EVENT);
 
-    // The target terminal focuses itself once active; until then, typing
-    // must not keep landing in the chat that was left.
     expect(document.activeElement).toBe(document.body);
   });
 
@@ -586,11 +562,6 @@ describe("use-keyboard-shortcuts dispatch — tabs and panes", () => {
   });
 });
 
-// Ctrl+Shift+B is a fourth way to collapse the panel, and it used to write
-// the tab straight to `null`. A collapsed panel is not a surface: leaving
-// the agent's browser docked would keep the backend believing it is on
-// screen, so it would neither split a pane for it nor raise the background
-// chip — invisible and unrevealable until the panel came back.
 describe("use-keyboard-shortcuts dispatch — toggleRightPanel", () => {
   function seedWorkspace(browserDocked: boolean) {
     useAppStore.setState({
@@ -650,7 +621,6 @@ describe("use-keyboard-shortcuts dispatch — toggleRightPanel", () => {
     expect(handled).toBe(true);
     expect(undockBrowserFromRightPanel).toHaveBeenCalledWith("ws-1", false);
     expect(useUIStore.getState().getRightPanelTab("ws-1")).toBeNull();
-    // Not a dismissal — the tab stays in the deck for the next open.
     expect(useUIStore.getState().getRightPanelPanes("ws-1")).toContain(
       "browser",
     );
@@ -658,8 +628,6 @@ describe("use-keyboard-shortcuts dispatch — toggleRightPanel", () => {
 
   it("opens onto the picker rather than force-opening Files", () => {
     seedWorkspace(false);
-    // The user had closed the Files pane; re-opening the panel must not
-    // silently undo that dismissal.
     useUIStore.setState({
       rightPanelPanes: { "ws-1": ["changes"] },
       rightPanelDismissedPanes: { "ws-1": ["files"] },
@@ -733,9 +701,6 @@ describe("use-keyboard-shortcuts dispatch — plugin shortcuts", () => {
   });
 });
 
-// The card's saved visibility must only change when the card can be seen:
-// under Settings, the new-project screen, a utility page, a draft or a fully
-// expanded panel its host is unmounted and the shortcut is a no-op.
 describe("use-keyboard-shortcuts dispatch — toggleWorkspaceDetails", () => {
   beforeEach(() => {
     useAppStore.setState({
@@ -766,7 +731,6 @@ describe("use-keyboard-shortcuts dispatch — toggleWorkspaceDetails", () => {
     useUIStore.setState({ workspaceDetailsMode: "popover" });
     expect(dispatch("toggleWorkspaceDetails", FAKE_EVENT)).toBe(true);
     expect(useUIStore.getState().workspaceDetailsPopoverOpen).toBe(true);
-    // The pinned preference is untouched by the popover form.
     expect(useUIStore.getState().workspaceDetailsOpen).toBe(false);
   });
 });

@@ -1,40 +1,9 @@
-//! Viewport presets for `codemux browser viewport`.
-//!
-//! Agents and humans want to test "does my page look right on mobile?"
-//! without hand-maintaining the latest iPhone / Pixel / Galaxy model
-//! number. Hardware vendors have effectively settled on a small set of
-//! CSS-pixel widths over the past ~6 years (320, 390, 430, 768, 1024),
-//! so this module exposes those widths as **size-bucket** presets that
-//! won't go stale every release cycle.
-//!
-//! The presets compile down to a `set viewport <w> <h> [scale]`
-//! invocation against the underlying `agent-browser` CLI — meaning the
-//! browser actually reflows the page at the simulated width and CSS
-//! media queries fire correctly, instead of the older iframe trick that
-//! lacked DPR, touch, and clean screenshots.
-//!
-//! ## Stability of the names
-//!
-//! Phone CSS widths have been stable for years:
-//!
-//! - iPhone SE class (3-/4-gen) sits at 320px
-//! - iPhone 13/14/15/Pixel 7 sit around 390px
-//! - Pro Max / Pixel Pro sit around 430px
-//! - iPad portrait is 768px, iPad Pro is 1024px
-//!
-//! Future hardware refreshes mostly bump DPR, not CSS width, so the
-//! size-bucket names should remain accurate without per-release edits.
-
 use serde::Serialize;
 
-/// Numeric viewport target after a preset has been resolved.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct ViewportSpec {
     pub width: u32,
     pub height: u32,
-    /// Device pixel ratio (Retina factor). 1.0 for desktop, 2.0+ for
-    /// modern phones/tablets — affects `window.devicePixelRatio`,
-    /// `image-set()` asset selection, and `@2x` media features.
     pub dpr: f64,
 }
 
@@ -44,7 +13,6 @@ impl ViewportSpec {
     }
 }
 
-/// One row in the preset table.
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct Preset {
     pub name: &'static str,
@@ -93,49 +61,23 @@ pub const PRESETS: &[Preset] = &[
     },
 ];
 
-/// The built-in "reset" baseline. This matches the in-app default that
-/// `BrowserPane.tsx` initialises with, so issuing `viewport reset` leaves
-/// the page rendering at the same baseline as a fresh browser pane.
-/// When the user configured `browser.default_viewport` (synced settings),
-/// reset lands on that instead — see [`configured_default_spec`].
 pub const RESET_SPEC: ViewportSpec = ViewportSpec::new(1280, 800, 1.0);
 
-/// Resolve a raw `browser.default_viewport` setting string into a spec,
-/// or `None` when the value is unset or unusable.
-///
-/// This is the single source of truth for interpreting the setting —
-/// pure, so it stays unit-testable without touching the on-disk settings
-/// cache. Empty/whitespace values and a literal `"reset"` (which would
-/// be self-referential as a *default*) count as unset; any parse
-/// failure also yields `None`: the setting syncs across devices, so a
-/// bad value must degrade silently rather than break startup.
 pub fn resolve_default_setting(raw: Option<&str>) -> Option<ViewportSpec> {
     raw.map(str::trim)
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("reset"))
         .and_then(|s| parse_spec(s, None).ok())
 }
 
-/// Cache-reading wrapper around [`resolve_default_setting`]: reads the
-/// user's `browser.default_viewport` from the synced-settings cache and
-/// resolves it. `Some` means the user explicitly chose a default (e.g.
-/// `"2560x1440"` to match their monitor) — fresh agent-browser daemons
-/// get it applied at launch.
 pub fn configured_default_viewport() -> Option<ViewportSpec> {
     let cached = crate::settings_sync::load_cache()?;
     resolve_default_setting(cached.browser.default_viewport.as_deref())
 }
 
-/// The spec `viewport reset` should return to: the user-configured
-/// default when present, the built-in [`RESET_SPEC`] baseline otherwise.
 pub fn configured_default_spec() -> ViewportSpec {
     configured_default_viewport().unwrap_or(RESET_SPEC)
 }
 
-/// [`parse_spec`], except `"reset"` resolves to the user-configured
-/// default viewport ([`configured_default_spec`]) instead of the
-/// hard-coded baseline. Use this at the CLI / MCP surfaces where
-/// "reset" means "back to *my* default"; keep `parse_spec` for pure,
-/// setting-independent parsing (and tests).
 pub fn parse_spec_configured(
     input: &str,
     dpr_override: Option<f64>,
@@ -151,16 +93,10 @@ pub fn parse_spec_configured(
     parse_spec(input, dpr_override)
 }
 
-/// Errors `parse_spec` can surface back to the CLI.
 #[derive(Debug, PartialEq)]
 pub enum ParseError {
-    /// User typed a preset name that doesn't exist, e.g. `iphone-25`.
     UnknownPreset(String),
-    /// User typed `WxH` but it didn't parse (non-numeric, missing `x`,
-    /// zero dimensions, etc.).
     InvalidDimensions(String),
-    /// User typed `--dpr <n>` but `n` was zero, negative, or absurdly
-    /// large.
     InvalidDpr(f64),
 }
 
@@ -189,20 +125,9 @@ impl std::fmt::Display for ParseError {
 
 impl std::error::Error for ParseError {}
 
-/// Parse the user-facing `spec` argument into a concrete `ViewportSpec`.
-///
-/// Accepts:
-/// - Any preset name from `PRESETS` (e.g. `"mobile"`, `"desktop-large"`)
-/// - `"reset"` → `RESET_SPEC`
-/// - A custom `"WxH"` string like `"390x844"` (uses DPR override or 1.0)
-///
-/// An explicit `dpr_override` always wins over the preset's default
-/// DPR, so `viewport mobile --dpr 2` gives mobile dimensions at retina
-/// 2× instead of the preset's stock 3×.
 pub fn parse_spec(input: &str, dpr_override: Option<f64>) -> Result<ViewportSpec, ParseError> {
     let trimmed = input.trim();
 
-    // "reset" — back to a known-good desktop baseline.
     if trimmed.eq_ignore_ascii_case("reset") {
         let mut spec = RESET_SPEC;
         if let Some(dpr) = dpr_override {
@@ -212,7 +137,6 @@ pub fn parse_spec(input: &str, dpr_override: Option<f64>) -> Result<ViewportSpec
         return Ok(spec);
     }
 
-    // Preset name — exact match, case-insensitive.
     if let Some(preset) = PRESETS
         .iter()
         .find(|p| p.name.eq_ignore_ascii_case(trimmed))
@@ -225,11 +149,6 @@ pub fn parse_spec(input: &str, dpr_override: Option<f64>) -> Result<ViewportSpec
         return Ok(spec);
     }
 
-    // Custom WxH like "390x844". Lowercased so "390X844" works. The
-    // `looks_like_wxh` gate prevents preset names that happen to contain
-    // an `x` (e.g. "supermax", "phoenix") from being mis-classified as
-    // dimension strings — those should surface UnknownPreset, not
-    // InvalidDimensions.
     let lowered = trimmed.to_ascii_lowercase();
     if looks_like_wxh(&lowered) {
         let (w_str, h_str) = lowered
@@ -244,9 +163,6 @@ pub fn parse_spec(input: &str, dpr_override: Option<f64>) -> Result<ViewportSpec
         if w == 0 || h == 0 {
             return Err(ParseError::InvalidDimensions(trimmed.to_string()));
         }
-        // Guardrail against typos like `3900x844` (off-by-one zero) or
-        // `1x844` (probably meant `1024`). Anything wider than 4K is
-        // almost certainly a mistake.
         if w > 7680 || h > 7680 {
             return Err(ParseError::InvalidDimensions(trimmed.to_string()));
         }
@@ -263,18 +179,6 @@ pub fn parse_spec(input: &str, dpr_override: Option<f64>) -> Result<ViewportSpec
     Err(ParseError::UnknownPreset(trimmed.to_string()))
 }
 
-/// Heuristic: does `s` look like a `WxH` dimension string rather than a
-/// preset name that happens to contain an `x`?
-///
-/// We require:
-/// - exactly one `x` separator
-/// - both halves are non-empty
-/// - both halves consist only of ASCII digits
-///
-/// This deliberately rejects strings like `iphone-25-pro-supermax` (the
-/// `x` is inside a word, not separating two numbers) so the parser
-/// surfaces `UnknownPreset` with the full preset list rather than a
-/// confusing `InvalidDimensions` error.
 fn looks_like_wxh(s: &str) -> bool {
     let Some((w, h)) = s.split_once('x') else {
         return false;
@@ -293,24 +197,10 @@ fn validate_dpr(dpr: f64) -> Result<(), ParseError> {
     }
 }
 
-/// Public preset listing used by `codemux browser viewport-presets` and
-/// the MCP `browser_viewport` tool hint. Cheap clone — the preset table
-/// is small and static.
 pub fn list_presets() -> Vec<Preset> {
     PRESETS.to_vec()
 }
 
-/// Build the JSON action payload sent over the control socket to the
-/// `agent_browser` viewport handler.
-///
-/// Both the `codemux browser viewport` CLI subcommand and the MCP
-/// `browser_viewport` tool call this — keeping the payload shape in ONE
-/// place so the two surfaces can't drift apart. If a future change adds
-/// a new field (e.g. `mobile`, `touch`, `user_agent`), it goes here and
-/// both surfaces pick it up for free.
-///
-/// The `kind` field is the discriminator that `agent_browser.rs`'s
-/// action dispatch matches against.
 pub fn socket_action(spec: ViewportSpec) -> serde_json::Value {
     serde_json::json!({
         "kind": "viewport",
@@ -333,9 +223,6 @@ mod tests {
         assert_eq!(names.len(), total, "duplicate preset name in PRESETS");
     }
 
-    /// Exercises the shared pure core directly —
-    /// `configured_default_viewport` and `configured_default_spec` both
-    /// delegate here, so this covers the logic that actually ships.
     #[test]
     fn resolve_default_setting_some_or_none() {
         let spec = resolve_default_setting(Some("2560x1440")).expect("custom WxH should resolve");
@@ -344,8 +231,6 @@ mod tests {
         let spec = resolve_default_setting(Some("desktop-large")).expect("preset should resolve");
         assert_eq!((spec.width, spec.height), (1920, 1080));
 
-        // Unset, blank, self-referential "reset", and unparseable values
-        // all count as "no configured default".
         assert_eq!(resolve_default_setting(None), None);
         assert_eq!(resolve_default_setting(Some("")), None);
         assert_eq!(resolve_default_setting(Some("   ")), None);
@@ -358,15 +243,11 @@ mod tests {
     fn parse_spec_accepts_presets_and_dimensions() {
         for (input, dpr, expected) in [
             ("mobile", None, (390, 844, 3.0)),
-            // Preset names are case-insensitive and trimmed.
             ("DESKTOP", None, (1280, 800, 1.0)),
             ("Tablet-Large", None, (1024, 1366, 2.0)),
             ("  mobile  ", None, (390, 844, 3.0)),
-            // Raw WxH defaults to DPR 1.0 — retina is opt-in via --dpr. A
-            // literal `X` is accepted for forgiving CLI ergonomics.
             ("390x844", None, (390, 844, 1.0)),
             ("800X600", None, (800, 600, 1.0)),
-            // An explicit --dpr wins over the preset default.
             ("mobile", Some(2.0), (390, 844, 2.0)),
         ] {
             let spec = parse_spec(input, dpr).unwrap();
@@ -378,9 +259,6 @@ mod tests {
 
     #[test]
     fn parse_spec_rejects_bad_input_with_the_right_error() {
-        // Words containing an `x` ("supermax", "phoenix") must not be taken
-        // for WxH, and non-digit halves fall through to UnknownPreset too,
-        // so the error lists the available presets.
         for input in ["iphone-25-pro-supermax", "phoenix", "examplexname", "ipxconfig", "aaaxbbb", "800x"] {
             let err = parse_spec(input, None).unwrap_err();
             assert!(matches!(err, ParseError::UnknownPreset(_)), "{input}: {err:?}");
@@ -388,7 +266,6 @@ mod tests {
         let msg = parse_spec("iphone-25-pro-supermax", None).unwrap_err().to_string();
         assert!(msg.contains("mobile") && msg.contains("desktop") && msg.contains("WxH"), "{msg}");
 
-        // All-digit WxH that is zero, beyond u32, or over the 8K guardrail.
         for input in ["0x600", "800x0", "99999999999x600", "99999x600"] {
             let err = parse_spec(input, None).unwrap_err();
             assert!(matches!(err, ParseError::InvalidDimensions(_)), "{input}: {err:?}");
@@ -423,8 +300,6 @@ mod tests {
 
     #[test]
     fn mobile_presets_have_retina_dpr() {
-        // Catches accidental DPR=1.0 regressions on the mobile presets,
-        // since the whole point of these is realistic mobile rendering.
         for preset in PRESETS {
             if preset.name.starts_with("mobile") || preset.name.starts_with("tablet") {
                 assert!(
@@ -439,9 +314,6 @@ mod tests {
 
     #[test]
     fn desktop_presets_have_unity_dpr() {
-        // Desktop presets at retina would render text small in the
-        // screenshot and would not match how users actually see the page
-        // — keep them at 1.0.
         for preset in PRESETS {
             if preset.name.starts_with("desktop") {
                 assert_eq!(
@@ -455,9 +327,6 @@ mod tests {
 
     #[test]
     fn mobile_widths_match_css_pixel_reality() {
-        // Catch a regression where someone "rounds up" mobile widths to
-        // device pixels — these are CSS pixels, hardware refreshes do
-        // not change them.
         assert_eq!(parse_spec("mobile-small", None).unwrap().width, 320);
         assert_eq!(parse_spec("mobile", None).unwrap().width, 390);
         assert_eq!(parse_spec("mobile-large", None).unwrap().width, 430);
@@ -472,18 +341,12 @@ mod tests {
 
     #[test]
     fn socket_action_emits_canonical_shape() {
-        // The agent_browser viewport handler matches on these exact
-        // field names — anything else is silently dropped. If you
-        // rename a field here, you must update agent_browser.rs and
-        // BROWSER-AGENT-COMMANDS.md in the same commit.
         let spec = ViewportSpec::new(390, 844, 3.0);
         let action = socket_action(spec);
         assert_eq!(action["kind"], "viewport");
         assert_eq!(action["width"], 390);
         assert_eq!(action["height"], 844);
         assert_eq!(action["scale"], 3.0);
-        // Lock the exact key set so a stray field ("device", "touch"...)
-        // can't sneak in unnoticed.
         let obj = action.as_object().expect("socket_action must return a JSON object");
         let mut keys: Vec<&str> = obj.keys().map(String::as_str).collect();
         keys.sort();
@@ -492,11 +355,6 @@ mod tests {
 
     #[test]
     fn socket_action_round_trips_every_preset() {
-        // Every preset must produce an action whose width/height/scale
-        // match the preset's spec exactly. Catches a regression where
-        // someone "optimises" socket_action and drops a field, or where
-        // a new preset is added but its scale is silently dropped on
-        // the wire.
         for preset in PRESETS {
             let action = socket_action(preset.spec);
             assert_eq!(action["kind"], "viewport", "kind for {}", preset.name);
@@ -511,15 +369,6 @@ mod tests {
 
     #[test]
     fn cli_and_mcp_both_delegate_to_socket_action() {
-        // Source-grep drift guard. The CLI viewport handler in cli.rs
-        // and the MCP browser_viewport dispatch in mcp_server.rs MUST
-        // both build their socket action via this module's
-        // `socket_action()` helper. A future PR that inlines the JSON
-        // shape on one surface would break payload symmetry — this
-        // test catches that without needing a running daemon.
-        //
-        // Reads the sibling source files at test time. CARGO_MANIFEST_DIR
-        // points at src-tauri/, so we walk down into src/ from there.
         let manifest_dir = env!("CARGO_MANIFEST_DIR");
         let cli_src = std::fs::read_to_string(
             std::path::Path::new(manifest_dir).join("src/cli.rs"),
@@ -546,17 +395,6 @@ mod tests {
 
     #[test]
     fn socket_action_is_what_cli_and_mcp_must_emit() {
-        // This test exists to make the drift contract explicit: anyone
-        // grepping for "socket_action" lands here and sees a comment
-        // stating that BOTH the CLI Viewport handler in cli.rs AND the
-        // MCP browser_viewport dispatch in mcp_server.rs are expected
-        // to delegate to this function. Removing either delegation is
-        // a regression even if the test still passes here — search the
-        // repo for `browser_viewport::socket_action` and confirm at
-        // least two call sites in the lib crate (cli.rs + mcp_server.rs).
-        //
-        // The assertion itself just exercises the happy path so the
-        // test still catches signature changes.
         let spec = parse_spec("mobile", None).unwrap();
         let action = socket_action(spec);
         let expected = serde_json::json!({

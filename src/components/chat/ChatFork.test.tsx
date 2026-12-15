@@ -47,7 +47,6 @@ describe("useChatForkOrigin", () => {
   });
 
   it("reads the lineage again once a reopened fork is merged into the chat", async () => {
-    // The pane is bound to the reopened thread before its lineage moves.
     commands.agentChatForkOrigin.mockResolvedValueOnce(null).mockResolvedValue(origin);
     const { result } = renderHook(() => useChatForkOrigin("reopened"));
     await waitFor(() => expect(events.merged).not.toBeNull());
@@ -61,7 +60,6 @@ describe("useChatForkOrigin", () => {
     await waitFor(() => expect(result.current).toEqual(origin));
     expect(commands.agentChatForkOrigin).toHaveBeenLastCalledWith("reopened");
 
-    // Its source reopened in another pane: the link must follow it.
     const moved = { ...origin, source_thread_id: "source-reopened" };
     commands.agentChatForkOrigin.mockResolvedValue(moved);
     act(() => events.merged?.({ survivor: "source-reopened", merged: ["source"] }));

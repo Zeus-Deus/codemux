@@ -10,10 +10,6 @@ import * as jsxDevRuntime from "react/jsx-dev-runtime";
 import * as jsxRuntime from "react/jsx-runtime";
 import * as sdk from "./index";
 
-// Resolved LAZILY, never as a module-scope literal: this module sits in an
-// import cycle (`sdk/index` → contrib → engine → `sdk/runtime`), so a
-// module-scope object would be built before `sdk/index` finished evaluating
-// and hold `undefined` in the production bundle (the bug Hermes hit).
 function namespaces() {
   return {
     __CODEMUX_SDK__: sdk,

@@ -37,8 +37,6 @@ describe("the local agent-run history", () => {
   });
 
   it("still finds a run whose slug was unknown when it was recorded", () => {
-    // The panel may not have resolved a repo slug; the repo path always
-    // resolves, so the pair is what keeps the run from being orphaned.
     const runs = [run({ prRef: "#172" })];
     const found = selectRunsForPr(runs, {
       prRef: "example/codemux#172",
@@ -76,7 +74,6 @@ describe("the local agent-run history", () => {
     }
     const { runs } = usePrAgentRunsStore.getState();
     expect(runs).toHaveLength(MAX_RUNS);
-    // The most recent survived; the oldest were dropped.
     expect(runs[0].id).toBe(`run-${MAX_RUNS + 24}`);
     expect(runs.some((r) => r.id === "run-0")).toBe(false);
   });

@@ -1,4 +1,3 @@
-//! Transport-independent isolated plugin services. Construction does no I/O and cannot gate startup.
 use super::{
     platform_authority::{self, PlatformCaller},
     platform_events::PlatformEvents,
@@ -20,8 +19,6 @@ use std::{
 use tauri::{AppHandle, Runtime};
 use tokio::sync::watch;
 
-/// The caller's own authority, then the plugin's grant of `name` (and of
-/// `project`, when given) to it.
 fn authorize<R: Runtime>(
     store: &PlatformStore,
     app: &AppHandle<R>,
@@ -75,7 +72,6 @@ impl PlatformService {
             key: key.into(),
         })
     }
-    /// A package promotion is not consent. Existing data, intent, grants and receipts survive.
     pub fn register(
         &self,
         installation_id: &str,
@@ -213,7 +209,6 @@ impl PlatformService {
             Ok(record)
         }
     }
-    /// Failure retains the user's enabled intent. Repair/resume is explicit.
     pub fn mark_unavailable(
         &self,
         id: &str,
@@ -282,16 +277,6 @@ impl PlatformService {
     ) -> Result<InstallationRecord, String> {
         authorize(&self.store, app, caller, name, project)
     }
-    /// [`Self::authorize`] for one capability on one project, as the workspace
-    /// lifecycle asks for it again after each of its waits. Revoking the
-    /// caller's grant does not end a plugin invocation, so this is what stops
-    /// one queued meanwhile.
-    ///
-    /// A new workspace's setup runs on after the invocation ended, which
-    /// cancels `caller`, and past an in-app chat's turn and a paired device's
-    /// connection. It asks only what a person withdraws: the authority behind
-    /// the call ([`crate::agent_control::service::authorize_background`]) and
-    /// the plugin's own grant.
     pub(crate) fn checkpoint<R: Runtime>(
         &self,
         app: &AppHandle<R>,
@@ -541,8 +526,6 @@ impl PlatformService {
                 "storage_failed: Secret key is missing; retained secrets cannot be read".into(),
             );
         }
-        // Settings updates already hold this store's write gate. Atomic record
-        // files allow a separate reader here without recursively locking it.
         if super::platform_store::PlatformStore::new(self.store.root().to_path_buf())
             .list()
             .into_iter()

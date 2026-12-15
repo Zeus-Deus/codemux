@@ -28,19 +28,12 @@ use sha2::{Digest, Sha256};
 
 use crate::database::{DatabaseStore, WebRemoteSessionRecord};
 
-/// Pairing tokens live 10 minutes.
 pub const PAIRING_TTL: Duration = Duration::from_secs(10 * 60);
-/// WS tickets live 30 seconds.
 pub const TICKET_TTL: Duration = Duration::from_secs(30);
-/// Pairing attempts allowed per IP per window.
 pub const RATE_LIMIT_MAX: usize = 5;
-/// Rate-limit sliding window.
 pub const RATE_LIMIT_WINDOW: Duration = Duration::from_secs(60);
-/// Entropy for pairing / session / ticket secrets.
 pub const TOKEN_BYTES: usize = 32;
 
-/// Hex-encode a byte slice (lowercase). Small enough to avoid pulling in
-/// a hex crate for a handful of call sites.
 fn to_hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut s = String::with_capacity(bytes.len() * 2);
@@ -51,7 +44,6 @@ fn to_hex(bytes: &[u8]) -> String {
     s
 }
 
-/// A fresh random secret as `TOKEN_BYTES * 2` lowercase hex chars.
 pub fn random_token() -> String {
     let mut buf = [0u8; TOKEN_BYTES];
     rand::thread_rng().fill_bytes(&mut buf);
@@ -78,19 +70,11 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-// ── Pairing tokens ──────────────────────────────────────────────────
-
-/// A live pairing token: when it was issued, plus an optional device name
-/// suggested by whoever minted it (the `codemux remote pair --name <label>`
-/// CLI). The suggested name is used by the pair handler only as a fallback
-/// when the connecting client presents no `device_name` of its own.
 struct PairingEntry {
     created: Instant,
     suggested_name: Option<String>,
 }
 
-/// Outcome of consuming a pairing token: whether it was valid (single-use,
-/// within TTL) plus any suggested device name it carried.
 pub struct PairingConsume {
     pub consumed: bool,
     pub suggested_name: Option<String>,
@@ -102,17 +86,10 @@ pub struct PairingStore {
 }
 
 impl PairingStore {
-    /// Issue a new single-use pairing token with no suggested device name.
-    /// Returns `(token, expires_in)`.
     pub fn issue(&self) -> (String, Duration) {
         self.issue_named(None)
     }
 
-    /// Issue a single-use pairing token carrying an optional suggested
-    /// device name. Returns `(token, expires_in)`. The name is surfaced by
-    /// [`PairingStore::consume_named`] so the pair handler can label a
-    /// device that connects without naming itself (e.g. a QR minted from
-    /// the CLI with `--name`).
     pub fn issue_named(&self, suggested_name: Option<String>) -> (String, Duration) {
         let token = random_token();
         let mut map = self.inner.lock().unwrap();
@@ -134,9 +111,6 @@ impl PairingStore {
         self.consume_named(token).consumed
     }
 
-    /// Consume a pairing token, also returning any suggested device name it
-    /// carried so the pair handler can use it as a fallback label. Same
-    /// single-use / TTL semantics as [`PairingStore::consume`].
     pub fn consume_named(&self, token: &str) -> PairingConsume {
         let mut map = self.inner.lock().unwrap();
         Self::prune(&mut map);
@@ -152,7 +126,6 @@ impl PairingStore {
         }
     }
 
-    /// Number of live (unexpired) pairing tokens. Test/introspection use.
     pub fn live_count(&self) -> usize {
         let mut map = self.inner.lock().unwrap();
         Self::prune(&mut map);
@@ -163,8 +136,6 @@ impl PairingStore {
         map.retain(|_, entry| entry.created.elapsed() < PAIRING_TTL);
     }
 }
-
-// ── WS tickets ──────────────────────────────────────────────────────
 
 struct TicketEntry {
     session_id: String,
@@ -177,7 +148,6 @@ pub struct TicketStore {
 }
 
 impl TicketStore {
-    /// Mint a single-use ticket bound to `session_id`.
     pub fn issue(&self, session_id: &str) -> String {
         let ticket = random_token();
         let mut map = self.inner.lock().unwrap();
@@ -192,8 +162,6 @@ impl TicketStore {
         ticket
     }
 
-    /// Redeem a ticket, returning the bound `session_id` if it is valid
-    /// and unexpired. Single-use: the ticket is removed regardless.
     pub fn consume(&self, ticket: &str) -> Option<String> {
         let mut map = self.inner.lock().unwrap();
         Self::prune(&mut map);
@@ -208,9 +176,6 @@ impl TicketStore {
     }
 }
 
-// ── Pairing rate limiter ────────────────────────────────────────────
-
-/// Maximum pairing-rate entries kept for unauthenticated peers.
 const RATE_LIMIT_IP_CAP: usize = 4096;
 
 #[derive(Default)]
@@ -221,14 +186,10 @@ pub struct RateLimiter {
 #[derive(Default)]
 struct RateLimitState {
     hits: HashMap<IpAddr, usize>,
-    // A record per accepted attempt, capped at IP_CAP times MAX hits.
-    // Recording under one lock keeps expiry in the same order as insertion.
     attempts: VecDeque<(Instant, IpAddr)>,
 }
 
 impl RateLimiter {
-    /// Record an attempt from `ip` and report whether it is allowed. Rejected
-    /// attempts never extend the client's rate limit.
     pub fn check_and_record(&self, ip: IpAddr) -> bool {
         let mut state = self.inner.lock().unwrap();
         state.check_and_record_at(ip, Instant::now())
@@ -237,8 +198,6 @@ impl RateLimiter {
 
 impl RateLimitState {
     fn check_and_record_at(&mut self, ip: IpAddr, now: Instant) -> bool {
-        // Reclaim expired attempts first, so capacity frees as soon as a
-        // bucket ages out rather than after a periodic sweep.
         while let Some(&(recorded, peer)) = self.attempts.front() {
             if now.duration_since(recorded) < RATE_LIMIT_WINDOW {
                 break;
@@ -251,8 +210,6 @@ impl RateLimitState {
             }
         }
 
-        // Preserve established quotas under load. An unseen address can retry
-        // once an existing bucket expires.
         if self.hits.len() >= RATE_LIMIT_IP_CAP && !self.hits.contains_key(&ip) {
             return false;
         }
@@ -266,13 +223,9 @@ impl RateLimitState {
     }
 }
 
-// ── Session authentication ──────────────────────────────────────────
-
-/// The result of resolving a presented bearer/cookie token to a session.
 #[derive(Debug, Clone)]
 pub struct AuthedSession {
     pub id: String,
-    /// Whether this session has been approved (approval-mode gate).
     pub approved: bool,
 }
 
@@ -285,8 +238,6 @@ pub fn authenticate(db: &DatabaseStore, token: &str) -> Option<AuthedSession> {
     }
     let presented = sha256_hex(token);
     let mut matched = None;
-    // Scan every candidate (don't early-return) so timing does not leak
-    // which/whether a row matched.
     for (id, stored_hash, _) in db.web_remote_active_session_hashes() {
         if constant_time_eq(presented.as_bytes(), stored_hash.as_bytes()) {
             matched = Some(id);
@@ -308,8 +259,6 @@ impl SessionStatus {
     }
 }
 
-/// A host-paired browser is independent of the account on this host. Account
-/// browsers must still belong to its current, unexpired account.
 pub(super) fn session_status(db: &DatabaseStore, session_id: &str) -> SessionStatus {
     match db.try_web_remote_session_with_auth(session_id) {
         Ok(None) => SessionStatus::Gone,
@@ -360,8 +309,6 @@ impl<'a> AccountSessionGuard<'a> {
         if !self.account_session {
             return std::future::pending().await;
         }
-        // A separate CLI process may change the shared account record. Check
-        // idle streams too, including streams that only receive host events.
         let mut interval = tokio::time::interval(Duration::from_secs(2));
         loop {
             interval.tick().await;
@@ -392,24 +339,15 @@ pub(super) fn seed_account_browser(db: &DatabaseStore, session_id: &str, token: 
     .unwrap();
 }
 
-// ── Origin checks ───────────────────────────────────────────────────
-
-/// Enforce same-origin for state-touching requests. A request passes when
-/// it has no `Origin` header (native clients, same-origin asset GETs) or
-/// when the Origin's host authority matches the request `Host`. A present
-/// but mismatched Origin is rejected — that is the cross-site case.
 pub fn origin_ok(headers: &HeaderMap) -> bool {
     let origin = match headers.get(axum::http::header::ORIGIN).and_then(|v| v.to_str().ok()) {
         Some(o) => o,
-        // No Origin header: not a cross-site browser request. Allow.
         None => return true,
     };
     let host = match headers.get(axum::http::header::HOST).and_then(|v| v.to_str().ok()) {
         Some(h) => h,
         None => return false,
     };
-    // Compare host authorities: strip the scheme from Origin, then match
-    // the `host[:port]` portion against the Host header verbatim.
     let origin_authority = origin
         .split_once("://")
         .map(|(_, rest)| rest)
@@ -462,7 +400,6 @@ mod tests {
     fn pairing_expired_token_rejected() {
         let store = PairingStore::default();
         let token = random_token();
-        // Simulate an already-expired issue by inserting an old timestamp.
         {
             let mut map = store.inner.lock().unwrap();
             map.insert(
@@ -554,7 +491,6 @@ mod tests {
             assert!(rl.check_and_record(ip), "attempt {i} within limit");
         }
         assert!(!rl.check_and_record(ip), "attempt beyond limit blocked");
-        // A different IP is unaffected.
         assert!(rl.check_and_record("203.0.113.8".parse().unwrap()));
     }
 
@@ -592,12 +528,10 @@ mod tests {
         db.web_remote_insert_session("sess-a", Some("Phone"), None, &hash, true)
             .unwrap();
 
-        // A valid token resolves to the approved session.
         let authed = authenticate(&db, &token).expect("token authenticates");
         assert_eq!(authed.id, "sess-a");
         assert!(authed.approved);
 
-        // A wrong token does not.
         assert!(authenticate(&db, &random_token()).is_none());
 
         // After revocation the token is dead.
@@ -690,13 +624,9 @@ mod tests {
 
     #[test]
     fn origin_check() {
-        // Same origin passes.
         assert!(origin_ok(&headers_with(Some("http://192.168.1.5:4377"), "192.168.1.5:4377")));
-        // Cross-site is rejected.
         assert!(!origin_ok(&headers_with(Some("http://evil.example"), "192.168.1.5:4377")));
-        // Missing Origin (native client / same-origin GET) passes.
         assert!(origin_ok(&headers_with(None, "192.168.1.5:4377")));
-        // HTTPS origin with matching authority passes.
         assert!(origin_ok(&headers_with(
             Some("https://host.tailnet.ts.net"),
             "host.tailnet.ts.net"

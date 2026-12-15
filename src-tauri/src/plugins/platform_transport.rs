@@ -1,4 +1,3 @@
-//! The UI and agent transports share one application-owned plugin platform.
 use super::{
     platform::PlatformService,
     platform_authority::{self, PlatformCaller},
@@ -234,7 +233,6 @@ impl PluginPlatform {
         let _mutation = self.mutations.lock().await;
         admin(app, caller)?;
         let review = PackageReview::from(snapshot);
-        // Missing state is distinct from corrupt, unreadable, or future state.
         let previous = self.management.read_optional(&id)?;
         if let Some(mut meta) = previous.filter(|m| !m.removed) {
             if meta.current.digest != review.digest {
@@ -313,8 +311,6 @@ impl PluginPlatform {
         // The durable hold also makes every partial promotion failure unavailable on restart.
         self.begin_transition(id, params)?;
         if old.digest != digest {
-            // Save rollback configuration before revoking the old generation. Plugin data and
-            // effect receipts are deliberately never copied back during code rollback.
             meta.previous = Some(PreviousConfiguration::capture(meta.current.clone(), &old));
             self.management.update(id, |_| Ok((meta.clone(), ())))?;
         }
@@ -326,8 +322,6 @@ impl PluginPlatform {
             review.manifest.clone(),
             digest,
         )?;
-        // Registration can require a new backlog choice for a changed digest. Keep
-        // the reviewed decision while the durable transition hold still blocks code.
         let latest = self.service.events.latest()?;
         self.service
             .store
@@ -619,8 +613,6 @@ impl PluginPlatform {
                 }
                 let owner = owner.with_cancellation(call.cancellation.clone());
                 let input = call.input;
-                // The domain's receipt identity includes authenticated principal and this
-                // host-captured operation id; never rewrite an author's stable effect key.
                 if call.method == "ui.invalidate" {
                     return platform
                         .invalidate(&app, &owner, &input)
@@ -669,7 +661,6 @@ impl PluginPlatform {
                         | "quarantined"
                         | "protocol_error"
                 ) {
-                    // Revoke only the affected installation; the enabled decision survives.
                     let _ = self.service.mark_unavailable(&id, Some(error.to_string()));
                     changed(app, &id);
                 }
@@ -1462,7 +1453,6 @@ async fn request_inner<R: Runtime>(
             if enabled {
                 platform.begin_transition(&id, &params)?;
             } else {
-                // Validate even an irrelevant choice before changing enabled intent.
                 apply_recovery(
                     &mut platform.service.store.read(&id)?,
                     &params,
@@ -1483,7 +1473,6 @@ async fn request_inner<R: Runtime>(
             platform.begin_transition(&id, &params)?;
             platform.supervisor.stop(&id).await;
             admin(app, &caller)?;
-            // A resume cannot complete a mismatched package/domain promotion.
             let record = platform.service.store.read(&id)?;
             if record.digest != meta.current.digest {
                 return Err(
@@ -1615,8 +1604,6 @@ fn execution_disabled<R: Runtime>(app: &AppHandle<R>) -> bool {
             .is_some_and(|state| state.execution_paused())
 }
 
-/// Called only after a transcript row committed; no plugin code or journal I/O runs on the
-/// provider's event-forwarding path. Recovery also runs once after providers are available.
 pub fn committed<R: Runtime>(app: &AppHandle<R>, thread: &str) {
     let Some(state) = app.try_state::<PluginPlatformState>() else {
         return;
@@ -1714,8 +1701,6 @@ pub fn start<R: Runtime>(app: AppHandle<R>) {
                     threads.clear();
                 }
             }
-            // Catch late native input provenance and retry transient journal failures even
-            // without another provider event. No sleep or scan runs on core persistence.
             let _ =
                 tokio::time::timeout(std::time::Duration::from_secs(30), notify.notified()).await;
         }
@@ -1789,9 +1774,6 @@ async fn drain_installation<R: Runtime>(
             }
         };
         if !event.effects_allowed {
-            // A fast provider can commit completion before send_turn persists the
-            // native input correlation. Give that committed provenance one more
-            // recovery pass before delivering an observation without effect rights.
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             let recovered = platform.clone();
             let recovery_app = app.clone();
@@ -1851,11 +1833,8 @@ async fn drain_installation<R: Runtime>(
                     app.state::<PluginPlatformState>().wake.notify_one();
                 }
             }
-            // Only this supervisor admission error proves the handler never ran.
-            // Handler/host failures use operation_failed even if their text says busy.
             Err(error) if error == "busy: Plugin invocation queue is full" => {
                 if busy_retries == 5 {
-                    // The periodic sweep will retry the unchanged durable cursor.
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(50 << busy_retries)).await;
@@ -1897,8 +1876,6 @@ pub async fn agent_request<R: Runtime>(
     if name != "plugin_invoke" {
         return Err("invalid_input: Unknown plugin agent tool".into());
     }
-    // Every invocation through an agent tool observes agentCallable, including
-    // outside MCP clients whose generic control credential represents a user.
     caller.created_by = CreatedBy::Agent;
     let action = identifier(&input, "actionId")?.to_string();
     let object = input
@@ -1939,7 +1916,6 @@ pub fn mcp_result(mut value: Value) -> Value {
 
 pub struct PluginToolsHost<R: Runtime>(pub AppHandle<R>);
 impl<R: Runtime> crate::mcp::registry::HostTools for PluginToolsHost<R> {
-    /// The registry's tools that ignore Agent collaboration: plugin tools.
     fn tools_for(
         &self,
         caller: &crate::mcp::registry::HostCaller,

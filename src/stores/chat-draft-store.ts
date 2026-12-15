@@ -34,120 +34,45 @@ import { isHostedOrigin } from "@/remote/hosted";
 import { hostedDraftKey } from "@/remote/client-view";
 import { scopeHostedComposerDrafts } from "@/lib/agent-chat/composer-draft-backup";
 
-/** Branded draft identifier. Assigned via `randomUUID()`. */
 export type DraftId = string & { readonly __brand: "DraftId" };
 
-/** Where a draft materialises on first send. */
 export type DraftTarget =
   | { kind: "home" }
   | { kind: "project"; projectPath: string }
   | { kind: "existing_workspace"; workspaceId: string };
 
-/** A client-side chat session that has not yet materialised a workspace. */
 export interface ChatDraft {
   draftId: DraftId;
   createdAt: string;
   target: DraftTarget;
   provider: AgentChatProviderKind;
   model: string | null;
-  /** True only for an automatic model seeded before capabilities loaded.
-   *  Explicit picks clear this persisted marker. Missing means a legacy
-   *  draft of unknown provenance, whose model must be preserved. */
   bootstrapModel?: boolean;
-  /** True while the provider is the automatic new-chat pick rather than
-   *  the user's: no default is saved and nobody has picked a provider or
-   *  model on this draft. Such a draft follows the health probes to the
-   *  first ready agent (`reseedAutomaticProviderDrafts`). */
   automaticProvider?: boolean;
   effort: string | null;
   contextWindow: string | null;
   serviceTier?: string;
   permissionMode: string | null;
-  /** Composer mode pill carried through draft → slice on materialise.
-   *  `default` renders no pill. Drafts can pre-select a mode before
-   *  the session exists; materialise applies the mode-specific
-   *  session config (for `plan` that's `permission_mode: "plan"`). */
   mode: ChatMode;
   inputDraft: string;
-  /** Pre-minted thread id passed to `agent_chat_start_session` on
-   *  materialise. Sharing the id with the real session means the
-   *  in-memory transcript slice (keyed by thread id) does not need to
-   *  migrate when the draft promotes, so there is no visual flicker. */
   threadId: string;
-  /** Set once materialise-and-send succeeds. The entry lingers in
-   *  `draftsById` for a short grace period so any in-flight UI can
-   *  observe the promotion before cleanup. */
   promotedTo: {
     workspaceId: string;
     paneId: string;
     threadId: string;
   } | null;
-  /** Set once the workspace + pane resources have been created on the
-   *  backend, BEFORE the session-start step. Distinct from `promotedTo`,
-   *  which only fires on full success. If `start_session` or `send_turn`
-   *  fail, this stays set while `promotedTo` stays null — that's the
-   *  signal AgentChatPane uses to recover an orphaned partial
-   *  materialise: adopt the pre-minted thread id, start the session it
-   *  needs, then complete the promotion.
-   *
-   *  Cleared by `clearDraft`. */
   materializedTo: {
     workspaceId: string;
     paneId: string;
     threadId: string;
   } | null;
-  /** Non-null while materialise-and-send is in flight. */
   promoting: boolean;
-  /** Last materialise-and-send error, surfaced as an inline retry
-   *  affordance on the composer. Cleared on next successful send. */
   lastSendError: string | null;
-  /** A terminal received a preset command but not this draft's prompt.
-   *  The prompt remains here for manual entry if the agent becomes ready. */
   manualPromptRequired?: boolean;
-  /** When `true`, this draft was created by an explicit user action
-   *  (clicking the sidebar "New agent" button) and should NOT be
-   *  auto-redirected to the active project workspace by the mount-
-   *  time seed effect or the submit-time salvage in `DraftChatSurface`.
-   *
-   *  The auto-redirect exists to help the *implicit* empty-state
-   *  path (`useEnsureDraftWhenEmpty`) — it mirrors the sidebar context
-   *  so a fresh empty workspace lands on something useful. But for
-   *  explicit "New agent" clicks the tooltip promises "New chat in
-   *  home directory", so the redirect would lie to the user.
-   *
-   *  Optional + defaults to `false` so older persisted drafts
-   *  deserialize unchanged. */
   lockedToHome?: boolean;
-  /** Thread Scope redesign — where the agent should work relative to
-   *  the target project. `"current"` sends into the project's existing
-   *  checkout; `"worktree"` (default for new drafts) defers creation of a
-   *  fresh git worktree to submit time (`materializeAndSend`), named
-   *  either from `worktreeName` (if set) or auto-derived from the
-   *  first message / a random fallback. Irrelevant for `target.kind
-   *  === "home"` drafts (no project, nothing to branch off of).
-   *
-   *  Optional + defaults to `"current"` via read-site fallbacks so
-   *  older persisted drafts deserialize unchanged. */
   checkoutMode?: "current" | "worktree";
-  /** User-typed worktree name for a deferred `"worktree"` checkout.
-   *  Empty string (the default) means "auto-name at submit time" —
-   *  see `checkoutMode`. Optional, defaults to `""`. */
   worktreeName?: string;
-  /** Base branch the Thread Scope branch control is pointed at. Also
-   *  doubles as the best-effort display of "the project's current
-   *  checked-out branch" while `checkoutMode === "current"` (see
-   *  `ThreadScopeRow`) — picking a DIFFERENT branch while on
-   *  `"current"` flips `checkoutMode` to `"worktree"` with that pick
-   *  as the base, since silently repointing the user's real checkout
-   *  would be destructive. Optional, defaults to `""` (picker seeds
-   *  it once branches load, mirroring the branch popover's
-   *  main/master/first-branch heuristic). */
   baseBranch?: string;
-  /** Device (`HostView.id`) the first send creates the thread on; null =
-   *  this device. Ignored for `existing_workspace` targets, whose own
-   *  `host_id` decides. Optional so older persisted drafts deserialize
-   *  unchanged. */
-  /** Imported conversation to carry into this new chat's first turn. */
   importedHistoryThreadId?: string;
   hostId?: number | null;
 }
@@ -156,26 +81,15 @@ export interface ChatDraftStore {
   draftsById: Record<DraftId, ChatDraft>;
   activeHomeDraftId: DraftId | null;
   projectDraftIdByPath: Record<string, DraftId>;
-  /** Draft currently rendered in the main pane area, if any. */
   activeDraftId: DraftId | null;
 
-  // Slot lookup / creation
-  /** Look up the singleton home draft, or create one. When called
-   *  with `{ lockedToHome: true }` (explicit "New agent" click from
-   *  the sidebar), any existing pristine home draft is discarded
-   *  and a freshly-flagged one returned — reusing a draft created
-   *  by the implicit empty-state path would let the auto-redirect
-   *  effect have already kicked in. */
   getOrCreateHomeDraft: (opts?: { lockedToHome?: boolean }) => ChatDraft;
   getOrCreateProjectDraft: (projectPath: string) => ChatDraft;
   openImportedHistoryDraft: (threadId: string, prompt: string) => void;
-  /** Keep a terminal launch's exact unsent prompt beside its workspace. */
   saveWorkspacePrompt: (workspaceId: string, prompt: string, commandDelivered: boolean) => DraftId;
 
-  // Active-draft selection
   setActiveDraft: (draftId: DraftId | null) => void;
 
-  // Mutations
   updateDraftTarget: (draftId: DraftId, target: DraftTarget) => void;
   updateDraftConfig: (
     draftId: DraftId,
@@ -196,19 +110,11 @@ export interface ChatDraftStore {
         | "lockedToHome"
       >
     >,
-    /** `automatic` marks a correction the app made (healing a value the
-     *  provider no longer supports), not the user's choice, so the draft
-     *  keeps following the automatic provider. */
     options?: { automatic?: boolean },
   ) => void;
   updateDraftInput: (draftId: DraftId, input: string) => void;
 
-  // Promotion lifecycle
   markPromoting: (draftId: DraftId) => void;
-  /** Records the backend resources created by materialize step 2
-   *  (workspace + pane). Called BEFORE the session-start step, so that
-   *  if start_session or send_turn fail later, AgentChatPane can find
-   *  the partial materialise on click-into-workspace and finish it. */
   markMaterialized: (
     draftId: DraftId,
     materializedTo: NonNullable<ChatDraft["materializedTo"]>,
@@ -222,33 +128,13 @@ export interface ChatDraftStore {
   markPromptRetained: (draftId: DraftId) => void;
   clearSendError: (draftId: DraftId) => void;
 
-  // Removal
-  /** Permanently discard an unsent draft and its in-memory attachment
-   *  slice. Unlike `clearDraft` (the post-promotion metadata cleanup),
-   *  this also releases staged image files because no real thread will
-   *  inherit them. */
   discardDraft: (draftId: DraftId) => void;
   clearDraft: (draftId: DraftId) => void;
-  /** Re-seed every untouched draft (no text, no attachments, not sent)
-   *  from the current new-chat settings, so changing the default in
-   *  Settings shows up in the composer that is already open. `onProviders`
-   *  limits it to untouched drafts on those providers (one just turned off
-   *  in Settings → Providers), leaving other untouched picks alone. */
   applyNewChatDefaults: (onProviders?: ReadonlySet<AgentChatProviderKind>) => void;
-  /** When `projectPath === homeDir`, also sweeps home-target
-   *  drafts so closing the sidebar's Home group clears the draft
-   *  that would otherwise respawn on next "+" click. Pass `null`
-   *  for `homeDir` to skip the home-draft sweep (e.g. in tests or
-   *  early-boot before the cache hydrates). */
   clearDraftsForProject: (projectPath: string, homeDir: string | null) => void;
 }
 
 const STORAGE_KEY = "codemux:chat-drafts:v1";
-// v2 — Context-window default flip: drafts created under v1 may carry
-// the pre-flip `contextWindow: "200k"` seed. On v1→v2 we drop the
-// persisted draft set so the next `getOrCreate*Draft` call re-seeds
-// from the current `capabilityDefaults` (1M on multi-option models).
-// v3 preserves draft contents while migrating the legacy Fast flag to a tier.
 const STORAGE_VERSION = 3;
 
 function newDraftId(): DraftId {
@@ -285,10 +171,6 @@ function isReusableDraft(draft: ChatDraft | undefined): draft is ChatDraft {
   );
 }
 
-/** Whether the user has put meaningful work into a draft. Provider/model,
- *  permission and checkout choices are ambient defaults and deliberately do
- *  not count; text and attachments are the things a user expects to find
- *  again after leaving the composer. */
 export function chatDraftHasUserContent(
   draft: ChatDraft | null | undefined,
   attachmentCount = 0,
@@ -307,9 +189,6 @@ function draftHasLiveUserContent(draft: ChatDraft | undefined): boolean {
   return !!draft && chatDraftHasUserContent(draft, liveDraftAttachmentCount(draft));
 }
 
-/** Release runtime-only state owned by an unsent draft. This must never run
- *  for the delayed post-promotion cleanup: the real thread deliberately
- *  inherits the same pre-minted thread id and slice. */
 function discardDraftRuntime(draft: ChatDraft): void {
   const chat = useAgentChatStore.getState();
   const attachments = chat.threads[draft.threadId]?.stagedAttachments ?? [];
@@ -321,7 +200,6 @@ function discardDraftRuntime(draft: ChatDraft): void {
   chat.resetThread(draft.threadId);
 }
 
-/** Draft fields the composer's agent controls set. */
 const AGENT_CONFIG_KEYS = [
   "provider",
   "model",
@@ -346,14 +224,6 @@ type NewChatConfig = Pick<
 >;
 
 function newChatConfig(): NewChatConfig {
-  // The user's Settings → Agent → New chats choice (Claude on its default
-  // model when unset), then fully configured from the capabilities store:
-  // the model's `default_effort` unless a saved effort applies, its
-  // default context-window option and the provider's default permission
-  // mode. Drafts entering the composer with non-null effort/contextWindow
-  // means the Effort and ContextWindow pickers render from minute zero —
-  // and the slice materialize seeds inherits the same values, so pickers
-  // stay visible post-first-send too (Stage C Effort-lock fix).
   const choice = resolveNewChatModelDefaults();
   const defaults = capabilityDefaults(choice.provider, choice.model);
   const settings = useSettingsStore.getState().settings;
@@ -409,7 +279,6 @@ const PERSIST_DEBOUNCE_MS = 300;
  *  pass-through — only writes are coalesced. */
 function createDebouncedLocalStorage(): StateStorage {
   if (typeof window === "undefined") {
-    // SSR / test harness fallback — straight through to an in-memory map.
     const mem = new Map<string, string>();
     return {
       getItem: (name) => mem.get(name) ?? null,
@@ -451,7 +320,6 @@ function createDebouncedLocalStorage(): StateStorage {
 
   return {
     getItem: (name) => {
-      // Flush any pending write so a same-tick read reflects it.
       flush();
       try {
         return window.localStorage.getItem(name);
@@ -472,15 +340,11 @@ function createDebouncedLocalStorage(): StateStorage {
       }
       try {
         window.localStorage.removeItem(name);
-      } catch {
-        // Ignore — nothing to undo.
-      }
+      } catch {}
     },
   };
 }
 
-/** Singleton debounced storage. Reusing one instance preserves the
- *  pending-write state across calls made by the persist middleware. */
 const debouncedStorage = createDebouncedLocalStorage();
 
 export const useChatDraftStore = create<ChatDraftStore>()(
@@ -497,9 +361,6 @@ export const useChatDraftStore = create<ChatDraftStore>()(
         let discardedEmptyDraft: ChatDraft | null = null;
         if (existingId) {
           const existing = state.draftsById[existingId];
-          // Reuse only an EMPTY draft whose home-lock semantics still
-          // match. Invested drafts stay alive in draftsById so their sidebar
-          // row can reopen them; the home slot moves to a fresh session.
           if (
             isReusableDraft(existing) &&
             !draftHasLiveUserContent(existing) &&
@@ -507,10 +368,6 @@ export const useChatDraftStore = create<ChatDraftStore>()(
           ) {
             return existing;
           }
-          // A lock mismatch can leave behind a pristine implicit home draft.
-          // It has no user work to preserve and would never earn a sidebar
-          // row, so remove it immediately instead of waiting for persistence
-          // compaction.
           if (isReusableDraft(existing) && !draftHasLiveUserContent(existing)) {
             discardedEmptyDraft = existing;
           }
@@ -536,9 +393,6 @@ export const useChatDraftStore = create<ChatDraftStore>()(
         const existingId = state.projectDraftIdByPath[projectPath];
         if (existingId) {
           const existing = state.draftsById[existingId];
-          // A project slot is only reusable while it is empty. Once the user
-          // types or attaches context, "new agent" means a genuinely new
-          // draft; the invested session remains reachable from the sidebar.
           if (isReusableDraft(existing) && !draftHasLiveUserContent(existing)) {
             return existing;
           }
@@ -588,12 +442,10 @@ export const useChatDraftStore = create<ChatDraftStore>()(
           const patch: Partial<ChatDraftStore> = {
             draftsById: { ...s.draftsById, [draftId]: next },
           };
-          // Move the slot pointer when the target kind changes.
           const prevKind = existing.target.kind;
           const nextKind = target.kind;
           if (prevKind !== nextKind || prevKind === "project") {
             const nextProjectMap = { ...s.projectDraftIdByPath };
-            // Remove stale project mapping for the old target.
             if (prevKind === "project") {
               const prevPath = (existing.target as { kind: "project"; projectPath: string })
                 .projectPath;
@@ -621,8 +473,6 @@ export const useChatDraftStore = create<ChatDraftStore>()(
         set((s) => {
           const existing = s.draftsById[draftId];
           if (!existing) return s;
-          // A provider-only switch chooses its automatic default. A model
-          // field is an explicit pick, even if its id equals the fallback.
           const automaticProvider =
             config.provider && config.provider !== existing.provider &&
             !("model" in config) ? config.provider : null;
@@ -645,9 +495,6 @@ export const useChatDraftStore = create<ChatDraftStore>()(
                 ...("model" in config
                   ? { bootstrapModel: false }
                   : {}),
-                // Any agent setting the user changes pins the draft:
-                // following the probes to another provider would
-                // replace it with that provider's defaults.
                 ...(!options?.automatic &&
                 AGENT_CONFIG_KEYS.some((key) => key in config)
                   ? { automaticProvider: false }
@@ -711,7 +558,6 @@ export const useChatDraftStore = create<ChatDraftStore>()(
           };
           const nextDraftsById = { ...s.draftsById, [draftId]: nextDraft };
 
-          // Clear from slots so a follow-up click creates a fresh draft.
           const patch: Partial<ChatDraftStore> = { draftsById: nextDraftsById };
           if (s.activeHomeDraftId === draftId) patch.activeHomeDraftId = null;
           if (existing.target.kind === "project") {
@@ -859,10 +705,6 @@ export const useChatDraftStore = create<ChatDraftStore>()(
             (sweepHomeDrafts && d.target.kind === "home"),
         );
         if (matching.length === 0) return;
-        // A promoted draft is only a metadata leftover awaiting the delayed
-        // post-send cleanup — its pre-minted thread id and slice now belong to
-        // the real pane, so releasing that runtime state would wipe a live
-        // conversation. Drop the entry, keep the thread.
         for (const draft of matching) {
           if (draft.promotedTo !== null) continue;
           discardDraftRuntime(draft);
@@ -877,8 +719,6 @@ export const useChatDraftStore = create<ChatDraftStore>()(
             projectDraftIdByPath: nextProjectMap,
           };
           if (sweepHomeDrafts) {
-            // The single home slot points into draftsById. If its
-            // draft was swept above, clear the slot pointer too.
             if (
               s.activeHomeDraftId &&
               matching.some((d) => d.draftId === s.activeHomeDraftId)
@@ -904,11 +744,6 @@ export const useChatDraftStore = create<ChatDraftStore>()(
       storage: createJSONStorage(() => debouncedStorage),
       migrate: (persistedState, version) => {
         if (version < 2) {
-          // Wipe draft state. Drafts are ephemeral — any that existed
-          // under v1 were either (a) not yet sent, in which case the
-          // user can re-type, or (b) already promoted, in which case
-          // the real workspace lives in the backend state and doesn't
-          // need this client-side record anymore.
           return {
             ...(persistedState as ChatDraftStore),
             draftsById: {},
@@ -949,10 +784,6 @@ export function restoreHostedDrafts(host: string) {
   return persist.rehydrate();
 }
 
-/** Hydrate confirmed automatic local drafts once a roster becomes available.
- *  A model id cannot tell a bootstrap seed from an explicit or legacy pick.
- *  Device drafts keep their native defaults because this catalog describes
- *  only this computer's CLI, not the device that will launch the thread. */
 export function reseedBootstrapDrafts(): void {
   const capabilities = useProviderCapabilities.getState();
   const appState = useAppStore.getState().appState;
@@ -966,7 +797,6 @@ export function reseedBootstrapDrafts(): void {
         const workspace = appState?.workspaces.find(
           (w) => w.workspace_id === workspaceId,
         );
-        // Until the workspace hydrates, its execution device is unknown.
         if (!workspace || workspace.host_id != null) continue;
       } else if (draft.hostId != null) {
         continue;
@@ -975,8 +805,6 @@ export function reseedBootstrapDrafts(): void {
       if (!roster?.length) continue;
       const model = roster.find((m) => m.id === draft.model) ?? roster[0];
       const defaults = capabilityDefaults(draft.provider, model.id);
-      // New-chat settings can seed an effort before capabilities arrive.
-      // Keep supported choices while filling the missing bootstrap values.
       const effort = draft.effort && (
         model.effort_levels.includes(draft.effort) ||
         model.prompt_injected_effort_levels.includes(draft.effort)
@@ -997,25 +825,10 @@ export function reseedBootstrapDrafts(): void {
   });
 }
 
-/** Move drafts still on the automatic provider to the one new chats would
- *  start on now, once the health probes have settled. A first-run draft is
- *  seeded before any probe answers, so without this it would stay on the
- *  fallback even when that agent turns out not to be installed. Drafts the
- *  user picked a provider or model on are left alone, and so are device
- *  drafts: the probes describe this computer only. So is a draft already on
- *  an agent the probes found usable: opening the model picker probes every
- *  agent, and a higher-ranked one answering must not swap the agent the
- *  composer already shows. A connected ChatGPT plan still moves it, since
- *  connecting is the user's own choice of Codex. */
 export function reseedAutomaticProviderDrafts(): void {
   const slots = useProviderHealth.getState().slots;
-  // Moving on a partial answer could hop twice (to a later agent, then
-  // back to an earlier one), so wait for every probe in flight.
   if (AUTOMATIC_PROVIDER_ORDER.some((p) => slots[p].inFlight || slots[p].queuedForce)) return;
   if (!isAutomaticNewChatProvider()) return;
-  // Only move towards an agent the probes found usable. With nothing known
-  // (an app start, before any probe) the automatic pick is the blind
-  // fallback, and moving a draft there would just undo the last move.
   if (useChatGptStore.getState().status?.phase !== "connected" && !firstUsableProvider()) return;
   const appState = useAppStore.getState().appState;
   const planConnected = useChatGptStore.getState().status?.phase === "connected";
@@ -1036,7 +849,6 @@ export function reseedAutomaticProviderDrafts(): void {
       }
       config ??= newChatConfig();
       if (config.provider === draft.provider) continue;
-      // The checkout choice is not provider-specific; keep the user's.
       const { checkoutMode: _checkout, ...providerConfig } = config;
       draftsById ??= { ...state.draftsById };
       draftsById[draft.draftId] = {
@@ -1066,7 +878,6 @@ export function useReseedBootstrapDrafts(): void {
     const unsubscribeHealth = useProviderHealth.subscribe((state, previous) => {
       if (state.slots !== previous.slots) reseedAutomaticProviderDrafts();
     });
-    // A signed-in default account can make a signed-out CLI usable.
     const unsubscribeAccounts = useProviderAccounts.subscribe((state, previous) => {
       if (state.accounts !== previous.accounts || state.defaults !== previous.defaults) {
         reseedAutomaticProviderDrafts();
@@ -1089,10 +900,6 @@ export type PersistedChatDraftStoreState = Pick<
   | "activeDraftId"
 >;
 
-/** Persist only sessions that still have a way back: the currently active or
- *  mapped empty draft, an invested draft, or an interrupted promotion that
- *  must remain recoverable. Empty unmapped sessions are implementation
- *  leftovers and otherwise accumulate forever. */
 export function partializeChatDraftStoreState(
   state: ChatDraftStore,
 ): PersistedChatDraftStoreState {
@@ -1131,8 +938,6 @@ export function partializeChatDraftStoreState(
         : null,
   };
 }
-
-/** Selector helpers — colocated so call sites do not reinvent them. */
 
 export function selectActiveDraft(state: ChatDraftStore): ChatDraft | null {
   if (!state.activeDraftId) return null;

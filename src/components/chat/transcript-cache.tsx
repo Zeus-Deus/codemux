@@ -13,9 +13,6 @@ type Entry = {
 };
 
 function RestoreScroll({ entry }: { entry: Entry }) {
-  // This sibling precedes the transcript inside Activity. Its reconnect effect
-  // runs after React unhides DOM, but before the virtualizer reads geometry.
-  // Restore once only: subsequent list-owned sends/jumps/following-end win.
   useLayoutEffect(() => {
     for (const { node, top, left } of entry.scroll) {
       if (entry.host.contains(node)) { node.scrollTop = top; node.scrollLeft = left; }
@@ -30,8 +27,6 @@ type Cache = {
 };
 const CacheContext = createContext<Cache | null>(null);
 
-/** React owns portal children. The cache moves ONLY its host, never children
- * or React-owned slot/parking nodes. Both attachment targets are React-empty. */
 export function TranscriptCacheProvider({ children, activeKey, validKeys }: {
   children: ReactNode;
   activeKey: string | null;
@@ -50,21 +45,16 @@ export function TranscriptCacheProvider({ children, activeKey, validKeys }: {
         entry = { key, host, children, slot, scroll: [] };
         entries.current.set(key, entry);
       }
-      // Map insertion order is recency; only commits update it.
       entries.current.delete(key);
       entries.current.set(key, entry);
       entry.children = children;
       entry.slot = slot;
-      // Publish in a layout effect, before rendering/revealing the portal. Its
-      // descendant layout effects therefore measure the REAL active slot.
       if (entry.host.parentNode !== slot) slot.appendChild(entry.host);
       refresh();
     },
     release(key, slot) {
       const entry = entries.current.get(key);
       if (!entry || entry.slot !== slot) return;
-      // Snapshot before parking can clamp browser scroll offsets to zero.
-      // Include nested horizontal scrollers, not only the virtual viewport.
       entry.scroll = [...entry.host.querySelectorAll<HTMLElement>("*")]
         .filter((node) => node.scrollTop !== 0 || node.scrollLeft !== 0)
         .map((node) => ({ node, top: node.scrollTop, left: node.scrollLeft }));
@@ -79,11 +69,7 @@ export function TranscriptCacheProvider({ children, activeKey, validKeys }: {
   const inactive = snapshot.filter((entry) => valid.has(entry.key) && entry.slot === null);
   const budget = Math.max(0, TRANSCRIPT_CACHE_CAPACITY - leased.length);
   const retained = new Set([...leased, ...(budget ? inactive.slice(-budget) : [])]);
-  // Children of victims were removed by React's mutation phase. Detach ONLY
-  // their now-empty imperative hosts; no removeChild/innerHTML on React DOM.
   useLayoutEffect(() => {
-    // React restores selection after DOM mutations. Blur AFTER that restoration
-    // if it followed the moved node into parking; never restore focus on reveal.
     const focused = parking.current?.ownerDocument.activeElement;
     if (focused instanceof HTMLElement && parking.current?.contains(focused)) focused.blur();
     for (const entry of snapshot) {

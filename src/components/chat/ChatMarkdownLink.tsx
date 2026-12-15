@@ -27,25 +27,6 @@ type ChatMarkdownLinkProps = ComponentProps<"a"> & {
   node?: unknown;
 };
 
-/**
- * Chat transcript link with a portal-backed external-link confirmation.
- *
- * Streamdown's built-in safety modal is mounted beside the link. LegendList
- * rows use paint/layout containment, so that fixed modal is clipped to the
- * virtualized row and can leave only its dimming backdrop visible. The shared
- * AlertDialog primitive portals to document.body and therefore stays in the
- * viewport stacking context.
- *
- * The webview never performs a link's navigation itself. Chat markdown is
- * agent-relayed text, and `ChatMarkdown` passes its own `rehypePlugins`, which
- * REPLACES Streamdown's sanitize/harden chain — so an href reaches this
- * component exactly as written. Versioned chat links open through the app.
- * An absolute `http(s)` URL opens through the confirmation dialog and system
- * browser opener. Every other href (script schemes, `file:`, `mailto:`,
- * absolute paths, relative paths, fragments) renders without a live `href`:
- * following one in place would either execute in the app origin with IPC reach
- * or unload the single-page app.
- */
 export function ChatMarkdownLink({
   children,
   className,
@@ -67,17 +48,10 @@ export function ChatMarkdownLink({
     !incomplete && typeof href === "string" && externalWebLinkHost(href) !== null
       ? href
       : null;
-  // A destination we refuse to navigate to, but still worth surfacing on hover
-  // so the label is not the only clue about where the agent pointed.
   const inertHref = !incomplete && !externalHref ? href : undefined;
 
   const activate = (event: LinkGesture) => {
     if (!externalHref) return;
-    // A pull request in a project you have open is not an external
-    // destination — it is a page of this app — so it opens without a
-    // dialog asking whether you meant to leave. A browser gesture
-    // (Ctrl/Cmd, Shift, middle click) sends that same known link to the
-    // browser, still without asking: it is your repository on its host.
     if (routeForUrl(externalHref).kind === "in-app") {
       void openExternalUrl(externalHref, { event });
       return;
@@ -111,9 +85,6 @@ export function ChatMarkdownLink({
       }}
       onAuxClick={(event) => {
         onAuxClick?.(event);
-        // Middle click never fires `onClick`, so a live href would request a
-        // background navigation that skipped the confirmation entirely. It
-        // goes through the same routing instead, as a browser gesture.
         const handledByCaller = event.defaultPrevented;
         event.preventDefault();
         if (handledByCaller || event.button !== 1) return;

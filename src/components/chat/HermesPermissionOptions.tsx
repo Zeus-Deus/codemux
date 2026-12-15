@@ -9,9 +9,6 @@ export function isHermesPermission(payload: unknown): boolean {
   return !!payload && typeof payload === "object" && (payload as { _codemuxProvider?: string })._codemuxProvider === "hermes";
 }
 
-/** A permission request answered with one of the agent's own options, sent
- *  as its exact id: every Hermes request, and an Antigravity request that
- *  offers no "allow once" (a generic Allow could not be honoured there). */
 export function isExactOptionPermission(payload: unknown): boolean {
   return isHermesPermission(payload) ||
     (!!payload && typeof payload === "object" && (payload as { _codemuxExactOptions?: boolean })._codemuxExactOptions === true);
@@ -27,21 +24,14 @@ export function HermesPermissionOptions({
   payload: unknown;
   onDecide: (decision: ApprovalDecision) => void;
   title?: string;
-  /** The transcript's own line for the call ("Ran npm test"). Shown under
-   *  the title so a request that names nothing still says what it covers. */
   summary?: ReactNode;
-  /** The call's input as the transcript holds it, shown when the request
-   *  itself carries none. */
   fallbackInput?: string | null;
-  /** Resolved input from the linked card, including details from both messages. */
   inputText?: string | null;
 }) {
   const submitted = useRef(false);
   const [disabled, setDisabled] = useState(false);
   const p = payload as { options?: Array<{ optionId: string; name: string; kind: string }>; toolCall?: { title?: string; rawInput?: unknown } };
   const hermes = isHermesPermission(payload);
-  // Outside Hermes these options come from an agent whose "always" choice
-  // can be saved in its own settings, beyond this chat.
   const lasting = !hermes && (p.options ?? []).some(o => o.kind === "allow_always");
   const preview = inputText === undefined
     ? p.toolCall?.rawInput != null ? JSON.stringify(p.toolCall.rawInput, null, 2) : fallbackInput

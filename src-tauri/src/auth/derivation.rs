@@ -41,7 +41,7 @@ use sha2::{Digest, Sha256};
 // Argon2id derivation per password candidate, so weak passwords are
 // dictionary-attackable but slowly; strong passwords are infeasible
 // to crack.
-const ARGON2_M_COST_KIB: u32 = 65_536; // 64 MiB
+const ARGON2_M_COST_KIB: u32 = 65_536;
 const ARGON2_T_COST: u32 = 3;
 const ARGON2_P_COST: u32 = 4;
 const AUTH_SECRET_LEN: usize = 32;
@@ -90,9 +90,6 @@ const ENCRYPTION_KEY_INFO: &[u8] = b"codemux-api-encryption-key-v1";
 pub struct AuthSecret(String);
 
 impl AuthSecret {
-    /// Borrow the base64 secret for transmission to the auth API.
-    /// `pub(crate)` so only code inside the codemux crate can read
-    /// it; external callers can't accidentally log or leak it.
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
@@ -112,10 +109,6 @@ impl AuthSecret {
         AuthSecret(secret)
     }
 
-    /// Public escape hatch for integration test binaries (e.g. the
-    /// `skills_smoke` example) that need to forward the secret to
-    /// the live `/api/auth/desktop/signin` endpoint. Verbose name
-    /// keeps the call sites greppable.
     pub fn expose_for_external_signin(&self) -> &str {
         &self.0
     }
@@ -134,10 +127,7 @@ impl AuthSecret {
 pub struct EncryptionKey([u8; ENCRYPTION_KEY_LEN]);
 
 impl EncryptionKey {
-    /// Borrow the raw key bytes for use with an AEAD cipher.
-    /// `pub(crate)` so the bytes don't leak past crate boundaries;
-    /// the public escape hatch below is for the smoke-test binary.
-    #[allow(dead_code)] // used by tests + Stage 2 sync layer (forthcoming)
+    #[allow(dead_code)]
     pub(crate) fn as_bytes(&self) -> &[u8; ENCRYPTION_KEY_LEN] {
         &self.0
     }
@@ -161,9 +151,6 @@ impl std::fmt::Debug for EncryptionKey {
 
 impl std::fmt::Debug for AuthSecret {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Never print the actual secret. A stray `println!("{:?}",
-        // secret)` or `eprintln!("got: {:?}", …)` would otherwise
-        // leak the auth credential into logs.
         write!(f, "AuthSecret(***)")
     }
 }
@@ -346,18 +333,12 @@ mod tests {
         );
     }
 
-    // ----------------------------------------------------------------
-    // Input sensitivity (avalanche / user isolation)
-    // ----------------------------------------------------------------
-
     #[test]
     fn any_password_or_email_change_yields_different_credentials() {
         let (auth, key) = derive_login_credentials(PASS, EMAIL).unwrap();
         for (password, email) in [
             (PASS_WRONG, EMAIL),
-            // User isolation at the auth layer.
             (PASS, EMAIL_OTHER),
-            // A single-character change flips the output.
             ("correct horse battery staplf", EMAIL),
         ] {
             let (other_auth, other_key) = derive_login_credentials(password, email).unwrap();
@@ -365,10 +346,6 @@ mod tests {
             assert_ne!(key.as_bytes(), other_key.as_bytes(), "{password:?} {email:?}");
         }
     }
-
-    // ----------------------------------------------------------------
-    // Email normalization
-    // ----------------------------------------------------------------
 
     #[test]
     fn normalize_email_lowercases_and_trims() {
@@ -384,19 +361,11 @@ mod tests {
 
     #[test]
     fn email_case_and_whitespace_are_ignored_for_derivation() {
-        // Device A signs up as "Alice@Example.COM" (or pastes it with
-        // stray whitespace); device B signs in as "alice@example.com".
-        // They MUST derive the same credentials or cross-device login and
-        // E2E sync break.
         let (a_auth, a_key) = derive_login_credentials(PASS, "\t  ALICE@example.COM\n").unwrap();
         let (b_auth, b_key) = derive_login_credentials(PASS, "alice@example.com").unwrap();
         assert_eq!(a_auth.as_str(), b_auth.as_str());
         assert_eq!(a_key.as_bytes(), b_key.as_bytes());
     }
-
-    // ----------------------------------------------------------------
-    // Edge inputs — must not panic
-    // ----------------------------------------------------------------
 
     #[test]
     fn edge_inputs_derive_without_panicking() {
@@ -493,8 +462,6 @@ mod tests {
                 "unicode-test@example.com",
                 "h3jjvVHu+73yfCpRP+WxO/x9ECYjxL0QKlYWndRK7us",
             ),
-            // Email normalization: mixed-case + surrounding
-            // whitespace must collapse to the same derivation.
             (
                 "password",
                 "  Mixed@Case.COM  ",
@@ -514,10 +481,6 @@ mod tests {
             );
         }
     }
-
-    // ----------------------------------------------------------------
-    // Encryption-key half (Step 10 — Skills Sync E2E)
-    // ----------------------------------------------------------------
 
     #[test]
     fn encryption_key_is_32_redacted_bytes_separate_from_the_auth_secret() {

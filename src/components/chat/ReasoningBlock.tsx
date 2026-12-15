@@ -12,19 +12,6 @@ import {
 } from "@/components/ui/trace";
 import type { ReasoningItem } from "@/lib/agent-chat/types";
 
-/**
- * Collapsible thinking line, drawn with shadcn's Trace so it matches the work
- * log. Driven entirely by the reducer's `ReasoningItem`:
- *
- *  - While `streaming`: the title shimmers "Thinking…". The thought stays
- *    folded, so the transcript holds still while it streams; opening the
- *    line shows it live.
- *  - Once sealed: the title reads "Thought for Ns" (from `duration_ms`).
- *
- * The body remains plain italic prose (thinking traces are not trusted
- * markdown and we don't want a shiki/markdown pass on a hot streaming row);
- * inline `code`-fenced spans are left verbatim.
- */
 export const ReasoningBlock = memo(function ReasoningBlock({
   item,
 }: {

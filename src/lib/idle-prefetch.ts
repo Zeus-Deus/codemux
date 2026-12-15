@@ -3,12 +3,6 @@ export type IdlePrefetchLoader = () => Promise<unknown>;
 const IDLE_TIMEOUT_MS = 2_000;
 const FALLBACK_DELAY_MS = 1_000;
 
-/**
- * Start a small list of dynamic imports only once the renderer is idle.
- * Loaders run sequentially to avoid a post-paint burst of download, parse,
- * and compile work. Cancellation prevents every loader that has not started;
- * an import already in flight cannot be cancelled by the platform.
- */
 export function scheduleSequentialIdlePrefetch(
   loaders: readonly IdlePrefetchLoader[],
 ): () => void {
@@ -22,8 +16,6 @@ export function scheduleSequentialIdlePrefetch(
       try {
         await load();
       } catch (error) {
-        // Prefetch is opportunistic. A real navigation retries through the
-        // React.lazy boundary, whose error fallback gives the user recovery.
         console.warn("[prefetch] lazy chunk failed:", error);
       }
     }

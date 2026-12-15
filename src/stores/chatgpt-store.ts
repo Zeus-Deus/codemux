@@ -44,13 +44,11 @@ function acceptStatus(status: ChatGptStatus) {
   if ((!previous && status.activeProfileId !== null) ||
       (previous && (previous.activeProfileId !== status.activeProfileId ||
         activeAccountReady(previous) !== activeAccountReady(status)))) {
-    // Persisted catalogs are not account-qualified, including on first boot.
     invalidateCodexCapabilities();
   }
   if (loginIntent && status.phase !== "pending") {
     loginIntent = false;
     if (status.phase === "connected") {
-      // Completing explicit sign-in is discovery intent. Initial bootstrap is not.
       void useProviderHealth.getState().refresh("codex", { force: true });
       void useProviderCapabilities.getState().refresh("codex");
     }
@@ -83,8 +81,6 @@ export const useChatGptStore = create<ChatGptStore>((set, get) => ({
   bootstrap: () => {
     if (bootstrapFlight) return bootstrapFlight;
     if (isRemoteClient()) {
-      // A paired browser has no local-mode preference of its own; only a
-      // debug host running the live test harness lets it skip sign-in.
       const flight = getE2eLocalRemote().catch(() => false).then((localMode) => {
         set({ localMode: localMode === true, ready: true });
       }).finally(() => { if (bootstrapFlight === flight) bootstrapFlight = null; });

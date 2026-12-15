@@ -4,7 +4,6 @@ import { useCustomAcp } from "@/stores/custom-acp-store";
 const observers = new Set<(error: string) => void>();
 let generation = 0;
 let cleanups: UnlistenFn[] = [];
-/** One native subscription shared by settings and all mounted chat pickers. */
 export function useCustomAcpEvents(active = true) {
   const [warning, setWarning] = useState<string | null>(null);
   useEffect(() => {
@@ -20,7 +19,6 @@ export function useCustomAcpEvents(active = true) {
       }));
       own(onCustomAcpCatalogChanged(({ thread_id }) => {
         if (generation !== epoch || !useCustomAcp.getState().bindings[thread_id]) return;
-        // Events invalidate; the native command remains the read authority.
         void useCustomAcp.getState().refreshThread(thread_id).catch(report);
       }));
     }

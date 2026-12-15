@@ -1,13 +1,3 @@
-/**
- * `landing.backdrop`: plugin contributions mounted behind the new-thread
- * landing with pointer-events: none. The host forwards left clicks on empty
- * landing space (not buttons, links or inputs) to subscribers of `onPulse`
- * and exposes the headline block's rect so a backdrop can dim behind it,
- * with a signal when that rect may have moved (resize or scroll).
- *
- * With no contribution the wrapper is not rendered at all: the landing's DOM
- * is exactly what it was before plugins existed.
- */
 import { useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { LANDING_BACKDROP_AREA } from "@/sdk/areas";
 import type { LandingBackdropProps } from "@/sdk/host";
@@ -31,7 +21,6 @@ export function LandingBackdropHost({ children }: { children: ReactNode }) {
   const calmRect = useCallback(() => {
     const calm = rootRef.current?.querySelector<HTMLElement>("[data-backdrop-calm]");
     if (!calm) return null;
-    // Include descendants that extend beyond the column.
     let { left, top, right, bottom } = calm.getBoundingClientRect();
     for (const el of calm.querySelectorAll<HTMLElement>("*")) {
       const r = el.getBoundingClientRect();
@@ -68,8 +57,6 @@ export function LandingBackdropHost({ children }: { children: ReactNode }) {
         }
       }
     };
-    // The headline moves when the landing resizes, when its column scrolls
-    // in a short pane, or when a notice above the composer changes height.
     const ro = new ResizeObserver(notify);
     ro.observe(root);
     const calm = root.querySelector<HTMLElement>("[data-backdrop-calm]");
@@ -101,8 +88,6 @@ export function LandingBackdropHost({ children }: { children: ReactNode }) {
         }
       }}
     >
-      {/* Opaque: a plugin's backdrop replaces the app's engraved backdrop
-          on the landing rather than printing over it. */}
       <div aria-hidden className="pointer-events-none absolute inset-0 -z-10 overflow-hidden bg-background">
         {items.map((c) =>
           c.render ? (

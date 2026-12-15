@@ -98,11 +98,6 @@ function renderMarkdown(markdown: string) {
   return render(markdownTree(markdown));
 }
 
-/**
- * Put a working async clipboard in place. jsdom leaves `isSecureContext`
- * undefined, which the shared copy helper reads as "insecure origin" and
- * routes past `navigator.clipboard` into its execCommand fallback.
- */
 function stubClipboard() {
   const writeText = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(window, "isSecureContext", {
@@ -116,7 +111,6 @@ function stubClipboard() {
   return writeText;
 }
 
-/** Per-token highlight color, in source order — `inherit` means un-highlighted. */
 function tokenColors(container: HTMLElement): string[] {
   return Array.from(
     container.querySelectorAll<HTMLElement>("[data-chat-code-line] span"),
@@ -188,8 +182,6 @@ describe("ChatMarkdown code blocks", () => {
 
   it("keeps blank lines a snippet genuinely ends with", async () => {
     const writeText = stubClipboard();
-    // mdast terminates the fence value with one newline; the two blank lines
-    // before it are the author's and must survive render and copy.
     const { container } = renderMarkdown(fenced("txt", "one\n\n"));
 
     expect(container.querySelectorAll("[data-chat-code-line]")).toHaveLength(3);
@@ -200,9 +192,6 @@ describe("ChatMarkdown code blocks", () => {
   });
 
   it("still copies on an origin without the async clipboard", async () => {
-    // The remote web client can be plain HTTP, where `navigator.clipboard` is
-    // undefined; the code block goes through the same fallback as the
-    // message-level copy rather than silently doing nothing.
     Object.defineProperty(window, "isSecureContext", {
       configurable: true,
       value: false,
@@ -244,8 +233,6 @@ describe("streaming code blocks", () => {
 
     rerender(markdownTree(fenced("tsx", "const a = 1;\nconst b = 2;")));
 
-    // No raw fallback: the already-highlighted line keeps its color and the
-    // streamed tail rides along un-highlighted until Shiki catches up.
     expect(tokenColors(container)).toEqual(["rgb(1, 2, 3)", "inherit"]);
     expect(container.textContent).toContain("const b = 2;");
 
@@ -261,12 +248,10 @@ describe("streaming code blocks", () => {
     const { container, rerender } = render(
       markdownTree("```tsx\nconst w = 1;", true),
     );
-    // Streamdown commits a render's blocks on a zero-delay timer.
     const settle = () => act(() => vi.advanceTimersByTime(0));
     settle();
     expect(requested()).toEqual(["const w = 1;"]);
 
-    // Appends while the first pass is still in flight queue nothing more.
     rerender(markdownTree("```tsx\nconst w = 1;\nconst x = 2;", true));
     settle();
     rerender(markdownTree("```tsx\nconst w = 1;\nconst x = 2;\nconst y = 3;", true));
@@ -275,8 +260,6 @@ describe("streaming code blocks", () => {
     expect(requested()).toEqual(["const w = 1;"]);
     expect(container.textContent).toContain("const y = 3;");
 
-    // Once it lands, only the latest code is requested, after waiting out
-    // the last pass's cost (which here includes the held load).
     act(() => codePluginMocks.flush());
     expect(requested()).toHaveLength(1);
     act(() => vi.advanceTimersByTime(STREAMING_HIGHLIGHT_INTERVAL_MS * 4));
@@ -313,7 +296,6 @@ describe("streaming text fade", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { container } = render(markdownTree(reply, true));
     act(() => vi.advanceTimersByTime(0));
-    // Each word gets its own span. Streamdown may include trailing whitespace.
     expect(faded(container).map((span) => span.textContent.trim())).toEqual(
       expect.arrayContaining(["Streaming", "words", "arrive", "here."]),
     );

@@ -51,7 +51,6 @@ function row(outcome: string): FollowUpTaskRow {
   } as FollowUpTaskRow;
 }
 
-/** A `followUpList` call the test resolves by hand. */
 function deferredList() {
   const pending: Array<(rows: FollowUpTaskRow[]) => void> = [];
   commands.followUpList.mockImplementation(
@@ -79,13 +78,11 @@ describe("follow-up store refresh", () => {
     const first = useFollowUpStore.getState().refresh("parent");
     expect(commands.followUpList).toHaveBeenCalledTimes(1);
 
-    // Two changes while the first read is in flight coalesce into one more read.
     const second = useFollowUpStore.getState().refresh("parent");
     void useFollowUpStore.getState().refresh("parent");
     expect(second).toBe(first);
     expect(commands.followUpList).toHaveBeenCalledTimes(1);
 
-    // The first read returns rows from before the change.
     await act(async () => pending[0]([row("running")]));
     await waitFor(() => expect(commands.followUpList).toHaveBeenCalledTimes(2));
     expect(outcomes()).toEqual(["running"]);
@@ -95,7 +92,6 @@ describe("follow-up store refresh", () => {
     expect(outcomes()).toEqual(["completed"]);
     expect(commands.followUpList).toHaveBeenCalledTimes(2);
 
-    // Settled: the next refresh is a fresh read.
     const third = useFollowUpStore.getState().refresh("parent");
     expect(third).not.toBe(first);
     expect(commands.followUpList).toHaveBeenCalledTimes(3);
@@ -110,9 +106,7 @@ describe("follow-up store refresh", () => {
     expect(commands.followUpList).toHaveBeenCalledTimes(1);
     expect(useFollowUpStore.getState().rows).not.toHaveProperty("parent");
 
-    // No rows yet, but the thread is watched: the event queues a read.
     act(() => events.listener!({ parent_thread_id: "parent" }));
-    // Threads nobody looked at are not read.
     act(() => events.listener!({ parent_thread_id: "elsewhere" }));
 
     await act(async () => pending[0]([]));

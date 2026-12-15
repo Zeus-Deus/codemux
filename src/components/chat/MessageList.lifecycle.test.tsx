@@ -6,8 +6,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ChatViewItem } from "@/lib/agent-chat/types";
 import { MessageList } from "./MessageList";
 
-// Real MessageList, real rows, real LegendList. Only the missing browser
-// layout/scroll APIs are supplied: this is not the virtualizer test double.
 const handlers = {
   onRespondToRequest: vi.fn(),
   onAcceptPlan: vi.fn(),
@@ -135,8 +133,6 @@ it("restores a pending jump pill after reconnecting away from the live edge", as
   const view = render(tree("visible", props));
   await frames(60);
   const viewport = view.container.querySelector<HTMLElement>('[data-slot="transcript-list"]')!;
-  // A wheel gesture produces successive offsets: the first clears the
-  // virtualizer's pending footer target, the next retires its bottom target.
   fireEvent.wheel(viewport, { deltaY: -100 });
   viewport.scrollTop = 600;
   fireEvent.scroll(viewport);
@@ -145,9 +141,6 @@ it("restores a pending jump pill after reconnecting away from the live edge", as
   viewport.scrollTop = 400;
   fireEvent.scroll(viewport);
   await frames(5);
-  // Rows realized above the reader measure under their estimate, and size
-  // anchoring compensates so the visible text holds still. The contract is
-  // that reconnecting keeps whatever offset that settled on.
   const settled = viewport.scrollTop;
   expect(Math.abs(settled - 400)).toBeLessThan(112);
   view.rerender(tree("hidden", props));
@@ -191,7 +184,7 @@ it("releases a canceled send glide so a revealed answer can keep advancing", asy
   const viewport = view.container.querySelector<HTMLElement>('[data-slot="transcript-list"]')!;
   const parkedOffset = viewport.scrollTop;
   view.rerender(tree("hidden", props));
-  await frames(60); // the old 750ms fallback must not survive hiding
+  await frames(60);
   expect(viewport.scrollTop).toBe(parkedOffset);
   view.rerender(tree("visible", props));
   await frames(5);

@@ -9,13 +9,6 @@ import type {
   WorkflowRunStatus,
 } from "./types";
 
-/**
- * Pure `Workflow` tool run view helpers, mirroring `subagents.ts`'s role
- * for subagents: shared by the reducer (merge / creation), the workflow
- * card, and the pane header. Kept side-effect-free so status precedence,
- * phase derivation, and the stat rollups can be unit-tested directly.
- */
-
 const WORKFLOW_STATUS_RANK: Record<WorkflowRunStatus, number> = {
   pending_approval: 0,
   running: 1,
@@ -48,9 +41,6 @@ function isWorkflowRunStatus(s: string): s is WorkflowRunStatus {
   );
 }
 
-/** Fresh `WorkflowRunItem` from the launch snapshot. `id`/`seq` are
- *  supplied by the reducer (the only place that owns id/seq allocation),
- *  mirroring how `newSubagentView` takes its id from the caller. */
 export function newWorkflowRunItem(
   id: string,
   seq: number,
@@ -81,10 +71,6 @@ export function newWorkflowRunItem(
   };
 }
 
-/** Merge a wire snapshot into a view: non-null fields win, status stays
- *  monotonic. Planned phases are only ever set once (the first snapshot
- *  that carries them) so a subagent already attributed to a phase before
- *  the phases list is known is preserved rather than dropped. */
 export function mergeWorkflowSnapshot(
   item: WorkflowRunItem,
   snap: WorkflowSnapshot,
@@ -111,13 +97,10 @@ export function mergeWorkflowSnapshot(
   return next;
 }
 
-// ── Whole-thread lookups ──
-
 export function workflowRunItems(messages: ChatViewItem[]): WorkflowRunItem[] {
   return messages.filter((m): m is WorkflowRunItem => m.kind === "workflow_run");
 }
 
-/** Latest workflow run still gating on approval or in flight, or `null`. */
 export function activeWorkflowRun(messages: ChatViewItem[]): WorkflowRunItem | null {
   const items = workflowRunItems(messages);
   for (let i = items.length - 1; i >= 0; i--) {
@@ -128,18 +111,11 @@ export function activeWorkflowRun(messages: ChatViewItem[]): WorkflowRunItem | n
   return null;
 }
 
-/** Most recently started workflow run, regardless of status, or `null`. */
 export function latestWorkflowRun(messages: ChatViewItem[]): WorkflowRunItem | null {
   const items = workflowRunItems(messages);
   return items.length > 0 ? items[items.length - 1] : null;
 }
 
-/** Count of currently-running agents across every workflow run in the
- *  thread — the workflow-side counterpart of `countRunningSubagents`.
- *  (The pane sub-header pill both used to feed was removed in favor of
- *  the composer strip's subagent occupant, which covers plain subagent runs;
- *  workflow surfaces track their own status via `WorkflowRunCard` /
- *  the Orchestration panel.) */
 export function countRunningWorkflowAgents(messages: ChatViewItem[]): number {
   let n = 0;
   for (const item of workflowRunItems(messages)) {
@@ -152,8 +128,6 @@ export function countRunningWorkflowAgents(messages: ChatViewItem[]): number {
   return n;
 }
 
-// ── Phase / run derived stats ──
-
 export interface WorkflowPhaseStats {
   total: number;
   running: number;
@@ -163,10 +137,6 @@ export interface WorkflowPhaseStats {
   elapsedMs: number;
 }
 
-/** Roll up one phase's agents. `now` defaults to `Date.now()` but accepts
- *  an override for deterministic tests, same discipline as
- *  `subagentElapsedMs`. Elapsed is the span between the earliest agent's
- *  start and the latest agent's (observed-or-current) end. */
 export function workflowPhaseStats(
   phase: WorkflowPhaseView,
   now: number = Date.now(),
@@ -208,13 +178,6 @@ export type WorkflowPhaseStatus =
   | "stopped"
   | "skipped";
 
-/** Derived per-phase status: agents running → `running`; every agent
- *  terminal → `failed` when any failed, `done` when all completed, else
- *  `stopped` (some agents were stopped or interrupted before finishing);
- *  no agents yet while the run is still going → `pending`. A phase that
- *  never got an agent is `done` once the run completed (the workflow had
- *  nothing for it) and `skipped` when the run failed or was stopped
- *  before reaching it. */
 export function workflowPhaseStatus(
   phase: WorkflowPhaseView,
   runStatus: WorkflowRunStatus,
@@ -248,11 +211,6 @@ export interface WorkflowRunStats {
   currentPhaseIndex: number;
 }
 
-/** Roll up a whole workflow run. `elapsedMs` uses the provider-reported
- *  `durationMs` once the run is terminal, else `now - startedAt` (inject
- *  `now` for deterministic tests). `currentPhaseIndex` is the first
- *  `running` phase, or the count of tracked phases when none are (the
- *  run hasn't started its next phase yet, or has finished). */
 export function workflowRunStats(
   item: WorkflowRunItem,
   now: number = Date.now(),
@@ -267,8 +225,6 @@ export function workflowRunStats(
     : Math.max(0, now - item.startedAt);
   const phasesTotal = Math.max(item.plannedPhases.length, item.phases.length);
   const statuses = item.phases.map((p) => workflowPhaseStatus(p, item.status));
-  // Phases that never finished their work (stopped or skipped) are not
-  // progress.
   const phasesDone = statuses.filter((s) => s === "done" || s === "failed").length;
   const runningIndex = statuses.findIndex((s) => s === "running");
   const currentPhaseIndex = runningIndex >= 0 ? runningIndex : statuses.length;
@@ -282,17 +238,11 @@ export function workflowRunStats(
   };
 }
 
-// ── Findings badge ──
-
 export interface FindingBadge {
   label: string;
   tone: "green" | "red" | "muted";
 }
 
-/** Best-effort "N issues" / "clean" badge parsed out of a subagent's
- *  JSON result text. Looks for a `findings` / `bugs` / `issues` array;
- *  `null` when the result isn't JSON or carries none of those keys, so
- *  callers can render nothing rather than a misleading badge. */
 export function subagentFindingBadge(view: SubagentView): FindingBadge | null {
   if (!view.resultText) return null;
   let parsed: unknown;

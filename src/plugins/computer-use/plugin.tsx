@@ -37,7 +37,6 @@ export default definePlugin({
         isVisible: ({ workspaceId }) => computerChipVisible(controller.getState(), workspaceId),
       } satisfies ComposerStatusData,
     });
-    // The Extensions row shows readiness; the first look there checks the driver once.
     let status = setupStatus(controller.getState());
     const getStatus = () => {
       const next = setupStatus(controller.getState());

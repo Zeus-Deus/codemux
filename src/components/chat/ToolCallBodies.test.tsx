@@ -14,7 +14,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** Diff cards carry a copy button with a Tooltip, so every body gets one. */
 function renderBody(overrides: Partial<ToolCallItem>) {
   return render(<ToolCallBody item={makeTool(overrides)} />, { wrapper: TooltipProvider });
 }
@@ -46,11 +45,9 @@ describe("BashToolBody", () => {
     });
     expect(screen.getByText(/ls -la/)).toBeInTheDocument();
     expect(screen.getByText(/line 15/)).toBeInTheDocument();
-    // Lines outside the tail should not be rendered.
     const output = () => document.querySelector("pre")?.textContent ?? "";
     expect(output().startsWith("line 6\n")).toBe(true);
 
-    // The footer opens the whole output in place, and closes it again.
     fireEvent.click(screen.getByRole("button", { name: "Show all 15 lines" }));
     expect(output()).toBe(lines);
     expect(document.querySelector("pre")?.className).toContain("max-h-[60vh]");
@@ -143,7 +140,6 @@ describe("ReadToolBody", () => {
     });
     expect(screen.getByText("src/foo.ts")).toBeInTheDocument();
     expect(screen.getByText(/L1-50/)).toBeInTheDocument();
-    // Only the first 5 lines should be visible.
     expect(screen.getByText(/row1/)).toBeInTheDocument();
     expect(screen.queryByText(/row50/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Show all 50 lines" }));
@@ -181,7 +177,6 @@ describe("GrepToolBody", () => {
     expect(screen.getByText("foo")).toBeInTheDocument();
     expect(screen.getByText(/in src/)).toBeInTheDocument();
     expect(screen.getByText(/7 matches/)).toBeInTheDocument();
-    // 5th match should be visible, 6th should not.
     expect(screen.getByText("src/c.ts:1")).toBeInTheDocument();
     expect(screen.queryByText("src/d.ts:3")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Show 2 more matches" }));
@@ -212,13 +207,9 @@ describe("EditToolBody", () => {
         new_string: "new line a\nnew line b",
       },
     });
-    // Filename header.
     expect(screen.getByText("src/foo.ts")).toBeInTheDocument();
-    // +N/−N counts come from the computed diff, not the model's prose:
-    // one removed line, two added lines.
     expect(screen.getByText("+2")).toBeInTheDocument();
     expect(screen.getByText("−1")).toBeInTheDocument();
-    // The removed and added line text render in the body.
     expect(screen.getByText("old line")).toBeInTheDocument();
     expect(screen.getByText("new line a")).toBeInTheDocument();
     expect(screen.getByText("new line b")).toBeInTheDocument();
@@ -247,10 +238,6 @@ describe("ToolCallBody fallback", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// Edge cases
-// ---------------------------------------------------------------------------
-
 describe("BashToolBody edge cases", () => {
   it("with empty result_content (still running) shows only the command, no exit badge", () => {
     renderBody({
@@ -274,7 +261,6 @@ describe("ReadToolBody edge cases", () => {
       result_content: "line1\nline2",
     });
     expect(screen.getByText("src/foo.ts")).toBeInTheDocument();
-    // No L1+, no L1-50 — no range string at all.
     expect(screen.queryByText(/^L\d/)).not.toBeInTheDocument();
   });
 
@@ -284,8 +270,6 @@ describe("ReadToolBody edge cases", () => {
       input: { file_path: "" },
       result_content: null,
     });
-    // No path text and no preview; container renders the wrapper div
-    // but no children — stays mounted without throwing.
     expect(container.firstChild).not.toBeNull();
     expect(container.querySelectorAll("pre")).toHaveLength(0);
   });
@@ -298,15 +282,8 @@ describe("GrepToolBody edge cases", () => {
       input: { pattern: "needle", path: "src" },
       result_content: "Found 0 matches",
     });
-    // The pattern/path header still renders.
     expect(screen.getByText("needle")).toBeInTheDocument();
-    // The "Found ..." raw line is filtered out by parseGrepMatches
-    // (lines starting with `Found` are skipped), so we hit the empty
-    // branch and render the raw result via ToolCallBlock.
     expect(screen.getByText(/Found 0 matches/)).toBeInTheDocument();
-    // No "X match(es)" structured-results pill should render — that
-    // wrapper paragraph only appears in the populated branch (it would
-    // be the inline-paragraph "<n> match(es)" header next to the <ul>).
     expect(
       screen.queryByText(/^\d+ match(es)?$/),
     ).not.toBeInTheDocument();
@@ -352,7 +329,6 @@ describe("EditToolBody edge cases", () => {
       result_content: null,
     });
     expect(screen.getByText("src/foo.ts")).toBeInTheDocument();
-    // No +/- stats block when the result hasn't landed yet.
     expect(screen.queryByText(/^\+\d/)).not.toBeInTheDocument();
     expect(screen.queryByText(/^−\d/)).not.toBeInTheDocument();
   });
@@ -363,10 +339,7 @@ describe("EditToolBody edge cases", () => {
       input: { file_path: "src/foo.ts" },
       result_content: "File updated successfully.",
     });
-    // Path renders.
     expect(screen.getByText("src/foo.ts")).toBeInTheDocument();
-    // Stats parser returns null for no `^+`/`^-` lines; fall through
-    // to the ToolCallBlock with the raw content.
     expect(
       screen.getByText("File updated successfully."),
     ).toBeInTheDocument();
@@ -387,8 +360,6 @@ describe("WebFetchToolBody URL scheme allowlist", () => {
       input: { url },
       result_content: "",
     });
-    // The URL string still appears (so the user knows what was
-    // attempted) but as a span, not an anchor.
     expect(screen.getByText(url)).toBeInTheDocument();
     expect(screen.queryByRole("link")).not.toBeInTheDocument();
   });
@@ -418,9 +389,6 @@ describe("GenericToolBody edge cases", () => {
       input: null as unknown as Record<string, unknown>,
       result_content: null,
     });
-    // GenericToolBody returns `null` when both result and input are
-    // null — the surrounding wrapper from ToolCallBody is also a bare
-    // return, so there is no rendered output at all.
     expect(container.firstChild).toBeNull();
   });
 });

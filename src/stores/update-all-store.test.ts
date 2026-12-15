@@ -311,7 +311,6 @@ describe("runPlan", () => {
     invoke.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
       calls.push(`${cmd}:${String(args.provider ?? args.hostId)}`);
       if (cmd === "device_helper_update") return { host_id: 2, status: "upgraded", from: "0.23.0", to: "0.24.0", message: null };
-      // The re-check after the helper update: the new helper also finds Grok.
       if (cmd === "provider_updates_device") {
         return { host_id: 2, helper_version: "0.24.0", app_version: "0.24.0", providers: [report("codex"), report("grok")], error: null };
       }

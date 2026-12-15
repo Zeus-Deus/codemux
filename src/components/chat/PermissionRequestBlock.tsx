@@ -15,20 +15,12 @@ interface Props {
   onDecide: (decision: ApprovalDecision) => void;
 }
 
-/**
- * Minimal inline approval prompt (Step 2). No modal, no overlay.
- * Three buttons: Allow / Deny / Allow-for-session. Deny reveals a
- * reason textarea before confirming. Once resolved the block collapses
- * to a one-line status.
- */
 export const PermissionRequestBlock = memo(function PermissionRequestBlock({
   item,
   onDecide,
 }: Props) {
   const [denying, setDenying] = useState(false);
   const [reason, setReason] = useState("");
-  // Antigravity answers a session-wide allow as a single allow (its own
-  // "allow always" can outlive the chat), so the choice is not offered.
   const offersAllowSession = useChatProvider() !== "antigravity";
 
   if (item.resolution.state === "resolved") {

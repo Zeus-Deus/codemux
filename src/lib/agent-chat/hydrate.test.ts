@@ -96,16 +96,14 @@ describe("replayPayloads", () => {
         images: [
           { path: "/tmp/codemux/a.png", media_type: "image/png" },
           { path: "/tmp/codemux/b.jpg" },
-          { media_type: "image/png" }, // no path → dropped
-          "not-an-object", // → dropped
-          null, // → dropped
+          { media_type: "image/png" },
+          "not-an-object",
+          null,
         ],
       }),
       user("plain"),
     ]);
     const [withImages, plain] = state.messages;
-    // `path` → `src`; `media_type` → `mediaType` (undefined when the
-    // backend omitted it).
     expect(withImages).toMatchObject({
       kind: "user_message",
       images: [
@@ -113,7 +111,6 @@ describe("replayPayloads", () => {
         { src: "/tmp/codemux/b.jpg", mediaType: undefined },
       ],
     });
-    // A turn with no `images` field never gains one.
     expect("images" in plain).toBe(false);
   });
 
@@ -216,7 +213,6 @@ describe("replayPayloads", () => {
         { runLive: true },
       );
       expect(status(state, "tu-1")).toBe("unconfirmed");
-      // The resumed turn is still executing its own call.
       expect(status(state, "tu-2")).toBe("running");
     });
 
@@ -239,8 +235,6 @@ describe("replayPayloads", () => {
     });
 
     it("keeps a live turn's call running past an optimistic bubble", () => {
-      // The composer appends the bubble before the backend confirms it was
-      // queued or steered; a warm merge in that window must not settle.
       const slice = appendUserMessage(
         replayPayloads([user("run the tests"), toolUse("turn-1", "tu-1")], { runLive: true }),
         "also lint",
@@ -258,7 +252,6 @@ describe("replayPayloads", () => {
         runLive: true,
       });
       expect(status(slice, "tu-1")).toBe("running");
-      // The app restarted; the resumed turn is live when the pane merges its tail.
       const merged = applyReplayTail(
         slice,
         parseReplayPayloads([
@@ -487,10 +480,6 @@ describe("replayPayloads", () => {
   });
 
   it("expires the rendered request, not only its pending id, when the source ended mid-turn", () => {
-    // A truncated history (process killed mid-stream) ends up with a
-    // streaming assistant_message and an unresolved request. Replay
-    // must not leave the resumed slice in those states or the UI
-    // would render a frozen spinner / pending-approval card forever.
     const state = replayPayloads([
       event({
         type: "item_completed",
@@ -507,7 +496,6 @@ describe("replayPayloads", () => {
         payload: {},
         tool_use_id: null,
       }),
-      // No turn_completed. No request_resolved.
     ]);
     expect(state.streaming).toBe(false);
     expect(state.pendingRequestIds).toEqual([]);
@@ -567,12 +555,6 @@ describe("replayPayloads", () => {
     }
 
     it("keeps an OpenCode request actionable with no live turn", () => {
-      // OpenCode's permissions live in its own HTTP server, and the
-      // backend's `pending_requests_survive_session_restart` opt-in lets
-      // `agent_chat_respond_to_request` re-adopt that session to answer
-      // them. Expiring the control here would strand a request the user
-      // can still resolve — and `request_opened`'s early-return on a known
-      // id means no re-broadcast could resurrect it.
       const state = replayPayloads(openRequest(), { provider: "opencode" });
       expect(soleRequest(state)?.resolution.state).toBe("pending");
       expect(state.pendingRequestIds).toEqual(["req-orphan"]);
@@ -630,7 +612,7 @@ describe("replayPayloads", () => {
       "not-valid-json",
       "{not even close}",
       JSON.stringify({ thread_id: "t", text: "no type" }),
-      JSON.stringify({ type: "user_message", thread_id: "t" }), // no text
+      JSON.stringify({ type: "user_message", thread_id: "t" }),
       "null",
       "42",
       '"a string"',
@@ -665,8 +647,6 @@ describe("replayPayloads", () => {
       );
     }
     const state = replayPayloads(payloads);
-    // Each turn retains a visually silent completion marker so presentation
-    // can derive stable settled-turn folds without discarding raw history.
     expect(state.messages).toHaveLength(300);
     for (let i = 0; i < 100; i++) {
       const userItem = state.messages[i * 3];
@@ -682,16 +662,12 @@ describe("replayPayloads", () => {
         expect(asstItem.text).toBe(`a-${i}`);
       }
     }
-    // Seq is strictly increasing and nextSeq advances past every row.
     const seqs = state.messages.map((m) => m.seq);
     seqs.forEach((seq, i) => i > 0 && expect(seq).toBeGreaterThan(seqs[i - 1]));
     expect(state.nextSeq).toBeGreaterThan(seqs[seqs.length - 1]);
   });
 
   it("seals a reasoning block left streaming by a transcript truncated mid-thinking", () => {
-    // History cut off after thinking deltas but before the completion or
-    // any boundary item. The belt-and-braces pass must seal the block so a
-    // restored thread never renders a perpetual "Thinking…".
     const state = replayPayloads([
       event({
         type: "content_delta",
@@ -699,7 +675,6 @@ describe("replayPayloads", () => {
         turn_id: "turn-1",
         delta: { kind: "thinking", text: "half a thought" },
       }),
-      // No completion. No boundary. No turn_completed.
     ]);
     const reasoning = state.messages.find((m) => m.kind === "reasoning");
     expect(reasoning).toBeDefined();
@@ -709,8 +684,6 @@ describe("replayPayloads", () => {
     }
     expect(state.streaming).toBe(false);
   });
-
-  // ── Run-state reconciliation (issue #153) ──
 
   it("interrupts a subagent left running by a transcript that ends mid-run", () => {
     const state = replayPayloads([
@@ -725,12 +698,10 @@ describe("replayPayloads", () => {
           parent_item_id: "tool-1",
         },
       } as ProviderRuntimeEvent),
-      // No terminal snapshot, no tool_result — the stuck-forever shape.
     ]);
     const sub = findSubagentView(state.messages, "s1");
     expect(sub?.status).toBe("interrupted");
     expect(sub?.statusAssumed).toBe(true);
-    // Never resurrects a live spinner in the docked bar.
     expect(runningSubagentEntries(state.messages)).toHaveLength(0);
   });
 
@@ -762,10 +733,6 @@ describe("replayPayloads", () => {
   });
 
   it("stamps the forced settle with the last persisted row time, not mount time", () => {
-    // A thread rebuilt from disk has real timestamps for when it started
-    // and for when it stopped producing — mount time is neither. Stamping
-    // `Date.now()` here is what made a run that died last week report a
-    // week of "elapsed" the moment its workspace was reopened.
     const state = replayTimed([
       {
         event: JSON.parse(user("delegate")) as ProviderRuntimeEvent,
@@ -792,13 +759,11 @@ describe("replayPayloads", () => {
         } as ProviderRuntimeEvent,
         createdAtMs: 1_100_000,
       },
-      // No terminal snapshot — the forced settle below owns this row.
     ]);
     const sub = findSubagentView(state.messages, "s1");
     expect(sub?.status).toBe("interrupted");
     expect(sub?.startedAt).toBe(1_060_000);
     expect(sub?.finishedAt).toBe(1_100_000);
-    // Reopened twelve days later, the readout is still the run's length.
     expect(subagentElapsedMs(sub!, 1_100_000 + 12 * 86_400_000)).toBe(40_000);
   });
 
@@ -815,9 +780,6 @@ describe("replayPayloads", () => {
           parent_item_id: "tool-1",
         },
       } as ProviderRuntimeEvent),
-      // The raw parent-scoped tool_result for the spawning tool leaks
-      // through (demux lost track) — the reducer derives the settlement,
-      // which the hydrate reconciliation then leaves untouched.
       event({
         type: "item_completed",
         thread_id: "t",
@@ -894,8 +856,6 @@ describe("lastTurnUnsettled (issue #154)", () => {
       usage: null,
     });
 
-  /** The helper takes parsed rows now — the hydrate path parses once and
-   *  shares the array with the fold. */
   const unsettled = (payloads: string[], previous = false): boolean =>
     lastTurnUnsettled(parseReplayPayloads(payloads), previous);
 
@@ -911,7 +871,6 @@ describe("lastTurnUnsettled (issue #154)", () => {
 
   describe("cursor tail (a prefix already in memory)", () => {
     it("carries the prefix answer through a tail with no turn markers", () => {
-      // A tail of pure tool/assistant items decides nothing on its own.
       expect(unsettled([], true)).toBe(true);
       expect(unsettled([], false)).toBe(false);
     });
@@ -932,8 +891,6 @@ describe("lastTurnUnsettled (issue #154)", () => {
 });
 
 describe("replayPayloads interrupted/stalled (issue #154)", () => {
-  // The unsettled-tail and child_exited cases are pinned (with and without
-  // runLive) in the runLive suite below.
   it("is not interrupted for a cleanly settled thread", () => {
     const state = replayPayloads([
       user("go"),
@@ -961,8 +918,6 @@ describe("replayPayloads runLive (workspace-switch remount of a live run)", () =
         status: { kind: "success" },
         usage: null,
       }),
-      // Unsettled tail — a live run whose terminal event isn't persisted
-      // yet. Without runLive this would flag interrupted.
       user("second — still in flight"),
     ];
     expect(replayPayloads(payloads).interrupted).toBe(true);
@@ -996,9 +951,7 @@ describe("replayPayloads runLive (workspace-switch remount of a live run)", () =
         usage: null,
       }),
     ];
-    // Default: the child_exited terminal turn flags interrupted.
     expect(replayPayloads(payloads).interrupted).toBe(true);
-    // runLive means the run recovered / is alive — suppress it.
     const live = replayPayloads(payloads, { runLive: true });
     expect(live.interrupted).toBe(false);
     expect(live.streaming).toBe(true);
@@ -1031,8 +984,6 @@ describe("interim yield — a remount while delegated agents keep working", () =
     status: { kind: "success" },
   } as ProviderRuntimeEvent;
 
-  /** A warm slice parked in an interim hold, exactly as the live stream
-   *  leaves it just before the pane unmounts. */
   function interimHoldSlice(): ChatThreadState {
     let state = createEmptyThreadState();
     state = applyEvent(state, {
@@ -1049,8 +1000,6 @@ describe("interim yield — a remount while delegated agents keep working", () =
     const slice = interimHoldSlice();
     expect(slice.streaming).toBe(true);
     expect(slice.interrupted).toBe(false);
-    // The turn IS settled — a real `turn_completed` row was persisted.
-    // This is precisely what `streaming` stopped being a proxy for.
     expect(slice.turnUnsettled).toBe(false);
     const trailing = slice.messages[slice.messages.length - 1];
     expect(trailing.kind).toBe("turn_ended");
@@ -1059,9 +1008,6 @@ describe("interim yield — a remount while delegated agents keep working", () =
 
   it("does NOT flip to interrupted when the tail is delegated-agent output", () => {
     const slice = interimHoldSlice();
-    // Tab switch. The backend keeps persisting subagent rows; on remount the
-    // warm tail is those rows, and `agent_chat_turn_active` now reports the
-    // run live because delegated work is holding it open.
     const merged = applyReplayTail(
       slice,
       parseReplayPayloads([event(subagent("running", "reading files"))]),
@@ -1074,29 +1020,22 @@ describe("interim yield — a remount while delegated agents keep working", () =
 
     expect(merged.interrupted).toBe(false);
     expect(merged.streaming).toBe(true);
-    // No Continue chip, no Run-interrupted divider.
     expect(merged.interrupted && !merged.streaming).toBe(false);
-    // ...and the live subagent card was NOT settled behind the run's back.
     expect(runningSubagentEntries(merged.messages)).toHaveLength(1);
   });
 
   it("seeds the tail scan from turnUnsettled, not from streaming", () => {
     const slice = interimHoldSlice();
-    // The old seed. Kept as an explicit regression assertion: were the store
-    // to go back to `slice.interrupted || slice.streaming`, this is the value
-    // it would pass, and the scan would wrongly report an unsettled tail.
     const oldSeed = slice.interrupted || slice.streaming;
     expect(oldSeed).toBe(true);
     expect(slice.turnUnsettled).toBe(false);
 
     const tail = parseReplayPayloads([event(subagent("running", "still going"))]);
-    expect(lastTurnUnsettled(tail, oldSeed)).toBe(true); // the bug
-    expect(lastTurnUnsettled(tail, slice.turnUnsettled)).toBe(false); // the fix
+    expect(lastTurnUnsettled(tail, oldSeed)).toBe(true);
+    expect(lastTurnUnsettled(tail, slice.turnUnsettled)).toBe(false);
   });
 
   it("still reports interrupted when the run really did die mid-turn", () => {
-    // Guard against over-correcting: a tail with no completion after a user
-    // turn, and a probe that says dead, must STILL raise the divider.
     let slice = createEmptyThreadState();
     slice = applyEvent(slice, {
       type: "user_message",
@@ -1115,15 +1054,6 @@ describe("interim yield — a remount while delegated agents keep working", () =
   });
 
   it("marks a dispatched queued turn unsettled, live and on replay alike", () => {
-    // A queued follow-up never goes through `appendUserMessageLocal`, the
-    // only other writer of `turnUnsettled`: its bubble is reconciled by
-    // `turn_queued` and promoted by `queued_turn_dispatched` (or, for a pane
-    // that missed the live event, by the persisted `user_message` envelope
-    // written at dispatch and matched on the nonce). Leaving the flag false
-    // there made the live slice disagree with a scan of the very same
-    // persisted rows — and because the dispatch row advances the store's
-    // cursor it never returns in a tail, so the wrong value seeds
-    // `previousUnsettled` for the whole of turn B.
     const nonce = "nonce-b";
     let slice = createEmptyThreadState();
     slice = applyEvent(slice, {
@@ -1139,7 +1069,7 @@ describe("interim yield — a remount while delegated agents keep working", () =
       client_nonce: nonce,
     } as ProviderRuntimeEvent);
     slice = applyEvent(slice, resultEvent);
-    expect(slice.turnUnsettled).toBe(false); // turn A is genuinely settled
+    expect(slice.turnUnsettled).toBe(false);
     slice = applyEvent(slice, {
       type: "queued_turn_dispatched",
       thread_id: "t",
@@ -1147,8 +1077,6 @@ describe("interim yield — a remount while delegated agents keep working", () =
       turn_id: "turn-2",
     } as ProviderRuntimeEvent);
 
-    // The same history, as the backend persisted it: B's envelope is
-    // written at dispatch and nothing has completed it yet.
     const persisted = parseReplayPayloads([
       user("A"),
       event(resultEvent),
@@ -1163,8 +1091,6 @@ describe("interim yield — a remount while delegated agents keep working", () =
     expect(lastTurnUnsettled(persisted, false)).toBe(true);
     expect(slice.turnUnsettled).toBe(true);
 
-    // The consequence the seed drives: a warm merge over turn B keeps the
-    // divider and the Continue chip when the run really did die.
     const merged = applyReplayTail(slice, parseReplayPayloads([]), {
       runLive: false,
       previousUnsettled: slice.turnUnsettled,
@@ -1172,8 +1098,6 @@ describe("interim yield — a remount while delegated agents keep working", () =
     });
     expect(merged.interrupted).toBe(true);
 
-    // And the durable envelope path (a pane that missed the live
-    // `queued_turn_dispatched`) reaches the same place.
     let missed = createEmptyThreadState();
     missed = applyEvent(missed, {
       type: "user_message",
@@ -1198,9 +1122,6 @@ describe("interim yield — a remount while delegated agents keep working", () =
   });
 
   it("keeps turnUnsettled independent of the runLive override", () => {
-    // `turnUnsettled` describes the HISTORY, so a live probe must not edit
-    // it — otherwise the next tail merge seeds from a liveness verdict and
-    // stops matching a full-history scan.
     let slice = createEmptyThreadState();
     slice = applyEvent(slice, {
       type: "user_message",
@@ -1213,8 +1134,8 @@ describe("interim yield — a remount while delegated agents keep working", () =
       previousUnsettled: slice.turnUnsettled,
       provider: "claude",
     });
-    expect(merged.interrupted).toBe(false); // suppressed by runLive
-    expect(merged.turnUnsettled).toBe(true); // but the history is unchanged
+    expect(merged.interrupted).toBe(false);
+    expect(merged.turnUnsettled).toBe(true);
   });
 });
 
@@ -1231,10 +1152,6 @@ describe("applyReplayTail — a live run's streaming reasoning", () => {
   }
 
   it("leaves a reasoning block streaming when the tail merges into a live run", () => {
-    // Warm slice mid-thought — the block is streaming because a LIVE
-    // delta put it there — and the tail merges while the backend confirms
-    // the turn is still in flight. Sealing here would make the next
-    // thinking delta mint a SECOND block.
     const warm = applyEvent(createEmptyThreadState(), thinking("half a "));
     expect(reasoningBlocks(warm)).toHaveLength(1);
 
@@ -1245,7 +1162,6 @@ describe("applyReplayTail — a live run's streaming reasoning", () => {
     const [block] = reasoningBlocks(merged);
     expect(block.kind === "reasoning" && block.streaming).toBe(true);
 
-    // The next delta continues the SAME block instead of starting another.
     const next = applyEvent(merged, thinking("thought"));
     const blocks = reasoningBlocks(next);
     expect(blocks).toHaveLength(1);

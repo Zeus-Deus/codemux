@@ -1,8 +1,3 @@
-/**
- * The engraved plates shared by the empty sidebar and plugins (exported
- * through `@codemux/sdk`). Each plate is paired with a real line from the
- * era, or older, that happens to describe the product.
- */
 import bustUrl from "@/assets/plates/briareus-bust.webp";
 import titanUrl from "@/assets/plates/briareus-titan.webp";
 import orreryUrl from "@/assets/plates/orrery.webp";
@@ -17,8 +12,6 @@ export interface PlateEntry {
   source: string;
 }
 
-// Attributions are deliberately careful: "After" marks a paraphrased
-// translation, "per" marks a saying that survives only through a later writer.
 export const PLATES: PlateEntry[] = [
   {
     src: titanUrl,
@@ -92,14 +85,10 @@ export const PLATES: PlateEntry[] = [
   },
 ];
 
-/** Plates of Briareus. The app backdrop is the hundred-handed too, so while it
- *  is on, the sidebar draws one of the other subjects beside it. */
 export const BRIAREUS_PLATE_SRCS: ReadonlySet<string> = new Set([bustUrl, titanUrl]);
 
-/** localStorage key holding the index of the plate the sidebar last drew. */
 export const LAST_PLATE_KEY = "codemux.sidebar.emptyPlate";
 
-/** Index into PLATES of the plate the empty sidebar last drew, or -1. */
 export function readLastPlate(): number {
   try {
     const raw = localStorage.getItem(LAST_PLATE_KEY);

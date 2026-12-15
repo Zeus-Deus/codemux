@@ -122,7 +122,6 @@ describe("computer-use status controls", () => {
     const unregister = registry.register({ id: "computer-use:live", source: "test", area: PEEK_AREA, render: () => null });
     const { rerender } = render(<ComputerChatChip controller={controller} workspaceId="other" />);
     expect(screen.queryByRole("button", { name: "View Computer preview" })).toBeNull();
-    // The status area's visibility data must agree, or Live titles nothing.
     expect(computerChipVisible(controller.getState(), "other")).toBe(false);
     rerender(<ComputerChatChip controller={controller} workspaceId="demo" />);
     expect(screen.getByRole("button", { name: "View Computer preview" })).toBeVisible();
@@ -170,7 +169,6 @@ describe("computer-use driver setup page", () => {
     expect(await screen.findByText("Driver not installed")).toBeVisible();
     expect(screen.getByRole("switch", { name: "Allow computer use in this workspace" })).toBeDisabled();
     expect(screen.getByText("Finish driver setup to choose a window.")).toBeVisible();
-    // The custom path is optional and tucked away.
     expect(screen.getByLabelText("cua-driver executable")).not.toBeVisible();
     await userEvent.setup().click(screen.getByRole("button", { name: "Install driver" }));
     expect(install).toHaveBeenCalledOnce();
@@ -242,7 +240,6 @@ describe("computer-use driver setup page", () => {
     expect(await screen.findByText("Driver ready")).toBeVisible();
     expect(screen.getByText("AT-SPI bus is not running.")).toBeVisible();
     expect(screen.getByLabelText("Warning")).toBeVisible();
-    // Listed once, outside the collapsed Advanced section.
     expect(screen.getAllByLabelText("Driver diagnostics")).toHaveLength(1);
     expect(screen.getByLabelText("cua-driver executable")).not.toBeVisible();
     await controller.dispose();

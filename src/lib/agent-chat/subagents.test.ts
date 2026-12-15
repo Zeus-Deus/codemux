@@ -78,17 +78,12 @@ function view(overrides: Partial<SubagentView> = {}): SubagentView {
 
 describe("mergeStatus", () => {
   it.each([
-    // Never regresses to pending.
     ["running", "pending", "running"],
     ["completed", "pending", "completed"],
-    // Advances to running / terminal.
     ["pending", "running", "running"],
     ["running", "completed", "completed"],
     ["pending", "failed", "failed"],
-    // Never downgrades a terminal state to running.
     ["completed", "running", "completed"],
-    // A stray running snapshot does not regress interrupted (revive is
-    // mergeSnapshot's job), but a real terminal settles it.
     ["interrupted", "running", "interrupted"],
     ["interrupted", "completed", "completed"],
   ] as const)("%s + %s → %s", (prev, incoming, expected) => {
@@ -115,9 +110,6 @@ describe("mergeSnapshot revive / statusAssumed (issue #153)", () => {
   const snap = (status: SubagentSnapshot["status"]): SubagentSnapshot =>
     ({ subagent_id: "s1", status }) as SubagentSnapshot;
 
-  // `task_progress` ticks carry no `task_kind`, so a null must never
-  // un-classify a watch loop — that would demote it back into the running
-  // roster and pin the thread at "Working" forever.
   it("keeps a learned task kind across snapshots that omit it", () => {
     const classified = mergeSnapshot(view({ id: "m" }), {
       subagent_id: "m",
@@ -136,15 +128,12 @@ describe("mergeSnapshot revive / statusAssumed (issue #153)", () => {
       background_task: true,
     } as SubagentSnapshot);
     expect(merged.backgroundTask).toBe(true);
-    // A later snapshot that simply omits the flag must not promote the row
-    // back to "real subagent" (same additive-merge rule as every field).
     expect(
       mergeSnapshot(merged, {
         subagent_id: "bg",
         status: "running",
       } as SubagentSnapshot).backgroundTask,
     ).toBe(true);
-    // A row that was never flagged stays shape-identical (no stray key).
     expect(
       "backgroundTask" in
         mergeSnapshot(view(), {
@@ -156,11 +145,8 @@ describe("mergeSnapshot revive / statusAssumed (issue #153)", () => {
 
   it.each([
     { from: "interrupted", incoming: "running", expected: "running" },
-    // Claude background task tick after an assumed completion.
     { from: "completed", incoming: "running", expected: "running" },
-    // A real terminal wins over an assumed one.
     { from: "completed", incoming: "failed", expected: "failed" },
-    // A real completed settles an interrupted row (not a revive).
     { from: "interrupted", incoming: "completed", expected: "completed" },
   ] as const)(
     "a real $incoming snapshot over an assumed-$from row lands $expected and clears assumed",
@@ -225,14 +211,13 @@ describe("settleSubagentsForToolResult / interruptRunningSubagents", () => {
     const c1 = byId[0] as SubagentRunItem;
     expect(c1.subagents[0].status).toBe("completed");
     expect(c1.subagents[0].statusAssumed).toBe(true);
-    expect(c1.subagents[2].status).toBe("running"); // untouched
+    expect(c1.subagents[2].status).toBe("running");
 
     const byParent = settleSubagentsForToolResult(messages, "tool-b", false);
     expect((byParent[0] as SubagentRunItem).subagents[1].status).toBe(
       "completed",
     );
 
-    // An error tool_result settles as failed.
     const failed = settleSubagentsForToolResult(messages, "tool-a", true);
     expect((failed[0] as SubagentRunItem).subagents[0].status).toBe("failed");
   });
@@ -240,19 +225,15 @@ describe("settleSubagentsForToolResult / interruptRunningSubagents", () => {
   it("returns the SAME array reference when nothing matched or is already terminal", () => {
     const done = view({ id: "tool-a", status: "completed" });
     const messages: ChatViewItem[] = [card([done])];
-    // Already terminal → untouched, same ref.
     expect(settleSubagentsForToolResult(messages, "tool-a", false)).toBe(
       messages,
     );
-    // No id/parent match → same ref.
     expect(settleSubagentsForToolResult(messages, "nope", false)).toBe(
       messages,
     );
   });
 
   it("settles running agents inside workflow phases too", () => {
-    // The parent tool id is distinct from the workflow id, so only the
-    // per-agent parent match (not whole-workflow completion) can settle it.
     const messages: ChatViewItem[] = [
       workflowWith([view({ id: "wa", status: "running", parentItemId: "tool-wf" })]),
     ];
@@ -273,7 +254,7 @@ describe("settleSubagentsForToolResult / interruptRunningSubagents", () => {
     const out = interruptRunningSubagents(messages);
     expect((out[0] as SubagentRunItem).subagents[0].status).toBe("interrupted");
     expect((out[0] as SubagentRunItem).subagents[0].statusAssumed).toBe(true);
-    expect((out[0] as SubagentRunItem).subagents[1].status).toBe("completed"); // untouched
+    expect((out[0] as SubagentRunItem).subagents[1].status).toBe("completed");
     expect((out[1] as WorkflowRunItem).phases[0].agents[0].status).toBe(
       "interrupted",
     );
@@ -318,11 +299,8 @@ describe("transcriptIndex — O(1) lookups behind the settle / find helpers", ()
       approvalRequestId: null,
     };
   }
-  /** What a from-scratch build over `messages` must equal — the oracle
-   *  every incrementally-maintained index is checked against. */
   function expectIndexMatchesRebuild(messages: ChatViewItem[]) {
     const live = transcriptIndex(messages);
-    // A fresh copy has no cached index, so this is a full rebuild.
     const rebuilt = transcriptIndex(messages.slice());
     expect(live.workflowCount).toBe(rebuilt.workflowCount);
     expect(live.permissionRequestCount).toBe(rebuilt.permissionRequestCount);
@@ -346,13 +324,10 @@ describe("transcriptIndex — O(1) lookups behind the settle / find helpers", ()
     expect(idx.workflowCount).toBe(1);
     expect(idx.permissionRequestCount).toBe(0);
     expect([...idx.toolUseIds.keys()]).toEqual(["u1", "u2"]);
-    // Running keys: the running subagent's id AND its parentItemId; the
-    // completed one contributes nothing; pending counts as running.
     expect([...idx.runningSubagentKeys.keys()].sort()).toEqual(
       ["s1", "u1", "w1"].sort(),
     );
     expect(hasRunningSubagents(messages)).toBe(true);
-    // Same array → same cached index object.
     expect(transcriptIndex(messages)).toBe(idx);
   });
 
@@ -363,13 +338,10 @@ describe("transcriptIndex — O(1) lookups behind the settle / find helpers", ()
       messages,
       card("c", [view({ id: "u1", status: "running" })]),
     );
-    // Carried, not rebuilt: same index object, now holding the new row.
     expect(transcriptIndex(messages)).toBe(first);
     expect(first.runningSubagentKeys.has("u1")).toBe(true);
     expectIndexMatchesRebuild(messages);
 
-    // Settle the subagent through the same replace primitive the reducer
-    // uses; the running key must drop out (count-based, exact).
     const c = messages[1] as SubagentRunItem;
     messages = replaceTranscriptItem(messages, 1, {
       ...c,
@@ -380,7 +352,6 @@ describe("transcriptIndex — O(1) lookups behind the settle / find helpers", ()
     expect(hasRunningSubagents(messages)).toBe(false);
     expectIndexMatchesRebuild(messages);
 
-    // Duplicate tool_use_id rows are counted, so removing one keeps the key.
     messages = appendTranscriptItem(messages, tool("u1"));
     expect(first.toolUseIds.get("u1")).toBe(2);
     messages = replaceTranscriptItem(messages, 0, tool("u9"));
@@ -393,14 +364,10 @@ describe("transcriptIndex — O(1) lookups behind the settle / find helpers", ()
     const base: ChatViewItem[] = [
       card("c", [view({ id: "a", status: "running" })]),
     ];
-    transcriptIndex(base); // cache it
-    // Two independent derivations from the same base — the pattern a test
-    // (or an optimistic + persisted race) produces.
+    transcriptIndex(base);
     const settled = settleSubagentsForToolResult(base, "a", false);
     expect(settled).not.toBe(base);
     expect(hasRunningSubagents(settled)).toBe(false);
-    // `base` is still the un-settled array: querying it again must rebuild
-    // from its rows, not reuse the index that moved to `settled`.
     expect(hasRunningSubagents(base)).toBe(true);
     expect(interruptRunningSubagents(base)).not.toBe(base);
     expectIndexMatchesRebuild(base);
@@ -424,7 +391,6 @@ describe("transcriptIndex — O(1) lookups behind the settle / find helpers", ()
     messages = interruptRunningSubagents(messages);
     expect(hasRunningSubagents(messages)).toBe(false);
     expectIndexMatchesRebuild(messages);
-    // Nothing running → same ref, no work.
     expect(interruptRunningSubagents(messages)).toBe(messages);
     expect(settleSubagentsForToolResult(messages, "b", false)).toBe(messages);
   });
@@ -452,7 +418,6 @@ describe("mergeSnapshot", () => {
     expect(v.parentItemId).toBe("tool-use-9");
     expect(v.model).toBeUndefined();
 
-    // A later snapshot adds the model without clobbering the name.
     v = mergeSnapshot(v, {
       subagent_id: "s1",
       status: "running",
@@ -476,7 +441,6 @@ describe("mergeSnapshot", () => {
     expect(v.toolUseCount).toBe(28);
     expect(v.durationMs).toBe(161000);
 
-    // A stray trailing pending update must not revive it.
     v = mergeSnapshot(v, {
       subagent_id: "s1",
       status: "pending",
@@ -502,7 +466,6 @@ describe("derived meta / activity fallbacks", () => {
       ],
     });
     expect(subagentToolCount(v)).toBe(2);
-    // Provider usage wins when present.
     expect(
       subagentToolCount(view({ toolUseCount: 9, items: [toolCall()] })),
     ).toBe(9);
@@ -627,11 +590,6 @@ describe("whole-thread lookups", () => {
     expect(entries.every((e) => e.fromLabel === null)).toBe(true);
   });
 
-  // A watch loop is not a subagent doing work. Counting it here would both
-  // inflate "N subagents running" and keep the amber progress bar up for a
-  // thread whose only remaining activity is a CI poll — exactly what the calm
-  // `monitoring` status exists to replace. The card itself stays in the
-  // transcript so the user can still see what is being watched.
   it("leaves background watch loops out of the running roster", () => {
     const withMonitor: ChatViewItem[] = [
       {
@@ -645,9 +603,6 @@ describe("whole-thread lookups", () => {
         ],
       },
     ];
-    // Excluded whether or not the thread is streaming: a watch loop is
-    // never agent work, unlike a background task (which only drops out
-    // once the run is over).
     for (const streaming of [true, false]) {
       const entries = runningSubagentEntries(withMonitor, streaming);
       expect(entries.map((e) => e.subagent.id)).toEqual(["real"]);
@@ -674,14 +629,11 @@ describe("whole-thread lookups", () => {
     };
     const withBg: ChatViewItem[] = [bgCard];
 
-    // Mid-run both read as live.
     expect(countRunningSubagents(withBg, true)).toBe(2);
     expect(
       runningSubagentEntries(withBg, true).map((e) => e.subagent.id),
     ).toEqual(["bg", "real"]);
 
-    // Run over: the never-terminating background job stops counting, so
-    // the docked bar can't spin forever after the turn settled.
     expect(countRunningSubagents(withBg, false)).toBe(1);
     expect(
       runningSubagentEntries(withBg, false).map((e) => e.subagent.id),
@@ -759,13 +711,11 @@ describe("subagentGroupRollup", () => {
   });
 
   it("derives elapsed from the start stamp when no duration was reported", () => {
-    // Still running: the clock is the end of the span.
     const live = subagentGroupRollup(
       [view({ id: "a", status: "running", startedAt: 1_000 })],
       6_000,
     );
     expect(live.elapsedMs).toBe(5_000);
-    // Settled: the settle stamp is, so a finished group stops growing.
     const settled = subagentGroupRollup(
       [
         view({
@@ -781,9 +731,6 @@ describe("subagentGroupRollup", () => {
   });
 
   it("reports no elapsed for a settled row that was never stamped", () => {
-    // A hydrated tombstone: `startedAt` is real (the persisted row time)
-    // but nothing recorded when it stopped. Counting from `startedAt` to
-    // now would report days of elapsed for a run that took a minute.
     const rollup = subagentGroupRollup(
       [view({ id: "a", status: "completed", startedAt: 1_000 })],
       9e12,
@@ -874,9 +821,6 @@ describe("subagentWaves — spawn-wave grouping for the pane", () => {
   });
 
   it("keeps one prompt across every wave an orchestrating turn spawns", () => {
-    // The shape that motivated description titles: one prompt, many
-    // cards. Each wave still knows its turn; the pane draws the prompt
-    // once and titles the waves by their work.
     const waves = subagentWaves([
       user("u1", 0, "Ship the footer button"),
       card("c1", 1, [sub("a", { description: "Capture before screenshots" })]),
@@ -941,9 +885,6 @@ describe("subagentWaves — spawn-wave grouping for the pane", () => {
   });
 
   it("ignores a queued follow-up parked past the card it precedes in the array", () => {
-    // The reducer appends a queued bubble at the array tail with a
-    // far-future seq, then appends the card the CURRENT turn spawns after
-    // it. Walking the array would title the wave with the queued text.
     const waves = subagentWaves([
       user("u1", 0, "Fix the flaky test"),
       {
@@ -1028,9 +969,6 @@ describe("subagentElapsedMs — freezing a settled row", () => {
   });
 
   it("reports nothing for a settled row with neither duration nor stamp", () => {
-    // The regression this whole stamp exists for: such a row used to
-    // derive `now - startedAt` forever, so a thread reopened days later
-    // showed its finished agents at "18295m".
     const v = view({ status: "completed", startedAt: 1_000 });
     expect(subagentElapsedMs(v, 9e12)).toBeNull();
     expect(subagentElapsedMs(view({ status: "interrupted" }), 9e12)).toBeNull();
@@ -1065,8 +1003,6 @@ describe("mergeSnapshot — finishedAt stamping", () => {
   });
 
   it("adds no key without a clock, or when the row was already settled or is still running", () => {
-    // Shape guarantee: callers without a clock (hand-built fixtures, the
-    // pure-merge tests) must keep producing the exact same view object.
     expect(
       "finishedAt" in
         mergeSnapshot(view({ status: "running", startedAt: 1_000 }), snap("completed")),
@@ -1092,8 +1028,6 @@ describe("mergeSnapshot — finishedAt stamping", () => {
   });
 
   it("clears the stamp when a real running snapshot revives the row", () => {
-    // Only an ASSUMED settle is revivable, so this is the forced-settle
-    // shape: interrupted at 4s, then the provider proves it is still alive.
     const settled: SubagentView = {
       ...view({ status: "interrupted", startedAt: 1_000 }),
       statusAssumed: true,
@@ -1102,7 +1036,6 @@ describe("mergeSnapshot — finishedAt stamping", () => {
     const revived = mergeSnapshot(settled, snap("running"), 9_000);
     expect(revived.status).toBe("running");
     expect("finishedAt" in revived).toBe(false);
-    // …and the next real settle stamps afresh.
     const resettled = mergeSnapshot(revived, snap("completed"), 12_000);
     expect(resettled.finishedAt).toBe(12_000);
   });
@@ -1149,7 +1082,6 @@ describe("forced settles — finishedAt stamping", () => {
     const stamped = interruptRunningSubagents(messages, 4_000);
     const subs = (stamped[0] as SubagentRunItem).subagents;
     expect(subs[0].finishedAt).toBe(4_000);
-    // The already-settled row is untouched — no retroactive stamp.
     expect("finishedAt" in subs[1]).toBe(false);
 
     expect(
@@ -1215,7 +1147,6 @@ describe("live-first pane model", () => {
 
   it("collects attention rows from the focused turn only, newest first", () => {
     const waves = [
-      // An older turn's failure belongs to History, not the live pane.
       wave("w0", "u0", [sub("old", { status: "failed" })]),
       wave("w1", "u1", [sub("a", { status: "failed" })]),
       wave("w2", "u1", [
@@ -1247,8 +1178,6 @@ describe("live-first pane model", () => {
   });
 
   it("keeps prompt-less waves from chaining with one another", () => {
-    // Two hydrated cards with no prompt are not one turn; only the focused
-    // wave's own failures surface.
     const waves = [
       wave("w1", null, [sub("a", { status: "failed" })]),
       wave("w2", null, [sub("b", { status: "failed" })]),
@@ -1283,7 +1212,6 @@ describe("live-first pane model", () => {
         ]),
       ),
     ).toBe(9_000);
-    // Settled but never stamped (a pre-stamp transcript): no receipt.
     expect(subagentWaveSettledAt(wave("w", "u", [sub("a")]))).toBeNull();
   });
 
@@ -1390,7 +1318,6 @@ describe("subagentDeckSummary", () => {
       attention: 1,
       finished: 2,
     });
-    // A dismissed row leaves the badge but stays counted as finished.
     expect(subagentDeckSummary(messages, new Set(["b"]))).toMatchObject({
       attention: 0,
       finished: 2,

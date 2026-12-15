@@ -1,22 +1,3 @@
-//! Tunnel auto-reconnect supervisor.
-//!
-//! Owns the SSH tunnel process with retry logic so a transient SSH failure
-//! (WiFi flap, laptop sleep/wake, remote sshd restart) doesn't strand
-//! a workspace's daemon. Matches the cadence superset-sh uses in
-//! their `tunnel-client.ts`:
-//!
-//! - Exponential backoff from 1 s to 30 s
-//! - Watchdog detects SSH death within ~2 s
-//! - Crash circuit: 5 reconnect failures in 5 min opens the breaker.
-//!   The supervisor then retries at a slow fixed interval so a longer
-//!   outage (no network, host rebooting) heals on its own once the
-//!   host is reachable again, without hammering it meanwhile.
-//!
-//! API: `TunnelSupervisor::spawn` returns a supervisor handle that
-//! exposes the current local socket path (which stays stable across
-//! reconnects — we always re-bind the same path locally) and a status
-//! receiver for the UI to show "reconnecting…" indicators.
-
 #![cfg(unix)]
 
 use crate::ssh::exec::validate_ssh_target;
@@ -32,49 +13,28 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::{watch, Mutex};
 
-/// Observable status of a supervised tunnel. Pushed via a `watch`
-/// channel so multiple UI surfaces (workspace header, status bar)
-/// can read the same source of truth.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TunnelStatus {
-    /// Initial state — supervisor hasn't connected yet.
     Pending,
-    /// Tunnel is up and SSH process is alive.
     Connected { ssh_pid: u32 },
-    /// SSH died; supervisor is waiting `delay_ms` before next attempt.
     Reconnecting { attempt: u32, delay_ms: u64 },
-    /// Crash circuit tripped. The supervisor keeps retrying every
-    /// `CIRCUIT_RETRY_INTERVAL` and returns to `Connected` on success.
     CircuitOpen { recent_failures: u32 },
 }
 
-/// Backoff schedule used between reconnects. Caps at 30s. The 5-min
-/// window inside which `MAX_FAILURES` failures trip the breaker
-/// matches the local pty-daemon circuit's policy.
 const BACKOFF_FLOOR_MS: u64 = 1_000;
 const BACKOFF_CEIL_MS: u64 = 30_000;
 const MAX_FAILURES: u32 = 5;
 const CIRCUIT_WINDOW: Duration = Duration::from_secs(300);
-/// Retry cadence while the circuit is open: slow enough not to hammer
-/// a dead host, fast enough to recover soon after the network returns.
 const CIRCUIT_RETRY_INTERVAL: Duration = Duration::from_secs(60);
-/// How long we wait for the tunnel socket to appear after spawning
-/// SSH. The first connect can be slow (DNS, key handshake); later
-/// reconnects are usually instant.
 const SPAWN_TIMEOUT: Duration = Duration::from_secs(15);
 pub(super) const FIRST_CONNECT_WAIT: Duration =
     DISCOVERY_TIMEOUT.saturating_add(SPAWN_TIMEOUT).saturating_add(Duration::from_secs(4));
 const STDERR_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
 const STDERR_BYTE_LIMIT: u64 = 16 * 1024;
 
-/// Supervisor handle. Dropping it does NOT cancel the supervisor —
-/// the tunnel keeps running until `shutdown` is called or the
-/// supervisor's own task exits. Sharing the handle is fine.
 pub struct TunnelSupervisor {
     inner: Arc<SupervisorInner>,
-    /// Supervisor task, awaited by `shutdown` so an ssh that is still
-    /// connecting is killed before shutdown returns.
     task: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
@@ -84,14 +44,10 @@ struct SupervisorInner {
     _socket_directory: Option<LocalSocket>,
     status_tx: watch::Sender<TunnelStatus>,
     shutdown_tx: watch::Sender<bool>,
-    /// Latest SSH process. Wrapped so `shutdown` can kill it under
-    /// the lock without racing the supervisor's spawn loop.
     current_child: Mutex<Option<tokio::process::Child>>,
 }
 
 impl TunnelSupervisor {
-    /// Start the supervisor. Returns immediately; the first connect
-    /// attempt is asynchronous. Watch the status channel for state.
     pub fn spawn(
         ssh_target: String,
         workspace_id: &str,
@@ -128,26 +84,19 @@ impl TunnelSupervisor {
         &self.inner.ssh_target
     }
 
-    /// Local socket path the `PtyDaemonClient` should dial. Stable
-    /// across reconnects.
     pub fn local_socket(&self) -> &Path {
         &self.inner.local_socket
     }
 
-    /// Subscribe to status changes. The first message is the current
-    /// status. Drop the receiver to unsubscribe.
     pub fn subscribe(&self) -> watch::Receiver<TunnelStatus> {
         self.inner.status_tx.subscribe()
     }
 
-    /// Stop the supervisor, kill the live SSH process, remove the
-    /// local socket. Idempotent.
     pub async fn shutdown(&self) {
         let _ = self.inner.shutdown_tx.send(true);
         if let Some(mut child) = self.inner.current_child.lock().await.take() {
             let _ = child.kill().await;
         }
-        // Wait for the task too: it owns any ssh still connecting.
         let task = self.task.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(task) = task {
             let _ = task.await;
@@ -239,7 +188,6 @@ async fn run_supervisor(
                 eprintln!("[tunnel-supervisor] spawn failed: {error}");
                 let (status, delay) = retry.on_failure();
                 let _ = inner.status_tx.send_replace(status);
-                // Wait the delay but bail early on shutdown.
                 if !sleep_or_shutdown(delay, &mut shutdown_rx).await {
                     return;
                 }
@@ -247,7 +195,6 @@ async fn run_supervisor(
             }
         };
 
-        // Wait for the local socket and authenticated remote readiness.
         let socket_ready = tokio::select! {
             ready = wait_for_socket(&local_socket, &mut child, SPAWN_TIMEOUT) => Some(ready),
             _ = shutdown_rx.wait_for(|stop| *stop) => None,
@@ -270,11 +217,8 @@ async fn run_supervisor(
                 );
                 retry.on_connected();
 
-                // Watchdog: wait for SSH to exit or shutdown signal.
                 let exited = watch_child_until_exit(&inner, &mut shutdown_rx).await;
                 if !exited {
-                    // Shutdown signalled. `shutdown` may have checked the
-                    // slot before this child was stored, so kill it here.
                     if let Some(mut child) = inner.current_child.lock().await.take() {
                         let _ = child.kill().await;
                     }
@@ -322,8 +266,6 @@ fn remove_stale_socket(local_socket: &Path) {
 }
 
 async fn read_stderr_bounded(stderr: impl AsyncRead + Unpin) -> String {
-    // Descendants may keep the pipe open after SSH exits. Keep partial
-    // diagnostics even if the drain times out or contains invalid UTF-8.
     let mut bytes = Vec::new();
     let _ = tokio::time::timeout(
         STDERR_DRAIN_TIMEOUT,
@@ -333,8 +275,6 @@ async fn read_stderr_bounded(stderr: impl AsyncRead + Unpin) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// Sleep for `dur` unless a shutdown signal fires. Returns `true` if
-/// the sleep completed naturally, `false` if shutdown signalled.
 async fn sleep_or_shutdown(
     dur: Duration,
     shutdown_rx: &mut watch::Receiver<bool>,
@@ -347,28 +287,18 @@ async fn sleep_or_shutdown(
     }
 }
 
-/// Poll for the local socket to appear OR for SSH to exit. Returns
-/// `Ok(())` if the socket appears in time, `Err(reason)` otherwise.
-/// Block until the supervised SSH child exits or shutdown signals.
-/// Returns `true` if child exited (need to reconnect), `false` if
-/// shutdown.
 async fn watch_child_until_exit(
     inner: &Arc<SupervisorInner>,
     shutdown_rx: &mut watch::Receiver<bool>,
 ) -> bool {
     loop {
-        // Periodically poll the child for exit. We can't await on it
-        // directly because the Child is in the mutex; doing a try_wait
-        // every 500 ms is the simplest correct pattern. The poll
-        // frequency caps detection latency at ~half a second, which
-        // matches what a human notices.
         let exited = {
             let mut guard = inner.current_child.lock().await;
             match guard.as_mut() {
                 Some(child) => match child.try_wait() {
                     Ok(Some(_status)) => true,
                     Ok(None) => false,
-                    Err(_) => true, // wait error → treat as exited
+                    Err(_) => true,
                 },
                 None => true,
             }
@@ -389,20 +319,14 @@ async fn watch_child_until_exit(
     }
 }
 
-/// Reconnect bookkeeping: failure timestamps form a sliding window;
-/// `MAX_FAILURES` within `CIRCUIT_WINDOW` opens the circuit.
 #[derive(Default)]
 struct RetryState {
     failures: Vec<Instant>,
     attempt: u32,
-    /// Sticky until a connect succeeds, so the slow retries don't fall
-    /// back to fast backoff as old failures age out of the window.
     circuit_open: bool,
 }
 
 impl RetryState {
-    /// Record a failed attempt; returns the status to publish and how
-    /// long to wait before the next attempt.
     fn on_failure(&mut self) -> (TunnelStatus, Duration) {
         record_failure(&mut self.failures);
         self.circuit_open |= circuit_open(&self.failures);
@@ -421,9 +345,6 @@ impl RetryState {
         (status, delay)
     }
 
-    /// A connect succeeded. A recovered circuit starts from a clean
-    /// slate; otherwise failures stay in the window so a tunnel that
-    /// keeps connecting and dying still trips the breaker.
     fn on_connected(&mut self) {
         self.attempt = 0;
         if self.circuit_open {
@@ -434,7 +355,6 @@ impl RetryState {
 }
 
 fn backoff_delay(attempt: u32) -> Duration {
-    // 1s, 2s, 4s, 8s, 16s, 30s, 30s, …
     let raw = BACKOFF_FLOOR_MS.saturating_mul(1u64 << attempt.min(5));
     Duration::from_millis(raw.min(BACKOFF_CEIL_MS))
 }
@@ -597,12 +517,10 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = private_test_dir();
-        // An ssh that never binds the forward (e.g. stuck authenticating).
         let fake_ssh = dir.path().join("ssh");
         std::fs::write(&fake_ssh, "#!/bin/sh\n[ \"$1\" != -G ] || exit 0\nexec /bin/sleep 300\n").unwrap();
         std::fs::set_permissions(&fake_ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
         let local_socket = dir.path().join("tunnel.sock");
-        // Left behind by a previous ssh that died.
         std::fs::write(&local_socket, b"").unwrap();
 
         let (status_tx, mut status_rx) = watch::channel(TunnelStatus::Pending);
@@ -675,8 +593,6 @@ mod tests {
     #[tokio::test]
     async fn socket_wait_does_not_drain_stderr_after_ssh_exit() {
         let dir = tempfile::tempdir().unwrap();
-        // Keep the pipe open independently, as an SSH descendant can,
-        // while retaining both process handles for deterministic cleanup.
         let mut holder = Command::new("/bin/sh")
             .args([
                 "-c",
@@ -716,7 +632,6 @@ mod tests {
         assert_eq!(backoff_delay(2).as_millis(), 4_000);
         assert_eq!(backoff_delay(3).as_millis(), 8_000);
         assert_eq!(backoff_delay(4).as_millis(), 16_000);
-        // Cap at 30s — 5+ shifts would compute past the ceiling.
         assert_eq!(backoff_delay(5).as_millis(), 30_000);
         assert_eq!(backoff_delay(10).as_millis(), 30_000);
         assert_eq!(backoff_delay(100).as_millis(), 30_000);
@@ -733,18 +648,10 @@ mod tests {
         assert!(circuit_open(&failures));
     }
 
-    /// Regression test: the supervisor publishes status before any
-    /// consumer subscribes (the consumer subscribes lazily from
-    /// `client_for_workspace`). `watch::Sender::send` silently drops
-    /// the update when `receiver_count() == 0` — so we must use
-    /// `send_replace`. This test pins the assumption in case anyone
-    /// "refactors" send_replace back to send.
     #[tokio::test]
     async fn send_replace_persists_without_active_receivers() {
         let (tx, rx) = watch::channel(TunnelStatus::Pending);
-        drop(rx); // mimic dropping `_status_rx` after spawn() returns
-        // Plain send would fail here. send_replace updates the value
-        // regardless of receiver count.
+        drop(rx);
         let _ = tx.send_replace(TunnelStatus::Connected { ssh_pid: 42 });
         let mut new_rx = tx.subscribe();
         assert_eq!(
@@ -771,14 +678,11 @@ mod tests {
         );
         assert_eq!(delay, CIRCUIT_RETRY_INTERVAL);
 
-        // Failures aging out of the window must not drop back to fast
-        // backoff while the host is still unreachable.
         retry.failures.clear();
         let (status, delay) = retry.on_failure();
         assert!(matches!(status, TunnelStatus::CircuitOpen { .. }));
         assert_eq!(delay, CIRCUIT_RETRY_INTERVAL);
 
-        // A successful reconnect closes the circuit and resets counters.
         retry.on_connected();
         let (status, delay) = retry.on_failure();
         assert_eq!(
@@ -798,24 +702,17 @@ mod tests {
             retry.on_failure();
             retry.on_connected();
         }
-        // A tunnel that keeps connecting and dying still trips.
         let (status, _) = retry.on_failure();
         assert!(matches!(status, TunnelStatus::CircuitOpen { .. }));
     }
 
     #[test]
     fn old_failures_outside_window_dont_count() {
-        // We can't truly time-travel in tests, but the record-failure
-        // helper drops failures older than CIRCUIT_WINDOW on every
-        // insert. Simulate by pre-stuffing old timestamps then
-        // recording a fresh one and checking the count.
         let old = Instant::now()
             .checked_sub(CIRCUIT_WINDOW * 2)
             .unwrap_or_else(Instant::now);
         let mut failures = vec![old; (MAX_FAILURES + 5) as usize];
         record_failure(&mut failures);
-        // After the record_failure call, only the one fresh failure
-        // should remain (the old ones got evicted).
         assert_eq!(failures.len(), 1);
         assert!(!circuit_open(&failures));
     }

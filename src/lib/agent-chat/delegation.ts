@@ -11,31 +11,10 @@ import type {
 } from "./types";
 import { isRecord } from "@/lib/is-record";
 
-/**
- * Cross-provider delegation, frontend half of the shared contract.
- *
- * A Full-access Claude or Codex chat can hand a task to another installed
- * agent with the host tool `delegate_task`. The child runs as an ordinary
- * chat in its own tab; the parent sees it three ways, all parsed here:
- *
- * - the `delegate_task` tool call (input + a JSON "started" result),
- * - a `subagent_updated` row whose id is `delegate:<child thread id>`,
- *   re-emitted by the backend on every status change,
- * - persisted notification metadata for each published result. Agent-facing
- *   framing never determines how a message renders.
- *
- * Pure and side-effect-free so every parser is unit-testable. Must not
- * import `subagents.ts`, which imports this module.
- */
-
-/** Agent-facing wake header, also used by development fixtures. */
 export const DELEGATION_RESULTS_PREFIX = "[Codemux: delegated task results]";
 
-/** `subagent_id` prefix of a delegated row — the one marker both sides use. */
 const DELEGATED_ID_PREFIX = "delegate:";
 
-/** Codex reports host tools as `dynamicToolCall` items whose input is the
- *  whole item envelope (`{ tool, arguments, … }`). */
 const CODEX_DYNAMIC_TOOL = "dynamicToolCall";
 
 const PROVIDER_KINDS: readonly string[] = [
@@ -66,21 +45,16 @@ function parseJson(text: string): unknown {
   }
 }
 
-// ── Row identity ──
-
 export function isDelegatedId(id: string): boolean {
   return id.startsWith(DELEGATED_ID_PREFIX);
 }
 
-/** Whether a subagent view or wire snapshot is a cross-provider delegation
- *  (owned by the backend) rather than a provider-native subagent. */
 export function isDelegatedRow(
   row: Pick<SubagentView, "id"> | Pick<SubagentSnapshot, "subagent_id">,
 ): boolean {
   return isDelegatedId("subagent_id" in row ? row.subagent_id : row.id);
 }
 
-/** The child chat's thread id encoded in a delegated row id, else null. */
 export function childThreadIdOf(id: string): string | null {
   if (!isDelegatedId(id)) return null;
   const thread = id.slice(DELEGATED_ID_PREFIX.length);
@@ -91,8 +65,6 @@ export function delegatedSubagentId(childThreadId: string): string {
   return `${DELEGATED_ID_PREFIX}${childThreadId}`;
 }
 
-/** A `subagent_run` card made only of delegated rows. The reducer never
- *  mixes delegated and native rows in one card, so this is all-or-nothing. */
 export function isDelegatedRun(item: SubagentRunItem): boolean {
   return item.subagents.length > 0 && item.subagents.every(isDelegatedRow);
 }
@@ -104,10 +76,6 @@ export function providerKindOf(
   return kind && isProviderKind(kind) ? kind : null;
 }
 
-// ── The delegate_task tool call ──
-
-/** The model-visible name depends on each adapter's prefixing
- *  (`mcp__codemux__delegate_task` on Claude), so match the suffix. */
 export function isDelegateToolName(name: string): boolean {
   return name === "delegate_task" || name === "mcp__codemux__delegate_task" || name === "codemux_mcp__codemux__delegate_task";
 }
@@ -120,9 +88,6 @@ export interface DelegateCallInput {
   effort: string | null;
 }
 
-/** The call's arguments, or null when the call is not a delegation. Needs
- *  both `provider` and `task`, so an unrelated tool that happens to share
- *  the suffix never renders as one. */
 export function delegateCallInput(
   toolName: string,
   input: unknown,
@@ -147,16 +112,10 @@ export function delegateCallInput(
   };
 }
 
-/** What a `delegate_task` call returned: the child thread it started (the
- *  live row carries everything else), or the refusal sentence. */
 export type DelegateResult =
   | { kind: "started"; thread: string | null; taskId?: string | null }
   | { kind: "error"; message: string };
 
-/** Text of a tool result in any shape the adapters produce: a plain
- *  string, MCP `[{ type: "text", text }]` (bare or under `content`), the
- *  Codex item envelope's `contentItems: [{ type: "inputText", text }]`, or
- *  a lazy stub's preview. */
 function resultText(content: unknown): string | null {
   if (typeof content === "string") return content;
   if (Array.isArray(content)) {
@@ -180,12 +139,6 @@ function startedFrom(value: unknown): DelegateResult | null {
   return { kind: "started", thread: nonEmpty(value.child_thread_id) ?? nonEmpty(value.started.child_thread_id) ?? nonEmpty(value.started.thread), ...(taskId ? {taskId} : {}) };
 }
 
-/**
- * Parse the `delegate_task` result. Success is JSON text
- * `{"started":{…},"note":"…"}`; a refusal is one plain sentence flagged as
- * an error (`isError` on Claude, `success: false` on Codex). Returns null
- * while there is no result, or when a non-error result is unreadable.
- */
 export function parseDelegateResult(
   content: unknown,
   isError = false,
@@ -202,11 +155,8 @@ export function parseDelegateResult(
   return { kind: "error", message: firstLine(text) };
 }
 
-/** Input + parsed result of one delegate call. */
 type DelegateCallInfo = { input: DelegateCallInput; result: DelegateResult | null };
 
-// Tool-call items are copy-on-write, so identity caches the parse: the slot
-// builder re-runs on every streamed token and must not re-parse JSON.
 const callInfoCache = new WeakMap<ToolCallItem, DelegateCallInfo | null>();
 
 export function delegateCallInfo(item: ToolCallItem): DelegateCallInfo | null {
@@ -224,7 +174,6 @@ export function delegateCallInfo(item: ToolCallItem): DelegateCallInfo | null {
 
 export function isDelegateToolCall(item: ChatViewItem): item is ToolCallItem {
   if (item.kind !== "tool_call") return false;
-  // Cheap reject before the cached parse: almost every call is something else.
   if (item.tool_name !== CODEX_DYNAMIC_TOOL && !isDelegateToolName(item.tool_name)) {
     return false;
   }
@@ -232,25 +181,16 @@ export function isDelegateToolCall(item: ChatViewItem): item is ToolCallItem {
   return info !== null && info.result?.kind !== "error" && item.status !== "error";
 }
 
-// ── Linking calls to their rows ──
-
 export interface DelegationLinks {
-  /** Delegate tool-call id → the delegated row it started. */
   viewByCallId: Map<string, SubagentView>;
-  /** Delegated row ids already represented by a call. The rest are
-   *  orphans (their call was trimmed or never persisted) and render at
-   *  their own card's position. */
   claimed: Set<string>;
 }
 
-/** Link by task, child or tool-call identity. An in-flight call without an
- * exact identity stays separate until its result arrives. */
 export function linkDelegations(messages: readonly ChatViewItem[]): DelegationLinks {
   const viewByCallId = new Map<string, SubagentView>();
   const claimed = new Set<string>();
   const rows: Array<{ view: SubagentView; turn: number }> = [];
   const calls: Array<{ call: ToolCallItem; turn: number }> = [];
-  // Turns split at each sent user message, like the transcript's segments.
   let turn = 0;
   for (const item of messages) {
     if (item.kind === "user_message" && !item.inflight) {
@@ -282,9 +222,6 @@ export function linkDelegations(messages: readonly ChatViewItem[]): DelegationLi
   return { viewByCallId, claimed };
 }
 
-// ── The row the card and strip render ──
-
-/** Pill labels, in the order a group summary lists them. */
 export const DELEGATION_PHASE_LABEL = {
   starting: "Queued",
   working: "Running",
@@ -297,7 +234,6 @@ export const DELEGATION_PHASE_LABEL = {
 
 export type DelegationPhase = keyof typeof DELEGATION_PHASE_LABEL;
 
-/** In flight: the child has not settled yet. */
 export function isLivePhase(phase: DelegationPhase): boolean {
   return phase !== "done" && phase !== "failed" && phase !== "stopped";
 }
@@ -309,14 +245,11 @@ export interface DelegationRow {
   model: string | null;
   effort: string | null;
   phase: DelegationPhase;
-  /** One line: what it is doing, its report's first line, or why it ended. */
   line: string;
   childThreadId: string | null;
-  /** In flight with a known child, so Stop applies. */
   live: boolean;
 }
 
-/** Strip a markdown line down to its words for a one-line excerpt. */
 function plainLine(text: string): string {
   return text
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
@@ -331,8 +264,6 @@ function firstLine(text: string): string {
   return plainLine(line ?? text);
 }
 
-/** A whole report flattened to one line, so a truncated row still shows
- *  more than a lead-in like "Two notes:". */
 function excerpt(text: string): string {
   return text
     .split("\n")
@@ -342,9 +273,6 @@ function excerpt(text: string): string {
     .slice(0, 400);
 }
 
-/** Phase and line from the backend's status + activity. "Waiting for your
- *  answer…" and "Paused: …" are the contract's activity strings for a
- *  running child that is blocked on the user or a usage limit. */
 function viewState(view: SubagentView): { phase: DelegationPhase; line: string } {
   const activity = view.activity?.trim() || null;
   const result = view.resultText?.trim() ? excerpt(view.resultText) : null;
@@ -369,18 +297,11 @@ function viewState(view: SubagentView): { phase: DelegationPhase; line: string }
   }
 }
 
-/** Short label from a brief: its first line, capped like the handler caps
- *  titles. Only used when the model sent no title at all. */
 function titleFromTask(task: string): string {
   const line = firstLine(task);
   return line.length > 60 ? `${line.slice(0, 59).trimEnd()}…` : line;
 }
 
-/**
- * One delegation, merged from whatever exists yet: the tool call alone
- * while it is starting, the live row once the backend reports it. The row
- * wins on every field it carries — it is the authoritative, persisted state.
- */
 export function delegationRow(
   call: ToolCallItem | null,
   view: SubagentView | null,
@@ -417,7 +338,6 @@ export function delegationRow(
   };
 }
 
-/** "7s", "2m 14s", "1h 05m" — compact, for a label that ticks. */
 export function formatDelegationElapsed(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));
   if (total < 60) return `${total}s`;
@@ -426,8 +346,6 @@ export function formatDelegationElapsed(ms: number): string {
   return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
 }
 
-/** "gpt-6.1-codex · high": a delegation's quiet label beside its title.
- *  Native subagents carry no effort, so theirs is the model alone. */
 export function modelEffortLabel(row: {
   model?: string | null;
   effort?: string | null;
@@ -435,8 +353,6 @@ export function modelEffortLabel(row: {
   return [row.model, row.effort].filter(Boolean).join(" · ") || null;
 }
 
-/** "1 working · 1 waiting for you · 1 done", in phase order. A task still
- *  starting counts as working. */
 export function delegationPhaseSummary(rows: readonly DelegationRow[]): string {
   const labels = {starting: "working",working: "working",waiting: "waiting",paused: "waiting",done: "done",failed: "failed",stopped: "stopped"};
   const counts = new Map(["working","waiting","done","failed","stopped"].map(label => [label,0]));

@@ -42,7 +42,6 @@ it.each<[DraftTarget, string]>([
     .mockResolvedValueOnce({ skills: [selected], errors: [] })
     .mockResolvedValueOnce({ skills: [unrelated], errors: [] });
   await useSkillsStore.getState().loadSkills(cwd);
-  // A different mounted composer loaded another same-named skill afterward.
   await useSkillsStore.getState().loadSkills("/unrelated");
   const store = useChatDraftStore.getState();
   const draft = store.getOrCreateHomeDraft();

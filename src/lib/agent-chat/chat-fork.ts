@@ -1,4 +1,3 @@
-/** Fork an independent chat with a native session or a copied-history handoff. */
 import { resolveWorktreeBranchName } from "@/lib/agent-chat/materialize";
 import { waitForWorkspaceCwd } from "@/lib/agent-chat/wait-for-workspace-cwd";
 import { launchAgentChatPane } from "@/lib/agent-chat/launch-pane";
@@ -14,34 +13,20 @@ import {
 } from "@/tauri/commands";
 import type { AgentChatProviderKind, ChatForkDestination, WorkspaceSnapshot } from "@/tauri/types";
 
-/** Where a fork runs: the source chat's folder, or a new worktree. */
 export type ForkTarget = "here" | "worktree";
 
-/** A point a chat can be forked from: `null` is the latest message,
- *  otherwise the row of the user message the fork leaves out. */
 export type ForkBefore = number | null;
 
-/** Every configured provider can fork its visible chat history. */
 export function chatForkSupported(
   provider: AgentChatProviderKind | null | undefined,
 ): boolean {
   return provider != null;
 }
 
-/** A user message that starts a turn: not parked in the queue and not
- *  steered into a turn that was already running. */
 function startsTurn(item: ChatViewItem): item is Extract<ChatViewItem, { kind: "user_message" }> {
   return item.kind === "user_message" && !item.queued && !item.inflight;
 }
 
-/**
- * The fork point each settled assistant reply offers, keyed by item id:
- * the last reply of every finished turn. The newest turn forks from the
- * latest message; an earlier one cuts before the next turn's user
- * message, which needs a durable row id.
- * Nothing is offered while the chat is busy: the backend only forks a
- * chat between turns. Items are read in display order (`seq`, then id).
- */
 export function computeForkPoints(
   items: readonly ChatViewItem[],
   provider: AgentChatProviderKind | null | undefined,
@@ -49,8 +34,6 @@ export function computeForkPoints(
 ): Map<string, ForkBefore> {
   const points = new Map<string, ForkBefore>();
   if (busy || !chatForkSupported(provider)) return points;
-  // Walk the transcript as it's shown: a promoted queued prompt keeps its
-  // array slot but takes a later `seq`.
   const ordered = [...items].sort((a, b) => a.seq - b.seq || a.id.localeCompare(b.id));
   let lastReply: string | null = null;
   for (const item of ordered) {
@@ -67,8 +50,6 @@ export function computeForkPoints(
   return points;
 }
 
-/** A fork into a new worktree branches off the source workspace's own
- *  branch, so the fork starts from the same code. */
 async function createForkWorktree(
   workspace: WorkspaceSnapshot,
   title: string,
@@ -102,7 +83,6 @@ export function workspaceById(workspaceId: string | null | undefined): Workspace
   );
 }
 
-/** Whether a fork of a chat in this workspace can get its own worktree. */
 export function canForkIntoWorktree(workspace: WorkspaceSnapshot | null): boolean {
   return !!workspace && workspace.is_git !== false && !workspace.host_id;
 }
@@ -115,10 +95,6 @@ export interface ForkChatInput {
   destination?: ChatForkDestination;
 }
 
-/**
- * Fork a chat and open the fork in a new tab. Failures surface as a toast;
- * resolves to the new thread id, or `null` when the fork failed.
- */
 export async function forkChat(input: ForkChatInput): Promise<string | null> {
   let worktreeId: string | null = null;
   try {
@@ -127,14 +103,11 @@ export async function forkChat(input: ForkChatInput): Promise<string | null> {
       if (!workspace || !canForkIntoWorktree(workspace)) {
         throw new Error("This chat's workspace can't get a new worktree.");
       }
-      // Refuse before creating a worktree the fork could never use.
       await agentChatForkCheck(input.sourceThreadId, input.before, input.destination);
       const source = await agentChatGetSession(input.sourceThreadId).catch(() => null);
       worktreeId = await createForkWorktree(workspace, source?.title ?? "fork");
     }
     const fork = await agentChatForkThread(input.sourceThreadId, input.before, worktreeId, input.destination);
-    // A new worktree's workspace is empty, so the fork fills it (as a first
-    // send does); beside the source it gets its own tab.
     await launchAgentChatPane(
       fork.workspace_id,
       fork.provider,

@@ -1,9 +1,6 @@
 /// <reference types="@testing-library/jest-dom/vitest" />
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// vi.mock is hoisted — declare the fakes inside the factory rather
-// than capturing module-scope variables (which aren't initialised
-// yet at hoist time).
 vi.mock("sonner", () => {
   const success = vi.fn(() => "toast-1");
   const error = vi.fn();
@@ -32,7 +29,6 @@ const mockError = sonnerToast.error as unknown as ReturnType<typeof vi.fn>;
 const mockLoading = sonnerToast.loading as unknown as ReturnType<typeof vi.fn>;
 const mockDismiss = sonnerToast.dismiss as unknown as ReturnType<typeof vi.fn>;
 
-/** The slice of the click event Sonner hands an action's onClick. */
 function clickEvent() {
   return { preventDefault: vi.fn() };
 }
@@ -73,13 +69,10 @@ describe("fireUndoable", () => {
     );
     fireUndoable({ message: "x", onUndo });
     const [, opts] = mockSuccess.mock.calls[0];
-    // First click — starts the reverse action.
     opts.action.onClick(clickEvent());
     expect(onUndo).toHaveBeenCalledTimes(1);
-    // Second click WHILE the first is still running — must be a no-op.
     opts.action.onClick(clickEvent());
     expect(onUndo).toHaveBeenCalledTimes(1);
-    // Resolve the first one — second click STILL must not fire.
     resolveFn();
     await Promise.resolve();
     opts.action.onClick(clickEvent());
@@ -91,7 +84,6 @@ describe("fireUndoable", () => {
     fireUndoable({ message: "x", onUndo });
     const [, opts] = mockSuccess.mock.calls[0];
     opts.action.onClick(clickEvent());
-    // Wait one microtask for the promise rejection to surface.
     await Promise.resolve();
     await Promise.resolve();
     expect(mockError).toHaveBeenCalledWith(
@@ -112,7 +104,6 @@ describe("fireUndoable", () => {
     const [, opts] = mockSuccess.mock.calls[0];
     const event = clickEvent();
     opts.action.onClick(event);
-    // Sonner deletes an action's toast unless the click is default-prevented.
     expect(event.preventDefault).toHaveBeenCalled();
     expect(mockLoading).toHaveBeenCalledWith(
       "Undoing…",

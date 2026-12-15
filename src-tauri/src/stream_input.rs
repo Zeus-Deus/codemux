@@ -5,10 +5,6 @@ use serde_json::{json, Value};
 use tokio::time::{sleep, timeout, Duration};
 use tokio_tungstenite::tungstenite::Message;
 
-// ---------------------------------------------------------------------------
-// Key mapping
-// ---------------------------------------------------------------------------
-
 struct KeyInfo {
     key: &'static str,
     code: &'static str,
@@ -53,12 +49,6 @@ fn parse_key_combo(input: &str) -> (i32, String) {
     (modifiers, parts[parts.len() - 1].to_string())
 }
 
-// ---------------------------------------------------------------------------
-// Bezier mouse movement
-// ---------------------------------------------------------------------------
-
-/// Generate points along a quadratic Bezier curve for human-like mouse movement.
-/// Must be called from a sync context (uses thread_rng internally, which is !Send).
 pub fn generate_bezier_points(start: (f64, f64), end: (f64, f64), n: usize) -> Vec<(f64, f64)> {
     let offset: f64 = 0.1 + rand::random::<f64>() * 0.2;
     let mid = ((start.0 + end.0) / 2.0, (start.1 + end.1) / 2.0);
@@ -76,10 +66,6 @@ pub fn generate_bezier_points(start: (f64, f64), end: (f64, f64), n: usize) -> V
         })
         .collect()
 }
-
-// ---------------------------------------------------------------------------
-// WebSocket helpers
-// ---------------------------------------------------------------------------
 
 type WsStream = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
 
@@ -126,10 +112,6 @@ async fn finish_input(mut ws: WsStream) -> Result<(), String> {
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Message builders
-// ---------------------------------------------------------------------------
-
 fn mouse_event(event_type: &str, x: f64, y: f64, button: &str, click_count: i32, dx: f64, dy: f64, modifiers: i32) -> Value {
     json!({
         "type": "input_mouse",
@@ -151,10 +133,6 @@ fn kb_event(event_type: &str, key: &str, code: &str, text: &str, modifiers: i32,
         "windowsVirtualKeyCode": vk
     })
 }
-
-// ---------------------------------------------------------------------------
-// Public action functions
-// ---------------------------------------------------------------------------
 
 pub(crate) async fn click_at(identity: BrowserStreamIdentity, x: f64, y: f64, click_type: &str) -> Result<String, String> {
     let mut ws = connect_stream(identity).await?;
@@ -187,8 +165,6 @@ pub(crate) async fn type_at(identity: BrowserStreamIdentity, text: &str, x: Opti
 
     for ch in text.chars() {
         if ch == '\n' {
-            // keyDown dispatches the text-bearing character event; rawKeyDown
-            // alone does not insert a newline into textarea/contenteditable.
             send_msg(&mut ws, kb_event("keyDown", "Enter", "Enter", "\r", 0, 13)).await?;
             send_msg(&mut ws, kb_event("keyUp", "Enter", "Enter", "", 0, 13)).await?;
         } else if ch == '\t' {
@@ -226,8 +202,6 @@ pub(crate) async fn key_press(identity: BrowserStreamIdentity, key: &str) -> Res
     let (modifiers, base_key) = parse_key_combo(key);
 
     if let Some(info) = lookup_special_key(&base_key) {
-        // Enter and Space need character events for text insertion and
-        // focused-control activation; navigation keys need only key events.
         let text = if modifiers == 0 {
             match base_key.as_str() { "Enter" => "\r", "Space" | " " => " ", _ => "" }
         } else { "" };
@@ -299,10 +273,6 @@ pub(crate) async fn get_viewport(identity: BrowserStreamIdentity) -> Result<(u32
     result
 }
 
-// ---------------------------------------------------------------------------
-// Unified dispatcher
-// ---------------------------------------------------------------------------
-
 fn make_request_id() -> String {
     format!("req-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis())
 }
@@ -368,8 +338,6 @@ mod tests {
             while let Some(msg) = ws.next().await {
                 match msg.unwrap() {
                     Message::Text(data) => {
-                        // Model a stream server that needs time to dispatch
-                        // input instead of merely receiving socket bytes.
                         sleep(Duration::from_millis(5)).await;
                         events.push(serde_json::from_str::<Value>(&data).unwrap());
                     }

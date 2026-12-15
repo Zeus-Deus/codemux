@@ -38,7 +38,7 @@ pub mod daemon_backed;
 fn strip_ansi_codes(s: &str) -> String {
     let mut result = String::new();
     let mut in_escape = false;
-    let mut first = false; // next char is the byte right after ESC
+    let mut first = false;
     let mut in_osc = false; // OSC (ESC ]) ends only on BEL or ST, never a letter
     let mut osc_saw_esc = false; // inside OSC, saw ESC — awaiting '\' for ST
 
@@ -55,15 +55,12 @@ fn strip_ansi_codes(s: &str) -> String {
             continue;
         }
 
-        // The byte right after ESC selects the sequence type.
         if first {
             first = false;
             if c == ']' {
                 in_osc = true;
                 continue;
             }
-            // `[` (CSI) and any other escape (charset selector, ESC-letter,
-            // …) fall through to the letter-terminated heuristic below.
         }
 
         if in_osc {
@@ -96,62 +93,20 @@ fn strip_ansi_codes(s: &str) -> String {
 
 const DEFAULT_ROWS: u16 = 24;
 const DEFAULT_COLS: u16 = 80;
-/// Maximum bytes of PTY output retained in a session's `pending_output` ring
-/// buffer between when the frontend channel detaches (e.g. workspace switched
-/// away from a parked agent pane — see `terminal-cache.ts::detachPtyChannel`)
-/// and when it reattaches. Bounds per-session memory; once exceeded, oldest
-/// chunks are evicted FIFO so memory stays bounded but any scrollback prior to
-/// the eviction is permanently lost when the user returns to the workspace.
-///
-/// Sized for sustained verbose-agent runs (Claude Code / Codex / OpenCode)
-/// streaming behind a switched-away workspace. 256 MiB holds ~1.5M typical
-/// 150-byte token-delta chunks or ~8K max-size 32 KiB tool-output bursts —
-/// enough headroom for a long thinking + tool-call sequence while the user
-/// works in another workspace, without bounding away real RAM on idle sessions
-/// (the cap is an upper bound, not a reservation).
-///
-/// Prior implementation capped at a fixed 1024 chunks regardless of chunk
-/// size, which was a fuzzy proxy for memory: tiny token chunks evicted in a
-/// few minutes of agent activity even though they used barely any RAM,
-/// silently truncating the scrollback the user expected to see on return.
-/// The chunk-count cap was originally chosen under the assumption that the
-/// channel would stay attached for the session lifetime (per a now-stale
-/// design note); the cache-architecture rework added park-time channel
-/// detach for input-latency reasons, which made eviction routinely fire.
-///
-/// Test builds use a much smaller cap so eviction tests stay fast — tests
-/// push 1-byte chunks so chunk-count and byte-count line up.
 #[cfg(not(test))]
 const OUTPUT_BUFFER_BYTE_LIMIT: usize = 256 * 1024 * 1024;
 #[cfg(test)]
 const OUTPUT_BUFFER_BYTE_LIMIT: usize = 1024;
-/// PTY output batching: flush after this many accumulated bytes.
 const PTY_BATCH_SIZE: usize = 32_768;
-/// PTY output batching: flush after this much time since last flush (~1 frame at 60 Hz).
 const PTY_BATCH_INTERVAL: Duration = Duration::from_millis(16);
-/// Flow-control backstop: maximum time the in-process PTY read loop will stay
-/// parked (not draining the master fd) before force-resuming itself. Mirrors
-/// the daemon's `FLOW_MAX_PARK`. Guards against a renderer that asked to pause
-/// (HIGH watermark) but never delivered the matching resume — e.g. a wedged or
-/// crashed webview — so a paused PTY can never block the child process forever.
 const FLOW_MAX_PARK: Duration = Duration::from_secs(10);
-/// Poll cadence while the in-process read loop is flow-paused. Short enough that
-/// resume is near-instant, long enough that a parked loop costs ~nothing.
 const FLOW_PARK_POLL: Duration = Duration::from_millis(10);
-/// Safety cap so we never spawn hundreds of PTYs on startup (e.g. after corrupted or stale persisted state).
 const MAX_STARTUP_SESSIONS: usize = 50;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TerminalLifecycleState {
     Starting,
-    /// Transient overlay shown on each pane while a workspace is being
-    /// pushed to / pulled back from a remote host. Lives between the old
-    /// PTY being terminated and the replacement session's first output.
-    /// Maps to `Starting` in the persisted app-state (`map_status_state`)
-    /// — it's just a start with a workspace-specific message — but rides
-    /// the `terminal-status` event with its own `migrating` discriminant
-    /// so the frontend can give it a distinct "Switching to <host>…" look.
     Migrating,
     Ready,
     Exited,
@@ -173,52 +128,21 @@ pub struct TerminalStatusView {
     restart_token: String,
 }
 
-// A detached subscriber may outlive its entire runtime. A generation must
-// never be reused by another shell in this host process.
 static NEXT_OUTPUT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
-/// One live consumer of a session's PTY output stream.
-///
-/// A single PTY reader fans its output out to every subscriber in
-/// `SessionRuntime::output_subscribers`. In the common case there is
-/// exactly one (the desktop window's xterm), but the stream can be
-/// mirrored to additional consumers (e.g. a browser client rendering the
-/// same session) — each attaches its own `Channel` and gets an identical
-/// byte stream.
 pub struct OutputSubscriber {
-    /// Monotonic id minted by `attach_pty_output`. A detach (or a failed
-    /// send) only removes the subscriber whose generation matches, so a
-    /// stale teardown from a consumer that already went away can never
-    /// evict a newer subscriber that attached concurrently.
     pub generation: u64,
     pub channel: Channel<Vec<u8>>,
-    /// This subscriber's flow-control request. The PTY reader only parks
-    /// (applies back-pressure to the child) when EVERY subscriber has set
-    /// this — see [`recompute_flow_paused`]. A caught-up subscriber keeps
-    /// bytes flowing for all of them.
     pub flow_paused: bool,
 }
 
 pub struct SessionRuntime {
     pub writer: Option<Box<dyn Write + Send>>,
-    /// Shares the sync adapter's input queue so callers can await the daemon
-    /// acknowledgement without holding the shared sessions lock.
     #[cfg(unix)]
     pub(crate) daemon_writer: Option<daemon_backed::DaemonWriter>,
     pub master: Option<Box<dyn MasterPty + Send>>,
-    /// Live consumers of this session's PTY output. Empty when nothing is
-    /// attached (output then accumulates in `pending_output` for replay on
-    /// the next attach). `queue_or_send_output` fans each chunk out to all
-    /// entries and prunes any whose channel send fails.
     pub output_subscribers: Vec<OutputSubscriber>,
     pub pending_output: VecDeque<Vec<u8>>,
-    /// Running total of `chunk.len()` across every entry in `pending_output`.
-    /// Maintained alongside the deque so the eviction loop can cap by bytes
-    /// (`OUTPUT_BUFFER_BYTE_LIMIT`) without paying an O(n) sum per push. Must
-    /// stay in lockstep with the deque: every `push_back` adds the chunk
-    /// length, every `pop_front` subtracts it, every `clear()` resets to 0.
-    /// `saturating_*` arithmetic prevents arithmetic overflow on the rare
-    /// pathological session that exceeds `usize::MAX` cumulative bytes.
     pub pending_output_bytes: usize,
     /// Cumulative count of chunks evicted from `pending_output` because the
     /// buffer hit `OUTPUT_BUFFER_BYTE_LIMIT` while no consumer was attached.
@@ -234,37 +158,10 @@ pub struct SessionRuntime {
     /// across attach/detach cycles so the cumulative loss across a session
     /// is observable, not just the most recent overflow.
     pub dropped_chunks: u64,
-    /// Effective PTY producer back-pressure flag for the **in-process** read
-    /// loop. When set, `batched_reader_loop` stops draining the PTY master fd;
-    /// the kernel PTY buffer then fills and the child's next `write()` blocks —
-    /// real back-pressure straight to the producer instead of an unbounded
-    /// renderer queue (or, worse, `pending_output` eviction once the 256 MiB
-    /// ring caps).
-    ///
-    /// This is a *derived* flag: `recompute_flow_paused` sets it true only when
-    /// there is at least one subscriber and EVERY subscriber has requested a
-    /// pause (see [`OutputSubscriber::flow_paused`]). A single caught-up
-    /// subscriber keeps bytes flowing for the whole fan-out. The per-subscriber
-    /// requests are driven by `set_pty_flow_paused` (the `pause_pty_output` /
-    /// `resume_pty_output` commands the renderer calls at its HIGH/LOW
-    /// watermarks), and the derived flag is recomputed on every attach, detach,
-    /// and pause/resume. Self-heals so a dropped resume can never wedge a PTY:
-    /// a fresh attach adds an unpaused subscriber (clearing the derived flag), a
-    /// detach drops that subscriber's request with it, and a `FLOW_MAX_PARK`
-    /// backstop inside the read loop force-resumes as a last resort.
-    ///
-    /// Shared (`Arc`) with the reader thread so toggling it needs no lock on
-    /// the hot read path. Daemon-backed (persistent) sessions don't run the
-    /// in-process loop — their back-pressure routes through the daemon's own
-    /// `flow_paused` flag (the recomputed verdict is forwarded there) — so this
-    /// stays unread for them (harmless).
     pub flow_paused: Arc<AtomicBool>,
     pub last_status: TerminalStatusPayload,
     pub child_pid: Option<u32>,
     pub skip_preset_launch: bool,
-    /// Optional full launch command for restored sessions.
-    /// When present, the preset readiness helper injects this command instead
-    /// of the normal preset command.
     pub resume_command: Option<String>,
     /// True from the moment a spawn caller has reserved this session id (under
     /// the `PtyState::sessions` lock) to the moment the spawn either succeeds
@@ -274,9 +171,7 @@ pub struct SessionRuntime {
     /// the slow ConPTY initialization was in flight on Windows.
     pub is_spawning: bool,
     close_fence: Option<Arc<TerminalCloseSignal>>,
-    /// Rotated under the sessions lock whenever a spawn claims this id.
     restart_token: Uuid,
-    /// Retains guarded shell cleanup targets until daemon attachment succeeds.
     #[cfg(unix)]
     daemon_reconciliation: Option<Arc<DaemonReconciliation>>,
     /// Set when this session is owned by the `codemux pty-daemon` process
@@ -309,7 +204,6 @@ pub struct SessionRuntime {
     pub daemon_client: Option<Arc<crate::pty_daemon::PtyDaemonClient>>,
     #[cfg(unix)]
     daemon_shell_id: Option<Uuid>,
-    /// Route captured from the daemon that installed this guarded shell.
     #[cfg(unix)]
     daemon_route: Option<DaemonWorkspaceRoute>,
 }
@@ -317,9 +211,7 @@ pub struct SessionRuntime {
 #[cfg(unix)]
 struct DaemonReconciliation {
     route: DaemonWorkspaceRoute,
-    /// Serializes daemon RPCs that can change shell ownership with pane cleanup.
     target: tokio::sync::Mutex<DaemonReconciliationTarget>,
-    /// The pane close path can record every possible shell without waiting on SSH.
     shells: Mutex<DaemonReconciliationShells>,
     retired_local_shell: std::sync::OnceLock<RetiredLocalDaemonShell>,
 }
@@ -359,7 +251,6 @@ impl DaemonReconciliation {
         }
     }
 
-    /// Publish a UUID before any RPC can create or adopt that shell.
     fn register_shell(&self, shell_id: Uuid) -> bool {
         let mut shells = self.shells.lock().unwrap_or_else(|error| error.into_inner());
         if shells.closing {
@@ -376,7 +267,6 @@ impl DaemonReconciliation {
             .unresolved.retain(|id| *id != shell_id);
     }
 
-    /// A successful guarded prepare or attach identifies the only possible shell.
     fn retain_shell(&self, shell_id: Uuid) {
         self.shells.lock().unwrap_or_else(|error| error.into_inner())
             .unresolved.retain(|id| *id == shell_id);
@@ -460,22 +350,9 @@ impl SessionRuntime {
     }
 }
 
-/// Safety net: if a `SessionRuntime` is dropped with a live `child_pid`, the
-/// normal close path was skipped (panic unwind, future refactor forgetting to
-/// kill, or a test tearing down fixtures). We kill the process group as a last
-/// resort and shout in stderr so the bug is visible.
-///
-/// The normal close path (`close_terminal_session`) clears `child_pid` to
-/// `None` before dropping the runtime, so this impl is silent on the happy
-/// path. Any warning printed here is a real bug worth investigating.
 impl Drop for SessionRuntime {
     fn drop(&mut self) {
         if let Some(pid) = self.child_pid.take() {
-            // Persistent sessions are owned by `codemux pty-daemon`, not by
-            // this process. We must NOT kill them on drop — that defeats
-            // the whole point of running them detached. The daemon will
-            // tear them down via its own `Close` request when the user
-            // explicitly closes the pane.
             if self.persistent {
                 return;
             }
@@ -504,15 +381,12 @@ impl PtyState {
         if let Some(gate) = gates.get(session_id).and_then(std::sync::Weak::upgrade) {
             return gate;
         }
-        // Only in-flight ownership writes or close drains need the gate. A
-        // pending write keeps it alive across replacement runtime generations.
         gates.retain(|_, gate| gate.strong_count() > 0);
         let gate = Arc::new(Mutex::new(()));
         gates.insert(session_id.to_owned(), Arc::downgrade(&gate));
         gate
     }
 
-    /// Returns a snapshot of session_id -> child PID for all active sessions.
     pub fn get_session_pids(&self) -> HashMap<String, u32> {
         let guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         guard
@@ -533,8 +407,6 @@ fn remove_session_runtime(
     sessions.remove(session_id)
 }
 
-/// Claim an idle session before opening its PTY. A caller retrying after a
-/// rolled-back close must still be working on the generation it observed.
 fn try_reserve_in_process_spawn(
     sessions: &Arc<Mutex<HashMap<String, SessionRuntime>>>,
     session_id: &str,
@@ -585,8 +457,6 @@ fn finish_in_process_session(
         if runtime.restart_token != restart_token {
             return None;
         }
-        // Keep the last shell's identity until its pane closes or spawns
-        // again. Release the process handles, subscribers, and replay buffer.
         let mut exited = SessionRuntime::new(&status.session_id);
         exited.restart_token = restart_token;
         exited.last_status = status.clone();
@@ -595,11 +465,6 @@ fn finish_in_process_session(
     }).flatten()
 }
 
-/// RAII ownership for the daemon spawn reservation. Socket errors, RPC
-/// timeouts, task cancellation, and future early-return branches all clear the
-/// `is_spawning` marker automatically unless the successful runtime is
-/// committed. A disposable placeholder is removed. A runtime with cleanup
-/// targets, viewers, or visible status survives a failed attempt.
 struct SessionSpawnReservation {
     sessions: Arc<Mutex<HashMap<String, SessionRuntime>>>,
     session_id: String,
@@ -683,14 +548,11 @@ impl SessionSpawnReservation {
         }).is_some();
         if published {
             self.reconciliation = Some(reconciliation);
-            // An RPC can create a shell even when its reply is lost.
             self.remove_on_drop = false;
         }
         published
     }
 
-    /// Compare the observed shell and take its runtime in one lock. The
-    /// replacement reserves the id through the old shell's teardown.
     fn for_restart(
         sessions: &Arc<Mutex<HashMap<String, SessionRuntime>>>,
         session_id: &str,
@@ -752,9 +614,6 @@ impl SessionSpawnReservation {
         }
         let restart_token = replacement.reserve_spawn().expect("fresh runtime is idle");
         if let Some(runtime) = guard.get_mut(session_id) {
-            // Viewers own their subscriptions across shell lifetimes. Move
-            // them before releasing the lock so a concurrent detach still
-            // finds the subscriber in the reserved replacement.
             replacement.output_subscribers = std::mem::take(&mut runtime.output_subscribers);
             recompute_flow_paused(&replacement);
         }
@@ -814,12 +673,6 @@ impl Drop for SessionSpawnReservation {
                 .get_mut(&self.session_id)
                 .filter(|runtime| runtime.restart_token == self.restart_token)
                 .map(|runtime| {
-                    // Re-check at drop time. A pane may have attached its output
-                    // channel, buffered output may have arrived, or a visible
-                    // status may have been emitted while the daemon RPC was in
-                    // flight. Removing the entry based only on its creation-time
-                    // shape would strand the later in-process fallback with no
-                    // frontend subscriber.
                     runtime.is_spawning = false;
                     self.remove_on_drop && runtime.close_fence.is_none() && !spawn_placeholder_is_observable(runtime)
                 })
@@ -831,10 +684,6 @@ impl Drop for SessionSpawnReservation {
     }
 }
 
-/// Whether a spawn placeholder acquired user-visible state after reservation.
-/// The exact `SessionRuntime::new` Starting payload is still disposable; any
-/// newer status (including daemon-specific Starting text), subscriber, or
-/// buffered output must survive so failure/fallback can continue in place.
 fn spawn_placeholder_is_observable(runtime: &SessionRuntime) -> bool {
     !runtime.output_subscribers.is_empty()
         || !runtime.pending_output.is_empty()
@@ -843,11 +692,6 @@ fn spawn_placeholder_is_observable(runtime: &SessionRuntime) -> bool {
         || runtime.last_status.message.as_deref() != Some("Starting shell...")
 }
 
-/// Check whether a spawn attempt is in flight or already complete for `session_id`.
-///
-/// Used by tests and by `spawn_missing_ptys_for_workspace` to skip sessions
-/// whose runtime is already populated. Acquires the `PtyState::sessions`
-/// mutex; do not hold any other lock across this call.
 fn is_session_spawn_active(
     sessions: &Arc<Mutex<HashMap<String, SessionRuntime>>>,
     session_id: &str,
@@ -880,10 +724,6 @@ fn idle_restart_token(
 fn map_status_state(state: &TerminalLifecycleState) -> TerminalSessionState {
     match state {
         TerminalLifecycleState::Starting => TerminalSessionState::Starting,
-        // Migrating is a transient start with a host-specific message; the
-        // persisted session state has no separate variant for it, so collapse
-        // it to Starting. The `migrating` discriminant only matters on the
-        // `terminal-status` event the frontend overlay reads.
         TerminalLifecycleState::Migrating => TerminalSessionState::Starting,
         TerminalLifecycleState::Ready => TerminalSessionState::Ready,
         TerminalLifecycleState::Exited => TerminalSessionState::Exited,
@@ -891,10 +731,6 @@ fn map_status_state(state: &TerminalLifecycleState) -> TerminalSessionState {
     }
 }
 
-/// Pick the best CWD for a restored PTY session.  Prefers the scrollback
-/// metadata's `working_directory` when it is non-empty and still exists on
-/// disk, so that CWD-scoped tools (`claude --resume`) find their sessions.
-/// Falls back to `fallback` otherwise.
 fn resolve_session_cwd(scrollback_working_dir: &str, fallback: &str) -> String {
     if !scrollback_working_dir.is_empty() && std::path::Path::new(scrollback_working_dir).is_dir() {
         scrollback_working_dir.to_string()
@@ -1045,8 +881,6 @@ fn emit_terminal_status_if_current<R: Runtime>(
         if expected.is_some_and(|token| token != current) {
             return;
         }
-        // Starting, Ready and Migrating establish a runtime. The terminal
-        // states report what happened without resurrecting a closed pane.
         let runtime = match payload.state {
             TerminalLifecycleState::Failed | TerminalLifecycleState::Exited => {
                 guard.get_mut(&payload.session_id)
@@ -1069,9 +903,6 @@ fn emit_terminal_status_if_current<R: Runtime>(
         payload.exit_code,
     );
 
-    // On terminal exit, clear transient pane status (working/permission → idle).
-    // The `terminal-status` event below only drives the live terminal overlay,
-    // so the sidebar dot heals from the `PaneStatus` delta instead.
     if matches!(
         payload.state,
         TerminalLifecycleState::Exited | TerminalLifecycleState::Failed
@@ -1083,9 +914,6 @@ fn emit_terminal_status_if_current<R: Runtime>(
         }
     }
 
-    // The session's state/last_message/exit_code live in the app state too, and
-    // no delta domain covers them — coalesced so a burst of transitions is one
-    // snapshot.
     if session_changed {
         state::schedule_emit_app_state(app);
     }
@@ -1095,22 +923,6 @@ fn emit_terminal_status_if_current<R: Runtime>(
     }
 }
 
-/// Recompute a session's derived `flow_paused` back-pressure flag from its
-/// current subscriber set and store it into the shared atomic the in-process
-/// reader polls. Returns the new effective value.
-///
-/// Fan-out flow-control policy: a single PTY reader feeds N live subscribers
-/// (the desktop window plus any mirror consumers). It must only stop draining
-/// the PTY — applying real back-pressure to the child — when EVERY current
-/// subscriber has asked to pause; one caught-up subscriber keeps bytes flowing
-/// for all of them. With zero subscribers the reader keeps running and its
-/// output accumulates in the bounded replay ring. A subscriber's pause request
-/// is released automatically when it detaches, because it stops counting toward
-/// the "all paused" verdict.
-///
-/// Pure w.r.t. side channels (no daemon I/O, no task spawn) so it can run under
-/// the sessions lock and be unit-tested directly; the daemon forward lives in
-/// `apply_flow_control`.
 fn recompute_flow_paused(runtime: &SessionRuntime) -> bool {
     let effective = !runtime.output_subscribers.is_empty()
         && runtime.output_subscribers.iter().all(|s| s.flow_paused);
@@ -1133,20 +945,10 @@ fn queue_or_send_output_if_current(
     expected: Option<Uuid>,
 ) {
     let queue = |runtime: &mut SessionRuntime| {
-        // Maintain `pending_output_bytes` in lockstep with the deque so
-        // the eviction loop below can cap by total bytes without an O(n)
-        // re-sum. `saturating_add` defends against the pathological case
-        // of cumulative bytes wrapping `usize::MAX` — at the production
-        // 256 MiB cap this is theoretical, but it's free insurance.
         runtime.pending_output_bytes = runtime.pending_output_bytes.saturating_add(chunk.len());
         runtime.pending_output.push_back(chunk.clone());
         while runtime.pending_output_bytes > OUTPUT_BUFFER_BYTE_LIMIT {
             let Some(evicted) = runtime.pending_output.pop_front() else {
-                // Defensive: the byte counter and the deque got out of
-                // sync somehow (would indicate a bug in this function or
-                // a future caller mutating the deque directly). Clamp to
-                // zero to break the loop instead of spinning, and let
-                // the next push restart accounting from a clean slate.
                 runtime.pending_output_bytes = 0;
                 break;
             };
@@ -1155,10 +957,6 @@ fn queue_or_send_output_if_current(
             if runtime.output_subscribers.is_empty() {
                 let dropped = runtime.dropped_chunks.saturating_add(1);
                 runtime.dropped_chunks = dropped;
-                // Log on the first drop and then on each power-of-two boundary
-                // so a chatty regression doesn't spam stderr but is still
-                // discoverable. A single line is enough — the count is the
-                // signal; the rest is in the bug.
                 if dropped == 1 || dropped.is_power_of_two() {
                     eprintln!(
                         "[codemux::terminal] session={session_id} dropped pending_output \
@@ -1169,9 +967,6 @@ fn queue_or_send_output_if_current(
             }
         }
 
-        // Snapshot (generation, channel) for every subscriber so the sends
-        // happen OUTSIDE the lock. Cloning a `Channel` is cheap (it's
-        // internally ref-counted).
         runtime
             .output_subscribers
             .iter()
@@ -1216,7 +1011,6 @@ fn queue_or_send_output_if_current(
             runtime
                 .output_subscribers
                 .retain(|s| !failed.contains(&s.generation));
-            // Losing a subscriber can flip the "all paused" verdict.
             recompute_flow_paused(runtime);
         });
         // Keep a daemon-backed session's flow gate in step with the pruned set.
@@ -1227,8 +1021,6 @@ fn queue_or_send_output_if_current(
     }
 }
 
-/// Flush accumulated PTY output as a single batched chunk.
-/// Resets `batch` and `last_flush` after flushing.
 fn flush_pty_batch(
     sessions: &Arc<Mutex<HashMap<String, SessionRuntime>>>,
     session_id: &str,
@@ -1260,7 +1052,7 @@ fn poll_read_ready(fd: RawFd, timeout_ms: i32) -> bool {
         if ret < 0 {
             let errno = std::io::Error::last_os_error();
             if errno.raw_os_error() == Some(libc::EINTR) {
-                continue; // Interrupted by signal, retry
+                continue;
             }
             // Other poll error (e.g. EBADF) — return true so caller
             // hits read() which will surface the actual error.
@@ -1286,19 +1078,6 @@ fn reader_poll_fd(master: &dyn MasterPty) -> std::io::Result<PollFd> {
     unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()
 }
 
-/// Batched PTY reader loop. Uses poll() to guarantee pending data is flushed
-/// within PTY_BATCH_INTERVAL even when no more output arrives.
-///
-/// `poll_fd` is the loop's own dup of the PTY master fd (used for poll
-/// readiness checks; see [`reader_poll_fd`]).
-/// `reader` is the cloned reader (another dup, used for actual reads).
-/// `flow_paused` is the session's back-pressure flag: while set, the loop stops
-/// draining the master fd so the kernel PTY buffer fills and the child blocks on
-/// `write()` (real back-pressure). It is polled (not condvar-waited) so a missed
-/// wake can't wedge the loop, with a `FLOW_MAX_PARK` backstop that force-resumes
-/// a never-resumed pause.
-/// `pre_read_hook` is called with each read's raw data before it's batched,
-/// allowing per-read processing (e.g. comm log in the agent loop).
 #[cfg(unix)]
 fn batched_reader_loop(
     reader: &mut dyn Read,
@@ -1312,18 +1091,9 @@ fn batched_reader_loop(
     let mut batch: Vec<u8> = Vec::with_capacity(PTY_BATCH_SIZE);
     let mut last_flush = Instant::now();
     let timeout_ms = PTY_BATCH_INTERVAL.as_millis() as i32;
-    // How long we've been continuously parked, for the `FLOW_MAX_PARK` backstop.
     let mut paused_since: Option<Instant> = None;
 
     loop {
-        // ── Flow-control gate ──
-        // While the attached renderer signals it's behind (its xterm write
-        // queue crossed the HIGH watermark), stop reading. The child's PTY
-        // writes then block once the kernel buffer fills — back-pressure to
-        // the producer instead of an unbounded queue / dropped scrollback.
-        // A first-flush keeps the renderer from being starved of bytes it has
-        // already accepted before we park. The `FLOW_MAX_PARK` backstop
-        // force-resumes if the renderer wedged and never sent the resume.
         if flow_paused.load(Ordering::Relaxed) {
             flush_pty_batch(sessions, session_id, &mut batch, &mut last_flush);
             while flow_paused.load(Ordering::Relaxed) {
@@ -1342,12 +1112,9 @@ fn batched_reader_loop(
             paused_since = None;
         }
 
-        // If the batch has data, use a timed poll so we flush on timeout.
-        // If the batch is empty, block indefinitely until data arrives.
         let poll_timeout = if batch.is_empty() { -1 } else { timeout_ms };
 
         if !poll_read_ready(poll_fd.as_raw_fd(), poll_timeout) {
-            // Timeout with no new data — flush pending batch.
             flush_pty_batch(sessions, session_id, &mut batch, &mut last_flush);
             continue;
         }
@@ -1389,7 +1156,6 @@ fn batched_reader_loop(
     let mut buf = [0u8; 4096];
     let mut batch: Vec<u8> = Vec::with_capacity(PTY_BATCH_SIZE);
     let mut last_flush = Instant::now();
-    // How long we've been continuously parked, for the `FLOW_MAX_PARK` backstop.
     let mut paused_since: Option<Instant> = None;
     loop {
         // Flow-control gate (see the Unix variant for the rationale). While
@@ -1448,17 +1214,6 @@ fn path_separator() -> &'static str {
     }
 }
 
-/// Prepend `shim_dir` to an existing `PATH` string using the OS-specific
-/// separator. Extracted from the inline logic in `spawn_pty_for_shell`
-/// so it's unit-testable without setting up a real PTY + env.
-///
-/// Semantics:
-///   - Empty `current_path` → return `shim_dir` unchanged (no trailing sep).
-///   - Non-empty → `{shim_dir}{sep}{current_path}`.
-///   - Does NOT deduplicate. If `shim_dir` is already in `current_path`,
-///     it will appear twice. That's intentional — the prepend ensures the
-///     codemux shim wins even if another invocation of this function
-///     already added it once.
 fn prepend_shim_to_path(shim_dir: &str, current_path: &str) -> String {
     if current_path.is_empty() {
         shim_dir.to_string()
@@ -1565,8 +1320,6 @@ where
 fn ensure_cli_shims() -> Option<(String, String)> {
     let current_exe = std::env::current_exe().ok()?;
     let current_exe = current_exe.display().to_string();
-    // This directory goes first on PATH, so it must be one only this user
-    // can write: a shared /tmp path could be created first by someone else.
     let shim_dir = crate::private_dir::user_private_dir("cli-shims").ok()?;
 
     let shim_path = shim_dir.join("codemux");
@@ -1575,9 +1328,6 @@ fn ensure_cli_shims() -> Option<(String, String)> {
         current_exe.replace('"', "\\\"")
     );
 
-    // Skip the rewrite (and the chmod) if the shim already matches what we
-    // would write. This avoids per-spawn disk churn when a workspace
-    // hydrates many sessions at once.
     let needs_write = match std::fs::read_to_string(&shim_path) {
         Ok(existing) => existing != script,
         Err(_) => true,
@@ -1624,8 +1374,6 @@ fn ensure_cli_shims() -> Option<(String, String)> {
     None
 }
 
-/// Find the workspace that owns a terminal session by walking each workspace's
-/// pane tree.  Returns `None` for orphaned sessions (no workspace references them).
 fn find_owning_workspace<'a>(
     snapshot: &'a crate::state::AppStateSnapshot,
     session_id: &str,
@@ -1700,9 +1448,6 @@ fn session_working_dir(app_state: &State<'_, AppStateStore>, session_id: &str) -
 #[cfg(unix)]
 fn kill_session_tree(pid: u32) {
     if pid <= 1 {
-        // killpg(0, ...) signals our own process group; killpg(1, ...)
-        // targets init. Neither is ever correct for a PTY child we
-        // spawned. A pid <= 1 stored in SessionRuntime is a bug upstream.
         eprintln!(
             "[codemux::terminal] kill_session_tree refusing pid={pid} (<=1 is never a PTY child)"
         );
@@ -1741,9 +1486,6 @@ fn kill_session_tree(pid: u32) {
     );
 }
 
-/// RAII guard that kills and waits on a PTY child process if not explicitly
-/// disarmed. Prevents zombie processes when spawn_pty_for_session or
-/// terminal spawn encounters an error after the child has been spawned.
 struct ChildGuard {
     child: Option<Box<dyn portable_pty::Child + Send + Sync>>,
 }
@@ -1753,8 +1495,6 @@ impl ChildGuard {
         Self { child: Some(child) }
     }
 
-    /// Take ownership of the child, disarming the guard.
-    /// Call this once the child is handed off to the waiter thread.
     fn disarm(mut self) -> Box<dyn portable_pty::Child + Send + Sync> {
         self.child.take().expect("ChildGuard already disarmed")
     }
@@ -1796,11 +1536,6 @@ pub(crate) fn claude_plugin_env() -> Option<(&'static str, String)> {
     Some((PLUGIN_DIRS_ENV, value.to_string_lossy().into_owned()))
 }
 
-/// Remove every agent identity var from a user terminal's environment, so
-/// `codemux ...` typed there is always the owner, and the bundled sidecar's
-/// role selector, so a sidecar started from there runs its default role. The
-/// app scrubs both at startup too; this also covers a daemon adopted from an
-/// older instance.
 pub(crate) fn strip_agent_identity_env(cmd: &mut CommandBuilder) {
     for key in crate::control_identity::AGENT_IDENTITY_ENV_VARS {
         cmd.env_remove(key);
@@ -1808,24 +1543,10 @@ pub(crate) fn strip_agent_identity_env(cmd: &mut CommandBuilder) {
     cmd.env_remove(crate::bundled_sidecar::ROLE_ENV);
 }
 
-/// Build worktree environment variables and dynamic agent context for a PTY session.
-/// Used by terminal sessions and agent-chat sidecars so workspace-level
-/// environment variables stay consistent.
-///
-/// Exposed `pub(crate)` so the agent-chat command layer can reuse the exact
-/// same workspace-level vars when overlaying env onto a chat sidecar
-/// (see `crate::commands::agent_chat::workspace_env_overlay`), keeping the
-/// terminal and chat surfaces in lockstep.
 pub(crate) fn workspace_pty_env(ws: &crate::state::WorkspaceSnapshot) -> Vec<(String, String)> {
     workspace_pty_env_at(ws, None)
 }
 
-/// [`workspace_pty_env`] for a process running in `device_dir`, an absolute
-/// directory on the workspace's device. Chat sessions and terminals resolve
-/// where they run there (with the device's `$HOME`) before spawning, so they
-/// name it exactly: env values reach the process verbatim, so a `~` path
-/// would name a directory no shell can `cd` into. `None` falls back to the
-/// unresolved directory [`env_paths`] derives, which may start with `~`.
 pub(crate) fn workspace_pty_env_at(
     ws: &crate::state::WorkspaceSnapshot,
     device_dir: Option<&str>,
@@ -1854,11 +1575,6 @@ pub(crate) fn workspace_pty_env_at(
     )
 }
 
-/// The directory a workspace on a device runs in there (may start with
-/// `~`): its explicit host path, the in-place path of an attach-only
-/// workspace, or where a push put it. Same rule as `workspace_push_to_host`:
-/// a repo root lands in the projects tree, a worktree in the per-branch
-/// worktrees tree.
 pub(crate) fn device_workspace_dir(ws: &crate::state::WorkspaceSnapshot) -> String {
     if let Some(remote_cwd) = ws
         .remote_cwd
@@ -1892,9 +1608,6 @@ pub(crate) fn device_workspace_dir(ws: &crate::state::WorkspaceSnapshot) -> Stri
     path.to_string_lossy().into_owned()
 }
 
-/// [`workspace_pty_env_at`] for a terminal hydration plan. Daemon-backed
-/// terminals of a device workspace pass the absolute directory they start in
-/// there, so this agrees with the snapshot twin given the same directory.
 pub(crate) fn hydration_workspace_pty_env(
     ws: &crate::state::PtyHydrationWorkspace,
     device_dir: Option<&str>,
@@ -1923,8 +1636,6 @@ pub(crate) fn hydration_workspace_pty_env(
     )
 }
 
-/// The workspace fields [`env_paths`] reads, shared by the snapshot and
-/// hydration twins.
 struct EnvPathFields<'a> {
     on_device: bool,
     attach_only: bool,
@@ -1937,7 +1648,6 @@ struct EnvPathFields<'a> {
     remote_cwd: Option<&'a str>,
 }
 
-/// The directory, project root and worktree the env and agent context name.
 #[derive(Debug, PartialEq)]
 struct EnvPaths {
     dir: String,
@@ -1945,16 +1655,6 @@ struct EnvPaths {
     worktree: Option<String>,
 }
 
-/// [`EnvPaths`] for a workspace. A local one names its own fields. One on a
-/// device runs in a directory there, never at this computer's paths (a
-/// pushed workspace keeps them for sidebar grouping and pull-back): the
-/// caller's `device_dir`, else its explicit host path (`remote_cwd`), the
-/// in-place path of an attach-only workspace, or the conventional path a
-/// push put it in, where its terminals start. Its root is the host checkout
-/// (`remote_root`); attach-only workspaces opened before `remote_root`
-/// existed have a `project_root` that is already the host's repo root, and
-/// anything else is its own root there. A directory other than the root is
-/// its worktree.
 fn env_paths(ws: &EnvPathFields<'_>, device_dir: Option<&str>) -> EnvPaths {
     if !ws.on_device {
         return EnvPaths {
@@ -2052,17 +1752,6 @@ async fn terminal_hydration_placement<R: Runtime>(
 }
 
 pub fn spawn_pty_for_session<R: Runtime>(app: AppHandle<R>, session_id: String) {
-    // Persistent path: every shell goes through the long-lived
-    // `codemux pty-daemon` so closing the app doesn't kill it. The
-    // agent commands the user later types into the shell inherit the
-    // shell's lifetime, so this is what makes "close laptop, agent
-    // keeps running" work for the normal preset-driven flow (which
-    // spawns a shell first and writes the agent command into it).
-    //
-    // Failures known to happen before a Spawn frame is accepted can fall back
-    // to an in-process shell. A timeout/transport failure after Spawn or Attach
-    // is deliberately retry-only because the daemon may already own the shell;
-    // starting a fallback then would duplicate the process.
     #[cfg(unix)]
     {
         if daemon_path_viable() {
@@ -2092,8 +1781,6 @@ async fn handle_daemon_spawn_failure<R: Runtime>(
     error: daemon_backed::DaemonHydrationFailure,
     is_remote: bool,
 ) {
-    // Another caller owns this id. It is neither a failure nor permission to
-    // clear that caller's reservation/status.
     if error.is_already_reserved() {
         return;
     }
@@ -2105,8 +1792,6 @@ async fn handle_daemon_spawn_failure<R: Runtime>(
                 runtime.daemon_reconciliation.as_ref().map(|_| runtime.restart_token),
             )
         }).unwrap_or_default();
-    // A healthy runtime from a concurrent activation takes precedence over
-    // an older hydration failure.
     if spawn_active {
         return;
     }
@@ -2120,10 +1805,6 @@ async fn handle_daemon_spawn_failure<R: Runtime>(
         return;
     }
     if is_remote || !error.allows_local_fallback() {
-        // Keep a status-only runtime so a pane that mounts after this event can
-        // replay Failed via `get_terminal_status`. It owns no PTY handles and
-        // `is_spawning` is false, so an explicit retry can reserve the same id
-        // immediately instead of being wedged behind a stale placeholder.
         with_session_runtime(
             &pty_state.sessions,
             &session_id,
@@ -2195,7 +1876,6 @@ fn retry_in_process_spawn_after_close<R: Runtime>(
     restart_token: Uuid,
     legacy_daemon_fallback: bool,
 ) {
-    // Wait off the blocking pool and keep the original runtime generation.
     tauri::async_runtime::spawn(async move {
         #[cfg(all(unix, test))]
         tests::notify_hydration_waiting_for_close(&session_id);
@@ -2308,7 +1988,6 @@ fn spawn_pty_for_session_in_process<R: Runtime>(
                     exit_code: None,
                 },
             );
-            // Release the reservation so a later restart can try again.
             release_failed_spawn(&sessions, &session_id, restart_token);
             return false;
         }
@@ -2321,19 +2000,8 @@ fn spawn_pty_for_session_in_process<R: Runtime>(
     let mut cmd = CommandBuilder::new(shell.clone());
     cmd.cwd(&cwd);
 
-    // Undo AppRun's loader/toolkit rewrites so system binaries in this shell
-    // link against the host's libraries, not the AppImage's bundled ones.
-    // No-op unless we are running from an AppImage.
-    //
-    // Runs first, like every other spawn site: the sanitizer derives its values
-    // from the *process* environment, so anything set explicitly below (the
-    // CODEMUX_* block, and the CLI shim's PATH in particular) is layered on top
-    // of an already-clean base and wins.
     crate::execution::sanitize_appimage_env_pty(&mut cmd);
 
-    // Declare terminal capabilities — Codemux is the terminal emulator, so it
-    // must advertise what it supports.  Without these, CLI tools launched from a
-    // desktop shortcut (no parent terminal) lose ANSI color output.
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     cmd.env("TERM_PROGRAM", "codemux");
@@ -2350,8 +2018,6 @@ fn spawn_pty_for_session_in_process<R: Runtime>(
     cmd.env("CODEMUX_SURFACE_ID", session_id.clone());
     cmd.env("CODEMUX_SESSION_ID", session_id.clone());
     cmd.env("CODEMUX_BROWSER_CMD", "codemux browser");
-    // `codemux browser open` is a socket write: with the owner lock on it
-    // would stop to ask for the passphrase, so keep the user's own opener.
     if !crate::owner_auth::lock_enabled() {
         cmd.env("BROWSER", "codemux browser open");
     }
@@ -2372,9 +2038,6 @@ fn spawn_pty_for_session_in_process<R: Runtime>(
         );
     }
 
-    // Inject pane ID and hook server port for agent status notifications.
-    // Also detect restored sessions so preset auto-launch can be skipped and
-    // the full resume command can be injected later.
     let mut auto_resume_command: Option<String> = None;
     let pane_id = owning_ws.and_then(|ws| {
         ws.surfaces.iter()
@@ -2402,8 +2065,6 @@ fn spawn_pty_for_session_in_process<R: Runtime>(
                     )
                 });
             if let Some((ws_id, pane_id, meta)) = metadata {
-                // Override CWD with the original working directory so CWD-scoped
-                // tools (e.g. `claude --resume`) find their sessions.
                 let effective_cwd = resolve_session_cwd(
                     &meta.working_directory,
                     &session_working_dir(&app_state, &session_id),
@@ -2447,9 +2108,6 @@ fn spawn_pty_for_session_in_process<R: Runtime>(
     // block's `PATH` — built from `sanitized_child_path()` — has to be the one
     // that wins.
     if let Some((shim_dir, current_exe)) = ensure_cli_shims() {
-        // Start from the sanitized PATH for the same reason: the raw process
-        // PATH is prefixed with AppDir bin dirs when we run from a bundle, and
-        // those must not shadow the user's own toolchain inside a shell.
         let current_path = crate::execution::sanitized_child_path();
         let prefixed = build_child_path(&shim_dir, &current_path);
         cmd.env("PATH", prefixed);
@@ -2466,7 +2124,6 @@ fn spawn_pty_for_session_in_process<R: Runtime>(
         }
     }
 
-    // Renderer transport flags are an app-process concern only.
     strip_renderer_env(&mut cmd);
     strip_agent_identity_env(&mut cmd);
 
@@ -2483,8 +2140,6 @@ fn spawn_pty_for_session_in_process<R: Runtime>(
                     exit_code: None,
                 },
             );
-            // Drop the spawn reservation taken at the top of this function;
-            // see the same pattern at the openpty failure branch above.
             release_failed_spawn(&sessions, &session_id, restart_token);
             return false;
         }
@@ -2494,10 +2149,6 @@ fn spawn_pty_for_session_in_process<R: Runtime>(
     // if a subsequent step fails before the waiter thread is spawned.
     let guard = ChildGuard::new(child);
 
-    // A session without a PID is unkillable — `terminate_pty_session`
-    // would later find no `child_pid` and silently skip the kill, leaking
-    // the shell and everything it spawned. Fail the spawn loudly instead.
-    // The guard will kill the child on drop during the early return.
     let child_pid = match guard.child.as_ref().and_then(|c| c.process_id()) {
         Some(pid) => pid,
         None => {
@@ -2516,7 +2167,7 @@ fn spawn_pty_for_session_in_process<R: Runtime>(
                 },
             );
             release_failed_spawn(&sessions, &session_id, restart_token);
-            return false; // guard drops here, kills+waits on child
+            return false;
         }
     };
 
@@ -2536,7 +2187,7 @@ fn spawn_pty_for_session_in_process<R: Runtime>(
                 },
             );
             release_failed_spawn(&sessions, &session_id, restart_token);
-            return false; // guard drops here, kills+waits on child
+            return false;
         }
     };
 
@@ -2554,13 +2205,10 @@ fn spawn_pty_for_session_in_process<R: Runtime>(
                 },
             );
             release_failed_spawn(&sessions, &session_id, restart_token);
-            return false; // guard drops here, kills+waits on child
+            return false;
         }
     };
 
-    // The reader thread polls its own dup of the master fd: the master moves
-    // into the SessionRuntime, which closes it when the session ends while the
-    // reader may still be running (see `reader_poll_fd`).
     #[cfg(unix)]
     let poll_fd: PollFd = match reader_poll_fd(&*pty_pair.master) {
         Ok(fd) => fd,
@@ -2576,16 +2224,12 @@ fn spawn_pty_for_session_in_process<R: Runtime>(
                 },
             );
             release_failed_spawn(&sessions, &session_id, restart_token);
-            return false; // guard drops here, kills+waits on child
+            return false;
         }
     };
     #[cfg(windows)]
     let poll_fd: PollFd = ();
 
-    // Clone the back-pressure flag out under the same lock that publishes the
-    // runtime, so the reader thread and the `pause_pty_output`/`resume_pty_output`
-    // commands share one `Arc<AtomicBool>` with no further locking on the hot
-    // read path. A fresh spawn always starts unpaused.
     let Some(flow_paused) = with_existing_session_runtime(
         &sessions,
         &session_id,
@@ -2603,9 +2247,6 @@ fn spawn_pty_for_session_in_process<R: Runtime>(
             runtime.skip_preset_launch = auto_resume_command.is_some();
             runtime.resume_command = auto_resume_command.clone();
             runtime.flow_paused.store(false, Ordering::Relaxed);
-            // Spawn complete — clear the reservation marker so the runtime
-            // looks identical to a non-spawning runtime in every downstream
-            // check (terminate_pty_session, restart_terminal_session, etc.).
             runtime.is_spawning = false;
             Some(runtime.flow_paused.clone())
         },
@@ -2638,7 +2279,6 @@ fn spawn_pty_for_session_in_process<R: Runtime>(
         Some(restart_token),
     );
 
-    // Wire up the session adapter output scanner if this session has an original_command.
     let adapter_clone: Option<crate::session_adapters::AdapterState> = app
         .try_state::<crate::session_adapters::AdapterState>()
         .map(|s| s.inner().clone());
@@ -2649,8 +2289,6 @@ fn spawn_pty_for_session_in_process<R: Runtime>(
         .find(|s| s.session_id.0 == session_id)
         .and_then(|s| s.original_command.clone());
 
-    // Only create a scanner (and the per-byte hook) when a preset command was used.
-    // Plain shell panes get no scanner and a no-op hook — zero overhead in the hot path.
     let has_scanner = if let (Some(ref adapter), Some(ref cmd)) = (&adapter_clone, &original_cmd) {
         adapter.start_scanner(&session_id, cmd).is_some()
     } else {
@@ -2678,7 +2316,6 @@ fn spawn_pty_for_session_in_process<R: Runtime>(
                     return;
                 };
 
-                // Feed bytes into line buffer, scan complete lines
                 for &byte in data {
                     if byte == b'\n' {
                         let line = String::from_utf8_lossy(&line_buf);
@@ -2719,7 +2356,6 @@ fn spawn_pty_for_session_in_process<R: Runtime>(
         let Some(mut runtime) = finish_in_process_session(&wait_sessions, restart_token, &payload) else {
             return;
         };
-        // Send the reset only to the subscribers of the shell that exited.
         const TERMINAL_RESET: &[u8] =
             b"\x1b[?1049l\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?2004l\x1b[?25h\x1b[0m";
         for subscriber in &runtime.output_subscribers {
@@ -2738,11 +2374,6 @@ fn spawn_pty_for_session_in_process<R: Runtime>(
     }).unwrap_or(false)
 }
 
-/// Walk a workspace's pane tree and return every terminal session id under it.
-///
-/// Used by `spawn_missing_ptys` (active workspace at startup) and
-/// `spawn_missing_ptys_for_workspace` (lazy spawn when the user activates an
-/// inactive workspace). Returns an empty vec if no workspace matches `workspace_id`.
 fn collect_workspace_session_ids(
     snapshot: &crate::state::AppStateSnapshot,
     workspace_id: &str,
@@ -2755,13 +2386,6 @@ fn collect_workspace_session_ids(
         .unwrap_or_default()
 }
 
-/// Spawn PTYs for every terminal session belonging to `workspace_id` that
-/// isn't already running. Used by the lazy-activation path so that when a user
-/// switches workspaces we materialize that workspace's PTYs on demand.
-///
-/// Idempotent: each `spawn_pty_for_session` call is gated by
-/// `try_reserve_session_spawn`, so re-calling this for an already-active
-/// workspace is a cheap no-op.
 pub fn spawn_missing_ptys_for_workspace<R: Runtime>(app: AppHandle<R>, workspace_id: &str) {
     #[cfg(unix)]
     if daemon_path_viable() {
@@ -2820,8 +2444,6 @@ async fn hydrate_workspace_terminals<R: Runtime>(app: AppHandle<R>, workspace_id
         .collect();
     let failures = match daemon_backed::hydrate_workspace_via_daemon(app.clone(), plan, None).await {
         Ok(outcome) => outcome.failures,
-        // A List timeout against a stalled-but-alive daemon stays retry-only
-        // for every missing session. A daemon that is absent permits local fallback.
         Err(error) => missing_session_ids
             .into_iter()
             .map(|session_id| (session_id, error.clone()))
@@ -2837,20 +2459,6 @@ async fn hydrate_workspace_terminals<R: Runtime>(app: AppHandle<R>, workspace_id
         .await;
 }
 
-/// Emit a transient `Migrating` lifecycle status for every terminal session in
-/// `workspace_id`. The cloud-push / pull-back flow calls this AFTER the old
-/// PTYs are terminated and BEFORE the replacements spawn, so each pane shows a
-/// "Switching to <host>…" (push) or "Returning to this device…" (pull-back)
-/// overlay during the few seconds the session is being migrated instead of a
-/// frozen copy of the old scrollback.
-///
-/// The overlay auto-dismisses when the respawned session emits `Ready` (or its
-/// first output chunk reaches the frontend — the renderer treats live output on
-/// a migrating pane as proof the new PTY is alive).
-///
-/// Rides the same `last_status` plumbing as every other lifecycle emit, so a
-/// mid-migration workspace switch + return still shows the overlay
-/// (`get_terminal_status` replays `last_status`).
 pub fn emit_migrating_for_workspace<R: Runtime>(
     app: &AppHandle<R>,
     workspace_id: &str,
@@ -2903,9 +2511,6 @@ pub fn spawn_missing_ptys<R: Runtime>(app: AppHandle<R>) {
     let active_workspace_id = app_state.active_workspace_id();
 
     if active_workspace_id.is_empty() {
-        // No workspace persisted yet (fresh install, or all workspaces deleted).
-        // The next user-driven workspace creation will spawn its own PTYs via
-        // `create_workspace_with_layout` / `create_worktree_workspace`.
         return;
     }
 
@@ -3108,8 +2713,6 @@ pub(crate) fn commit_terminal_close<'a, R: Runtime>(
     }
     #[cfg(unix)]
     if let Some(pty) = app.try_state::<PtyState>() {
-        // Wait only for admitted writes on the terminals being closed.
-        // Later writes see the fence. Neither global mutex is held here.
         for id in &session_ids {
             let gate = pty.daemon_ownership_gate(&id.0);
             let _settled = gate.lock().unwrap_or_else(|error| error.into_inner());
@@ -3122,8 +2725,6 @@ pub(crate) fn commit_terminal_close<'a, R: Runtime>(
         Some(daemon_backed::commit_layout_close(&db, intent, &workspace_id, &session_ids, ready, checkpoint)?)
     } else {
         checkpoint.check().map_err(TerminalCloseError::Authorization)?;
-        // Missing and unhydrated runtimes cannot rule out a daemon shell
-        // whose owner exists only in the unavailable on-disk database.
         if requires_journal {
             return Err(TerminalCloseError::Failed(
                 "Cannot close terminal sessions while the durable close journal is unavailable".into(),
@@ -3146,7 +2747,6 @@ pub(crate) fn commit_terminal_close<'a, R: Runtime>(
     }))
 }
 
-/// Terminate a removed runtime. Its waiter thread owns reaping the child.
 pub(crate) fn terminate_removed_session(mut runtime: SessionRuntime, session_id: &str) {
     // Persistent (daemon-backed) sessions: the PID is owned by the
     // `codemux pty-daemon` process, not us. killpg would either signal a
@@ -3165,26 +2765,15 @@ pub(crate) fn terminate_removed_session(mut runtime: SessionRuntime, session_id:
     // (also cfg-gated) `daemon_client` field there.
     #[cfg(unix)]
     {
-        // Capture the daemon client BEFORE dropping runtime — for
-        // remote sessions this is the per-workspace SSH-tunneled
-        // client; for local sessions it's the singleton local-daemon
-        // client.
         let daemon_client = runtime.daemon_client.take();
         let shell_id = runtime.daemon_shell_id.take();
         if was_persistent {
             runtime.output_subscribers.clear();
             runtime.pending_output.clear();
             runtime.pending_output_bytes = 0;
-            // Drop runtime first so any held Arcs (writer, etc.) release before
-            // we await the daemon round-trip.
             drop(runtime);
             let session_id = session_id.to_string();
             tauri::async_runtime::spawn(async move {
-                // Use the session's captured client. Fall back to the local
-                // daemon only if the runtime never recorded one (restored
-                // session before reattach completes) — this fallback is
-                // harmless because the local daemon will just no-op on an
-                // unknown session id rather than affecting the wrong process.
                 let client_res = if let Some(c) = daemon_client {
                     Ok(c)
                 } else {
@@ -3217,9 +2806,6 @@ pub(crate) fn terminate_removed_session(mut runtime: SessionRuntime, session_id:
     #[cfg(not(unix))]
     let _ = was_persistent;
 
-    // Clear child_pid to None *first* so the `Drop for SessionRuntime`
-    // safety-net impl stays silent on the happy path. Any non-None value
-    // printed by Drop means something skipped this function.
     runtime.output_subscribers.clear();
     runtime.pending_output.clear();
     runtime.pending_output_bytes = 0;
@@ -3239,21 +2825,6 @@ pub(crate) fn terminate_removed_session(mut runtime: SessionRuntime, session_id:
     match pid {
         Some(pid) => kill_session_tree(pid),
         None => {
-            // Two causes, both benign by the time we get here:
-            //   1. The spawn path fails loudly if `process_id()` returns
-            //      None (see `spawn_pty_for_session`),
-            //      so a live session cannot reach this branch with
-            //      child_pid=None.
-            //   2. The waiter thread can transiently re-insert a phantom
-            //      runtime (via `with_session_runtime`'s entry-or-insert)
-            //      after we removed it but before it calls
-            //      `remove_session_runtime` itself. That phantom has
-            //      `child_pid = None` from `SessionRuntime::new()`, and
-            //      a second `terminate_pty_session` racing in during the
-            //      phantom window lands here.
-            // In both cases there is no live process to kill. Logged only
-            // so new close paths that forget to populate child_pid are
-            // noticeable in dev.
             eprintln!(
                 "[codemux::terminal] terminate_pty_session({session_id}): no child_pid \
                  (spawn returned None or waiter-thread race)"
@@ -3289,8 +2860,6 @@ fn close_terminal_session_sync<R: Runtime>(
         )?;
         let fallback = app_state.close_terminal_session_with_selection(&session_id, select.unwrap_or(true))
             .unwrap_or_else(|_| {
-                // Once journaled, an intervening layout removal must not
-                // veto the close by changing the original fallback pane.
                 if let Some(plan) = app_state.pty_hydration_plan_for_session(&session_id) {
                     if let Some(pane_id) = plan.sessions.first().and_then(|session| session.pane_id.as_deref()) {
                         let _ = app_state.close_pane_with_selection(pane_id, select.unwrap_or(true));
@@ -3327,9 +2896,6 @@ pub(crate) fn terminate_pty_session_keep_channel<R: Runtime>(
     sessions: &Arc<Mutex<HashMap<String, SessionRuntime>>>,
     session_id: &str,
 ) -> Option<tauri::async_runtime::JoinHandle<()>> {
-    // Mutate in place if persistent. Returns Some(daemon_client) for
-    // a persistent session we handled, None otherwise (we then fall
-    // through to the regular terminate).
     let handled = with_existing_session_runtime(sessions, session_id, |rt| {
         if rt.close_fence.is_some() {
             return Some((None, None, None));
@@ -3344,27 +2910,17 @@ pub(crate) fn terminate_pty_session_keep_channel<R: Runtime>(
         rt.writer = None;
         rt.daemon_writer = None;
         rt.master = None;
-        // `persistent` flips to false so try_reserve_session_spawn
-        // sees an idle slot and reserves it. The next spawn flips it
-        // back to true after attaching.
         rt.persistent = false;
         rt.is_spawning = false;
         rt.restart_token = Uuid::new_v4();
         rt.skip_preset_launch = false;
         rt.resume_command = None;
-        // PRESERVED (the whole point): output_subscribers,
-        // pending_output, pending_output_bytes, last_status.
         Some((daemon_client, shell_id, daemon_route))
     })
     .flatten();
 
     match handled {
         Some((daemon_client, shell_id, daemon_route)) => {
-            // Tell the (old) daemon to close its side of the session.
-            // For remote workspaces this is the per-workspace SSH-
-            // tunneled client; for local persistent it's the singleton
-            // local daemon client. Background tokio task so we stay
-            // sync at this call site.
             daemon_client.map(|client| {
                 let app = app.clone();
                 let session_id = session_id.to_string();
@@ -3388,8 +2944,6 @@ pub(crate) fn terminate_pty_session_keep_channel<R: Runtime>(
             })
         }
         None => {
-            // Not persistent (or runtime missing) — defer to the
-            // regular terminate which handles the in-process path.
             if let Some(runtime) = remove_session_runtime(sessions, session_id) {
                 terminate_removed_session(runtime, session_id);
             }
@@ -3504,7 +3058,6 @@ async fn restart_retired_local_shell<R: Runtime>(
         .expect("legacy shell retirement was acknowledged").shell_id;
     let restart_token = reservation.restart_token;
     let session_id = reservation.session_id.clone();
-    // Keep the acknowledgment available for Retry if storage fails.
     reservation.remove_on_drop = false;
     match persist_local_shell_restart(&app, &reservation, shell_id, LocalRestartJournalStep::ConfirmRetirement).await {
         Ok(true) => {}
@@ -3552,8 +3105,6 @@ pub async fn restart_terminal_session<R: Runtime>(
 ) -> Result<bool, String> {
     let expected = expected_restart_token.as_deref().map(Uuid::parse_str).transpose()
         .map_err(|_| "Invalid terminal restart token".to_string())?;
-    // Keep the daemon route even if closing the pane removes its layout entry
-    // while the old connection is still handling Close.
     #[cfg(unix)]
     let Some((placement, plan)) = terminal_hydration_placement(&app, &session_id).await else {
         return Ok(false);
@@ -3587,12 +3138,8 @@ pub async fn restart_terminal_session<R: Runtime>(
     if let Some(runtime) = old {
         #[cfg(unix)]
         if runtime.persistent {
-            // Only the original connection can retire the shell we observed.
-            // On disconnect, reconcile through the workspace's daemon inventory.
             reconcile_daemon = true;
             if let Some(client) = runtime.daemon_client.clone() {
-                // Let an explicit pane close wait for the original RPC to
-                // settle before retrying on this socket or another one.
                 let recovery = reservation.reconciliation.as_ref()
                     .expect("persistent restart has a daemon route").clone();
                 let shell_id = runtime.daemon_shell_id;
@@ -3647,14 +3194,11 @@ pub async fn restart_terminal_session<R: Runtime>(
                     return restart_retired_local_shell(app, reservation).await;
                 }
                 match close {
-                    // Guarded close also retires the matching subscription.
                     Ok(()) if shell_id.is_some() => {
                         reconcile_daemon = false;
                         restart_daemon = client.supports_prepared_spawn() && daemon_path_viable();
                     }
                     Ok(()) => match client.detach(session_id.clone()).await {
-                        // Flush the old subscription before attaching again
-                        // on this socket with the same session id.
                         Ok(()) => reconcile_daemon = false,
                         Err(_) if client.is_closed() => {}
                         Err(error) => return Err(error.to_string()),
@@ -3693,8 +3237,6 @@ pub async fn restart_terminal_session<R: Runtime>(
                 Err(error) => Some(error),
             };
             if let Some(error) = error.filter(|error| !error.is_already_reserved()) {
-                // After an acknowledged close, a definite pre-spawn
-                // failure still permits the normal local fallback.
                 if restart_daemon && !is_remote && error.allows_local_fallback() {
                     let current = with_existing_session_runtime(&sessions, &session_id, |runtime| {
                         if runtime.restart_token != token {
@@ -3718,14 +3260,11 @@ pub async fn restart_terminal_session<R: Runtime>(
             false
         };
         if restart_daemon {
-            // Keep the cleanup route and reservation through the replacement
-            // Spawn instead of releasing them between the two shell lifetimes.
             tauri::async_runtime::spawn(async move {
                 hydrate.await;
             });
             return Ok(true);
         }
-        // A surviving shell is reattached without a restart marker.
         return Ok(hydrate.await);
     }
     let _ = plan;
@@ -3752,20 +3291,6 @@ pub fn get_terminal_status(
         })
         .ok_or_else(|| "No active terminal session found".to_string())?;
 
-    // Use the existing-only variant. The auto-create variant
-    // (`with_session_runtime`) would conjure a fresh `SessionRuntime`
-    // here whose `last_status` defaults to `Starting`, which the
-    // frontend would dutifully display as a "Terminal starting…"
-    // overlay over a session that's actually dead. This was the
-    // spurious-Starting-popup bug on tab return for remote
-    // workspaces: the push terminated the session, the frontend
-    // later called getTerminalStatus, the auto-create gave back a
-    // synthetic Starting, and the popup appeared.
-    //
-    // Returning a synthetic Exited on miss is more honest — the
-    // session has no runtime, it's not coming back on its own. The
-    // frontend's overlay handler already knows how to display Exited
-    // cleanly.
     let status = with_existing_session_runtime(&terminal_state.sessions, &session_id, |runtime| {
         runtime.status_view()
     })
@@ -3782,17 +3307,6 @@ pub fn get_terminal_status(
     Ok(status)
 }
 
-/// Register `channel` as a live subscriber to a session's PTY output and
-/// return the subscriber's generation token. The caller passes that token to
-/// [`detach_pty_output`] (and `pause_pty_output`/`resume_pty_output`) so a
-/// stale teardown from a superseded consumer can never touch a newer one.
-///
-/// Multiple subscribers can attach to the same session simultaneously (the
-/// desktop window plus any mirror clients); each receives an identical byte
-/// stream via the fan-out in `queue_or_send_output`. The `pending_output`
-/// replay ring is flushed **only to the newly attached channel**, so a late
-/// joiner catches up without re-delivering history to the existing
-/// subscribers.
 #[tauri::command]
 pub fn attach_pty_output(
     terminal_state: State<'_, PtyState>,
@@ -3818,16 +3332,8 @@ pub fn attach_pty_output(
             runtime.output_subscribers.push(OutputSubscriber {
                 generation,
                 channel: channel.clone(),
-                // A freshly attached consumer is, by definition, caught up, so
-                // it starts unpaused.
                 flow_paused: false,
             });
-            // Self-heal: adding an unpaused subscriber means "all subscribers
-            // paused" can no longer hold, so the in-process read loop resumes.
-            // Guards against a prior consumer that paused and was torn down
-            // before its resume landed. (The daemon clears its own flag on
-            // `Attach` for the same reason; the recomputed verdict is also
-            // forwarded to it below.)
             recompute_flow_paused(runtime);
             let pending = if skip_pending.unwrap_or(false) {
                 vec![]
@@ -3838,12 +3344,8 @@ pub fn attach_pty_output(
         },
     );
 
-    // Forward the recomputed back-pressure verdict to the daemon (no-op for
-    // in-process sessions). Done outside the sessions lock.
     forward_flow_control_to_daemon(&terminal_state.sessions, &session_id);
 
-    // Replay history to the NEW subscriber only — the existing subscribers
-    // already have it. Sent outside the lock like all other channel I/O.
     for chunk in pending_chunks {
         channel
             .send(chunk)
@@ -3853,13 +3355,6 @@ pub fn attach_pty_output(
     Ok(generation)
 }
 
-/// Tear down a subscriber installed by [`attach_pty_output`]. A
-/// `Some(generation)` removes only that subscriber, so a late detach from a
-/// consumer that already lost the session (unmount racing a remount, or a
-/// second consumer attaching the same session) can never evict a newer
-/// subscriber. `None` removes every subscriber for the session (legacy
-/// whole-session detach). Idempotent: an unknown session or a superseded
-/// generation is a no-op.
 #[tauri::command]
 pub fn detach_pty_output(
     terminal_state: State<'_, PtyState>,
@@ -3882,25 +3377,14 @@ pub fn detach_pty_output(
                 .retain(|s| s.generation != generation),
             None => runtime.output_subscribers.clear(),
         }
-        // Self-heal: the removed consumer's pause request dies with it, so
-        // recomputing may resume the reader — a backgrounded child (e.g. a
-        // daemon-less agent left running on tab switch) is not left blocked
-        // on `write()`. Removing the last subscriber also resumes (an empty
-        // set never parks).
         recompute_flow_paused(runtime);
     });
 
-    // Push the recomputed verdict to the daemon (no-op for in-process sessions).
     forward_flow_control_to_daemon(&terminal_state.sessions, &session_id);
 
     Ok(())
 }
 
-/// Drop every output subscriber whose channel id `keep` rejects, across all
-/// sessions, and return how many went. Used when the desktop page is
-/// replaced: a reloaded page's channels never fail to send, so the failed-send
-/// pruning in `queue_or_send_output` cannot catch them, and a dead subscriber
-/// that never pauses would also switch off back-pressure for its session.
 pub fn retain_output_subscribers(state: &PtyState, keep: impl Fn(u32) -> bool) -> usize {
     let mut removed = 0;
     let touched: Vec<String> = {
@@ -4018,8 +3502,6 @@ fn read_cwds_for_sessions(
     out
 }
 
-/// The working directory of a live process, or None when it can't be read
-/// (process gone, or a platform without `/proc`).
 fn read_process_cwd(pid: u32) -> Option<String> {
     #[cfg(target_os = "linux")]
     {
@@ -4039,15 +3521,6 @@ fn read_process_cwd(pid: u32) -> Option<String> {
     }
 }
 
-/// `session_id -> command name` for every requested session whose shell has
-/// handed the terminal to a foreground job: a dev server, a build, an agent
-/// CLI. Sessions sitting at a prompt are omitted. The frontend asks before a
-/// tab or pane close would kill one of these.
-///
-/// Omits the same sessions `terminal_session_cwds` does — remote/SSH panes
-/// (no local pid), non-Linux hosts (no `/proc`) and exited shells — so a
-/// failed probe never blocks a close. Background jobs (`cmd &`) don't own
-/// the terminal and are not reported.
 #[tauri::command]
 pub async fn terminal_foreground_jobs(
     terminal_state: State<'_, PtyState>,
@@ -4070,36 +3543,25 @@ pub async fn terminal_foreground_jobs(
     .map_err(|e| format!("terminal_foreground_jobs task join failed: {e}"))
 }
 
-/// `(pgrp, tpgid)` from a `/proc/<pid>/stat` line: the process's own group
-/// and its terminal's foreground group. `comm` may contain spaces and
-/// parentheses, so fields are counted from the last `)`.
 pub(crate) fn parse_stat_pgrp_tpgid(stat: &str) -> Option<(i32, i32)> {
     let after_comm = stat.get(stat.rfind(')')? + 1..)?;
-    // state ppid pgrp session tty_nr tpgid ...
     let mut fields = after_comm.split_whitespace().skip(2);
     let pgrp = fields.next()?.parse().ok()?;
     let tpgid = fields.nth(2)?.parse().ok()?;
     Some((pgrp, tpgid))
 }
 
-/// The command name of the job in the foreground of `shell_pid`'s terminal,
-/// or None when the shell itself owns the terminal (idle at a prompt) or the
-/// process can't be read.
 fn read_foreground_job(shell_pid: u32) -> Option<String> {
     let (pgrp, tpgid) = read_pgrp_tpgid(shell_pid)?;
     if tpgid <= 0 || tpgid == pgrp {
         return None;
     }
-    // The foreground group's id is its leader's pid.
     let name = std::fs::read_to_string(format!("/proc/{tpgid}/comm"))
         .map(|comm| comm.trim().to_string())
         .unwrap_or_default();
     Some(if name.is_empty() { "process".to_string() } else { name })
 }
 
-/// `(pgrp, tpgid)` of a local process, or None when it can't be read
-/// (process gone, or no `/proc` on this host). Callers pick their own
-/// default for None.
 pub(crate) fn read_pgrp_tpgid(pid: u32) -> Option<(i32, i32)> {
     #[cfg(target_os = "linux")]
     {
@@ -4113,8 +3575,6 @@ pub(crate) fn read_pgrp_tpgid(pid: u32) -> Option<(i32, i32)> {
     }
 }
 
-/// Resume one subscriber's view of a session's PTY output. `None` resumes every
-/// subscriber for the session. See `pause_pty_output`. Idempotent.
 #[tauri::command]
 pub fn resume_pty_output(
     terminal_state: State<'_, PtyState>,
@@ -4125,13 +3585,6 @@ pub fn resume_pty_output(
     Ok(())
 }
 
-/// Record a flow-control request (`paused`), recompute the session's derived
-/// "all paused" verdict, and apply it to whichever read loop owns the session.
-///
-/// `Some(generation)` sets just that subscriber's request; a generation that no
-/// longer matches any subscriber is a benign no-op (the consumer detached
-/// between the renderer's watermark check and this IPC). `None` sets the
-/// request on every current subscriber (legacy whole-session pause/resume).
 fn set_pty_flow_paused(
     sessions: &Arc<Mutex<HashMap<String, SessionRuntime>>>,
     session_id: &str,
@@ -4158,21 +3611,13 @@ fn set_pty_flow_paused(
         recompute_flow_paused(runtime);
     });
 
-    // Push the recomputed verdict to the daemon (no-op for in-process sessions).
     forward_flow_control_to_daemon(sessions, session_id);
 }
 
-/// Forward a session's current derived `flow_paused` verdict to the daemon's
-/// own flow gate for daemon-backed sessions. Fire-and-forget (mirroring
-/// `DaemonWriter`): flow control is advisory and a failure (e.g. the session
-/// just exited) is benign. A no-op for in-process sessions — no daemon client
-/// exists, and the in-process reader already reads the shared atomic directly.
 fn forward_flow_control_to_daemon(
     sessions: &Arc<Mutex<HashMap<String, SessionRuntime>>>,
     session_id: &str,
 ) {
-    // Read the already-recomputed verdict and grab the daemon client (if any)
-    // in one lock pass.
     let snapshot = with_existing_session_runtime(sessions, session_id, |runtime| {
         let effective = runtime.flow_paused.load(Ordering::Relaxed);
         #[cfg(unix)]
@@ -4223,9 +3668,6 @@ pub async fn write_to_pty(
 
 type PtyWriteAck = tokio::sync::oneshot::Receiver<std::io::Result<()>>;
 
-/// Enqueue daemon input under the session lock so every caller shares the
-/// same order. Local PTY writes finish here; callers that need the daemon's
-/// reply await it after releasing the lock.
 fn queue_pty_input(
     sessions: &Arc<Mutex<HashMap<String, SessionRuntime>>>,
     session_id: &str,
@@ -4260,12 +3702,6 @@ fn queue_pty_input(
     })
 }
 
-/// Terminal typing waits only for ordered admission into the session's input
-/// queue, not for the daemon round trip. A remote connection drains every
-/// `write_to_pty` through one ordered lane shared by all of its terminals, so
-/// awaiting each acknowledgement there would hold every terminal's input
-/// behind one slow (e.g. SSH-tunneled) daemon. A failure of an unawaited write
-/// is reported by the session's next call.
 pub(crate) fn admit_pty_input(
     sessions: &Arc<Mutex<HashMap<String, SessionRuntime>>>,
     session_id: &str,
@@ -4287,7 +3723,6 @@ pub(crate) fn admit_pty_input(
     Ok(())
 }
 
-/// Synchronous callers also release the sessions lock before the RPC wait.
 pub(crate) fn write_pty_input_sync(
     sessions: &Arc<Mutex<HashMap<String, SessionRuntime>>>,
     session_id: &str,
@@ -4324,16 +3759,8 @@ pub fn write_to_pty_by_session(
 /// response over the stdio transport. Matches `terminal_read` MCP-tool docs.
 pub const READ_TERMINAL_MAX_LINES: usize = 5000;
 
-/// Default line count when `terminal_read` is called without an explicit
-/// `lines` argument. Sized so a typical "what's on screen right now" snapshot
-/// (a few hundred lines of agent output + tool calls) fits without truncation
-/// but the response stays compact.
 pub const READ_TERMINAL_DEFAULT_LINES: usize = 200;
 
-/// Outcome of a `read_terminal_output` call. Mirrors `write_to_pty`'s
-/// request/response shape (session_id resolution semantics, error type), but
-/// returns the buffered text plus how many lines were actually included so
-/// callers can detect truncation without diffing line counts themselves.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ReadTerminalOutput {
     pub session_id: String,
@@ -4343,20 +3770,6 @@ pub struct ReadTerminalOutput {
     pub truncated: bool,
 }
 
-/// Read the most recent `requested_lines` (clamped to `READ_TERMINAL_MAX_LINES`)
-/// of PTY output from a session's in-memory `pending_output` buffer.
-///
-/// This is the read side of the MCP `terminal_read` tool. The buffer is the
-/// same rolling chunk deque that `attach_pty_output` replays to the frontend
-/// on workspace re-attach — it grows on every PTY chunk and is evicted FIFO at
-/// `OUTPUT_BUFFER_BYTE_LIMIT` (256 MiB in release builds), so this helper sees
-/// the same scrollback the user would see in the terminal pane minus anything
-/// the eviction loop has already discarded.
-///
-/// Output bytes are decoded with `from_utf8_lossy` and split on `\n`. Trailing
-/// `\r` from CRLF endings is stripped per line so agents reading the response
-/// don't have to handle Windows-style line endings themselves. Empty lines are
-/// preserved.
 pub fn read_terminal_output(
     terminal_state: &PtyState,
     app_state: &AppStateStore,
@@ -4462,10 +3875,6 @@ pub fn resize_pty<R: Runtime>(
     // daemon doesn't exist on Windows.
     #[cfg(unix)]
     {
-        // Snapshot persistent + the daemon client that owns this session.
-        // The client is captured at spawn time and may be either the local
-        // singleton or a per-workspace SSH-tunneled client; either way it's
-        // the one that knows about this session id.
         let (persistent, daemon_client) = with_session_runtime(
             &terminal_state.sessions,
             &session_id,
@@ -4474,12 +3883,6 @@ pub fn resize_pty<R: Runtime>(
         )?;
         if persistent {
             let session_id_clone = session_id.clone();
-            // Fall back to ensure_daemon ONLY if the runtime is missing the
-            // client — which happens on restored sessions before the
-            // spawn-or-reattach path has run. For remote sessions on first
-            // reattach this would route to the wrong daemon, but the
-            // reattach path also re-populates daemon_client, so this gap
-            // closes within the same tick.
             tauri::async_runtime::spawn(async move {
                 let client_res = if let Some(c) = daemon_client {
                     Ok(c)
@@ -4536,18 +3939,12 @@ pub fn resize_pty<R: Runtime>(
     Ok(())
 }
 
-/// Clear stuck Working/Permission status for a terminal session.
-/// Called from the frontend when the user presses Escape in a terminal
-/// where an agent was processing — the agent stops but stays alive,
-/// so the PTY exit cleanup never fires.
 #[tauri::command]
 pub fn clear_agent_status<R: Runtime>(
     session_id: String,
     app_state: State<'_, AppStateStore>,
     app: AppHandle<R>,
 ) {
-    // Nothing else moves on this path, so the clear ships as a `PaneStatus`
-    // delta — the sidebar drops one dot without re-parsing the app state.
     if let Some(delta) = app_state.clear_transient_pane_status_by_session_delta(&session_id) {
         state::emit_app_state_delta(&app, delta);
     }
@@ -4600,7 +3997,6 @@ mod tests {
         let state = AppStateStore::default();
         let workspace_id = state.active_workspace_id();
         let session_id = state.active_terminal_session_id().unwrap().0;
-        // An unconfigured host exercises the remote route without a connection.
         state.set_workspace_host_id(&workspace_id, Some(1)).unwrap();
         app.manage(state);
         app.manage(PtyState::default());
@@ -4655,13 +4051,10 @@ mod tests {
         }
         assert_eq!(cmd.get_env(crate::bundled_sidecar::ROLE_ENV), None, "a sidecar role reached a user terminal");
         assert!(cmd.get_env("CODEMUX_WORKSPACE_ID").is_some(), "routing vars stay");
-        // Every PTY spawn strips them, and the daemon-backed env list never
-        // adds them back.
         let daemon_backed = include_str!("daemon_backed.rs");
         for key in crate::control_identity::AGENT_IDENTITY_ENV_VARS {
             assert!(!daemon_backed.contains(key), "daemon_backed.rs names {key}");
         }
-        // A Windows checkout can carry CRLF line endings.
         let in_process = include_str!("mod.rs").replace("\r\n", "\n");
         let spawn = &in_process[in_process.find("strip_renderer_env(&mut cmd);").unwrap()..];
         assert!(spawn.starts_with("strip_renderer_env(&mut cmd);\n    strip_agent_identity_env(&mut cmd);"));
@@ -4722,7 +4115,6 @@ mod tests {
         )
     }
 
-    /// Remove a subscriber by generation the way `detach_pty_output` does.
     fn detach_subscriber(
         sessions: &Arc<Mutex<HashMap<String, SessionRuntime>>>,
         session_id: &str,
@@ -4739,8 +4131,6 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn read_cwds_for_sessions_resolves_live_pids_and_skips_the_rest() {
-        // The test process is a live pid we know the cwd of, so it stands in
-        // for a session's shell without spawning one.
         let self_pid = std::process::id();
         let expected = std::env::current_dir()
             .expect("cwd")
@@ -4750,15 +4140,11 @@ mod tests {
 
         let mut pids = HashMap::new();
         pids.insert("live".to_string(), self_pid);
-        // A pid that cannot exist — `/proc/<pid>/cwd` readlink fails.
         pids.insert("dead".to_string(), u32::MAX);
 
         let requested = vec![
             "live".to_string(),
             "dead".to_string(),
-            // No pid at all: the remote/SSH case, where the shell runs on
-            // another machine. Must be omitted, never guessed at from a
-            // local /proc entry.
             "remote".to_string(),
         ];
         let out = read_cwds_for_sessions(&pids, &requested);
@@ -4773,10 +4159,8 @@ mod tests {
 
     #[test]
     fn parse_stat_pgrp_tpgid_counts_fields_after_the_last_paren() {
-        // A comm with spaces and a `)` must not shift the fields.
         let stat = "4242 (my (odd) cmd) S 1 4242 4242 34817 5150 4194560 0 0";
         assert_eq!(parse_stat_pgrp_tpgid(stat), Some((4242, 5150)));
-        // No controlling terminal.
         let stat = "7 (sleep) S 1 7 7 0 -1 4194560";
         assert_eq!(parse_stat_pgrp_tpgid(stat), Some((7, -1)));
         assert_eq!(parse_stat_pgrp_tpgid("7 (sleep) S 1"), None);
@@ -4800,20 +4184,12 @@ mod tests {
 
     #[test]
     fn migrating_state_serializes_to_migrating_discriminant() {
-        // The frontend overlay (TerminalStatusPayload union in types.ts) keys
-        // off this exact string. If the snake_case rename ever drifts, the
-        // "Switching to <host>…" overlay silently stops rendering — pin the
-        // wire value here so that regression fails a test instead of shipping.
         let json = serde_json::to_string(&TerminalLifecycleState::Migrating).unwrap();
         assert_eq!(json, "\"migrating\"");
     }
 
     #[test]
     fn migrating_maps_to_starting_session_state() {
-        // Migrating has no separate persisted variant — it collapses to
-        // Starting so existing state consumers (overview, sidebar dots,
-        // session persistence) are untouched. Only the transient
-        // `terminal-status` event carries the `migrating` discriminant.
         assert!(matches!(
             map_status_state(&TerminalLifecycleState::Migrating),
             TerminalSessionState::Starting
@@ -4826,34 +4202,16 @@ mod tests {
         // the letters in its payload — the whole sequence must vanish.
         assert_eq!(strip_ansi_codes("\x1b]0;bash\x07"), "");
         assert_eq!(strip_ansi_codes("\x1b]0;bash\x07$ ls"), "$ ls");
-        // OSC terminated by ST (ESC \) — e.g. a hyperlink.
         assert_eq!(strip_ansi_codes("\x1b]8;;http://x\x1b\\done"), "done");
-        // CSI and charset/ESC-letter escapes still strip correctly.
         assert_eq!(strip_ansi_codes("\x1b[2J\x1b[Hhello"), "hello");
         assert_eq!(strip_ansi_codes("\x1b(Bplain"), "plain");
         assert_eq!(strip_ansi_codes("\x1bcreset"), "reset");
     }
 
-    // ── Regression tests for the cross-machine push spawn bugs ────────
-    //
-    // Each of these pins one of the four bugs from the marathon
-    // debugging session that landed in commit 6bb557e. If anyone
-    // simplifies the affected logic later, these tests will catch
-    // re-regressions before the user does.
-    //
-    // Unix-only — the helpers being tested (is_runtime_owned_by_client,
-    // terminate_pty_session_keep_channel) and the PtyDaemonClient
-    // they exercise are `#[cfg(unix)]` because the daemon model is
-    // Unix-only. On Windows there's nothing to test here.
     #[cfg(unix)]
     mod cross_machine_push {
         use super::*;
 
-        /// A read task may emit Exited only while the runtime still holds the
-        /// SAME `daemon_client` Arc it reads from. A respawn installs a fresh
-        /// client (a stale Exited would clobber the new spawn's Ready), the
-        /// window between terminate and respawn has no client, and a removed
-        /// session has no runtime at all.
         #[tokio::test]
         async fn is_runtime_owned_by_client_requires_the_same_live_client() {
             let sessions = make_sessions();
@@ -4901,7 +4259,6 @@ mod tests {
                 rt.daemon_client = Some(client.clone());
                 rt.child_pid = Some(12345);
                 rt.last_status = starting_payload.clone();
-                // Stash some pending output to verify it survives.
                 rt.pending_output.push_back(b"prior\n".to_vec());
                 rt.pending_output_bytes = 6;
                 guard.insert("session-X".into(), rt);
@@ -4909,8 +4266,6 @@ mod tests {
 
             let app = tauri::test::mock_app();
             let _close = terminate_pty_session_keep_channel(app.handle(), &sessions, "session-X");
-            // Give the spawned tokio task a tick to run, even though
-            // we're not asserting on its side-effects.
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
 
             let guard = sessions.lock().unwrap();
@@ -4928,7 +4283,6 @@ mod tests {
                 "persistent flag must flip false so try_reserve sees idle"
             );
             assert!(!rt.is_spawning, "is_spawning must be false");
-            // The critical preservation property:
             assert_eq!(
                 rt.pending_output.len(),
                 1,
@@ -4942,19 +4296,10 @@ mod tests {
              its own Starting → Ready)"
             );
         }
-    } // mod cross_machine_push
-
-    // ── Shell + PATH tests ───────────────────────────────────────────
-    //
-    // `path_separator` and `prepend_shim_to_path` are cross-platform
-    // helpers, so their tests run on every platform. `default_shell` on
-    // Windows returns a Windows-specific value, so that test is
-    // `#[cfg(windows)]`-gated and only executes on Windows CI.
+    }
 
     #[test]
     fn test_prepend_shim_to_path_with_existing_path() {
-        // Typical case: PATH has entries, shim gets prepended with
-        // the OS-correct separator.
         let result = prepend_shim_to_path("/opt/codemux/shims", "/usr/bin:/bin");
         #[cfg(unix)]
         assert_eq!(result, "/opt/codemux/shims:/usr/bin:/bin");
@@ -4976,7 +4321,6 @@ mod tests {
             "empty current_path must not produce a trailing separator"
         );
     }
-
     // ── build_child_path + Windows user-local-bin tests ──────────────
     //
     // `build_child_path` is the cross-platform wrapper used by both
@@ -5065,32 +4409,16 @@ mod tests {
         );
     }
 
-    // ── resolve_windows_shell fallback chain ─────────────────────────
-    //
-    // These tests exercise the pure-function version of the Windows
-    // shell resolver directly, so they run on every platform (the
-    // function is compiled under `cfg(any(windows, test))`). Each case
-    // injects a fake PATH resolver closure so the fallback order can be
-    // verified without relying on what's actually installed on the
-    // runner.
-
     #[test]
     fn test_resolve_windows_shell_fallback_chain() {
         const PWSH: &str = r"C:\Program Files\PowerShell\7\pwsh.exe";
         const POWERSHELL: &str = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
         const CMD: &str = r"C:\Windows\System32\cmd.exe";
-        // (pwsh on PATH, powershell on PATH, COMSPEC, expected)
         let cases: [(bool, bool, Option<&str>, &str); 6] = [
-            // pwsh is the newer cross-platform PowerShell and wins.
             (true, true, Some(CMD), PWSH),
-            // Even over a custom COMSPEC.
             (true, false, Some(r"C:\some\custom\cmd.exe"), PWSH),
-            // Windows PowerShell 5.1 is always present on modern Windows.
             (false, true, Some(CMD), POWERSHELL),
-            // A stripped-down container: fall back to COMSPEC.
             (false, false, Some(CMD), CMD),
-            // A blank COMSPEC is unset; the relative name lets
-            // CreateProcessW still resolve it.
             (false, false, Some("   "), "cmd.exe"),
             (false, false, None, "cmd.exe"),
         ];
@@ -5111,7 +4439,6 @@ mod tests {
     fn test_failed_status_does_not_create_ghost_entry() {
         let sessions = make_sessions();
 
-        // with_existing_session_runtime should not create an entry
         let result = with_existing_session_runtime(&sessions, "ghost-session", |runtime| {
             runtime.last_status.state = TerminalLifecycleState::Failed;
         });
@@ -5142,7 +4469,6 @@ mod tests {
         );
         assert_eq!(pty_state.get_session_pids().len(), 1);
 
-        // Simulate cleanup: update status then remove
         with_existing_session_runtime(&sessions, "sess-1", |runtime| {
             runtime.last_status.state = TerminalLifecycleState::Failed;
         });
@@ -5176,8 +4502,6 @@ mod tests {
         assert_eq!(runtime.pending_output[0], vec![1, 2, 3, 4, 5]);
     }
 
-    /// dropped_chunks is per-session, not global — eviction in session A
-    /// must not increment session B's counter.
     #[test]
     fn test_dropped_chunks_isolated_per_session() {
         let sessions = make_sessions();
@@ -5196,8 +4520,6 @@ mod tests {
         assert_eq!(guard.get("b").unwrap().dropped_chunks, 0);
     }
 
-    /// dropped_chunks does not reset across attach/detach cycles. A counter
-    /// reset would obscure the cumulative regression signal.
     #[test]
     fn test_dropped_chunks_persists_across_attach_detach() {
         let sessions = make_sessions();
@@ -5230,7 +4552,6 @@ mod tests {
         });
         detach_subscriber(&sessions, "persist", generation);
 
-        // Counter should still reflect the prior overflow.
         let guard = sessions.lock().unwrap();
         assert_eq!(
             guard.get("persist").unwrap().dropped_chunks,
@@ -5256,7 +4577,6 @@ mod tests {
         let guard = sessions.lock().unwrap();
         let runtime = guard.get("drop").unwrap();
         assert_eq!(runtime.pending_output.len(), OUTPUT_BUFFER_BYTE_LIMIT);
-        // The oldest chunks are evicted first.
         assert_eq!(runtime.pending_output[0], vec![extra as u8]);
         assert_eq!(
             runtime.dropped_chunks, extra as u64,
@@ -5264,12 +4584,6 @@ mod tests {
         );
     }
 
-    /// With the cache architecture, the channel stays attached for the full
-    /// session lifetime. Once attached, every subsequent chunk produced by
-    /// the reader thread (modeled here as direct `queue_or_send_output`
-    /// calls) is forwarded to the consumer immediately. The pending_output
-    /// buffer remains a bounded replay window; live delivery is separate and
-    /// must not count normal ring-buffer eviction as dropped frontend output.
     #[test]
     fn test_attached_channel_receives_live_writes() {
         use std::sync::Mutex as StdMutex;
@@ -5286,7 +4600,6 @@ mod tests {
         });
         attach_subscriber(&sessions, "live", channel);
 
-        // Drive the same path the reader thread uses for each batched flush.
         for i in 0..OUTPUT_BUFFER_BYTE_LIMIT + 5 {
             queue_or_send_output(&sessions, "live", vec![i as u8]);
         }
@@ -5301,11 +4614,6 @@ mod tests {
             assert_eq!(chunk, &vec![i as u8]);
         }
 
-        // pending_output is still appended to (the buffer is the source for
-        // cold-start replay if the consumer ever reattaches), but the
-        // channel-side delivery is the live path and never lossy. Verify
-        // chunks are bounded by OUTPUT_BUFFER_BYTE_LIMIT and that no drops have
-        // occurred — drops are the regression signal added in 2.6.
         let guard = sessions.lock().unwrap();
         let runtime = guard.get("live").unwrap();
         assert!(runtime.pending_output.len() <= OUTPUT_BUFFER_BYTE_LIMIT);
@@ -5347,8 +4655,6 @@ mod tests {
         );
     }
 
-    /// Real `tauri::ipc::Channel` whose handler records every decoded chunk, in
-    /// order. Shared shape used by the fan-out tests below.
     fn recording_channel() -> (Channel<Vec<u8>>, Arc<Mutex<Vec<Vec<u8>>>>) {
         let captured: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::new()));
         let handler = captured.clone();
@@ -5360,8 +4666,6 @@ mod tests {
         (channel, captured)
     }
 
-    /// Detaching one subscriber must leave the other streaming uninterrupted —
-    /// removing A never touches B's delivery.
     #[test]
     fn test_detach_one_leaves_other_streaming() {
         let sessions = make_sessions();
@@ -5371,12 +4675,10 @@ mod tests {
         attach_subscriber(&sessions, "detach", ch_b);
 
         queue_or_send_output(&sessions, "detach", vec![1]);
-        // Both saw the first chunk.
         assert_eq!(cap_a.lock().unwrap().len(), 1);
         assert_eq!(cap_b.lock().unwrap().len(), 1);
 
         detach_subscriber(&sessions, "detach", gen_a);
-        // Only B remains a subscriber.
         with_existing_session_runtime(&sessions, "detach", |runtime| {
             assert_eq!(runtime.output_subscribers.len(), 1, "A removed");
         });
@@ -5396,24 +4698,17 @@ mod tests {
         );
     }
 
-    /// Replay-on-attach targets the NEW subscriber only: a late joiner catches
-    /// up from the `pending_output` ring while the existing subscriber does not
-    /// re-receive history it already streamed live.
     #[test]
     fn test_replay_on_attach_reaches_only_the_attacher() {
         let sessions = make_sessions();
         let (ch_a, cap_a) = recording_channel();
         attach_subscriber(&sessions, "join", ch_a);
 
-        // Produce output while only A is attached — A gets it live, and it also
-        // lands in the replay ring.
         for i in 0..5u8 {
             queue_or_send_output(&sessions, "join", vec![i]);
         }
         assert_eq!(cap_a.lock().unwrap().len(), 5, "A streamed 5 chunks live");
 
-        // B attaches late. Mirror attach_pty_output: install B, snapshot
-        // pending_output, replay to B's channel only.
         let (ch_b, cap_b) = recording_channel();
         let pending = with_session_runtime(
             &sessions,
@@ -5433,8 +4728,6 @@ mod tests {
             ch_b.send(chunk).expect("replay send");
         }
 
-        // A must NOT have received the replay again (still 5 live chunks); B
-        // catches up with exactly the ring's history.
         assert_eq!(
             cap_a.lock().unwrap().len(),
             5,
@@ -5446,22 +4739,17 @@ mod tests {
             "late joiner replays the full ring in order"
         );
 
-        // A subsequent live chunk now reaches BOTH.
         queue_or_send_output(&sessions, "join", vec![99]);
         assert_eq!(*cap_a.lock().unwrap().last().unwrap(), vec![99u8]);
         assert_eq!(*cap_b.lock().unwrap().last().unwrap(), vec![99u8]);
     }
 
-    /// A detach carrying a stale/superseded generation must not remove the
-    /// current subscriber — the guard that keeps an unmount race from tearing
-    /// down a newer attach.
     #[test]
     fn test_detach_with_stale_generation_is_noop() {
         let sessions = make_sessions();
         let (channel, captured) = recording_channel();
         let generation = attach_subscriber(&sessions, "stale-detach", channel);
 
-        // Detach a generation that was never issued → nothing removed.
         detach_subscriber(&sessions, "stale-detach", generation + 1);
         with_existing_session_runtime(&sessions, "stale-detach", |runtime| {
             assert_eq!(
@@ -5471,11 +4759,9 @@ mod tests {
             );
         });
 
-        // The live subscriber still streams.
         queue_or_send_output(&sessions, "stale-detach", vec![7]);
         assert_eq!(captured.lock().unwrap().clone(), vec![vec![7u8]]);
 
-        // The matching generation does remove it.
         detach_subscriber(&sessions, "stale-detach", generation);
         with_existing_session_runtime(&sessions, "stale-detach", |runtime| {
             assert!(
@@ -5509,9 +4795,6 @@ mod tests {
         );
     }
 
-    /// Verify that data written to a PTY appears in pending_output within
-    /// PTY_BATCH_INTERVAL even when no further writes occur. This tests the
-    /// poll()-based flush timeout in batched_reader_loop.
     #[cfg(unix)]
     #[test]
     fn test_batch_flushes_on_timeout_without_further_writes() {
@@ -5525,7 +4808,6 @@ mod tests {
             |_| {},
         );
 
-        // Open a real PTY pair.
         let pty_system = native_pty_system();
         let pair = pty_system
             .openpty(PtySize {
@@ -5540,7 +4822,6 @@ mod tests {
         let mut reader = pair.master.try_clone_reader().expect("clone reader");
         let mut writer = pair.master.take_writer().expect("take writer");
 
-        // Start the batched reader loop in a background thread.
         let read_sessions = sessions.clone();
         let flow_paused = Arc::new(AtomicBool::new(false));
         let reader_handle = std::thread::spawn(move || {
@@ -5582,14 +4863,6 @@ mod tests {
         writer.write_all(payload).expect("write failed");
         writer.flush().expect("flush failed");
 
-        // Poll for up to `deadline` waiting for the batched reader thread to
-        // flush. The key assertion is that data arrives WITHOUT another write
-        // — not that it arrives in exactly 16ms. Previous iterations used a
-        // single `sleep(PTY_BATCH_INTERVAL + 200ms)` which kept tripping on
-        // loaded CI runners where thread scheduling jitter blew past the
-        // margin. Polling gives fast machines a typical finish time of
-        // ~16-50ms while still tolerating up to 3s of CI jitter — strictly
-        // more headroom than a fixed sleep at no cost to local dev runs.
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         let mut found = false;
         while std::time::Instant::now() < deadline {
@@ -5608,7 +4881,6 @@ mod tests {
             "data should appear in pending_output within 3s (PTY_BATCH_INTERVAL = {PTY_BATCH_INTERVAL:?})"
         );
 
-        // Verify the content includes our payload.
         let content = {
             let guard = sessions.lock().unwrap();
             let runtime = guard.get("test-pty").unwrap();
@@ -5674,7 +4946,6 @@ mod tests {
         let poll_fd = reader_poll_fd(&*pair.master).expect("poll fd");
         let mut reader = pair.master.try_clone_reader().expect("clone reader");
         let mut writer = pair.master.take_writer().expect("take writer");
-        // The session ends: the runtime's master closes.
         drop(pair.master);
 
         let read_sessions = sessions.clone();
@@ -5701,15 +4972,6 @@ mod tests {
         reader_handle.join().expect("reader thread panicked");
     }
 
-    /// In-process flow control: while `flow_paused` is set the batched reader
-    /// loop must NOT drain the PTY master fd (so the kernel buffer fills and the
-    /// child blocks on write — real back-pressure), and once cleared it must
-    /// resume and deliver the buffered output. This is the in-process analogue
-    /// of the daemon's flow gate and the core of issue #73's backend change.
-    ///
-    /// Shares the careful "keep slave alive until after the assert" line-
-    /// discipline sequencing documented at length in
-    /// `test_batch_flushes_on_timeout_without_further_writes`.
     #[cfg(unix)]
     #[test]
     fn test_in_process_flow_control_pauses_and_resumes_reader() {
@@ -5737,7 +4999,6 @@ mod tests {
         let mut reader = pair.master.try_clone_reader().expect("clone reader");
         let mut writer = pair.master.take_writer().expect("take writer");
 
-        // Start PAUSED so the loop parks on its very first iteration.
         let flow_paused = Arc::new(AtomicBool::new(true));
         let read_sessions = sessions.clone();
         let read_flow_paused = flow_paused.clone();
@@ -5752,15 +5013,10 @@ mod tests {
             );
         });
 
-        // Write a tiny payload (well under the kernel PTY buffer, so the write
-        // itself never blocks). The line discipline echoes it into the master's
-        // read side, where it sits because the loop is parked.
         let payload = b"paused output should not drain\r\n";
         writer.write_all(payload).expect("write failed");
         writer.flush().expect("flush failed");
 
-        // While paused, the bytes must NOT reach pending_output. Wait well past
-        // PTY_BATCH_INTERVAL so a non-gated loop would certainly have flushed.
         std::thread::sleep(Duration::from_millis(250));
         {
             let guard = sessions.lock().unwrap();
@@ -5773,7 +5029,6 @@ mod tests {
             );
         }
 
-        // Resume — the buffered echo should now drain into pending_output.
         flow_paused.store(false, Ordering::Relaxed);
 
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
@@ -5809,22 +5064,11 @@ mod tests {
             "resumed output should contain the written payload, got: {content_str:?}"
         );
 
-        // Tear down (see the sibling test for why slave must drop before join).
         drop(pair.slave);
         drop(writer);
         reader_handle.join().expect("reader thread panicked");
     }
 
-    /// End-to-end firehose: a real `yes` producer in a real PTY, the real
-    /// `batched_reader_loop`, and a real `tauri::ipc::Channel` consumer — the
-    /// full in-process path issue #73 targets. Exercises every acceptance
-    /// criterion at the backend level:
-    ///   1. with a consumer attached, `pending_output` stays bounded and
-    ///      `dropped_chunks` stays 0 throughout;
-    ///   2. pausing stops bytes reaching the consumer (the producer blocks on
-    ///      write — real back-pressure) and resuming delivers again, with no
-    ///      permanent stall;
-    ///   3. all of this on an in-process (non-daemon) session.
     #[cfg(unix)]
     #[test]
     fn test_firehose_backpressure_bounds_backend_with_consumer_attached() {
@@ -5834,7 +5078,6 @@ mod tests {
         let sessions = make_sessions();
         with_session_runtime(&sessions, "fire", || SessionRuntime::new("fire"), |_| {});
 
-        // Real PTY + a real `yes` firehose writing into the slave.
         let pty_system = native_pty_system();
         let pair = pty_system
             .openpty(PtySize {
@@ -5852,9 +5095,6 @@ mod tests {
         let poll_fd = reader_poll_fd(&*pair.master).expect("poll fd");
         let mut reader = pair.master.try_clone_reader().expect("clone reader");
 
-        // Real Channel consumer: count the bytes it receives. Installing it on
-        // the runtime means `queue_or_send_output` forwards every chunk to it
-        // (and never counts a drop while a channel is attached).
         let received = Arc::new(AtomicUsize::new(0));
         let received_handler = received.clone();
         let channel: Channel<Vec<u8>> = Channel::new(move |body| {
@@ -5863,8 +5103,6 @@ mod tests {
             Ok(())
         });
 
-        // Start unpaused; install the subscriber and grab the shared flow flag
-        // (mirrors the spawn + attach paths).
         attach_subscriber(&sessions, "fire", channel);
         let flow_paused =
             with_existing_session_runtime(&sessions, "fire", |runtime| runtime.flow_paused.clone())
@@ -5883,8 +5121,6 @@ mod tests {
             );
         });
 
-        // Helper: assert the backend never lets the ring overflow into drops
-        // and never exceeds the byte cap, with a consumer attached.
         let assert_bounded = |sessions: &Arc<Mutex<HashMap<String, SessionRuntime>>>| {
             let guard = sessions.lock().unwrap();
             let rt = guard.get("fire").unwrap();
@@ -5900,7 +5136,6 @@ mod tests {
             );
         };
 
-        // ── Phase A: running — the firehose reaches the consumer. ──
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while received.load(Ordering::SeqCst) < 64 * 1024 && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
@@ -5912,9 +5147,7 @@ mod tests {
         );
         assert_bounded(&sessions);
 
-        // ── Phase B: paused — back-pressure stops delivery entirely. ──
         flow_paused.store(true, Ordering::Relaxed);
-        // Let any in-flight read/flush settle, then snapshot.
         std::thread::sleep(Duration::from_millis(200));
         let at_pause = received.load(Ordering::SeqCst);
         std::thread::sleep(Duration::from_millis(500));
@@ -5926,7 +5159,6 @@ mod tests {
         );
         assert_bounded(&sessions);
 
-        // ── Phase C: resumed — delivery continues, no permanent stall. ──
         flow_paused.store(false, Ordering::Relaxed);
         let resume_deadline = std::time::Instant::now() + Duration::from_secs(5);
         while received.load(Ordering::SeqCst) <= after_pause
@@ -5942,8 +5174,6 @@ mod tests {
         );
         assert_bounded(&sessions);
 
-        // ── Teardown ── kill the firehose, ensure the loop isn't parked, then
-        // let it observe EOF and exit so the join returns.
         flow_paused.store(false, Ordering::Relaxed);
         let _ = child.kill();
         let _ = child.wait();
@@ -5951,15 +5181,9 @@ mod tests {
         reader_handle.join().expect("reader thread panicked");
     }
 
-    /// `set_pty_flow_paused` must flip the in-process `flow_paused` flag for a
-    /// single-subscriber session with no daemon client — i.e. pause/resume is
-    /// not a no-op on the in-process path (issue #73 acceptance criterion). A
-    /// fresh reattach then clears it (self-heal: a new unpaused subscriber can't
-    /// leave "all subscribers paused" true).
     #[test]
     fn test_set_pty_flow_paused_toggles_in_process_flag() {
         let sessions = make_sessions();
-        // No daemon_client set → this is an in-process session.
         let channel: Channel<Vec<u8>> = Channel::new(|_| Ok(()));
         let generation = attach_subscriber(&sessions, "inproc", channel);
         let flag = with_existing_session_runtime(&sessions, "inproc", |runtime| {
@@ -5983,8 +5207,6 @@ mod tests {
             "resume must clear the in-process flow_paused flag"
         );
 
-        // Re-pause, then simulate a reattach: a fresh unpaused subscriber makes
-        // "all subscribers paused" false, so the derived flag clears.
         set_pty_flow_paused(&sessions, "inproc", Some(generation), true);
         assert!(flag.load(Ordering::Relaxed));
         let channel2: Channel<Vec<u8>> = Channel::new(|_| Ok(()));
@@ -5995,10 +5217,6 @@ mod tests {
         );
     }
 
-    /// Replacing the desktop page drops its subscribers (their sends never
-    /// fail, so nothing else would) while a kept one — a connected browser's —
-    /// keeps streaming. Dropping the dead, never-paused subscriber also puts
-    /// back-pressure back in the hands of the one that is still reading.
     #[test]
     fn test_retain_output_subscribers_drops_rejected_channels() {
         let sessions = make_sessions();
@@ -6034,9 +5252,6 @@ mod tests {
         assert_eq!(retain_output_subscribers(&state, |id| id == remote_id), 0, "idempotent");
     }
 
-    /// A subscriber pausing alone must NOT park the reader while another
-    /// subscriber is still caught up — the fan-out only parks when EVERY
-    /// subscriber has paused. This is the core multi-client flow-control rule.
     #[test]
     fn test_flow_parks_only_when_all_subscribers_paused() {
         let sessions = make_sessions();
@@ -6049,30 +5264,24 @@ mod tests {
         })
         .expect("runtime exists");
 
-        // A pauses alone → B still unpaused → reader must NOT park.
         set_pty_flow_paused(&sessions, "multi", Some(gen_a), true);
         assert!(
             !flag.load(Ordering::Relaxed),
             "one paused subscriber must not park the reader while another is live"
         );
 
-        // B also pauses → all paused → reader parks.
         set_pty_flow_paused(&sessions, "multi", Some(gen_b), true);
         assert!(
             flag.load(Ordering::Relaxed),
             "reader must park once every subscriber has paused"
         );
 
-        // A resumes → no longer all paused → reader resumes.
         set_pty_flow_paused(&sessions, "multi", Some(gen_a), false);
         assert!(
             !flag.load(Ordering::Relaxed),
             "reader must resume as soon as any subscriber resumes"
         );
 
-        // Detaching the still-paused B (with A unpaused) leaves the reader
-        // running; detaching A too (leaving only paused... none) → empty set
-        // never parks.
         set_pty_flow_paused(&sessions, "multi", Some(gen_a), true);
         assert!(flag.load(Ordering::Relaxed), "both paused → parked");
         detach_subscriber(&sessions, "multi", gen_b);
@@ -6087,10 +5296,6 @@ mod tests {
         );
     }
 
-    /// Flow control aimed at a missing session (it may have exited between
-    /// the renderer's watermark check and the IPC) must not materialize a
-    /// runtime, and a stale `generation` (a subscriber that already detached)
-    /// must not park the reader for the surviving subscribers.
     #[test]
     fn test_set_pty_flow_paused_missing_session_or_stale_generation_is_noop() {
         let sessions = make_sessions();
@@ -6112,8 +5317,6 @@ mod tests {
             "a pause aimed at a non-existent generation must not park the reader"
         );
     }
-
-    // -- workspace_pty_env tests -------------------------------------------------
 
     fn test_workspace(
         id: &str,
@@ -6224,8 +5427,6 @@ mod tests {
 
     #[test]
     fn pty_env_resolves_root_from_cwd_when_project_root_missing() {
-        // When project_root is None, resolve_root_path falls back to cwd
-        // if no .git directory is found.
         let ws = test_workspace("ws-789", "test-ws", "/tmp/no-git-here", None, None, None);
         let m = env_map(&ws);
 
@@ -6251,8 +5452,6 @@ mod tests {
         assert!(ctx.contains("codemux browser"));
     }
 
-    /// A worktree thread on a device: `project_root` is this computer's
-    /// path, kept for sidebar grouping only.
     fn device_thread_workspace() -> crate::state::WorkspaceSnapshot {
         let mut ws = test_workspace(
             "ws-dev",
@@ -6289,7 +5488,6 @@ mod tests {
             "Original repo (reference only): /home/deus/.codemux/projects/app-1a2b3c4d"
         ));
 
-        // Terminals hydrate through the twin, which must agree.
         let hydration = crate::state::PtyHydrationWorkspace {
             workspace_id: ws.workspace_id.0.clone(),
             title: ws.title.clone(),
@@ -6303,7 +5501,6 @@ mod tests {
             remote_root: ws.remote_root.clone(),
             attach_only: ws.attach_only,
         };
-        // Its terminals start in its absolute host path.
         let hydrated: std::collections::HashMap<_, _> =
             hydration_workspace_pty_env(&hydration, ws.remote_cwd.as_deref())
                 .into_iter()
@@ -6313,7 +5510,6 @@ mod tests {
 
     #[test]
     fn pty_env_on_a_device_falls_back_to_the_remote_cwd() {
-        // A device checkout thread runs at its own root.
         let mut ws = device_thread_workspace();
         ws.remote_root = Some(ws.cwd.clone());
         let m = env_map(&ws);
@@ -6321,21 +5517,16 @@ mod tests {
         assert!(m["CODEMUX_AGENT_CONTEXT"]
             .contains("Project root: /home/deus/.codemux/worktrees/app/feat-x"));
 
-        // Opened on a host before `remote_root` existed: its project_root is
-        // already the host's repo root.
         ws.remote_root = None;
         ws.project_root = Some("/home/deus/src/app".into());
         assert_eq!(env_map(&ws)["CODEMUX_ROOT_PATH"], "/home/deus/src/app");
 
-        // Nothing recorded: the directory it runs in.
         ws.project_root = None;
         assert_eq!(env_map(&ws)["CODEMUX_ROOT_PATH"], ws.cwd);
     }
 
     #[test]
     fn pty_env_for_a_pushed_workspace_names_the_device_copy() {
-        // A push only stamps `host_id`: the workspace keeps this computer's
-        // cwd, root and worktree for sidebar grouping and pull-back.
         let local_worktree = "/home/zeus/.codemux/worktrees/app/feat-x";
         let mut ws = test_workspace(
             "ws-pushed",
@@ -6352,8 +5543,6 @@ mod tests {
             }
         };
 
-        // Unresolved: the conventional path a push put it in, never expanded
-        // with this computer's home.
         let m = env_map(&ws);
         no_local_paths(&m);
         assert_eq!(
@@ -6374,9 +5563,6 @@ mod tests {
             attach_only: ws.attach_only,
         };
 
-        // Terminals and chat sessions: the absolute directory they resolved
-        // on the device, so `cd "$CODEMUX_WORKSPACE_PATH"` works there. Both
-        // twins agree given the same directory.
         let device_dir = "/home/deus/.codemux/worktrees/app/feat-x";
         let m: std::collections::HashMap<_, _> = workspace_pty_env_at(&ws, Some(device_dir))
             .into_iter()
@@ -6394,7 +5580,6 @@ mod tests {
                 .collect();
         assert_eq!(hydrated, m);
 
-        // Pulled back: this computer's paths again.
         ws.host_id = None;
         let m = env_map(&ws);
         assert_eq!(m["CODEMUX_WORKSPACE_PATH"], local_worktree);
@@ -6403,16 +5588,12 @@ mod tests {
 
     #[test]
     fn pty_env_on_a_device_names_the_resolved_directory() {
-        // A chat resolves its directory on the device; an attach-only
-        // thread's is already absolute, so it matches its terminals.
         let ws = device_thread_workspace();
         let m: std::collections::HashMap<_, _> = workspace_pty_env_at(&ws, Some(&ws.cwd))
             .into_iter()
             .collect();
         assert_eq!(m, env_map(&ws));
 
-        // A pushed repo root lands in the projects tree; a chat resolves
-        // that path (with `~` expanded) and names it as its own root.
         let mut ws = test_workspace(
             "ws-root",
             "app",
@@ -6435,9 +5616,6 @@ mod tests {
         assert_eq!(m["CODEMUX_ROOT_PATH"], "/home/deus/.codemux/projects/app");
     }
 
-    // ── Bug 1: find_owning_workspace tests ────────────────────────
-
-    /// Build a workspace with a single terminal pane in its surface tree.
     fn test_workspace_with_pane(
         id: &str,
         title: &str,
@@ -6510,7 +5688,6 @@ mod tests {
         let snapshot = test_snapshot("ws-a", vec![ws_a]);
 
         assert!(find_owning_workspace(&snapshot, "sess-orphan").is_none());
-        // A workspace with no surfaces at all owns nothing.
         let empty = test_workspace("ws-empty", "empty", "/e", None, None, None);
         assert!(find_owning_workspace(&test_snapshot("ws-empty", vec![empty]), "sess-any").is_none());
     }
@@ -6519,7 +5696,6 @@ mod tests {
     fn find_owning_workspace_searches_split_panes() {
         use crate::state::*;
         let mut ws = test_workspace("ws-split", "split", "/s", None, None, None);
-        // Nested: split > split > terminal (3 levels deep)
         ws.surfaces = vec![SurfaceSnapshot {
             surface_id: SurfaceId("surf-split".into()),
             title: "Terminal".into(),
@@ -6556,7 +5732,6 @@ mod tests {
         }];
         let snapshot = test_snapshot("ws-split", vec![ws]);
 
-        // Deeply nested terminal (split > split > terminal) is reachable
         assert!(find_owning_workspace(&snapshot, "sess-deep").is_some());
         assert!(find_owning_workspace(&snapshot, "sess-1").is_some());
         assert!(find_owning_workspace(&snapshot, "sess-2").is_some());
@@ -6565,8 +5740,6 @@ mod tests {
 
     #[test]
     fn owning_workspace_env_vars_use_correct_workspace() {
-        // The actual bug scenario: workspace A is active, session belongs to workspace B.
-        // Verify env vars come from workspace B, not workspace A.
         let ws_a = test_workspace_with_pane(
             "ws-a",
             "main-ws",
@@ -6587,11 +5760,9 @@ mod tests {
         );
         let snapshot = test_snapshot("ws-a", vec![ws_a, ws_b]);
 
-        // Look up workspace B's session
         let owner = find_owning_workspace(&snapshot, "sess-b").unwrap();
         assert_eq!(owner.workspace_id.0, "ws-b");
 
-        // Verify env vars come from workspace B
         let env = env_map(owner);
         assert_eq!(
             env["CODEMUX_WORKSPACE_PATH"],
@@ -6601,14 +5772,11 @@ mod tests {
         assert_eq!(env["CODEMUX_ROOT_PATH"], "/home/user/projects/repo");
         assert_eq!(env["CODEMUX_WORKSPACE_NAME"], "feature-ws");
 
-        // Verify workspace A would produce different values
         let owner_a = find_owning_workspace(&snapshot, "sess-a").unwrap();
         let env_a = env_map(owner_a);
         assert_eq!(env_a["CODEMUX_WORKSPACE_PATH"], "/home/user/projects/repo");
         assert_eq!(env_a["CODEMUX_BRANCH"], "main");
     }
-
-    // ── resolve_session_cwd tests ─────────────────────────────────
 
     #[test]
     fn resolve_session_cwd_falls_back_unless_the_saved_dir_exists() {
@@ -6644,7 +5812,6 @@ mod tests {
         assert!(SessionSpawnReservation::for_restart(&sessions, id, Some(old), None).is_none());
         assert!(try_reserve_session_spawn(&sessions, id).is_none());
         assert!(restart.release_for_spawn());
-        // Hydration may already hold a daemon List snapshot for the old shell.
         assert!(SessionSpawnReservation::try_new(&sessions, id, Some(old)).is_err());
 
         let replacement = try_reserve_session_spawn(&sessions, id).unwrap();
@@ -6977,8 +6144,6 @@ mod tests {
             app.manage(database);
             let layout = app.state::<AppStateStore>();
             let new_session = if let Some(saved_session) = saved_session {
-                // A missing terminal ID loaded from disk is not proof that
-                // the daemon never tried to launch that shell.
                 spawn_pty_for_session(app.handle().clone(), saved_session.clone());
                 saved_session
             } else {
@@ -7055,8 +6220,6 @@ mod tests {
                     assert!(layout.pty_hydration_plan_for_session(&new_session).is_none());
                     assert!(db.pending_daemon_closes().unwrap().is_empty());
 
-                    // A daemon missing the spawn permit can still serve a
-                    // shell that it already owns, using its available attach.
                     spawn_pty_for_session(app.handle().clone(), original.clone());
                     let list = request(&mut lines).await;
                     let ClientRequest::List { request_id } = list else {
@@ -7110,8 +6273,6 @@ mod tests {
                     }), Some((true, original_restart_token, existing.shell_id, Some(existing.pid))));
                     assert_fixture_shell_accepts_input(&mut lines, &mut write, &terminal.sessions, &original).await;
 
-                    // A desktop relaunch loses in-memory provenance and the
-                    // local PTY. Its layout and the older daemon survive.
                     state::flush_persisted_state(&layout).unwrap();
                     terminate_pty_session(app.handle(), &terminal.sessions, &local);
                     let old_client = remove_session_runtime(&terminal.sessions, &original).unwrap()
@@ -7198,8 +6359,6 @@ mod tests {
             };
             assert_eq!(session_id, new_session);
             assert_eq!(spawning, shell_id);
-            // The daemon has accepted the spawn, but the app has neither a
-            // spawn reply nor an attached runtime when the pane is closed.
             let fallback = close_terminal_session_sync(
                 app.handle().clone(), app.state(), app.state(), new_session.clone(), None,
             ).unwrap();
@@ -7452,8 +6611,6 @@ mod tests {
                     | InheritedRestartCase::TokenlessLostCloseBeforeApplication
             ) {
                 use crate::pty_daemon::PtyDaemonClient;
-                // Keep a separate subscription to the same daemon so the
-                // transport failure under test affects only the target RPC.
                 let client = PtyDaemonClient::connect(&socket_path).await.unwrap();
                 let (peer, _) = listener.accept().await.unwrap();
                 let (read, mut write) = peer.into_split();
@@ -7496,8 +6653,6 @@ mod tests {
             };
 
             if matches!(case, InheritedRestartCase::TokenlessLostCloseBeforeApplication) {
-                // Lose the original socket while both shells are live. Retry
-                // can journal Close intent but cannot deliver it on that socket.
                 drop(lines);
                 drop(write);
                 while !matches!(
@@ -7549,8 +6704,6 @@ mod tests {
                 return;
             }
 
-            // A real daemon exit preserves the pane's last restart token and
-            // removes only its attachment. The sibling keeps the same socket.
             let attachment_id = guarded_shells.then(|| attachments[&restarting]);
             let mut frame = serde_json::to_vec(&Frame::Event(ServerEvent::Exited {
                 session_id: restarting.clone(),
@@ -7597,8 +6750,6 @@ mod tests {
                 let pending = db.pending_local_terminal_restart(&workspace_id, &restarting).unwrap().unwrap();
                 assert_eq!(pending.shell_id, exited.shell_id);
                 assert!(!pending.acknowledged);
-                // The daemon has retired this exact shell. Close only the
-                // request socket before its reply and keep its listener.
                 drop(lines);
                 drop(write);
                 let (socket, _) = listener.accept().await.unwrap();
@@ -7777,8 +6928,6 @@ mod tests {
 /bin/mv resume.tmp resume.report
 "#,
             ).unwrap();
-            // The original command can come from the layout. Only the
-            // predecessor's scrollback knows its actual CWD and run ID.
             assert!(restored.update_terminal_session_command(&retired.session_id, RESUME_COMMAND.into()));
             crate::scrollback::save_scrollback(&crate::scrollback::ScrollbackPayload {
                 pane_id: saved_pane.clone().unwrap(),
@@ -7846,8 +6995,6 @@ mod tests {
                             }).await;
                         }
                         ClientRequest::List { request_id } => {
-                            // The original daemon already retired the target.
-                            // An empty result for it is separate from the proof.
                             send_daemon_fixture_response(&mut write, ServerResponse::Listed {
                                 request_id, sessions: vec![surviving.clone()],
                             }).await;
@@ -8125,8 +7272,6 @@ mod tests {
         let db = app.state::<DatabaseStore>();
         let layout = app.state::<AppStateStore>();
         let sessions = &app.state::<PtyState>().inner().sessions;
-        // This sibling has a pending runtime, but the dormant shell's UUID
-        // remains known only to the file-backed ownership table.
         let sibling_token = try_reserve_session_spawn(sessions, &sibling.0).unwrap();
         let before = serde_json::to_value(layout.snapshot()).unwrap();
         let fault = rusqlite::Connection::open(&db_path).unwrap();
@@ -8186,7 +7331,6 @@ mod tests {
                 app.manage(DatabaseStore::test_file(&db_path));
                 app.manage(layout);
 
-                // Startup has never visited or hydrated this workspace.
                 assert!(app.state::<PtyState>().sessions.lock().unwrap().is_empty());
                 let fallback = tokio::time::timeout(Duration::from_secs(10),
                     crate::commands::workspace::close_workspace(
@@ -8414,9 +7558,6 @@ mod tests {
                 }).await;
                 None
             } else {
-                // A rejected handshake triggers a fresh daemon attempt. The
-                // isolated socket directory cannot be created over a file, so
-                // client acquisition fails before it can launch a process.
                 let socket_dir = socket_dir().unwrap();
                 assert!(socket_dir.starts_with(&root));
                 let parked = socket_dir.with_file_name("unavailable-daemon");
@@ -8478,7 +7619,6 @@ mod tests {
     fn bind_unresponsive_daemon_fixture(root: &std::path::Path) -> std::os::unix::net::UnixListener {
         use crate::pty_daemon::manifest::{write_manifest, DaemonManifest};
 
-        // Let callers dial without ever completing a handshake or close.
         let socket_path = root.join("offline-daemon.sock");
         let listener = std::os::unix::net::UnixListener::bind(&socket_path).unwrap();
         write_manifest(&DaemonManifest {
@@ -8504,8 +7644,6 @@ mod tests {
             return;
         }
 
-        // The first app's cleanup worker must be gone before the new app
-        // has a chance to access the recovered daemon.
         run_close_fixture_process(TEST, CLOSING_PROCESS);
         tauri::async_runtime::block_on(assert_exact_close_replays(INSTALLED_CLOSE_DB, None));
     }
@@ -8583,8 +7721,6 @@ mod tests {
                 };
                 assert_eq!(session_id, job.session_id);
                 assert_eq!(shell_id, job.shell_id);
-                // A later shell can use the same session ID. The daemon only
-                // removes the currently installed shell when the UUID matches.
                 let mut installed = Some(replacement.unwrap_or(job.shell_id));
                 if installed == Some(shell_id) {
                     installed = None;
@@ -8776,12 +7912,9 @@ mod tests {
                             if acknowledged_old_close {
                                 let closed = ServerResponse::Closed { request_id, attachment_id: None };
                                 send_daemon_fixture_response(&mut write, closed).await;
-                                // A successful close here must take the ordinary
-                                // restart path, with the original socket still healthy.
                                 let _ = old_finished.await;
                             } else {
                                 close_pane(session_id);
-                                // Drop the old connection before acting on Close.
                             }
                         });
                         old.hello().await.unwrap();
@@ -8912,7 +8045,6 @@ mod tests {
                                 },
                                 ("list_disconnect", ClientRequest::List { .. }) => {
                                     daemon_close_pane(surviving_id.clone());
-                                    // The close must survive a dropped List response.
                                     continue;
                                 }
                                 ("attach", ClientRequest::AttachOwned { request_id, session_id, shell_id }) => {
@@ -8927,7 +8059,6 @@ mod tests {
                                 ("attach_disconnect", ClientRequest::AttachOwned { session_id, shell_id, .. }) => {
                                     assert_eq!(session_id, surviving_id);
                                     assert_eq!(shell_id, owned_shell_id);
-                                    // The daemon may have attached before the response was lost.
                                     continue;
                                 }
                                 ("prepare", ClientRequest::PrepareOwnedSpawn { request_id, session_id, shell_id }) => {
@@ -8939,8 +8070,6 @@ mod tests {
                                 ("prepare_conflict", ClientRequest::PrepareOwnedSpawn { request_id, session_id, shell_id }) => {
                                     assert_eq!(session_id, surviving_id);
                                     assert_ne!(shell_id, owned_shell_id);
-                                    // The first SpawnOwned still owns the active spawn
-                                    // slot, but will only appear in List once installed.
                                     ServerResponse::Error {
                                         request_id,
                                         message: format!("session {session_id} already exists in daemon"),
@@ -8957,7 +8086,6 @@ mod tests {
                                 ("spawn_disconnect", ClientRequest::SpawnOwned { session_id, shell_id, .. }) => {
                                     assert_eq!(session_id, surviving_id);
                                     assert_eq!(shell_id, owned_shell_id);
-                                    // Leave this UUID active across the lost reply.
                                     continue;
                                 }
                                 ("close", ClientRequest::CloseOwned { request_id, session_id, shell_id }) => {
@@ -8973,8 +8101,6 @@ mod tests {
                             disconnect_requested.await.unwrap();
                             drop(lines);
                             drop(write);
-                            // Keep the endpoint bound but give the first app no
-                            // way to complete a reconnect during the outage.
                             finished.await.unwrap();
                             drop(listener);
                             return;
@@ -9093,13 +8219,8 @@ mod tests {
 
     #[test]
     fn try_reserve_session_spawn_succeeds_again_after_runtime_removed() {
-        // The error early-return paths in spawn_pty_for_session call
-        // remove_session_runtime to drop the placeholder. After that, the
-        // next caller must be able to reserve again so a real retry / restart
-        // path works.
         let sessions = make_spawn_sessions();
         assert!(try_reserve_session_spawn(&sessions, "retry-id").is_some());
-        // Simulate the error early-return cleanup.
         remove_session_runtime(&sessions, "retry-id");
         assert!(
             try_reserve_session_spawn(&sessions, "retry-id").is_some(),
@@ -9114,7 +8235,6 @@ mod tests {
             let _reservation = SessionSpawnReservation::try_new(&sessions, "timeout-id", None)
                 .expect("first daemon spawn owns the reservation");
             assert!(is_session_spawn_active(&sessions, "timeout-id"));
-            // A daemon RPC timeout/error/cancel returns through this scope.
         }
         assert!(
             !is_session_spawn_active(&sessions, "timeout-id"),
@@ -9132,8 +8252,6 @@ mod tests {
         let reservation = SessionSpawnReservation::try_new(&sessions, "late-attach", None)
             .expect("daemon spawn owns the reservation");
 
-        // Model attach_pty_output racing a slow daemon RPC: the pane subscribes
-        // after the placeholder was created but before timeout drops the guard.
         let received: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::new()));
         let received_by_channel = received.clone();
         let channel: Channel<Vec<u8>> = Channel::new(move |body| {
@@ -9145,8 +8263,6 @@ mod tests {
         });
         attach_subscriber(&sessions, "late-attach", channel);
 
-        // Dropping represents daemon timeout/error. Cleanup must clear the
-        // reservation but retain the subscriber-bearing runtime in place.
         drop(reservation);
         assert!(!is_session_spawn_active(&sessions, "late-attach"));
         assert_eq!(
@@ -9156,8 +8272,6 @@ mod tests {
             Some(1),
         );
 
-        // The local fallback can reserve the same id and its first output still
-        // reaches the pane that attached during the failed daemon attempt.
         assert!(try_reserve_session_spawn(&sessions, "late-attach").is_some());
         queue_or_send_output(&sessions, "late-attach", b"fallback-ready".to_vec());
         assert_eq!(*received.lock().unwrap(), vec![b"fallback-ready".to_vec()]);
@@ -9225,16 +8339,12 @@ mod tests {
 
     #[test]
     fn try_reserve_session_spawn_blocks_when_writer_already_set() {
-        // Once a session is fully running (writer/master populated, is_spawning
-        // cleared) a fresh `spawn_pty_for_session` call MUST also lose the
-        // reservation race so we never double-spawn.
         let sessions = make_spawn_sessions();
         with_session_runtime(
             &sessions,
             "running-id",
             || SessionRuntime::new("running-id"),
             |rt| {
-                // Use a no-op Write impl as a stand-in for a real PTY writer.
                 struct NoopWriter;
                 impl std::io::Write for NoopWriter {
                     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -9256,8 +8366,6 @@ mod tests {
 
     #[test]
     fn try_reserve_session_spawn_only_one_winner_under_thread_race() {
-        // Smoke-test the lock semantics: 16 threads all race to reserve the
-        // same session id. Exactly one must win.
         let sessions = make_spawn_sessions();
         let session_id = "thread-race".to_string();
         let mut handles = Vec::new();
@@ -9285,16 +8393,9 @@ mod tests {
     #[test]
     fn is_session_spawn_active_reflects_lifecycle_states() {
         let sessions = make_spawn_sessions();
-        // No entry → not active.
         assert!(!is_session_spawn_active(&sessions, "lifecycle"));
-        // Reserved → active.
         assert!(try_reserve_session_spawn(&sessions, "lifecycle").is_some());
         assert!(is_session_spawn_active(&sessions, "lifecycle"));
-        // Cleared (success path simulation) → still active because writer/
-        // master would be populated by the real spawn flow. Here we just
-        // clear is_spawning and check the helper still says "active" iff
-        // writer or master is populated. We're not setting them here, so
-        // is_session_spawn_active should now be false.
         with_session_runtime(
             &sessions,
             "lifecycle",
@@ -9309,8 +8410,6 @@ mod tests {
         );
     }
 
-    // ── Active-workspace gating tests (Bug 1a) ───────────────────
-
     #[test]
     fn collect_workspace_session_ids_returns_only_target_workspace() {
         let ws_a = test_workspace_with_pane("ws-a", "a", "/a", None, None, None, "sess-a");
@@ -9322,8 +8421,6 @@ mod tests {
 
         assert_eq!(a_ids, vec!["sess-a".to_string()]);
         assert_eq!(b_ids, vec!["sess-b".to_string()]);
-        // A stale workspace id during startup hydration must hydrate nothing
-        // rather than a different workspace.
         assert!(collect_workspace_session_ids(&snapshot, "ws-does-not-exist").is_empty());
     }
 
@@ -9356,21 +8453,10 @@ mod tests {
         let snapshot = test_snapshot("ws-tree", vec![ws]);
 
         let ids = collect_workspace_session_ids(&snapshot, "ws-tree");
-        // Order matches the depth-first walk in collect_terminal_sessions;
-        // we just care that BOTH session ids are present so the lazy hydrate
-        // path covers every pane in the workspace.
         assert_eq!(ids.len(), 2);
         assert!(ids.contains(&"s1".to_string()));
         assert!(ids.contains(&"s2".to_string()));
     }
-
-    // -- process-group kill tests -----------------------------------------------
-    //
-    // These tests spawn real processes through a real PTY and verify that
-    // `kill_session_tree` / `terminate_pty_session` / `SessionRuntime::drop`
-    // actually terminate the child (and its children). They are `#[cfg(unix)]`
-    // because `kill_session_tree` is only meaningful on Unix, and `#[serial]`
-    // so they do not interact with any other test that might spawn processes.
 
     #[cfg(unix)]
     mod process_kill {
@@ -9399,9 +8485,6 @@ mod tests {
             err != Some(libc::ESRCH)
         }
 
-        /// Poll `is_alive` for up to `timeout` and return whether the pid
-        /// became unreachable within that window. Use this ONLY for pids we
-        /// do not own (orphaned grandchildren reaped by init).
         fn wait_until_gone(pid: i32, timeout: Duration) -> bool {
             let start = Instant::now();
             while start.elapsed() < timeout {
@@ -9426,19 +8509,15 @@ mod tests {
             let start = Instant::now();
             while start.elapsed() < timeout {
                 match child.try_wait() {
-                    Ok(Some(_)) => return true, // exited + reaped
-                    Ok(None) => {}              // still running
-                    Err(_) => return true,      // reaping error ≈ already gone
+                    Ok(Some(_)) => return true,
+                    Ok(None) => {}
+                    Err(_) => return true,
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
             matches!(child.try_wait(), Ok(Some(_)) | Err(_))
         }
 
-        /// Spawn a command on a fresh PTY pair and return `(child, pid)`.
-        /// Dropping the returned `Child` does not kill the process — we
-        /// keep it alive so the tests can call `wait()` themselves to avoid
-        /// leaving zombies behind.
         fn spawn_on_pty(cmd: CommandBuilder) -> (Box<dyn portable_pty::Child + Send + Sync>, u32) {
             let pty = native_pty_system()
                 .openpty(PtySize {
@@ -9449,8 +8528,6 @@ mod tests {
                 })
                 .expect("openpty");
             let child = pty.slave.spawn_command(cmd).expect("spawn");
-            // Drop the slave side — we don't need it; the spawned process
-            // already inherited its fds.
             drop(pty.slave);
             let pid = child.process_id().expect("child pid");
             // Leak the master so the PTY fds stay open for the lifetime of
@@ -9460,9 +8537,6 @@ mod tests {
             (child, pid)
         }
 
-        /// A process that owns its terminal is "at a prompt"; once a
-        /// job-control shell runs a command, that command is the foreground
-        /// job and is reported by name.
         #[test]
         #[serial]
         #[cfg(target_os = "linux")]
@@ -9473,8 +8547,6 @@ mod tests {
             kill_session_tree(idle_pid);
             wait_child_gone(&mut idle, Duration::from_secs(2));
 
-            // `set -m` turns on job control, so the shell moves `sleep` into
-            // its own process group and hands it the terminal.
             let mut cmd = CommandBuilder::new("sh");
             cmd.arg("-c");
             cmd.arg("set -m; sleep 3600");
@@ -9486,7 +8558,6 @@ mod tests {
                 job = read_foreground_job(shell_pid);
             }
 
-            // The job sits in its own group, out of reach of the shell's killpg.
             let stat = std::fs::read_to_string(format!("/proc/{shell_pid}/stat")).ok();
             if let Some((_, tpgid)) = stat.as_deref().and_then(parse_stat_pgrp_tpgid) {
                 if tpgid > 1 {
@@ -9507,9 +8578,6 @@ mod tests {
         #[test]
         #[serial]
         fn test_kill_session_tree_kills_grandchild() {
-            // We need to keep the master side of the PTY around so we can
-            // read the grandchild PID the shell prints, so we spawn inline
-            // instead of using `spawn_on_pty`.
             let pty = native_pty_system()
                 .openpty(PtySize {
                     rows: 24,
@@ -9520,15 +8588,12 @@ mod tests {
                 .expect("openpty");
             let mut cmd = CommandBuilder::new("sh");
             cmd.arg("-c");
-            // Shell backgrounds sleep, prints its PID on a marker line,
-            // then waits forever. We parse the marker to learn the PID.
             cmd.arg("sleep 3600 & echo GRANDCHILD_PID=$! && wait");
             let mut child = pty.slave.spawn_command(cmd).expect("spawn");
             drop(pty.slave);
             let shell_pid = child.process_id().expect("shell pid");
             let mut reader = pty.master.try_clone_reader().expect("reader");
 
-            // Read PTY output until we see the marker line.
             let mut buf = [0u8; 1024];
             let mut accumulated = Vec::new();
             let start = Instant::now();
@@ -9569,7 +8634,6 @@ mod tests {
 
             kill_session_tree(shell_pid);
 
-            // Shell is ours → use try_wait to reap the zombie.
             assert!(
                 wait_child_gone(&mut child, Duration::from_secs(2)),
                 "shell pid {shell_pid} should be exited + reaped \
@@ -9596,19 +8660,13 @@ mod tests {
         fn test_kill_session_tree_esrch_is_ok() {
             let cmd = CommandBuilder::new("true");
             let (mut child, pid) = spawn_on_pty(cmd);
-            // Wait for `true` to exit naturally.
             let _ = child.wait();
-            // Give the kernel a moment to fully tear down the process entry.
             std::thread::sleep(Duration::from_millis(50));
             assert!(!is_alive(pid as i32), "true should be gone after wait");
 
-            // Should complete without panicking and without extra stderr.
             kill_session_tree(pid);
         }
 
-        /// `Drop for SessionRuntime` is the safety net for code paths that
-        /// forget to clear `child_pid`. Construct a runtime with a live PID,
-        /// drop it, and assert the child is exited + reaped.
         #[test]
         #[serial]
         fn test_session_runtime_drop_kills_live_child() {
@@ -9619,7 +8677,6 @@ mod tests {
 
             let mut runtime = SessionRuntime::new("drop-test");
             runtime.child_pid = Some(pid);
-            // Drop runs here → warning printed to stderr, process killed.
             drop(runtime);
 
             assert!(
@@ -9628,17 +8685,11 @@ mod tests {
             );
         }
 
-        /// `terminate_pty_session` must be idempotent — calling it twice on
-        /// the same id removes the runtime the first time and no-ops the
-        /// second, matching the `HashMap::remove` semantics that protect
-        /// us from races with the waiter thread.
         #[test]
         #[serial]
         fn test_terminate_pty_session_double_call_is_noop() {
             let app = tauri::test::mock_app();
             let sessions = make_sessions();
-            // Insert a runtime with no child_pid so the helper exits
-            // cleanly without trying to signal anything.
             with_session_runtime(
                 &sessions,
                 "double",
@@ -9682,16 +8733,10 @@ mod tests {
                  and `killpg` now targets Codemux's own process group."
             );
 
-            // Clean up.
             kill_session_tree(pid);
             let _ = wait_child_gone(&mut child, Duration::from_secs(2));
         }
 
-        /// Soak test: spawn 10 independent PTY sessions with long-running
-        /// sleeps, tear each one down through `terminate_pty_session`, and
-        /// assert all 10 PIDs are gone. Exercises the HashMap mutex + kill
-        /// path under burst load and catches any per-session leak that
-        /// single-session tests would miss.
         #[test]
         #[serial]
         fn test_soak_ten_sessions_no_leaks() {
@@ -9705,9 +8750,6 @@ mod tests {
                 let mut cmd = CommandBuilder::new("sleep");
                 cmd.arg("3600");
                 let (child, pid) = spawn_on_pty(cmd);
-                // Insert a runtime with the real pid so `terminate_pty_session`
-                // has something to find and kill. Master/writer are set to
-                // None — this test exercises the kill path, not I/O.
                 let session_id = format!("soak-{i}");
                 with_session_runtime(
                     &sessions,
@@ -9720,18 +8762,14 @@ mod tests {
                 children.push((child, pid));
             }
 
-            // Confirm every child is alive before we kill them.
             for (_, pid) in &children {
                 assert!(is_alive(*pid as i32), "soak child {pid} should be alive");
             }
 
-            // Tear them all down through the public helper.
             for i in 0..N {
                 terminate_pty_session(app.handle(), &sessions, &format!("soak-{i}"));
             }
 
-            // Every runtime should be gone from the map, and every child
-            // should be reaped within 2s.
             {
                 let guard = sessions.lock().unwrap();
                 for i in 0..N {
@@ -9830,16 +8868,12 @@ mod tests {
                 "detached child must not share the shell's pgid — that's the point of setsid"
             );
 
-            // Kill the shell's process group. The detached grandchild
-            // should survive because it's in a different pgid.
             kill_session_tree(shell_pid);
             assert!(
                 wait_child_gone(&mut child, Duration::from_secs(2)),
                 "shell pid {shell_pid} should still be killed by killpg"
             );
 
-            // The detached grandchild is STILL alive — this is the limitation.
-            // Give the scheduler a moment, then assert.
             std::thread::sleep(Duration::from_millis(100));
             assert!(
                 is_alive(detached_pid as i32),
@@ -9855,7 +8889,6 @@ mod tests {
             // SAFETY: plain POSIX kill; detached_pid is a pid we own
             // transitively and are now cleaning up after the test.
             unsafe { libc::kill(detached_pid as i32, libc::SIGKILL) };
-            // Let init reap it.
             let _ = wait_until_gone(detached_pid as i32, Duration::from_secs(2));
 
             std::mem::forget(pty.master);
@@ -9871,10 +8904,6 @@ mod tests {
         // everything we spawned (the witness sleep, plus the test runner
         // itself) would die.
 
-        /// `kill_session_tree` must refuse pid 0 (`killpg(0, ...)` signals the
-        /// caller's own process group) and pid 1 (init / the container
-        /// entrypoint, never a PTY child we spawned). If either reached
-        /// killpg, the witness — and likely the test runner — would die.
         #[test]
         #[serial]
         fn test_kill_session_tree_rejects_pid_zero_and_one() {
@@ -9896,36 +8925,17 @@ mod tests {
             let _ = wait_child_gone(&mut witness, Duration::from_secs(2));
         }
 
-        // -- terminate_pty_session edge paths ----------------------------
-
-        // -- SessionRuntime Drop ------------------------------------------
-
-        // -- documented gaps (ignored stubs) -----------------------------
-
     }
-
-    // ── tail_pty_output (terminal_read core) ───────────────────────────
-    //
-    // `tail_pty_output` is the pure line-tailing helper inside
-    // `read_terminal_output`, which is the body of the `read_terminal`
-    // socket command and the `terminal_read` MCP tool. Anything we
-    // assert here is also the wire-format contract those callers see.
 
     #[test]
     fn tail_pty_output_cases() {
         let ten_lines = (1..=10).map(|i| format!("line-{i}")).collect::<Vec<_>>().join("\n");
-        // (input, cap, data, total_lines, lines_returned, truncated)
         let cases: [(&[u8], usize, &str, usize, usize, bool); 6] = [
-            // `"".split('\n')` yields one empty line: total_lines >= 1 always.
             (b"", 200, "", 1, 1, false),
             (b"alpha\nbeta\ngamma", 200, "alpha\nbeta\ngamma", 3, 3, false),
-            // CRLF from Windows PTYs or agents is normalized.
             (b"first\r\nsecond\r\nthird", 200, "first\nsecond\nthird", 3, 3, false),
-            // The trailing window, flagged so callers need not diff counts.
             (ten_lines.as_bytes(), 3, "line-8\nline-9\nline-10", 10, 3, true),
-            // A cap of 0 is clamped to 1 so `lines[start..]` cannot panic.
             (b"alpha\nbeta\ngamma", 0, "gamma", 3, 1, true),
-            // Partial UTF-8 from a raw PTY is replaced, never a panic.
             (b"alpha\n\xFF\xFE\xFD\nbeta", 200, "alpha\n\u{FFFD}\u{FFFD}\u{FFFD}\nbeta", 3, 3, false),
         ];
         for (raw, cap, data, total, returned, truncated) in cases {
@@ -9959,11 +8969,6 @@ mod tests {
     fn read_terminal_output_no_active_session_errors() {
         let pty = PtyState::default();
         let app = crate::state::AppStateStore::default();
-        // `default_app_state()` seeds a CWD workspace with an active
-        // surface, so `active_terminal_session_id()` returns Some.
-        // Wipe that so the no-active-session fallback fires — vexis-agent
-        // calls `terminal_read` without a session_id when it wants the
-        // focused pane, and we need a stable error if nothing is focused.
         app.clear_workspaces();
         let err =
             read_terminal_output(&pty, &app, None, None).expect_err("no active session must error");
@@ -9983,9 +8988,6 @@ mod tests {
             "sess-read",
             || SessionRuntime::new("sess-read"),
             |runtime| {
-                // Simulate two PTY chunks: the agent's prompt and a tool
-                // output line. The helper should glue them together in
-                // order, not interleave or sort.
                 runtime.pending_output.push_back(b"hello\n".to_vec());
                 runtime.pending_output.push_back(b"world".to_vec());
             },
@@ -10002,12 +9004,6 @@ mod tests {
 
     #[test]
     fn read_terminal_output_default_when_lines_none() {
-        // The `read_terminal` socket-command arm passes `lines` straight
-        // through as `Option<usize>`. When the MCP caller omits the
-        // argument entirely, this must use `READ_TERMINAL_DEFAULT_LINES`
-        // (200) — not 0, not the cap. Builds 250 lines of buffered
-        // output and asks for the default; expect 200 returned with
-        // `truncated=true` and 250 total.
         let pty = PtyState::default();
         let app = crate::state::AppStateStore::default();
 
@@ -10033,19 +9029,11 @@ mod tests {
             out.truncated,
             "older lines beyond the default must be dropped"
         );
-        // 250 lines of "ln-N\n" + the trailing empty split = 251 total.
         assert_eq!(out.total_lines, 251);
     }
 
     #[test]
     fn read_terminal_output_clamps_to_max() {
-        // Even if the dispatcher passes `Some(usize::MAX)` (a brain
-        // ignoring the schema cap), the helper must clamp to
-        // `READ_TERMINAL_MAX_LINES` (5000). Asks for 1_000_000 lines
-        // against a tiny buffer; expect the full buffer back (since
-        // it's under the cap) but also assert the cap path was taken
-        // by checking the helper accepted a value larger than the cap
-        // without panicking and without returning more than the cap.
         let pty = PtyState::default();
         let app = crate::state::AppStateStore::default();
 
@@ -10054,7 +9042,6 @@ mod tests {
             "sess-clamp",
             || SessionRuntime::new("sess-clamp"),
             |runtime| {
-                // 6000 lines so we can prove the cap fires.
                 let bulk = (1..=6000)
                     .map(|i| format!("ln-{i}\n"))
                     .collect::<Vec<_>>()

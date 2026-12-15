@@ -23,7 +23,6 @@ describe("renderer plugin API compatibility", () => {
 
   it("validates requirements supplied by untyped JavaScript", () => {
     const malformed: unknown[] = ["ui.react", 42, { name: "ui.react" }];
-    // Reflect models the actual untyped export without blessing it as a typed plugin.
     for (const capabilities of malformed) {
       const requirements = Object.assign({}, { capabilities });
       expect(Reflect.apply(rendererPluginCompatibility, undefined, [requirements]).available).toBe(false);

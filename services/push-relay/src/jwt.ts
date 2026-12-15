@@ -12,7 +12,6 @@ export function base64url(input: ArrayBuffer | Uint8Array | string): string {
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-/** Decodes a PKCS8 PEM. Tolerates literal "\n" sequences from env vars / JSON. */
 export function pemToDer(pem: string): ArrayBuffer {
   const b64 = pem
     .replace(/\\n/g, "\n")
@@ -43,7 +42,6 @@ export function importPrivateKey(pem: string, alg: JwtAlg): Promise<CryptoKey> {
   ]);
 }
 
-/** WebCrypto ECDSA already yields raw r||s (64 bytes), which is exactly JWS ES256. */
 export async function signJwt(
   key: CryptoKey,
   header: { alg: JwtAlg } & Record<string, string>,

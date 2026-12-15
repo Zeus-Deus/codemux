@@ -1,7 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 
-/** Transient dialogs must not reopen or restore focus when retained transcript
- * effects reconnect. Ordinary rerenders keep the dialog and its owner intact. */
 export function useDismissOnDisconnect(open: boolean, onOpenChange: (open: boolean) => void) {
   const committed = useRef({ open, onOpenChange });
   useLayoutEffect(() => {

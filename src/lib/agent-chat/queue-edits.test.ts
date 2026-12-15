@@ -20,7 +20,6 @@ function queue(ids: string[]): ChatThreadState {
   return state;
 }
 
-/** Queued ids as rendered: by seq, the transcript's order. */
 function rendered(state: ChatThreadState): string[] {
   return state.messages
     .filter((m): m is UserMessageItem => m.kind === "user_message" && !!m.queued)
@@ -55,9 +54,7 @@ describe("queued turn edits", () => {
     });
     expect(rendered(state)).toEqual(["c", "a", "b"]);
     expect(queuedMessages(state.messages).map((m) => m.queued!.queuedId)).toEqual(["c", "a", "b"]);
-    // The running turn above the queue does not move.
     expect(state.messages[0]).toBe(before.messages[0]);
-    // Ids that already left the queue are skipped.
     const partial = applyEvent(state, {
       type: "queued_turns_reordered",
       thread_id: "t",
@@ -123,7 +120,6 @@ describe("reconcileQueuedTurns", () => {
         type: "turn_queued", thread_id: "t", queued_id: id, client_nonce: `nonce-${id}`, text: `saved ${id}`,
       });
     }
-    // Another client edited c, moved it first and removed b.
     const next = reconcileQueuedTurns(state, "t", [
       { ...row("c", false), text: "edited elsewhere" },
       row("a", false),
@@ -151,7 +147,6 @@ describe("reconcileQueuedTurns", () => {
     state = applyEvent(state, {
       type: "turn_queued", thread_id: "t", queued_id: "live-c", client_nonce: "nonce-c", text: "c",
     });
-    // Sending the saved turn behind the running one re-keys its bubble.
     state = applyEvent(state, {
       type: "turn_queued", thread_id: "t", queued_id: "live-a", client_nonce: "nonce-s1", text: "saved s1",
     });

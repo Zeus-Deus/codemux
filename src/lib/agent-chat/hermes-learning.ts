@@ -1,8 +1,5 @@
 import type { ToolCallItem } from "./types";
 
-/** Recognize the official ACP completion formatter, never assistant prose or a tool start.
- * Batch `manage` output omits per-operation success; it cannot certify creation/update.
- */
 export function hermesLearningLabel(item: ToolCallItem): string | null {
   if (item.status !== "done" || !item.input || typeof item.input !== "object" || !("hermesAcp" in item.input)) return null;
   if (!Array.isArray(item.result_content)) return null;

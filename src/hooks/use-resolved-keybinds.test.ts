@@ -25,13 +25,12 @@ describe("resolveKeybinds", () => {
 
   it("unknown IDs in overrides are ignored", () => {
     const result = resolveKeybinds({ unknownAction: "Ctrl+X" });
-    // Should not throw and should not create a new entry
     expect(result.keybindMap.has("unknownAction")).toBe(false);
   });
 
   it("detects conflicts when two actions share a combo", () => {
     const result = resolveKeybinds({
-      commandPalette: "Ctrl+Shift+P", // conflicts with fileSearch default
+      commandPalette: "Ctrl+Shift+P",
     });
     expect(result.conflicts.length).toBeGreaterThan(0);
     const conflict = result.conflicts.find((c) => c.combo === "Ctrl+Shift+P");
@@ -55,8 +54,6 @@ describe("resolveKeybinds", () => {
   });
 
   describe("conflict override → reset flow", () => {
-    // Simulates: user rebinds fileSearch to Ctrl+K (commandPalette's default),
-    // confirms conflict → commandPalette gets unbound → then resets commandPalette.
     const CONFLICT_OVERRIDES = { fileSearch: "Ctrl+K", commandPalette: "" };
 
     it("unbound-via-conflict action has isCustom=true", () => {
@@ -74,7 +71,6 @@ describe("resolveKeybinds", () => {
     });
 
     it("resetting the unbound action restores its default", () => {
-      // Simulate removeOverride("commandPalette"): delete the key
       const afterReset = { fileSearch: "Ctrl+K" };
       const result = resolveKeybinds(afterReset);
       const entry = result.keybindMap.get("commandPalette")!;

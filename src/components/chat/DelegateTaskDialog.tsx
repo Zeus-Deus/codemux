@@ -112,7 +112,6 @@ export function DelegateTaskDialog(props: DelegateTaskDialogProps) {
     const active = () => token === operation.current && latest.current.open && latest.current.paneId === paneId && latest.current.threadId === threadId && latest.current.writable && isDelegationPaneOwner(paneId, threadId);
     const assertTarget = () => {
       if (!active()) throw new Error('Conversation changed or is now read-only. No further remote action was sent.');
-      // A durable task ID needs only identity-scoped local journal readback.
       if (attempt.current?.taskId) return;
       if (!selectedHost) throw new Error('The selected host is unavailable.');
       const host = useHostsStore.getState().hosts.find(item => item.id === selectedHost.id);

@@ -1,8 +1,3 @@
-// Combine live sync events with an initial snapshot and a refresh after
-// each manual command settles. Skipped syncs and IPC failures may emit
-// no completion event, so optimism tracks pending commands separately.
-// Convert wire-format millis fields to Dates for the display component.
-
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import type { UnlistenFn } from "@/tauri/events";
@@ -17,18 +12,12 @@ export type SyncStateKind = "idle" | "syncing" | "error";
 
 export interface SyncStatusUI {
   state: SyncStateKind;
-  /** Populated when `state === "idle"` and the engine has run at
-   *  least once this process; null on first launch. */
   lastSyncAt: Date | null;
-  /** Populated only while `state === "syncing"`. */
   startedAt: Date | null;
-  /** Populated only when `state === "error"`. */
   lastError: string | null;
-  /** Wall-clock time of the failure. */
   errorAt: Date | null;
 }
 
-// Adapt the wrapper's Tauri events to payload callbacks.
 const onSkillsSyncStateChanged = (
   cb: (payload: SkillsSyncStateSnapshot) => void,
 ): Promise<UnlistenFn> =>
@@ -79,8 +68,6 @@ export function useSkillsSyncStatus(): {
   const refreshStatus = useCallback(async () => {
     const lifecycle = lifecycleRef.current;
     if (!lifecycle) return;
-    // A newer read or live event supersedes this snapshot. The lifecycle
-    // identity also rejects requests from before a Strict Mode remount.
     const revision = ++lifecycle.revision;
     try {
       const snap = await skillsSyncStatus();
@@ -89,7 +76,6 @@ export function useSkillsSyncStatus(): {
       }
     } catch (err) {
       if (lifecycleRef.current === lifecycle && lifecycle.revision === revision) {
-        // Keep the last known state, or the skeleton before the first read.
         // eslint-disable-next-line no-console
         console.warn("[skills_sync] status fetch failed:", err);
       }
@@ -113,8 +99,6 @@ export function useSkillsSyncStatus(): {
         return;
       }
       unlisten = fn;
-      // Subscribe before reading so a completion cannot fall in the gap.
-      // A live event already received during registration takes precedence.
       if (!hasLiveStatus) void refreshStatus();
     }).catch((err) => {
       if (lifecycleRef.current !== lifecycle) return;
@@ -146,7 +130,6 @@ export function useSkillsSyncStatus(): {
     }
   }, [refreshStatus]);
 
-  // A settled command can still observe another sync in progress.
   const isSyncing = pendingSyncs > 0 || status?.state === "syncing";
 
   return { status, syncNow, isSyncing };

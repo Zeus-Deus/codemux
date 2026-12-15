@@ -18,7 +18,6 @@
 import { getCachedWebglProbe } from "@/components/terminal/webgl-renderer-probe";
 import { isLinuxWebKitGtk } from "@/lib/webkit";
 
-/** Interaction kinds. Grows as later phases instrument more paths. */
 export type InteractionKind = "workspace-switch";
 
 export type InteractionPhase =
@@ -46,13 +45,10 @@ export type StartupPhase =
   | "remote-session-ready"
   | "first-paint";
 
-/** Mark metadata is numeric/boolean only so nothing identifying can reach the
- *  diagnostics export by accident. */
 export type TraceMeta = Record<string, number | boolean>;
 
 export interface TraceMark {
   phase: InteractionPhase;
-  /** Offset from the start of the interaction, ms. */
   atMs: number;
   meta?: TraceMeta;
 }
@@ -64,8 +60,6 @@ export interface SubMeasure {
 
 export interface LongTaskRecord {
   entryType: string;
-  /** Offset from the start of the interaction, ms. May be negative if the
-   *  task straddles the click. */
   startMs: number;
   durationMs: number;
 }
@@ -74,14 +68,9 @@ export interface CompletedTrace {
   id: number;
   kind: InteractionKind;
   totalMs: number;
-  /** True when the trace hit the abandon timeout without reaching its final
-   *  phase (e.g. the target pane never mounted). */
   abandoned: boolean;
-  /** Whether every phase required for the release-gate measurement arrived. */
   complete: boolean;
   marks: TraceMark[];
-  /** Consecutive phase deltas, keyed by span label. Missing phases drop the
-   *  span rather than reporting a bogus zero. */
   spans: Record<string, number>;
   subMeasures: SubMeasure[];
   longTasks: LongTaskRecord[];
@@ -100,7 +89,6 @@ export interface KindSummary {
   count: number;
   abandoned: number;
   incomplete: number;
-  /** Fraction of traces excluded from release-gate timing statistics. */
   failureRate: number;
   total: PhaseStats;
   spans: Record<string, PhaseStats>;
@@ -148,30 +136,18 @@ const REQUIRED_PHASES: Record<InteractionKind, InteractionPhase[]> = {
   ],
 };
 
-/** Reaching this phase arms the double-rAF that stamps `painted`. */
 const FINAL_PHASE: Record<InteractionKind, InteractionPhase> = {
   "workspace-switch": "pane-mounted",
 };
 
-/** The phase that closes a painted trace. Since selection paints optimistically,
- *  `painted` now happens in the click's own frame budget — well before the
- *  backend round-trip — so closing on paint alone would throw away exactly the
- *  spans (`invoke`, `delivery`, `commit`) the exit gate is about. */
 const CLOSING_PHASE: Record<InteractionKind, InteractionPhase> = {
   "workspace-switch": "state-committed",
 };
 
 const RING_CAPACITY = 100;
-/** Summary evidence covers the complete 500-switch release sweep while raw
- * phase records stay deliberately smaller for diagnostics payload size. */
 const SUMMARY_RING_CAPACITY = 512;
 const ABANDON_TIMEOUT_MS = 10_000;
-/** How long a painted trace waits for its closing phase. Long enough for a slow
- *  backend round-trip to be attributed, short enough that the trace is not
- *  sitting open absorbing unrelated long-task entries. */
 const POST_PAINT_GRACE_MS = 3_000;
-/** How far back a late long-task entry may be attributed to an already
- *  completed trace. */
 const LONGTASK_LOOKBACK_MS = 1_000;
 const STORAGE_KEY = "codemux:perf-trace";
 
@@ -181,9 +157,6 @@ export interface StartupMark {
   meta?: TraceMeta;
 }
 
-// `performance.now()` is navigation-relative in the browser. Keeping that
-// origin (instead of subtracting an origin created after this module's static
-// import graph evaluated) includes download/parse/evaluation of eager chunks.
 const startupStartedAt =
   typeof performance !== "undefined" && typeof performance.now === "function"
     ? 0
@@ -195,25 +168,19 @@ const startupMarks: StartupMark[] = [
 interface OpenTrace {
   id: number;
   kind: InteractionKind;
-  /** In-memory only — never exported, never logged. */
   target: string | null;
   startedAt: number;
   marks: TraceMark[];
   subMeasures: SubMeasure[];
   longTasks: LongTaskRecord[];
   timeoutHandle: ReturnType<typeof setTimeout> | null;
-  /** Set once the double-rAF is armed, so a repeated final phase can't arm a
-   *  second one. */
   finalizing: boolean;
-  /** Runs out the post-paint grace when the closing phase never arrives. */
   graceHandle: ReturnType<typeof setTimeout> | null;
 }
 
 const openTraces = new Map<number, OpenTrace>();
 const ring: CompletedTrace[] = [];
 const summaryRing: CompletedTrace[] = [];
-/** Parallel to `ring`: absolute end timestamps, kept out of the exported
- *  record because a wall-clock-ish origin is not needed downstream. */
 const ringEndedAt: number[] = [];
 const ringStartedAt: number[] = [];
 let nextId = 0;
@@ -229,13 +196,10 @@ function roundMs(ms: number): number {
   return Math.round(ms * 100) / 100;
 }
 
-// ── Gate ────────────────────────────────────────────────────────────────
-
 function readStorageFlag(): boolean {
   try {
     return typeof localStorage !== "undefined" && localStorage.getItem(STORAGE_KEY) === "1";
   } catch {
-    // Private-mode / sandboxed webview: absent storage just means "off".
     return false;
   }
 }
@@ -252,8 +216,6 @@ export function isInteractionTraceEnabled(): boolean {
   return traceEnabled;
 }
 
-/** Re-read the gate (after flipping the localStorage key at runtime) and/or
- *  force it. Tests use this to exercise the disabled no-op path. */
 export function configureInteractionTrace(options: {
   enabled?: boolean;
   console?: boolean;
@@ -269,8 +231,6 @@ export function configureInteractionTrace(options: {
     stopObservers();
   }
 }
-
-// ── Long task / long animation frame observation ────────────────────────
 
 const OBSERVED_ENTRY_TYPES = ["longtask", "long-animation-frame"] as const;
 let observers: PerformanceObserver[] | null = null;
@@ -329,8 +289,6 @@ function attributeLongEntry(entryType: string, startTime: number, duration: numb
     attributed = true;
   }
   if (attributed) return;
-  // Entries are delivered at the end of the offending task, which can land
-  // just after the double-rAF closed the trace they belong to.
   const cutoff = now() - LONGTASK_LOOKBACK_MS;
   for (let i = ring.length - 1; i >= 0; i -= 1) {
     if (ringEndedAt[i] < cutoff) break;
@@ -344,8 +302,6 @@ function attributeLongEntry(entryType: string, startTime: number, duration: numb
     }
   }
 }
-
-// ── User Timing mirror (so devtools traces line up) ──────────────────────
 
 function userTimingName(trace: OpenTrace, phase: string): string {
   return `codemux/${trace.kind}#${trace.id}/${phase}`;
@@ -376,9 +332,6 @@ function emitUserTimingMeasures(trace: OpenTrace, spans: Record<string, number>)
   }
 }
 
-// ── Trace lifecycle ──────────────────────────────────────────────────────
-
-/** Sentinel returned when tracing is off; every API call with it is a no-op. */
 export const NO_INTERACTION = 0;
 
 export function beginInteraction(
@@ -417,12 +370,6 @@ export function mark(
   recordMark(trace, phase, meta);
 }
 
-/**
- * Mark the newest open trace without holding its id — used by the snapshot
- * listener and the pane mount, neither of which sees the click. `target`
- * scopes the mark to the interaction that asked for that workspace, so an
- * unrelated streaming emit can't steal the `snapshot-received` stamp.
- */
 export function markOpenInteraction(
   phase: InteractionPhase,
   options: { kind?: InteractionKind; target?: string; meta?: TraceMeta } = {},
@@ -444,7 +391,6 @@ const PANE_KIND_CODE: Record<PaneTraceKind, number> = {
   empty: 6,
 };
 
-/** Pane readiness helpers intentionally retain only a numeric kind code. */
 export function markPaneContentReady(
   paneKind: PaneTraceKind,
   options: { target?: string } = {},
@@ -478,7 +424,6 @@ export function markPaneReady(
 
 function findOpenTrace(options: { kind?: InteractionKind; target?: string }): OpenTrace | null {
   let found: OpenTrace | null = null;
-  // Map iteration is insertion-ordered; the last match is the newest trace.
   for (const trace of openTraces.values()) {
     if (options.kind && trace.kind !== options.kind) continue;
     if (options.target !== undefined && trace.target !== null && trace.target !== options.target) {
@@ -497,8 +442,6 @@ function hasMark(trace: OpenTrace, phase: InteractionPhase): boolean {
 }
 
 function recordMark(trace: OpenTrace, phase: InteractionPhase, meta?: TraceMeta): void {
-  // First stamp wins: under sustained backend churn the same phase can be
-  // reached repeatedly, and the first arrival is the one that bounds latency.
   if (hasMark(trace, phase)) return;
   trace.marks.push({ phase, atMs: roundMs(now() - trace.startedAt), meta });
   emitUserTimingMark(trace, phase);
@@ -510,9 +453,6 @@ function recordMark(trace: OpenTrace, phase: InteractionPhase, meta?: TraceMeta)
     });
     return;
   }
-  // The trace closes on the later of "the user saw it" and "the backend
-  // agreed" — in that order for a normal switch, but a slow round-trip
-  // reverses them and both orders have to produce the same decomposition.
   if (
     phase === "painted" ||
     phase === "invoke-returned" ||
@@ -524,9 +464,6 @@ function recordMark(trace: OpenTrace, phase: InteractionPhase, meta?: TraceMeta)
   }
 }
 
-/** Close a trace once it has both painted and reached its closing phase; while
- *  only one of the two has happened, hold it open for the grace period so the
- *  other can still attach. */
 function settleTrace(trace: OpenTrace): void {
   if (!hasMark(trace, "painted")) return;
   if (
@@ -551,7 +488,6 @@ function doubleRaf(fn: () => void): void {
   });
 }
 
-/** Drop an interaction that can never complete (the IPC rejected). */
 export function abandonInteraction(interactionId: number): void {
   if (!traceEnabled || interactionId === NO_INTERACTION) return;
   const trace = openTraces.get(interactionId);
@@ -566,8 +502,6 @@ function computeSpans(trace: OpenTrace): Record<string, number> {
     const from = at.get(def.from);
     const to = at.get(def.to);
     if (from === undefined || to === undefined) continue;
-    // A reordered or manually injected phase is incomplete evidence, not a
-    // negative duration. Omitting it keeps percentile math honest.
     if (to < from) continue;
     spans[def.label] = roundMs(to - from);
   }
@@ -634,15 +568,10 @@ function logSummary(trace: CompletedTrace): void {
   console.info(`[codemux::perf] ${trace.kind} ${parts.join(" ")}`);
 }
 
-// ── Sub-measures (terminal teardown, and later phases' hot blocks) ───────
-
-/** Returns a start stamp, or null when tracing is off. */
 export function startSubMeasure(): number | null {
   return traceEnabled ? now() : null;
 }
 
-/** Attribute a timed block to the innermost open interaction. Dropped when no
- *  interaction is open — the point is attribution, not a second log channel. */
 export function endSubMeasure(
   name: string,
   startedAt: number | null,
@@ -653,8 +582,6 @@ export function endSubMeasure(
   if (!trace) return;
   trace.subMeasures.push({ name, ms: roundMs(now() - startedAt) });
 }
-
-// ── Read-out ─────────────────────────────────────────────────────────────
 
 export function getTraces(): CompletedTrace[] {
   return ring.slice();
@@ -668,7 +595,6 @@ export function clearTraces(): void {
   ringStartedAt.length = 0;
 }
 
-/** Stamp a startup milestone once. Metadata is numeric/boolean only. */
 export function markStartup(phase: StartupPhase, meta?: TraceMeta): void {
   if (!traceEnabled || startupMarks.some((mark) => mark.phase === phase)) return;
   startupMarks.push({ phase, atMs: roundMs(now() - startupStartedAt), meta });
@@ -678,7 +604,6 @@ export function getStartupMarks(): StartupMark[] {
   return startupMarks.map((mark) => ({ ...mark, meta: mark.meta ? { ...mark.meta } : undefined }));
 }
 
-/** Nearest-rank percentile over an unsorted sample. */
 export function nearestRankPercentile(values: number[], percentile: number): number {
   if (values.length === 0) return 0;
   const sorted = values.slice().sort((a, b) => a - b);
@@ -741,7 +666,6 @@ export function summarizeTraces(traces: CompletedTrace[] = summaryRing): KindSum
  */
 export interface RendererDiagnostics {
   userAgent: string;
-  /** `AppleWebKit/<version>` from the UA, or null on non-WebKit engines. */
   webkitVersion: string | null;
   /** WebKit's own release label (`Version/17.4`), which WebKitGTK reports
    *  alongside the fixed 605.1.15 AppleWebKit token. Null when absent. */
@@ -755,12 +679,10 @@ export interface RendererDiagnostics {
   terminalWebgl: {
     use: boolean;
     reason: string;
-    /** GL renderer/adapter string, when the engine reports one honestly. */
     glRenderer: string | null;
   } | null;
 }
 
-/** Pure — exported so the UA parsing is testable without a browser. */
 export function parseRendererInfo(
   userAgent: string,
   devicePixelRatio: number | null,
@@ -798,11 +720,6 @@ export interface PerfDiagnostics {
   traces: CompletedTrace[];
 }
 
-/**
- * Everything a bug report needs and nothing it doesn't: phase names, durations
- * and counts. No workspace ids, paths, titles or payload contents ever enter a
- * trace record, so this blob is safe to paste into an issue.
- */
 export function exportDiagnostics(): PerfDiagnostics {
   return {
     version: 3,
@@ -816,8 +733,6 @@ export function exportDiagnostics(): PerfDiagnostics {
   };
 }
 
-// Expose the read-out on the window so a running build can be inspected from
-// devtools without a rebuild. Attached only when the gate is already on.
 if (traceEnabled && typeof window !== "undefined") {
   (window as unknown as { codemuxPerf?: unknown }).codemuxPerf = {
     getTraces,

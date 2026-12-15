@@ -1,5 +1,4 @@
 import { randomUUID } from "@/lib/uuid";
-/** Token-free browser-preview workflow runtime. State survives page reloads. */
 import type {
   WorkflowChangeEvent,
   WorkflowAttempt,
@@ -108,8 +107,6 @@ const PREVIEW_SUBTASKS = [
   ["Audit token storage", "Check where tokens and secrets are stored and logged."],
   ["Find missing tests", "List auth paths without test coverage."],
 ];
-/** Shape synthetic results like the task's declared schema, so preview runs of
- *  the `/workflow` planner exercise the same plan → work → report path. */
 function syntheticResult(run: WorkflowRunSnapshot, task: WorkflowTaskSnapshot): unknown {
   const schema = task.spec.output_schema as { properties?: Record<string, { items?: { properties?: { route_id?: { enum?: string[] } } } }> } | null | undefined;
   const routeIds = schema?.properties?.tasks?.items?.properties?.route_id?.enum ?? run.spec.routes.map((route) => route.id);
@@ -169,7 +166,6 @@ function schedule(run: WorkflowRunSnapshot) {
   timers.set(run.id, timer);
 }
 
-/** Runs scripts off the UI thread; no provider runtime exists in this mock. */
 function executeScript(run: WorkflowRunSnapshot) {
   if (!run.spec.script || workers.has(run.id)) return;
   const script = run.spec.script;
@@ -257,8 +253,6 @@ function replaceTask(run: WorkflowRunSnapshot, id: string, spec: WorkflowTaskSpe
   schedule(run);
 }
 
-// Claude and Codex report live so `/workflow` can be previewed end to end;
-// every preview task is still synthetic and never calls a provider.
 const PREVIEW_LIVE = new Set(["claude", "codex"]);
 const capabilities: WorkflowCapability[] = ["claude", "codex", "hermes", "opencode", "cursor", "grok"].map((provider) => ({ provider: provider as WorkflowCapability["provider"], live: PREVIEW_LIVE.has(provider), read_only: true, write: false, requires_model: provider === "opencode", effort_supported: provider !== "cursor", reason: PREVIEW_LIVE.has(provider) ? null : "Browser preview runs only synthetic tasks. No provider is called." }));
 
@@ -304,7 +298,6 @@ export function workflowMockHandlers(listener?: (event: WorkflowChangeEvent) => 
   };
 }
 
-/** Isolated fixture state for focused tests. Never invokes a provider. */
 export function resetWorkflowMock() {
   for (const timer of timers.values()) clearInterval(timer);
   for (const worker of workers.values()) worker.terminate();

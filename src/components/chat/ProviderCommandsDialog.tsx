@@ -13,7 +13,6 @@ interface Props {
   error: string | null;
 }
 
-/** Uses the composer's executable catalogue, including provider additions. */
 export function ProviderCommandsDialog({ open, onOpenChange, ...props }: Props) {
   return <Dialog open={open} onOpenChange={onOpenChange}>
     <DialogContent className="flex max-h-[85vh] flex-col sm:max-w-2xl">
@@ -22,9 +21,6 @@ export function ProviderCommandsDialog({ open, onOpenChange, ...props }: Props) 
   </Dialog>;
 }
 
-// Mounted only while the dialog is open: the composer re-renders on every
-// slash-menu highlight move, and building this catalogue each time made
-// held arrow keys fall behind. Unmounting also resets the search.
 function ProviderCommandsBody({ onOpenChange, providerLabel, items, onSelect, loading, error }: Omit<Props, "open">) {
   const [query, setQuery] = useState("");
   const groups = groupSlashItems(filterCommandMenuItems(items.filter((item) => item.id !== "composer:help"), query));

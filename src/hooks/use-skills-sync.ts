@@ -33,32 +33,17 @@ import { useFeatureFlags } from "@/stores/feature-flags";
 import { useSkillsStore } from "@/stores/skills-store";
 import { skillsSyncNow } from "@/tauri/commands";
 
-/// Wait window after a `skills-changed` event before triggering
-/// sync. The watcher already debounces filesystem events at
-/// 300ms; this stacks another 1.5s so save+close+save bursts (e.g.
-/// the user editing then immediately saving a follow-up tweak)
-/// coalesce into one sync cycle.
 const SKILLS_CHANGED_DEBOUNCE_MS = 1_500;
 
-/// Listen to the existing `skills-changed` event from
-/// `crate::skills::watcher`. Same channel name as the watcher's
-/// `SKILLS_CHANGED_EVENT` constant. Unlike the Stage 2 events,
-/// there's no payload — just a notification that something in
-/// the skills tree changed.
 const onSkillsChanged = (cb: EventCallback<void>): Promise<UnlistenFn> =>
   listen<void>("skills-changed", () => cb({ event: "skills-changed", id: 0, payload: undefined }));
 
-/// Background-fire skillsSyncNow without surfacing errors to the
-/// caller. Errors are logged; the engine itself records the
-/// failure in its state machine and the next trigger will retry.
 function fireSyncIfReady() {
   const state = useAuthStore.getState();
   if (!state.isAuthenticated || !state.syncAvailable) {
     return;
   }
   void skillsSyncNow().catch((err) => {
-    // Engine errors are already captured in the state snapshot;
-    // log here for development visibility.
     // eslint-disable-next-line no-console
     console.warn("[skills_sync] background sync failed:", err);
   });
@@ -66,20 +51,8 @@ function fireSyncIfReady() {
 
 export function useSkillsSync() {
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Step 13 — gate on the master Beta toggle. When off, the auth
-  // event listener and the file-watcher listener still mount (cheap),
-  // but the inner sync trigger early-returns. The 5-min interval
-  // (effect below) skips registration entirely. Files keep persisting
-  // on disk; syncs just don't fire until the user opts back in. When
-  // they do, the next `sync-state-changed` event or file change
-  // catches the engine up.
   const enableAgentChat = useFeatureFlags((s) => s.enableAgentChat);
 
-  // (1) Trigger on sync-availability transitions. The Stage 2
-  // event payload tells us whether sync is now ready; we only
-  // fire when the new state is `syncAvailable=true`. The auth
-  // store is the source of truth for "currently authenticated";
-  // we double-check before firing.
   const handleSyncStateChanged = useCallback(
     (payload: SyncStateChangedPayload) => {
       if (!enableAgentChat) return;
@@ -93,11 +66,7 @@ export function useSkillsSync() {
     handleSyncStateChanged,
   ]);
 
-  // (2) Trigger on filesystem changes, debounced. The same hook
-  // mounts both listeners so unmount tears them down together.
   const handleSkillsChanged = useCallback(() => {
-    // Discovery invalidation is independent of cloud-sync eligibility.
-    // The next popup open fetches the active cwd again immediately.
     useSkillsStore.getState().invalidate();
     if (!enableAgentChat) return;
     if (debounceTimerRef.current !== null) {
@@ -118,27 +87,6 @@ export function useSkillsSync() {
     };
   }, []);
 
-  // (3) Periodic 5-minute sync. Stage 5 addition: fires
-  // skillsSyncNow on a fixed cadence so a long-idle Codemux
-  // window picks up changes another device pushed without the
-  // user having to think about it. Constraints:
-  //
-  //   - Only when the document is visible — a backgrounded app
-  //     shouldn't burn battery polling. The sync layer's design
-  //     is "drift cheap, work expensive": the next visible tick
-  //     catches up.
-  //   - Skipped if the engine is already syncing. The Tauri
-  //     command-side serialization would handle a concurrent
-  //     call gracefully, but skipping here saves a redundant
-  //     round-trip.
-  //   - Gated on `syncAvailable` and `isAuthenticated` — same
-  //     gates as the file-watcher trigger via `fireSyncIfReady`.
-  //
-  // Polling is a last-resort cadence. Most syncs land via the
-  // file watcher trigger (1.5s after a save) or the
-  // sync-availability transition; the 5-min interval just
-  // ensures convergence for users editing skills on another
-  // device.
   useEffect(() => {
     if (!enableAgentChat) return;
     const intervalId = window.setInterval(() => {

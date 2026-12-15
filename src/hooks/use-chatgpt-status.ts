@@ -20,7 +20,6 @@ export function useChatGptStatus() {
   }, []);
   useEffect(() => {
     if (phase !== "pending" || isRemoteClient()) return;
-    // Native auth owns the deadline. Polling also recovers a missed event.
     const timer = window.setInterval(() => { void useChatGptStore.getState().refresh(); }, 1000);
     return () => window.clearInterval(timer);
   }, [phase]);

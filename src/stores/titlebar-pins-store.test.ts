@@ -15,9 +15,6 @@ const STORAGE_KEY = "codemux:titlebar-pins:v1";
 
 beforeEach(() => {
   localStorage.clear();
-  // `persist` rehydrates lazily on first `getState`, so clearing
-  // localStorage alone can leave a stale in-memory value once the store
-  // has already booted in this test run.
   useTitlebarPinsStore.setState({ pinnedIds: [] });
 });
 
@@ -92,9 +89,6 @@ describe("useTitlebarPinsStore — persistence", () => {
   });
 
   it("storage payload uses the v1 versioned key", () => {
-    // Pinned: bumping the storage key changes the migration story. Any
-    // future change must come with a `migrate` step in the `persist`
-    // config or users lose their pins silently.
     expect(STORAGE_KEY).toBe("codemux:titlebar-pins:v1");
   });
 });

@@ -16,21 +16,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// Result of a successful worktree creation.
 #[derive(Debug, Clone)]
 pub struct CreatedWorktree {
-    /// Absolute path to the new worktree on disk.
     pub worktree_path: PathBuf,
-    /// Absolute path to the repo root the worktree belongs to.
     pub repo_root: PathBuf,
-    /// The branch the worktree is checked out on.
     pub branch: String,
-    /// False when an existing worktree for the same branch was reused.
     pub created: bool,
 }
 
-/// Run `git -C <dir> <args>`, returning trimmed stdout on success or a
-/// human-readable error (including git's stderr) on failure.
 fn run_git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let out = crate::git::git_command()
         .arg("-C")
@@ -45,8 +38,6 @@ fn run_git(dir: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-/// Resolve the canonical git root of `repo_path` (follows into a
-/// worktree's parent). `None` when the path is not a git repository.
 pub fn git_root(repo_path: &Path) -> Option<PathBuf> {
     run_git(repo_path, &["rev-parse", "--show-toplevel"])
         .ok()
@@ -54,8 +45,6 @@ pub fn git_root(repo_path: &Path) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Wall-clock cap for the best-effort base fetch in
-/// [`fetch_origin_branch`]. Mirrors the desktop's timeout.
 const BASE_FETCH_TIMEOUT_SECS: u64 = 10;
 
 /// Best-effort, scoped `git fetch origin <branch>` so
@@ -92,7 +81,6 @@ fn fetch_origin_branch(repo_root: &Path, branch: &str) -> bool {
     let Ok(_ssh) = crate::ssh_policy::unattended_git(&mut cmd, None) else {
         return false;
     };
-    // Own process group, so a timeout also stops Git's SSH route check.
     let Ok(mut child) = std::os::unix::process::CommandExt::process_group(&mut cmd, 0)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -126,10 +114,6 @@ fn fetch_origin_branch(repo_root: &Path, branch: &str) -> bool {
     }
 }
 
-/// Resolve `branch` to its `origin/<branch>` remote-tracking ref when one
-/// exists locally. Mirrors the desktop's `find_remote_ref`: inputs that
-/// are already remote (`origin/...`) or absolute (`refs/...`) pass
-/// through unchanged; otherwise `None` when origin has no such branch.
 fn find_remote_ref(repo_root: &Path, branch: &str) -> Option<String> {
     if branch.starts_with("origin/") || branch.starts_with("refs/") {
         return Some(branch.to_string());
@@ -143,9 +127,6 @@ fn find_remote_ref(repo_root: &Path, branch: &str) -> Option<String> {
     .map(|_| remote_ref)
 }
 
-/// Sanitise a branch name into a single safe path segment. Mirrors the
-/// desktop's worktree-path sanitisation: ASCII-alphanumeric + `_ - .`
-/// survive, everything else (including `/`) becomes `-`.
 pub fn sanitize_branch_for_path(branch: &str) -> String {
     let s: String = branch
         .chars()
@@ -165,9 +146,6 @@ pub fn sanitize_branch_for_path(branch: &str) -> String {
     }
 }
 
-/// The conventional worktree path for the headless daemon, matching the
-/// desktop: `<home>/.codemux/worktrees/<repo>/<branch>`. `home` is
-/// injected so this is unit-testable without touching the real HOME.
 pub fn conventional_worktree_path(home: &Path, repo_name: &str, branch: &str) -> PathBuf {
     home.join(".codemux")
         .join("worktrees")
@@ -223,12 +201,6 @@ fn path_is_registered_worktree(repo_root: &Path, target: &Path) -> bool {
     })
 }
 
-/// Decide whether the directory already at a would-be worktree path is a
-/// safe-to-remove leftover: an orphaned Codemux worktree dir whose git
-/// registration is gone, holding nothing but Codemux's own metadata.
-/// Returns true ONLY when deleting it can't lose user data or corrupt a
-/// live worktree. Mirrors the desktop's `git_create_worktree` policy so a
-/// remote-host agent reclaiming a stale issue-branch dir behaves the same.
 fn is_reclaimable_orphan_worktree(repo_root: &Path, path: &Path) -> bool {
     if path_is_registered_worktree(repo_root, path) {
         return false;
@@ -289,7 +261,6 @@ pub fn create_worktree(
     }
     let path_str = worktree_path.to_string_lossy().to_string();
 
-    // Reuse an already-registered worktree at the same path+branch.
     if worktree_path.exists() && existing_worktree_matches(&repo_root, &worktree_path, branch) {
         return Ok(CreatedWorktree {
             worktree_path,
@@ -299,11 +270,6 @@ pub fn create_worktree(
         });
     }
 
-    // Path exists but isn't our registered worktree. Reclaim it when it's
-    // a safe orphan — a leftover Codemux dir whose registration is gone —
-    // so `worktree add` doesn't die with `fatal: '<path>' already exists`.
-    // `worktree prune` below only drops registrations whose dir is MISSING,
-    // so it can't clear an on-disk orphan; this can.
     if worktree_path.exists() && is_reclaimable_orphan_worktree(&repo_root, &worktree_path) {
         std::fs::remove_dir_all(&worktree_path).map_err(|e| {
             format!("failed to reclaim leftover worktree dir '{}': {e}", worktree_path.display())
@@ -320,12 +286,6 @@ pub fn create_worktree(
     let _ = run_git(&repo_root, &["worktree", "prune"]);
 
     if new_branch {
-        // Resolve base: prefer origin/<base> so new branches start from
-        // the latest remote commit, not a potentially stale local ref —
-        // same policy as the desktop's `git_create_worktree`. The scoped
-        // fetch freshens `refs/remotes/origin/<base>` first; offline or
-        // local-only repos fall back to whatever ref already exists
-        // (stale origin/<base>, else local <base>).
         let resolved_base = base
             .map(str::trim)
             .filter(|b| !b.is_empty())
@@ -351,10 +311,6 @@ pub fn create_worktree(
     })
 }
 
-/// True when `branch` exists locally or on `origin`. Freshens
-/// `origin/<branch>` first (best-effort, time-capped) so a branch pushed
-/// from another device is found, and `git worktree add <path> <branch>`
-/// can then create a local branch tracking it.
 pub fn branch_exists(repo_root: &Path, branch: &str) -> bool {
     let local = format!("refs/heads/{branch}");
     if run_git(repo_root, &["rev-parse", "--verify", "--quiet", &local]).is_ok() {
@@ -365,20 +321,12 @@ pub fn branch_exists(repo_root: &Path, branch: &str) -> bool {
     run_git(repo_root, &["rev-parse", "--verify", "--quiet", &remote]).is_ok()
 }
 
-/// `git check-ref-format --branch`: whether git accepts `branch` as a new
-/// branch name.
 pub fn is_valid_branch_name(repo_root: &Path, branch: &str) -> bool {
     !branch.starts_with('-') && run_git(repo_root, &["check-ref-format", "--branch", branch]).is_ok()
 }
 
-/// Wall-clock cap for cloning a project onto this host, https retry
-/// included. Generous on purpose: a first clone of a large repo over a
-/// slow link takes minutes. The desktop's wait on `project ensure` is
-/// sized from it.
 pub const CLONE_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// Cap for `git remote set-head origin --auto`, one round trip to origin.
-/// `project ensure` runs it after a clone, so the desktop's wait adds it.
 pub const ORIGIN_HEAD_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// `git clone -- <url> <target>` for a caller with nobody at the keyboard:
@@ -396,9 +344,6 @@ pub fn clone_repo(url: &str, target: &Path, timeout: Duration) -> Result<(), Str
     run_capped(cmd, timeout).map(|_| ())
 }
 
-/// Point `refs/remotes/origin/HEAD` at the remote's default branch when it
-/// isn't set yet. A fresh clone sets it; an rsynced or hand-made checkout
-/// may not, and default-branch resolution reads it first. Best-effort.
 pub fn ensure_origin_head(repo_root: &Path) {
     if run_git(repo_root, &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]).is_ok() {
         return;
@@ -419,21 +364,16 @@ pub fn ensure_origin_head(repo_root: &Path) {
     let _ = run_capped(cmd, ORIGIN_HEAD_TIMEOUT);
 }
 
-/// Run `cmd` to completion, or kill it (and anything it spawned, such as
-/// ssh) after `timeout`. Returns trimmed stdout, or the tail of stderr.
 fn run_capped(mut cmd: Command, timeout: Duration) -> Result<String, String> {
     use std::io::Read;
     use std::os::unix::process::CommandExt;
 
-    // Own process group, so a timeout can take down git's helpers too.
     cmd.process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| format!("couldn't run git: {e}"))?;
 
-    // Drain both pipes on threads: a chatty git must not block on a full
-    // pipe while we poll for its exit.
     let drain = |pipe: Option<Box<dyn Read + Send>>| {
         std::thread::spawn(move || {
             let mut buf = String::new();
@@ -469,8 +409,6 @@ fn run_capped(mut cmd: Command, timeout: Duration) -> Result<String, String> {
     }
 }
 
-/// The last few lines of `stderr` on one line, for error messages that
-/// must stay single-line. `None` when stderr is blank.
 pub fn stderr_tail(stderr: &str) -> Option<String> {
     const MAX_LINES: usize = 3;
     const MAX_CHARS: usize = 400;
@@ -491,8 +429,6 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
-    /// Initialise a real git repo with one commit on `main` so worktree
-    /// operations have a base to branch from.
     fn init_repo(dir: &Path) {
         let run = |args: &[&str]| {
             let out = Command::new("git")
@@ -548,7 +484,6 @@ mod tests {
         assert_eq!(created.branch, "feature-x");
         assert_eq!(created.repo_root, git_root(repo.path()).unwrap());
 
-        // Re-asking for the same branch reuses the path instead of erroring.
         let again = create_worktree(home.path(), repo.path(), "feature-x", true, Some("main"))
             .expect("reuse worktree");
         assert_eq!(again.worktree_path, created.worktree_path);
@@ -558,14 +493,10 @@ mod tests {
 
     #[test]
     fn create_worktree_reclaims_orphan_leftover_dir() {
-        // Daemon parity with the desktop fix: a worktree dir left on disk
-        // after its git registration was pruned (holding only a stray
-        // `.codemux/`) must be reclaimed, not error with "already exists".
         let repo = TempDir::new().unwrap();
         let home = TempDir::new().unwrap();
         init_repo(repo.path());
 
-        // The path create_worktree will derive for this branch.
         let repo_name = git_root(repo.path()).unwrap();
         let repo_name = repo_name.file_name().unwrap().to_string_lossy();
         let orphan = conventional_worktree_path(home.path(), &repo_name, "feature-orphan");
@@ -598,9 +529,6 @@ mod tests {
         assert!(err.contains("branch is required"), "got: {err}");
     }
 
-    /// Stale-clone scenario (issue #76, daemon parity): bare "origin", a
-    /// `local` clone whose `origin/main` is one commit behind, and the
-    /// true remote tip sha pushed by a second clone.
     fn setup_stale_clone(root: &Path) -> (PathBuf, String) {
         let seed = root.join("seed");
         std::fs::create_dir_all(&seed).unwrap();
@@ -651,7 +579,6 @@ mod tests {
         let (local, remote_tip) = setup_stale_clone(dir.path());
         let stale = run_git(&local, &["rev-parse", "refs/remotes/origin/main"]).expect("stale");
 
-        // Sever the remote so the fetch fails (offline simulation).
         run_git(&local, &["remote", "set-url", "origin", "/nonexistent/origin.git"])
             .expect("set-url");
 
@@ -664,9 +591,6 @@ mod tests {
 
     #[test]
     fn new_branch_without_remote_uses_local_base() {
-        // Local-only repos (routine on headless hosts) must keep working:
-        // no origin remote → fetch is skipped, base resolves to the local
-        // branch.
         let repo = TempDir::new().unwrap();
         let home = TempDir::new().unwrap();
         init_repo(repo.path());

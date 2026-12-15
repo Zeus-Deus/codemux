@@ -22,9 +22,6 @@ use uuid::Uuid;
 
 const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Errors returned by every client method. We collapse network, protocol,
-/// and daemon-side errors into one type so callers don't have to nest
-/// `Result<Result<_, _>, _>`.
 #[derive(Debug)]
 pub enum PtyDaemonError {
     Io(std::io::Error),
@@ -93,9 +90,6 @@ fn remove_attachment(attached: &AttachMap, session_id: &str, request_id: u64) {
     retain_attachments(attached, session_id, |entry| entry.request_id != request_id);
 }
 
-/// Removes a request sender even when the request future is cancelled. A
-/// synchronous mutex keeps Drop deterministic; the map is held only for a
-/// single hash operation and never across socket I/O.
 struct PendingReservation {
     pending: PendingMap,
     request_id: u64,
@@ -136,9 +130,6 @@ impl Drop for WriteInFlightGuard {
     }
 }
 
-/// Attach registers its output sender before sending the RPC so early output
-/// cannot race past it. This guard removes that sender on every non-success
-/// path (write failure, timeout, disconnect, unexpected response, cancellation).
 struct AttachReservation {
     attached: AttachMap,
     session_id: String,
@@ -160,17 +151,11 @@ impl Drop for AttachReservation {
     }
 }
 
-/// Long-lived client. Internally maintains a background reader task that
-/// demuxes inbound frames to either pending request callers (via oneshot)
-/// or attached-session subscribers (via mpsc).
 pub struct PtyDaemonClient {
     writer: Arc<AsyncMutex<OwnedWriteHalf>>,
     next_request_id: AtomicU64,
     pending: PendingMap,
     attached: AttachMap,
-    /// Set as soon as the reader observes EOF/error (or an RPC observes a
-    /// terminal socket error). Supervisors use this to evict a cached client
-    /// instead of returning the same permanently-dead connection forever.
     closed: Arc<AtomicBool>,
     guarded_shells: AtomicBool,
     prepared_spawn: AtomicBool,
@@ -179,22 +164,9 @@ pub struct PtyDaemonClient {
 }
 
 impl PtyDaemonClient {
-    /// Test-only constructor that produces a real `Arc<PtyDaemonClient>`
-    /// with a connected-but-unused socket pair, so unit tests that need
-    /// to verify Arc identity (e.g. `Arc::ptr_eq` checks in
-    /// `terminal::is_runtime_owned_by_client`) can produce distinct
-    /// client allocations without setting up a real daemon process.
-    ///
-    /// The returned client is functional for `Arc::ptr_eq` but has no reader
-    /// task or daemon peer, so requests only fail by the normal RPC deadline —
-    /// never use it for actual protocol tests.
     #[cfg(test)]
     pub(crate) async fn new_for_test_arc_identity() -> Arc<Self> {
         use tokio::net::UnixStream;
-        // socketpair() guarantees we get two halves we can hold
-        // forever without external setup; the other half is dropped
-        // immediately to avoid leaking fds, since we don't actually
-        // exchange frames in these tests.
         let (a, _b) = UnixStream::pair().expect("socketpair");
         let (_read_half, write_half) = a.into_split();
         let pending: PendingMap = Arc::new(StdMutex::new(HashMap::new()));
@@ -237,7 +209,6 @@ impl PtyDaemonClient {
             rpc_timeout,
         });
 
-        // Background reader task. Owns the read half exclusively.
         let bg_pending = pending.clone();
         let bg_attached = attached.clone();
         let bg_closed = closed;
@@ -316,20 +287,13 @@ impl PtyDaemonClient {
                     }
                 }
             }
-            // Publish liveness before draining reservations. A caller racing
-            // this teardown either sees `Closed` immediately or has its
-            // already-installed oneshot drained below; it can never register a
-            // new pending sender after the one-time drain and wait forever.
             bg_closed.store(true, Ordering::Release);
-            // Reader ended — clear pending so callers don't hang.
             {
                 let mut guard = bg_pending.lock().unwrap_or_else(|e| e.into_inner());
                 for (_, sender) in guard.drain() {
-                    drop(sender); // recv() will see RecvError → ::Closed
+                    drop(sender);
                 }
             }
-            // Drop attach senders too. Otherwise output receivers remain open
-            // forever after a daemon disconnect and pane tasks cannot fail/retry.
             bg_attached
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -344,10 +308,6 @@ impl PtyDaemonClient {
         Self::from_stream(stream, rpc_timeout)
     }
 
-    /// Whether this socket connection has permanently closed. A timeout while
-    /// waiting for a response does not close the client — a slow daemon can
-    /// still answer a later retry — but a timeout that cancels a partially
-    /// written request frame does, because the wire framing is desynced.
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
     }
@@ -364,9 +324,6 @@ impl PtyDaemonClient {
         if self.is_closed() {
             return Err(PtyDaemonError::Closed);
         }
-        // Serialize before reserving a pending slot. Although today's request
-        // fields are infallible JSON values, this ordering makes future custom
-        // payloads incapable of leaking a sender on serialization failure.
         let mut bytes = serde_json::to_vec(&request)?;
         bytes.push(b'\n');
         let (tx, rx) = oneshot::channel();
@@ -378,9 +335,6 @@ impl PtyDaemonClient {
             pending: self.pending.clone(),
             request_id,
         };
-        // Close can race the first check. The reader publishes `closed` before
-        // draining pending senders, so this second check closes the remaining
-        // gap without relying on a write to discover EOF.
         if self.is_closed() {
             return Err(PtyDaemonError::Closed);
         }
@@ -400,9 +354,6 @@ impl PtyDaemonClient {
                 };
                 writer.write_all(&bytes).await?;
                 writer.flush().await?;
-                // Fully flushed: a later deadline only abandons the wait for
-                // the response, which leaves the wire framing intact, so the
-                // connection stays reusable for a retry.
                 in_flight.disarm();
             }
             match rx.await {
@@ -428,8 +379,6 @@ impl PtyDaemonClient {
         self.hello_with_host_plugin().await.map(|(hello, _)| hello)
     }
 
-    /// [`Self::hello`], plus whether the daemon gives its shells a remote
-    /// host's own Claude Code plugin (false for daemons older than that).
     pub async fn hello_with_host_plugin(&self) -> Result<((u32, String, u32), bool), PtyDaemonError> {
         let id = self.next_id();
         match self
@@ -590,9 +539,6 @@ impl PtyDaemonClient {
         }
     }
 
-    /// Attach to a session and return the output receiver. Drains on a
-    /// background task spawned by the caller — every byte the daemon
-    /// pushes for this session ends up here.
     pub async fn attach(
         &self,
         session_id: String,
@@ -619,8 +565,6 @@ impl PtyDaemonClient {
         {
             let mut guard = self.attached.lock().unwrap_or_else(|e| e.into_inner());
             let entries = guard.entry(session_id.clone()).or_default();
-            // A guarded request may fail after a different shell has attached.
-            // Keep the existing sender until the daemon acknowledges replacement.
             if shell_id.is_none() {
                 entries.retain(|entry| entry.tagged);
             }
@@ -791,10 +735,6 @@ impl PtyDaemonClient {
         }
     }
 
-    /// Pause or resume the daemon's read loop for a session (terminal output
-    /// flow control — see `ClientRequest::SetFlowPaused`). Best-effort: an
-    /// unknown session id (the session may have just exited) surfaces as a
-    /// `Daemon` error the caller is expected to log-and-ignore.
     pub async fn set_flow_paused(
         &self,
         session_id: String,
@@ -867,7 +807,6 @@ mod tests {
             let mut reader = BufReader::new(server_read);
             let first = read_request(&mut reader).await;
             assert!(matches!(first, ClientRequest::List { .. }));
-            // Keep the connection open but deliberately omit the first reply.
             tokio::time::sleep(Duration::from_millis(100)).await;
             let second = read_request(&mut reader).await;
             let ClientRequest::List { request_id } = second else {
@@ -897,12 +836,7 @@ mod tests {
     async fn timeout_during_partial_frame_write_poisons_connection() {
         let (client_stream, server_stream) = UnixStream::pair().unwrap();
         let client = PtyDaemonClient::from_stream(client_stream, Duration::from_millis(100));
-        // Hold the peer open but never read: the socket buffers fill and
-        // write_all parks mid-frame until the deadline cancels it, leaving a
-        // partial frame with no trailing newline on the wire.
         let _stalled_peer = server_stream;
-        // Large enough that a single Write frame cannot fit in the socket
-        // buffers, guaranteeing the deadline fires during the write.
         let payload = vec![b'x'; 4 * 1024 * 1024];
         assert!(matches!(
             client.write("session".into(), &payload).await,
@@ -922,7 +856,6 @@ mod tests {
                 .is_empty(),
             "the abandoned request must not leave a pending sender"
         );
-        // The poisoned client refuses reuse; the retry path reconnects.
         assert!(matches!(client.list().await, Err(PtyDaemonError::Closed)));
         let (client_stream, server_stream) = UnixStream::pair().unwrap();
         let client = PtyDaemonClient::from_stream(client_stream, Duration::from_secs(1));
@@ -968,7 +901,6 @@ mod tests {
                 },
             )
             .await;
-            // Dropping both halves simulates a daemon disconnect.
         });
 
         let mut output = client.attach("session".into()).await.unwrap();

@@ -12,8 +12,6 @@ const INLINE_LINK =
 const QUIET_LINK =
   "h-6 rounded-sm text-muted-foreground transition-colors duration-100 hover:text-foreground";
 
-/** Importing reads chat history from this computer, so it needs agent chat,
- *  the desktop app itself (not a web remote client) and the desktop layout. */
 export function useCanImportLocalSessions(): boolean {
   const enabled = useFeatureFlags((s) => s.enableAgentChat);
   const mobile = useMobileLayout();
@@ -27,8 +25,6 @@ export function LocalSessionImportEntry({ firstRun = false }: { firstRun?: boole
   const dismiss = useUIStore((s) => s.dismissLocalSessionImportOffer);
   const setOpen = useUIStore((s) => s.setShowLocalSessionImport);
   if (!canImport || (firstRun && (!empty || dismissed))) return null;
-  // First run: one quiet line under the project actions, which are the
-  // primary way in. Import is an aside for people arriving with history.
   if (firstRun) {
     return <p className={cn(CHAT_COLUMN, "flex flex-wrap items-center gap-x-2 gap-y-0.5 text-label text-subtle-foreground")}>
       <span>Already working with Claude Code or Codex?</span>

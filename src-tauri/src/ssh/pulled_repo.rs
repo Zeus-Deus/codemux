@@ -1,28 +1,4 @@
-//! A repository pulled from a host keeps no hooks or program-valued config.
-//!
-//! A pull copies a workspace from a host, git metadata included. The host is
-//! a separate trust domain, and git runs programs named by a repository's own
-//! hooks and config. After every pull, [`sanitize_pulled_tree`] finds each git
-//! directory that the pulled tree can lead git to, removes its hooks and
-//! rewrites its config to an allowlist of inert keys. With no driver, helper
-//! or program configured by the repository, attribute files that name drivers
-//! have nothing of the repository's to run.
-//!
-//! The git directories handled are:
-//! - the pulled root itself and every directory below it that is named `.git`
-//!   or that git would accept as a git directory (it has a valid `HEAD`);
-//! - the target of every `.git` file or symlink, and of every `commondir`
-//!   file, when it lies inside the pulled tree.
-//!
-//! Targets outside the tree are local, so they are not touched. Directories
-//! that the pull never transfers (see `PULL_EXCLUDED_DIRS`) and object stores
-//! are not searched, though pointers into them are still followed.
-//!
-//! A pull lands in a [`PullStaging`] directory first and is sanitized there,
-//! so host content is never present, unsanitized, where the app runs git.
-//! Pointers are resolved as git will resolve them once the tree is published
-//! at its destination: a path that reaches the destination, by any route,
-//! reaches the staged tree.
+// External: Git can run hooks and helpers from a pulled repository. Sanitize the staged tree before publishing it.
 
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -31,23 +7,8 @@ use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
-/// Config files git reads from a git directory. `config.worktree` applies when
-/// `extensions.worktreeConfig` is set, in the main git directory and in each
-/// linked worktree's.
 const CONFIG_FILES: [&str; 2] = ["config", "config.worktree"];
 
-/// Make every git directory reachable from the pulled tree at `root` safe for
-/// local git: no hooks, and config limited to [`is_inert_key`].
-///
-/// `published` is where the tree's content will be published (`root` itself
-/// when it is sanitized in place). Pointers are resolved as if the tree were
-/// already there, so one that names the destination by any path counts as
-/// inside the tree.
-///
-/// `skip_dirs` names directories the pull never transfers, so their contents
-/// are local. Every problem is collected and reported after the rest of the
-/// tree has been handled; a config that cannot be read is removed rather than
-/// left in place.
 pub(crate) fn sanitize_pulled_tree(
     root: &Path,
     published: &Path,
@@ -89,8 +50,6 @@ pub(crate) fn sanitize_pulled_tree(
     }
 }
 
-/// The canonical path of `path`, which need not exist yet: its parent is
-/// resolved and its own name kept.
 fn canonical_destination(path: &Path) -> std::io::Result<PathBuf> {
     match fs::canonicalize(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -103,18 +62,12 @@ fn canonical_destination(path: &Path) -> std::io::Result<PathBuf> {
     Ok(fs::canonicalize(parent)?.join(name))
 }
 
-/// Paths as git will see them once the staged tree is published: everything
-/// under `published` is read from `staged`, everything else from where it is.
 struct Namespace {
-    /// Canonical staged root.
     staged: PathBuf,
-    /// Canonical destination; equal to `staged` for a tree sanitized in place.
     published: PathBuf,
 }
 
 impl Namespace {
-    /// Where `path`, a symlink-free absolute path in published terms, is
-    /// stored now.
     fn backing(&self, path: &Path) -> PathBuf {
         match path.strip_prefix(&self.published) {
             Ok(rest) => self.staged.join(rest),
@@ -122,7 +75,6 @@ impl Namespace {
         }
     }
 
-    /// The published name of a stored path.
     fn published_name(&self, path: &Path) -> PathBuf {
         match path.strip_prefix(&self.staged) {
             Ok(rest) => self.published.join(rest),
@@ -134,7 +86,6 @@ impl Namespace {
     /// tree is published, symlinks and `..` included, and return where the
     /// result is stored now. `None` when some component does not exist.
     fn resolve(&self, path: &Path) -> Option<PathBuf> {
-        // Bounds symlink loops; the kernel's own limit is of the same order.
         const MAX_LINKS: usize = 40;
         let mut todo: Vec<OsString> = Vec::new();
         push_components(&mut todo, path);
@@ -168,8 +119,6 @@ impl Namespace {
     }
 }
 
-/// Queue `path`'s components on a stack so they pop in order. An absolute
-/// path starts with `/`, which resets resolution to the root.
 fn push_components(todo: &mut Vec<OsString>, path: &Path) {
     for component in path.components().rev() {
         match component {
@@ -182,8 +131,6 @@ fn push_components(todo: &mut Vec<OsString>, path: &Path) {
 }
 
 struct Scan<'a> {
-    /// Canonical root; every path below comes from `read_dir` or
-    /// [`Namespace::resolve`], so none of them passes through a symlink.
     root: PathBuf,
     names: Namespace,
     skip_dirs: &'a [&'a str],
@@ -201,8 +148,6 @@ impl Scan<'_> {
             if !meta.is_dir() || !self.walked.insert((meta.dev(), meta.ino())) {
                 continue;
             }
-            // Git reaches known names inside a directory it cannot list, and
-            // the hooks and config inside must be removable.
             if meta.mode() & 0o700 != 0o700 {
                 let mode = meta.mode() | 0o700;
                 if let Err(e) = fs::set_permissions(&dir, fs::Permissions::from_mode(mode)) {
@@ -246,7 +191,6 @@ impl Scan<'_> {
         }
     }
 
-    /// Record a git directory, and the common directory it names.
     fn add_git_dir(&mut self, dir: &Path) {
         let Ok(meta) = fs::symlink_metadata(dir) else { return };
         if !meta.is_dir() || !self.git_dir_ids.insert((meta.dev(), meta.ino())) {
@@ -278,9 +222,6 @@ impl Scan<'_> {
         }
     }
 
-    /// Treat the directory `target` names, an absolute path in published
-    /// terms, as a git directory when it lies inside the tree, and search
-    /// below it.
     fn follow(&mut self, target: &Path) {
         let Some(target) = self.names.resolve(target) else { return };
         if target.starts_with(&self.root) && fs::metadata(&target).is_ok_and(|meta| meta.is_dir()) {
@@ -290,8 +231,6 @@ impl Scan<'_> {
     }
 }
 
-/// Read a one-line path file the way git does: an optional required prefix,
-/// trailing line endings dropped. Only regular files are read.
 fn read_pointer(path: &Path, prefix: Option<&str>) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     if !fs::metadata(path).ok()?.is_file() {
@@ -309,8 +248,6 @@ fn read_pointer(path: &Path, prefix: Option<&str>) -> Option<PathBuf> {
     (!body.is_empty()).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(body)))
 }
 
-/// Whether `dir` has a `HEAD` git could accept: a symlink, a symbolic ref or
-/// an object id. A `HEAD` that cannot be read counts too.
 fn has_git_head(dir: &Path) -> bool {
     let head = dir.join("HEAD");
     let Ok(meta) = fs::symlink_metadata(&head) else { return false };
@@ -327,7 +264,6 @@ fn has_git_head(dir: &Path) -> bool {
     }
 }
 
-/// Remove a file, symlink or directory without following symlinks.
 fn remove_entry(path: &Path) -> Result<(), String> {
     let result = match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
@@ -382,10 +318,6 @@ impl ConfigEntry {
     }
 }
 
-/// Config keys a pulled repository keeps: repository format, identity,
-/// remotes, branch tracking and a few behaviour switches. None of them names
-/// a program, a hook, another config file, a work tree or a URL rewrite.
-/// Section and key names arrive lowercased from git.
 fn is_inert_key(section: &str, has_subsection: bool, name: &str) -> bool {
     match (section, has_subsection) {
         ("core", false) => matches!(
@@ -436,10 +368,6 @@ fn is_inert_key(section: &str, has_subsection: bool, name: &str) -> bool {
     }
 }
 
-/// Parse a config file with git's own parser, reading only that file:
-/// `--file` never applies it as repository config, includes stay off, and
-/// git runs from `/` so no repository around it is consulted. `Ok(None)`
-/// means git rejected the file.
 fn read_config_entries(path: &Path) -> Result<Option<Vec<ConfigEntry>>, String> {
     let output = crate::git::git_command()
         .current_dir("/")
@@ -485,7 +413,6 @@ fn read_config_entries(path: &Path) -> Result<Option<Vec<ConfigEntry>>, String> 
     Ok(Some(entries))
 }
 
-/// Write entries back in git config syntax, quoting every value.
 fn render_config(entries: &[ConfigEntry]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut current: Option<(&str, Option<&[u8]>)> = None;
@@ -528,8 +455,6 @@ fn render_config(entries: &[ConfigEntry]) -> Vec<u8> {
     out
 }
 
-/// Replace `path` with `contents` through a fresh file renamed over it, so
-/// nothing is written through a link.
 fn replace_file(path: &Path, contents: &[u8]) -> Result<(), String> {
     let mut temp_name = path.file_name().unwrap_or_default().to_os_string();
     temp_name.push(".codemux-sanitize");
@@ -547,24 +472,13 @@ fn replace_file(path: &Path, contents: &[u8]) -> Result<(), String> {
     })
 }
 
-/// Name prefix of a staging directory, followed by `<pid>-<random hex>`.
 const STAGING_PREFIX: &str = ".codemux-pull-";
 
-/// A private directory beside a pull's destination that the transfer writes
-/// into. The app never runs git in it, so the copy can be sanitized there
-/// before any of it reaches the destination. Being a sibling keeps it on the
-/// destination's filesystem, so publishing can hard-link instead of copy.
-///
-/// The directory is owner-only and its name unguessable; the transfer goes to
-/// [`PullStaging::tree`] inside it, whose mode the transfer sets. It is
-/// removed when dropped, whatever way the pull ends.
 pub(crate) struct PullStaging {
     dir: Option<PathBuf>,
 }
 
 impl PullStaging {
-    /// Create a staging directory for a pull into `destination`, first
-    /// removing any left in the same place by a process that no longer runs.
     pub(crate) fn create(destination: &Path) -> Result<Self, String> {
         let parent = destination
             .parent()
@@ -576,7 +490,6 @@ impl PullStaging {
             std::process::id(),
             uuid::Uuid::new_v4().simple()
         ));
-        // `create` fails rather than reuse a directory that already exists.
         let private = |path: &Path| {
             fs::DirBuilder::new()
                 .mode(0o700)
@@ -589,12 +502,10 @@ impl PullStaging {
         Ok(staging)
     }
 
-    /// Where the transfer writes the pulled tree.
     pub(crate) fn tree(&self) -> PathBuf {
         self.dir.as_ref().expect("staging directory is present").join("tree")
     }
 
-    /// Remove the staging directory now.
     pub(crate) fn remove(mut self) -> Result<(), String> {
         let dir = self.dir.take().expect("staging directory is present");
         remove_tree(&dir).map_err(|e| format!("{}: {e}", dir.display()))
@@ -604,7 +515,6 @@ impl PullStaging {
 impl Drop for PullStaging {
     fn drop(&mut self) {
         if let Some(dir) = self.dir.take() {
-            // Drop can run on an async worker; removal can take a while.
             std::thread::spawn(move || {
                 if let Err(e) = remove_tree(&dir) {
                     eprintln!("[codemux::ssh::pulled_repo] staging {}: {e}", dir.display());
@@ -614,8 +524,6 @@ impl Drop for PullStaging {
     }
 }
 
-/// Remove staging directories in `parent` whose creating process has exited.
-/// One still in use belongs to a live process and is left alone.
 fn remove_stale_staging(parent: &Path) {
     let Ok(entries) = fs::read_dir(parent) else { return };
     for entry in entries.flatten() {
@@ -630,7 +538,6 @@ fn remove_stale_staging(parent: &Path) {
     }
 }
 
-/// The process id in a staging directory's name.
 fn staging_owner(name: &str) -> Option<u32> {
     let (pid, random) = name.strip_prefix(STAGING_PREFIX)?.split_once('-')?;
     let valid = random.len() == 32 && random.bytes().all(|b| b.is_ascii_hexdigit());
@@ -708,8 +615,6 @@ mod tests {
         git_ok(dir, &["commit", "-q", "-m", "init"]);
     }
 
-    /// Program-valued settings a host could add, each pointing at a script
-    /// that leaves a marker when run.
     fn program_config(marker: &Path) -> String {
         let run = format!("sh -c 'echo ran >> {}'", marker.display());
         format!(
@@ -791,7 +696,6 @@ mod tests {
             git_ok(&repo, &["config", "--get-all", "remote.origin.fetch"]).trim(),
             "+refs/heads/*:refs/remotes/origin/*"
         );
-        // Everyday commands the app and the user run start nothing of the repository's.
         fs::write(repo.join("a.txt"), "two\n").unwrap();
         git_ok(&repo, &["status"]);
         git_ok(&repo, &["diff"]);
@@ -849,12 +753,9 @@ mod tests {
         git_ok(&parent, &["branch", "feature"]);
         let worktree = tmp.path().join("wt");
         git_ok(&parent, &["worktree", "add", "-q", worktree.to_str().unwrap(), "feature"]);
-        // The local parent's own hooks and settings stay as they are.
         add_hook(&parent.join(".git"), &marker);
         git_ok(&parent, &["config", "core.editor", "vi"]);
 
-        // A gitfile can name any directory in the pulled tree that is laid out
-        // as a git directory, including one inside an object store.
         let hidden = worktree.join("docs/notes");
         fs::create_dir_all(worktree.join("docs")).unwrap();
         git_ok(tmp.path(), &["clone", "-q", "--bare", parent.to_str().unwrap(), hidden.to_str().unwrap()]);
@@ -897,7 +798,6 @@ mod tests {
         fs::write(real.join("config"), program_config(&marker)).unwrap();
         add_hook(&real, &marker);
         std::os::unix::fs::symlink("assets/blob", root.join(".git")).unwrap();
-        // A symlinked gitfile's relative path is taken from the symlink's directory.
         let other = root.join("pkg/x");
         git_ok(tmp.path(), &["init", "-q", "--bare", other.to_str().unwrap()]);
         fs::write(other.join("config"), program_config(&marker)).unwrap();
@@ -948,7 +848,6 @@ mod tests {
         let root = tmp.path().join("pulled");
         let source = tmp.path().join("source");
         init_repo(&source);
-        // A git directory whose `commondir` names a directory with no HEAD.
         let (gd, common) = (root.join("a"), root.join("b"));
         fs::create_dir_all(&gd).unwrap();
         copy_dir(&source.join(".git/objects"), &common.join("objects"));
@@ -963,7 +862,6 @@ mod tests {
         sanitize_pulled_tree(&root, &root, SKIP).unwrap();
         assert_clean_git_dir(&common);
 
-        // The pulled root itself laid out as a bare repository.
         let bare = tmp.path().join("bare");
         git_ok(tmp.path(), &["init", "-q", "--bare", bare.to_str().unwrap()]);
         fs::write(bare.join("config"), program_config(&marker)).unwrap();
@@ -997,7 +895,6 @@ mod tests {
         fs::remove_dir_all(git_dir.join("hooks")).unwrap();
         std::os::unix::fs::symlink(outside.join("hooks"), git_dir.join("hooks")).unwrap();
         std::os::unix::fs::symlink(outside.join("gitconfig"), git_dir.join("config.worktree")).unwrap();
-        // The rewrite of `config` must not write through a link at its temporary name.
         git_ok(&repo, &["config", "core.fsmonitor", "x"]);
         std::os::unix::fs::symlink(outside.join("gitconfig"), git_dir.join("config.codemux-sanitize")).unwrap();
 
@@ -1056,16 +953,11 @@ mod tests {
         let marker = tmp.path().join("marker");
         let dest = tmp.path().join("checkout");
         let staged = tmp.path().join(".codemux-pull-1-x/tree");
-        // The destination already holds local git directories at the same
-        // paths; they are not the copy being checked and stay as they are.
         for name in ["b", "c"] {
             git_ok(tmp.path(), &["init", "-q", "--bare", dest.join(name).to_str().unwrap()]);
             fs::write(dest.join(name).join("config"), "[core]\n\teditor = vi\n").unwrap();
         }
         let dest_abs = fs::canonicalize(&dest).unwrap();
-        // A git directory whose common directories, which have no HEAD, are
-        // named by the destination's absolute path and by a relative path
-        // that climbs out of the tree and back in by its name.
         fs::create_dir_all(staged.join("a")).unwrap();
         fs::write(staged.join("a/HEAD"), "ref: refs/heads/main\n").unwrap();
         fs::write(staged.join("a/commondir"), format!("{}\n", dest_abs.join("b").display())).unwrap();
@@ -1079,8 +971,6 @@ mod tests {
             fs::write(staged.join(name).join("config"), program_config(&marker)).unwrap();
             add_hook(&staged.join(name), &marker);
         }
-        // A symlinked `.git` and a gitfile naming a git directory inside an
-        // object store, through a symlink outside the tree to the destination.
         let hidden = staged.join("repo/.git/objects/ab/gd");
         git_ok(tmp.path(), &["init", "-q", "--bare", hidden.to_str().unwrap()]);
         fs::write(hidden.join("config"), program_config(&marker)).unwrap();
@@ -1113,8 +1003,6 @@ mod tests {
     fn staging_is_a_private_sibling_and_stale_ones_are_removed() {
         let tmp = tempfile::tempdir().unwrap();
         let dest = tmp.path().join("checkout");
-        // Left by a process that no longer runs, with a directory the owner
-        // cannot write to; and one whose owner still runs.
         let mut child = Command::new("true").spawn().unwrap();
         let dead = child.id();
         child.wait().unwrap();

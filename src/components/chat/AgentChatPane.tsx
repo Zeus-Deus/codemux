@@ -227,12 +227,8 @@ import {
 } from "./reverted-prompt";
 import { randomUUID } from "@/lib/uuid";
 
-// Transcript deltas reach the pane on every frame. Leave the input and
-// its pickers alone until one of their own props or subscriptions changes.
 const Composer = memo(ChatComposer);
 
-// Both conversation views use the same rich message renderers. Defer
-// them until the first draft or message, including on an empty restore.
 const useConversationViews = createPaneLoader(async () => {
   const [{ ChatTranscript }, { ThreadSubagentView }] = await Promise.all([
     import("./ChatTranscript"),
@@ -241,23 +237,10 @@ const useConversationViews = createPaneLoader(async () => {
   return { ChatTranscript, ThreadSubagentView };
 });
 
-// Kept for parity with Step 1's export shape. The pane tree renderer
-// passes the pane snapshot verbatim; nothing else imports this type.
 type AgentChatPaneNode = Extract<PaneNodeSnapshot, { kind: "agent_chat" }>;
 
-// Step 12 Stage 4 — flipped on. The picker is now the unified
-// `MultiProviderModelPicker` (provider rail + searchable model list)
-// that replaces the side-by-side `ProviderPicker + ModelPicker` pair.
-// Codex now ships proper `permission_modes` so the original
-// `set_permission_mode` concern is moot; OpenCode is federated through
-// `sub_provider`. The picker is the only entry point for provider
-// switching from inside an existing pane.
 const ENABLE_PROVIDER_PICKER = true;
 
-/** Human-readable agent names for the context meter's auto-compaction
- *  note ("Claude automatically compacts its context…"). Kept separate
- *  from the picker's provider labels because this one reads as the
- *  sentence's subject. */
 const CONTEXT_USAGE_PROVIDER_LABELS: Record<AgentChatProviderKind, string> = {
   claude: "Claude",
   codex: "Codex",
@@ -269,34 +252,14 @@ const CONTEXT_USAGE_PROVIDER_LABELS: Record<AgentChatProviderKind, string> = {
   opencode: "OpenCode",
 };
 
-/** Step 8 Stage 7 — issue/PR fetches go stale at this age. On send,
- *  we re-fetch any GitHub-kind attachment whose `fetchedAt` is older
- *  so the agent always sees fresh detail (state flips, new comments)
- *  even if the user kept the picker open for a few minutes before
- *  hitting Enter. Lines up with the gh detail cache TTL on the Rust
- *  side so a re-fetch is cheap when the cached value is still warm. */
 const STALE_ATTACHMENT_THRESHOLD_MS = 60_000;
 
-/** The composer draft after a failed send: the sent text goes back ahead of
- *  anything typed while the send was in flight, never twice. */
 function draftAfterFailedSend(sent: string, current: string): string {
   return current.trim() === sent ? current : mergeRevertedDraft(sent, current);
 }
 
-/** Synthetic user prompt fired when the user invokes Debug-mode
- *  cleanup. The grep pattern carries no comment-prefix so the model
- *  finds CODEMUX_DEBUG markers across every language Claude touched. */
 const CLEANUP_PROMPT = `Search for \`CODEMUX_DEBUG\` across the project and remove every line containing that marker. Also remove any surrounding debug-only scaffolding (variable declarations, imports) that were added solely to support those markers. After removing, run a final grep to verify zero matches remain.`;
 
-/** Step 8 Stage 7 — animated GIF detection. Anthropic's image API
- *  rejects animated GIFs (only the first frame is read, and that
- *  often produces confusing errors). We detect at attach time and
- *  reject with a clear toast rather than letting the SDK surface a
- *  cryptic 400. The GIF89a spec frames each animation cycle with a
- *  Graphic Control Extension marker (`0x21 0xF9 0x04`); a static
- *  GIF has 0–1, an animated GIF has 2+. The scan walks the entire
- *  file but bails early on the second hit so even multi-MB animated
- *  GIFs cost milliseconds. */
 export function detectAnimatedGif(buffer: ArrayBuffer): boolean {
   const bytes = new Uint8Array(buffer);
   let frameCount = 0;
@@ -323,8 +286,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     (state) => state.observe,
   );
   const [threadId, setThreadId] = useState<string | null>(pane.thread_id);
-  // Stable draft identity lets an unbound custom pane select a harness before
-  // launching anything. Native providers retain their existing startup path.
   const [pendingAcpThreadId] = useState(() => initialProvider === "acp" ? `chat-${pane.pane_id}-acp-${randomUUID()}` : "");
   const pendingAcpAgentId = useCustomAcp(s => s.selections[pendingAcpThreadId]);
   const [pendingAcpModel, setPendingAcpModel] = useState<string | null>(null);
@@ -334,7 +295,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     error: string | null;
   } | null>(null);
   const [metadataRetry, setMetadataRetry] = useState(0);
-  // Only a locally initiated startup may retain its composer during verification.
   const startupThreadRef = useRef<string | null>(null);
   // Thread-keyed and fail-closed: cached models are not proof of provenance.
   // Include the incoming pane binding so a switch cannot expose the old composer.
@@ -343,20 +303,10 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
   const conversationWritable = metadataReady && (!pane.thread_id || pane.thread_id === threadId);
   const allowRuntimeIntent = conversationWritable && !importedConversation;
   const [importResumeFailure, setImportResumeFailure] = useState<{ threadId: string; message: string } | null>(null);
-  // Intent on this pane is also intent to know the provider's catalog: warm
-  // it here so the effort / permission / model controls are populated by the
-  // time the user reaches for them, instead of only after a picker opens.
-  // Persisted catalogs paint first; this is the background refresh behind
-  // them, and it shares the picker's singleflight so nothing runs twice.
   useEffect(() => {
     if (!allowRuntimeIntent || !providerRuntimeIntent) return;
     void refreshProviderCapabilitiesForIntent(provider);
   }, [allowRuntimeIntent, providerRuntimeIntent, provider]);
-  // A fresh pane intentionally waits for explicit user intent before it
-  // starts a provider session. Keep text typed during that async startup
-  // locally, then move it into the authoritative thread slice as soon as the
-  // backend returns the thread id. Dropping onDraftChange while threadId was
-  // null made the first keystrokes disappear on slower provider launches.
   const [pendingSessionDraft, setPendingSessionDraft] = useState("");
   const pendingSessionDraftRef = useRef("");
   const conversationSearchJumpRequest = useConversationSearchStore((state) =>
@@ -380,48 +330,19 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
   const [revertingTurnIndex, setRevertingTurnIndex] = useState<number | null>(
     null,
   );
-  // Session-created timestamp for the transcript's top-of-thread marker
-  // (design D2). Resolved from the persisted sessions list, keyed by the
-  // active thread id; `undefined` until it resolves (or when no record
-  // matches) so ChatTranscript falls back to the plain "Session started"
-  // divider.
   const [sessionStartedAt, setSessionStartedAt] = useState<number | undefined>(
     undefined,
   );
   const [starting, setStarting] = useState(false);
   const [restarting, setRestarting] = useState(false);
-  // React state does not update synchronously. Keep a ref beside it so two
-  // delayed model-set failures cannot both begin a native-session rebuild
-  // before the next render observes `restarting=true`.
   const restartInFlightRef = useRef(false);
-  // Optimistic in-flight flag mirroring the reference impl's
-  // `isSendBusy` (ChatView.tsx:406). Set synchronously on submit so
-  // the button disables BEFORE the backend's Running event
-  // round-trips.
-  //
-  // NOTE: `isSending` is useState (drives the render), but rapid-fire
-  // Enter presses in the SAME JS tick don't see the updated state —
-  // the `useCallback` closure captured the pre-set snapshot. The
-  // reference impl pairs the state with a `sendInFlightRef.current`
-  // synchronous guard (ChatView.tsx:2458) for exactly this reason:
-  // refs mutate synchronously, so the second call within the same
-  // tick sees the flag the first one just set. We do the same.
   const [isSending, setIsSending] = useState(false);
   const localSendFocusRef = useRef(false);
   const sendInFlightRef = useRef(false);
 
-  // Stage 6 Debug-mode cleanup affordances. The exit dialog opens when
-  // the user removes the Debug pill while CODEMUX_DEBUG markers exist;
-  // the busy flag disables the in-banner Clean up button while the
-  // synthetic cleanup turn is in flight.
   const [debugExitDialog, setDebugExitDialog] = useState<{
     resolve: (choice: DebugExitChoice) => void;
   } | null>(null);
-  // The `cleanupInFlight` state drives the banner's busy label; the
-  // ref is the synchronous race guard. Same trick as `sendInFlightRef`
-  // — React state updates aren't visible to a second click that fires
-  // in the same tick (the closure already captured `cleanupInFlight =
-  // false`), so the ref provides the actual single-fire guarantee.
   const [cleanupInFlight, setCleanupInFlight] = useState(false);
   const cleanupInFlightRef = useRef(false);
 
@@ -434,13 +355,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
   });
   const cwd = pane.cwd ?? fallbackCwd;
 
-  // Step 8 Stage 4 — preflight GitHub status. We check on mount + on
-  // cwd change so a workspace swap doesn't leave the popup acting on
-  // a stale answer. `null` means "not yet known" — the popup keeps
-  // GitHub entries disabled while we wait so the user never sees the
-  // entry flip from enabled to disabled. Errors fall back to `false`
-  // (treat as not-a-github-repo) which gives the user a reachable
-  // disabled-state instead of a crashing popup.
   const [repoSupported, setRepoSupported] = useState<boolean | null>(null);
   const [providerCliInstalled, setProviderCliInstalled] = useState<
     boolean | null
@@ -457,19 +371,10 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     }
     let cancelled = false;
     void (async () => {
-      // One host-scoped probe answers all three halves. Asking `gh`
-      // whether it is signed in — as this used to — said nothing about a
-      // GitLab checkout, so the menu offered entries the CLI could not
-      // serve while the copy beside them named a different tool.
       const status = await fetchProviderAuth(cwd);
       if (cancelled) return;
       setRepoSupported(status.supported);
       setProviderCliInstalled(status.installed);
-      // A missing CLI cannot be signed in, so it counts as not
-      // authenticated: leaving this `null` ("question doesn't apply")
-      // read as "not known to be broken" downstream and left the
-      // hosting attach rows enabled onto a picker that can only error.
-      // `providerCliInstalled` carries the difference in the hint copy.
       setProviderAuthenticated(status.installed && status.authenticated);
     })();
     return () => {
@@ -477,16 +382,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     };
   }, [cwd]);
 
-  // Stage C race fix: when the pane was just created by
-  // `materializeAndSend` → `agent_chat_create_pane`, its `thread_id`
-  // starts as `null` and only flips to the draft's pre-minted value
-  // once the `agent_chat_start_session` emit lands on the frontend.
-  // If mount happens inside that race window, the original `useState`
-  // initialiser captured `null` and the mount effect below would mint
-  // a fresh thread id + start a duplicate session — orphaning the
-  // slice materialise seeded with the draft's thread id. This
-  // prop-sync effect catches up whenever `pane.thread_id` becomes
-  // non-null after mount.
   useEffect(() => {
     if (pane.thread_id && pane.thread_id !== threadId) {
       setThreadId(pane.thread_id);
@@ -503,10 +398,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     }
   }, [pane.provider]);
 
-  // Stage C race fix (belt to the above suspender): if `pane.thread_id`
-  // is still null at mount but a promoted draft claims this workspace,
-  // use the draft's pre-minted thread id directly. Materialize already
-  // started the session server-side — AgentChatPane just subscribes.
   const workspaceIdForPane = useAppStore((s) =>
     findWorkspaceIdForPane(s, pane.pane_id),
   );
@@ -526,10 +417,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     );
     return match?.threadId ?? null;
   });
-  // Promotion metadata intentionally survives for a short cleanup window,
-  // but focus handoff is a one-shot concern. Consume the signal after the
-  // replacement Composer has had its mount effect; otherwise an unrelated
-  // remount during that grace period could steal focus later.
   const promotionFocusConsumedRef = useRef(false);
   const focusComposerAfterPromotion =
     conversationWritable &&
@@ -541,27 +428,9 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
       promotionFocusConsumedRef.current = true;
     }
   }, [focusComposerAfterPromotion]);
-  // Recovery fallback: if materialize made it past pane-creation but
-  // failed during start_session / send_turn, the draft has
-  // `materializedTo` set and `promotedTo` still null. The existing
-  // `promotedDraftThreadId` selector above doesn't match — it only
-  // looks for fully-promoted drafts. The mount effect below uses this
-  // to finish the half-completed materialise: adopt the orphan thread
-  // id, start the session that step 3 never managed, and call
-  // `markPromoted` so we don't loop.
-  // `useShallow` is REQUIRED here. The selector synthesises a fresh
-  // object literal whenever a match exists, so default `Object.is`
-  // equality would treat every render as a state change and trigger
-  // an infinite re-render loop ("Maximum update depth exceeded").
-  // `useShallow` does a shallow per-key comparison and returns the
-  // previous reference when the field values are unchanged.
   const recoveryDraft = useChatDraftStore(
     useShallow((s) => {
       if (!workspaceIdForPane) return null;
-      // Pane-scoped match — see promotedDraftThreadId for the same
-      // rationale. A fresh second chat pane in the same workspace
-      // must NOT inherit the first pane's partially-materialised
-      // recovery state.
       const match = Object.values(s.draftsById).find(
         (d) =>
           d.promotedTo === null &&
@@ -586,10 +455,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
   );
   const markDraftPromoted = useChatDraftStore((s) => s.markPromoted);
   const clearDraft = useChatDraftStore((s) => s.clearDraft);
-  // A pane is "home-rooted" if its workspace's project_root matches
-  // the cached $HOME. This replaces the legacy `workspace_type ===
-  // "home"` check since the Home singleton was retired in Stage B of
-  // the Home rework.
   const homeDir = useHomeDir();
   const providerUpdatesRemote = useAppStore((s) => !!s.appState?.workspaces.find(
     (w) => w.workspace_id === (workspaceIdForPane ?? selectActiveWorkspaceId(s)),
@@ -603,9 +468,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     );
     return ws?.project_root ?? ws?.cwd ?? null;
   });
-  // Which hosting product this pane's workspace talks to, so the
-  // composer's attach rows and preflight hints name the right product
-  // and CLI. A scalar selector, so it only re-renders on a real change.
   const workspaceProviderKind = useAppStore((s) => {
     if (!s.appState) return null;
     const ws = s.appState.workspaces.find(
@@ -616,20 +478,11 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     return ws?.provider_kind ?? null;
   });
   const isHomeWorkspace = homeDir !== null && workspaceProjectRoot === homeDir;
-  // Identity of the pane's workspace, for the current-checkout
-  // first-send rename (see `handleCurrentCheckoutFirstSubmit`). A plain
-  // scalar, so this selector doesn't re-render on unrelated snapshot
-  // churn. The workspace's CURRENT title is deliberately not read here —
-  // `autoNameWorkspace` re-reads it after its AI call resolves, which is
-  // the only moment the guard is meaningful.
   const paneWorkspaceId = useAppStore(
     (s) => workspaceIdForPane ?? selectActiveWorkspaceId(s) ?? null,
   );
   const workflowsAvailable = useWorkflowsAvailable(paneWorkspaceId);
   useEffect(() => {
-    // A brand-new conversation has no transcript to hydrate; its composer is
-    // usable as soon as the pane mounts. Scope this to its owning workspace so
-    // a late effect from rapid switch A cannot complete switch B's trace.
     if (!threadId) {
       markPaneReady("agent-chat", {
         target: paneWorkspaceId ?? undefined,
@@ -640,10 +493,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     paneWorkspaceId ? (state.rightPanelTabs?.[paneWorkspaceId] ?? null) : null,
   );
   const toggleRightPanel = useUIStore((state) => state.toggleRightPanel);
-  // The pane workspace's actual checked-out branch (from the workspace
-  // snapshot's git watcher). Thread Scope prefers this over the branch
-  // picker's main/master heuristic for the "current checkout" display,
-  // since it's the real answer to "which branch am I on?".
   const paneWorkspaceBranch = useAppStore((s) => {
     if (!s.appState) return null;
     const ws = s.appState.workspaces.find(
@@ -693,13 +542,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
   const setStoreDebugActivityResolved = useAgentChatStore(
     (s) => s.setDebugActivityResolved,
   );
-  // Skills registry for send-time `/skill-name` token resolution. The
-  // store dedupes loads behind a 60s TTL, so reading without a load
-  // call is fine — Composer's slash-popup effect ensures the registry
-  // is hydrated by the time the user picks a skill.
-  // `selectActiveSkills` filters out user-disabled skills so a
-  // disabled `/release` token in the textarea is treated as plain
-  // prose, not silently injected.
   const skillsRegistry = useSkillsStore(
     useMemo(() => (s) => selectActiveSkills(s, cwd), [cwd]),
   );
@@ -714,27 +556,14 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
   const markRequestPending = useAgentChatStore((s) => s.markRequestPending);
   const markRequestResolved = useAgentChatStore((s) => s.markRequestResolved);
 
-  // Chat-side capabilities for the active provider. `null` until the
-  // refresh hook resolves (or when the backend errors — pickers render
-  // a disabled "unavailable" state in that case).
   const native = useNativeCapabilities(provider, threadId, allowRuntimeIntent && providerRuntimeIntent);
   const nativeCapabilities = native.caps;
   const acpCatalog = useCustomAcp(s => selectedAcpCatalog(s, threadId));
   const capabilities = provider === "acp" ? acpCatalog?.capabilities ?? null : nativeCapabilities;
 
-  // Field-level subscriptions, grouped by update cadence, instead of one
-  // whole-slice read. Every store write mints a new slice object, so a
-  // whole-slice subscription made the transcript's inputs look changed on
-  // every keystroke even though `messages` had not moved. Each group below
-  // returns reference-equal values while its own fields are untouched:
-  // typing therefore leaves `timeline` identical, and the memo boundary on
-  // `ChatTranscript` turns that into zero timeline rows rendered per
-  // keystroke. (The pane itself still re-renders — it owns the composer.)
   const storedDraft = useAgentChatStore((s) =>
     threadId ? (s.threads[threadId]?.inputDraft ?? "") : "",
   );
-  // The backend can publish our binding before start_session acknowledges it.
-  // Keep the local draft until that acknowledgement transfers it to the slice.
   const draft = threadId && !(startupThreadRef.current === threadId && pendingSessionDraft)
     ? storedDraft : pendingSessionDraft;
   const timeline = useAgentChatStore(
@@ -744,8 +573,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
         messages: t?.messages ?? EMPTY_MESSAGES,
         streaming: t?.streaming ?? false,
         compacting: t?.compacting ?? false,
-        // Dead-run detection (issue #154): the stall notice + interrupted /
-        // Continue affordances read straight off the thread slice.
         stalled: t?.stalled ?? null,
         interrupted: t?.interrupted ?? false,
         activeTurnId: t?.activeTurnId ?? null,
@@ -773,16 +600,9 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
       (threadId ? s.threads[threadId]?.stagedAttachments : undefined) ??
       EMPTY_ATTACHMENTS,
   );
-  // Tasks (the right-panel Tasks tab and the header pill) update on tool
-  // events, not on keystrokes, so they get their own narrow subscription
-  // rather than riding the timeline group: a task update must not invalidate
-  // `messages`, and a keystroke must not invalidate `tasks`.
   const tasks = useAgentChatStore((s) =>
     threadId ? (s.threads[threadId]?.tasks ?? null) : null,
   );
-  // The chip's spinner is a LIVE affordance, so `taskChipSummary` gates it
-  // on the thread actually streaming rather than on the snapshot alone —
-  // see the helper for why the durable plan can't settle itself.
   const taskSummary = useMemo(
     () => taskChipSummary(tasks, streaming),
     [tasks, streaming],
@@ -791,11 +611,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     if (paneWorkspaceId) toggleRightPanel?.(paneWorkspaceId, "tasks");
   }, [paneWorkspaceId, toggleRightPanel]);
 
-  // A new pane binding is published before startup persists its canonical
-  // session. Existing/hydrating threads keep their task subscription intact.
-  // SSH grant administration requires the desktop app. Local task state
-  // is read through the remotely dispatchable delegation_local_context. A browser client
-  // never subscribes rather than surfacing that refusal as an error.
   const delegationAvailable = !isRemoteClient();
   const remoteParentReady = delegationAvailable && allowRuntimeIntent && !(starting && startupThreadRef.current === threadId);
   const remoteTasks = useDelegationTasks(remoteParentReady ? pane.pane_id : null, remoteParentReady ? threadId : null);
@@ -830,9 +645,7 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     if (!conversationWritable || primedMcpRef.current) return;
     if (messages.length > 0) return;
     primedMcpRef.current = true;
-    void primeChatMcp().catch(() => {
-      /* best-effort */
-    });
+    void primeChatMcp().catch(() => {});
   }, [conversationWritable, messages.length]);
 
   const [enteredSubagentId, setEnteredSubagentId] = useState<string | null>(null);
@@ -857,13 +670,11 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     }
   }, [paneWorkspaceId, threadId]);
 
-  // Esc leaves the drill-in and returns to the orchestrator.
   useEffect(() => {
     if (!enteredSubagentId) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.stopPropagation();
-        // Claims the key, so the composer's Escape-to-stop leaves the run be.
         e.preventDefault();
         setEnteredSubagentId(null);
       }
@@ -871,52 +682,25 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [enteredSubagentId]);
-  // New-turn scroll contract (see `send-scroll-state.ts`). A submission is
-  // an explicit navigation intent, not just a data update: the request names
-  // the exact optimistic bubble by its `clientNonce` so the transcript can
-  // position *that* row and reserve response space beneath it, and the
-  // incrementing `nonce` keeps two identical sends distinguishable. Cleared
-  // on failed-send rollback so a dead send leaves no phantom end space.
   const [sendAnchor, setSendAnchor] = useState<SendAnchorRequest | null>(null);
   const sendAnchorNonceRef = useRef(0);
   const requestSendAnchor = useCallback((clientNonce: string) => {
     sendAnchorNonceRef.current += 1;
     setSendAnchor({ clientNonce, nonce: sendAnchorNonceRef.current });
   }, []);
-  // Nonce-matched so a late rollback cannot steal a newer send's anchor. The
-  // transcript reads the transition to `null` as "release the reserved space".
   const clearSendAnchor = useCallback((clientNonce: string) => {
     setSendAnchor((current) =>
       current !== null && current.clientNonce !== clientNonce ? current : null,
     );
   }, []);
-  // Which send nonce the transcript has already run its one-time positioning
-  // scroll for. Owned here — above `MessageList` — because the anchor now
-  // OUTLIVES the turn: it persists until the next send, a rollback, or a
-  // thread switch, so the reserved space collapsing can never yank a parked
-  // prompt mid-read. The price of that persistence is that a `MessageList`
-  // remount on the same thread (the subagent drill-in/out swap below) sees
-  // the still-live anchor again; this record is what tells it the prompt was
-  // already parked, so it re-reserves the space without re-scrolling. (The
-  // geometry makes that safe: with the spacer mounted, the end of content IS
-  // the anchored position, so a remount's `initialScrollAtEnd` lands there.)
   const sendAnchorPositionedNonceRef = useRef<number | null>(null);
-  // Switching threads within the pane must not resume the previous thread's
-  // anchor; the transcript treats the change as a fresh hydrated open.
   useEffect(() => {
     setSendAnchor(null);
     sendAnchorPositionedNonceRef.current = null;
   }, [threadId]);
-  // Combined live signal, so the optimistic window between Enter and the
-  // backend's first `Running` reads as streaming in the transcript.
   const transcriptStreaming = streaming || isSending;
-  // Grok applies model/reasoning changes to the native ACP session itself.
-  // Freeze those controls for an active turn so its queued-input snapshot and
-  // completion lifecycle cannot be invalidated by a mid-turn family switch.
   const grokConfigurationBusy =
     provider === "grok" && (transcriptStreaming || activeTurnId != null);
-  // Counts finished transcript replays (hydrate, revert), so work that must
-  // follow every replay (the saved queue) reruns for the same thread.
   const [hydrationPass, setHydrationPass] = useState(0);
   const lastRevertRefreshRef = useRef<{
     key: string;
@@ -931,13 +715,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
       const promise = (async () => {
         flushAgentChatEvents(payload.thread_id);
         const rows = await agentChatListMessagesAfter(payload.thread_id, null);
-        // A revert is normally driven from this pane while nothing is
-        // streaming, but the trigger is a backend event that another window
-        // (or a remote client) can raise mid-run. Hardcoding `runLive: false`
-        // told the cold replay "this run is dead", which paints a live thread
-        // with the Run-interrupted divider and settles its in-flight subagent
-        // cards. Ask instead — through the same helper hydrate uses, so a
-        // rejected probe means "no information" here too rather than "dead".
         const runLive = await resolveThreadRunLive(provider, payload.thread_id);
         useAgentChatStore.getState().hydrateThread(payload.thread_id, rows, {
           runLive,
@@ -1003,22 +780,12 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     useUIStore.getState().clearSubagentEnterRequest();
   }, [subagentEnterRequest, messages, showSubagentParent, threadId]);
 
-  // Monitoring: this pane's own status, straight off the shared
-  // `pane_statuses` map the sidebar reads, so the docked bar and the sidebar
-  // badge can never disagree about whether a watch loop is live. The reason
-  // (when an agent supplied one via `codemux monitor start --reason`) rides
-  // alongside in the runtime-only `manual_monitors` map.
   const isMonitoring = useAppStore(
     (s) => s.appState?.pane_statuses?.[pane.pane_id] === "monitoring",
   );
   const monitoringReason = useAppStore(
     (s) => s.appState?.manual_monitors?.[pane.pane_id] ?? null,
   );
-  // Deliberately runs with or without a thread. A pane can read `monitoring`
-  // purely from a `codemux monitor start` flag — no chat session involved —
-  // and bailing out on a null thread would leave that pane's Stop button
-  // spinning at "Stopping…" forever, on the only surface that can clear it.
-  // The backend skips the thread-scoped half when there is no thread.
   const handleStopMonitoring = useCallback(
     () => agentChatStopMonitoring(provider, threadId, pane.pane_id),
     [provider, threadId, pane.pane_id],
@@ -1040,14 +807,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     providerDefaultPermissionMode ??
     DEFAULT_THREAD_PERMISSION_MODE;
   const activeModel = provider === "acp" ? capabilities?.models.find(m => m.id === model) ?? null : selectModel(capabilities, model);
-  // Context meter (composer footer). The snapshot rides on the thread
-  // state, so it survives hydrate-replay and the silent-restart slice
-  // migration for free. The seed only covers the window between the
-  // session starting and its first usage report — the provider's own
-  // `max_tokens` takes over the moment one lands.
-  // Its own narrow subscription rather than a member of the `settings` group:
-  // usage lands once per provider report while a turn streams, and folding it
-  // into `settings` would re-run every settings consumer on each report.
   const contextUsage = useAgentChatStore((s) =>
     contextUsageForProvider(threadId ? (s.threads[threadId]?.contextUsage ?? null) : null, provider),
   );
@@ -1060,10 +819,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
   const permissionModes = capabilities?.permission_modes ?? null;
   const ultrathinkInBodyText = hasUltrathinkInBodyText(draft);
 
-  // When capabilities arrive (or change), reset the thread's
-  // permissionMode if it's orphaned for the active provider. Seeds
-  // the default when the slice has no mode yet. Idempotent — fires
-  // only when the current value actually needs to change.
   useEffect(() => {
     if (!threadId) return;
     if (!capabilities) return;
@@ -1072,7 +827,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
       currentPermissionMode: permissionMode,
     });
     if (plan.resetPermissionMode !== undefined) {
-      // null is a legitimate reset value (provider with no modes).
       setStorePermissionMode(
         threadId,
         plan.resetPermissionMode ??
@@ -1088,41 +842,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     setStorePermissionMode,
   ]);
 
-  // Seed the slice's picker config from the persisted session row
-  // whenever the slice exists (threadId set) but has no model yet.
-  // Three paths land in this state:
-  //   (a) app restart — the pane snapshot still carries a thread_id,
-  //       but the in-memory store was wiped, so `ensureThread` below
-  //       creates a fresh empty slice. THIS is the restart bug: the
-  //       DB row holds the user's chosen model / effort / context /
-  //       permission mode + the durable `sdk_session_id`, none of
-  //       which live in the wiped store.
-  //   (b) resume from session history — `hydrateThread` rebuilds the
-  //       transcript from persisted events, none of which carry the
-  //       chosen model.
-  //   (c) any future flow that pre-creates a slice without seeding
-  //       the model (e.g. silent restart on a thread that never got
-  //       a model assigned).
-  //
-  // We fetch `agent_chat_get_session(threadId)` (which — unlike the
-  // history list — returns rows whose `sdk_session_id` is still null)
-  // and seed model/effort/contextWindow/permissionMode from it,
-  // falling back to the provider default only when the row (or its
-  // model column) is absent. Fetching FIRST and seeding once avoids
-  // flashing the Opus default and then swapping to the persisted
-  // model. `resumeCursor` is restored from `sdk_session_id` and Codex's
-  // saved catalog key so a
-  // picker-triggered silent restart resumes the SDK session instead
-  // of starting fresh.
-  //
-  // Provenance is fetched even for a warm, already-configured slice.
-  // Race safety: we re-check the live
-  // slice after the async fetch so a selection the user made while the
-  // fetch was in flight is never clobbered. `seedAttemptedRef` (keyed
-  // by thread id, released on teardown like the hydrate effect) keeps
-  // StrictMode's double-mount from firing two fetches. Without this
-  // seed, ReasoningPicker (which short-circuits on `!model`) renders
-  // nothing and the user loses the effort / context-window picker.
   const seedAttemptedRef = useRef<string | null>(null);
   useEffect(() => {
     if (!threadId) return;
@@ -1143,21 +862,8 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
       }
       if (cancelled) return;
       setSessionMetadata({ threadId: seedThreadId, imported: record?.imported_from != null, error: metadataError });
-      // The provider restores imported sessions' native configuration on send.
       if (record?.imported_from != null) return;
-      // Never overwrite a value the user picked while the fetch was in
-      // flight — the picker handlers write straight to the slice. The
-      // guard is PER FIELD (not a single `model`-only bail): a user can
-      // change permission-mode / effort / context — or nothing but the
-      // model — during the in-flight window, and each field must be
-      // protected independently. A field is only seeded when the live
-      // slice still holds its unseeded sentinel (the `emptySlice`
-      // default), i.e. the user hasn't touched it. `!current` means the
-      // slice doesn't exist yet, so seeding is unconditionally safe.
       const current = useAgentChatStore.getState().threads[seedThreadId];
-      // A model pick runs the compat planner, which OWNS effort/context
-      // for the new model — so if the user picked a model mid-flight we
-      // must not re-seed model/effort/context from the (now stale) row.
       const modelUntouched = !current || current.model === null;
       if (modelUntouched) {
         setStoreModel(
@@ -1180,19 +886,11 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
         if (
           record.permission_mode != null &&
           (!current ||
-            // `emptySlice` predates multi-provider permission modes and
-            // still uses Claude's default as its unseeded sentinel. Accept
-            // either that legacy sentinel or this provider's native default
-            // so an app-restart fetch can restore a persisted Codex choice
-            // before capabilities hydrate.
             current.permissionMode === DEFAULT_THREAD_PERMISSION_MODE ||
             current.permissionMode ===
               (providerDefaultPermissionMode ?? DEFAULT_THREAD_PERMISSION_MODE))
         )
           setStorePermissionMode(seedThreadId, record.permission_mode);
-        // Resume cursor is independent of the model pick, so seed it even
-        // when the user changed the model mid-flight — otherwise a later
-        // picker-triggered restart would start fresh instead of resuming.
         if (!current || current.resumeCursor == null)
           setStoreResumeCursor(
             seedThreadId,
@@ -1202,9 +900,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     })();
     return () => {
       cancelled = true;
-      // Release the attempt marker on teardown so StrictMode's
-      // mount→unmount→remount cycle re-seeds on the real mount instead
-      // of bailing on a stale marker (mirrors hydrateAttemptedRef).
       if (seedAttemptedRef.current === threadId) {
         seedAttemptedRef.current = null;
       }
@@ -1221,13 +916,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     setStoreResumeCursor,
   ]);
 
-  // Resolve the session-start timestamp for the D2 transcript marker.
-  // The persisted sessions list is the only place a chat's wall-clock
-  // creation time lives (ChatViewItems carry only a monotonic seq), so
-  // we look the current thread up there and hand ChatTranscript the
-  // parsed `created_at`. A missing workspace/thread, no matching record,
-  // an unparseable timestamp, or a failed fetch all clear it back to
-  // `undefined` — the marker then renders the plain divider.
   useEffect(() => {
     if (!workspaceIdForPane || !threadId) {
       setSessionStartedAt(undefined);
@@ -1249,12 +937,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     };
   }, [workspaceIdForPane, threadId, cwd]);
 
-  // Stage 6 grep-on-chat-open: when the pane mounts (or the project
-  // root changes), background-check whether the workspace already
-  // contains `CODEMUX_DEBUG` markers from a previous debug session.
-  // The result drives the cleanup banner / exit dialog. Failures are
-  // soft: we treat them as "no markers" so a missing ripgrep binary
-  // can't pin the cleanup affordance on forever.
   useEffect(() => {
     if (!threadId) return;
     if (!workspaceProjectRoot) return;
@@ -1282,15 +964,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     setStoreDebugActivityResolved,
   ]);
 
-  // Subscribe to provider events for this thread. The handler is stable
-  // across re-renders (module-level batcher, no captured state) —
-  // otherwise we'd rebind the Tauri listener on every keystroke.
-  //
-  // Events go through the display-cadence coalescer rather than straight
-  // to `applyEvent`: streaming tokens arrive far faster than frames, and
-  // one store write per token means one full transcript rebuild per token.
-  // Anything that is not a `content_delta` still applies synchronously —
-  // see lib/agent-chat/event-batcher.ts.
   const handleEvent = useCallback((payload: AgentChatEventPayload) => {
     if (
       payload.event.type === "runtime_warning" &&
@@ -1312,67 +985,16 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
   }, []);
   useAgentChatEvents(threadId, handleEvent);
   const reconnectEpoch = useRemoteReconnectEpoch();
-  // Detaching from a thread (switch / unmount) has no next frame to flush
-  // on, so drain whatever this thread queued before the listener goes.
   useEffect(() => {
     if (!threadId) return;
     return () => flushAgentChatEvents(threadId);
   }, [threadId]);
 
-  // Warm-slice eviction is budget-driven and cannot see the pane tree, so
-  // a mounted-but-idle transcript would otherwise be a legal victim — and
-  // evicting it blanks the pane the user is looking at.
   useEffect(() => {
     if (!threadId) return;
     return registerMountedThread(threadId);
   }, [threadId]);
 
-  // Hydrate on (re)mount when the pane attaches to a thread that
-  // already has a server-side transcript.
-  //
-  // The provider event broadcaster is live-only (bounded channel, no replay).
-  // When the user switches
-  // workspaces the entire inactive workspace's pane tree unmounts
-  // (workspace-main.tsx returns null for non-active workspaces), so
-  // the `useAgentChatEvents` listener detaches and any provider events
-  // emitted while the pane is gone are dropped on the frontend side.
-  // The backend still persists transcript-affecting events to SQLite
-  // via `forward_event` in `commands/agent_chat.rs`, but nothing pulled
-  // that history back into the in-memory Zustand slice on remount —
-  // so the user came back to a chat showing only their optimistic
-  // user message with no agent reply, even though the agent had run
-  // (file changes proved it).
-  //
-  // Resume is cursor-based (Phase 3). The slice records the highest
-  // `agent_chat_messages.id` it has applied, so a remount asks for the
-  // TAIL after that id and folds it in with one ordered reduction. A
-  // thread that has not moved returns zero rows and costs nothing —
-  // where the old code fetched the whole transcript, reduced it twice,
-  // and compared rendered message counts (not a durable position, and
-  // wrong in both directions at the boundaries).
-  //
-  // Race handling, adapted from the buffer-before-read pattern: live
-  // events for this thread are HELD from just before the state read
-  // until just after the merge. Overlap between the tail read and the
-  // held events is expected and harmless — the store drops any event
-  // whose `persisted_id` is at or below the new cursor. Applying them
-  // eagerly instead would let the merge clobber them, and a gap cannot
-  // be recovered the way a duplicate can.
-  //
-  // A cancelled hydrate DISCARDS the held events rather than applying
-  // them: the cursor never advanced past them, so the next mount's tail
-  // read fetches exactly those rows again.
-  //
-  // `hydrateAttemptedRef` is keyed by thread id so a thread switch
-  // (resume → new thread id, recovery → adopted orphan thread id)
-  // re-triggers hydrate, but a stable thread id within one mount only
-  // hydrates once.
-  const hydrateAttemptedRef = useRef<string | null>(null);
-  // The thread whose first hydrate has finished. Until it matches, an empty
-  // slice of a thread this pane opened (rather than started) means "not
-  // loaded yet", not "new chat": the pane shows a transcript skeleton
-  // instead of the landing. A locally started thread has no history to wait
-  // for, and swapping its landing out would remount the focused composer.
   const [hydratedThreadId, setHydratedThreadId] = useState<string | null>(null);
   const hydrating =
     threadId != null &&
@@ -1381,16 +1003,12 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
   const views = useConversationViews(draft.length > 0 || transcriptMessages.length > 0);
   useEffect(() => {
     if (!threadId) return;
-    if (hydrateAttemptedRef.current === threadId) return;
-    hydrateAttemptedRef.current = threadId;
     let cancelled = false;
     void hydrateThreadByCursor(threadId, provider, () => cancelled).finally(() => {
       if (!cancelled) {
         setHydratedThreadId(threadId);
         setHydrationPass((pass) => pass + 1);
       }
-      // Nonempty transcripts report readiness from their visible rows, not
-      // this promise: the virtualizer can still be measuring hidden content.
       if (!cancelled && !useAgentChatStore.getState().threads[threadId]?.messages.length) {
         markPaneReady("agent-chat", {
           target: paneWorkspaceId ?? undefined,
@@ -1399,41 +1017,10 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     });
     return () => {
       cancelled = true;
-      // The hold belongs to the hydrate, which drops or releases it under
-      // its own token in a `finally`. Dropping from here would have no
-      // token to present — and would clobber the hold of the NEXT
-      // hydrate, which a remount inside the IPC window has already taken.
-      // Release the attempt marker on teardown. Without this, React
-      // StrictMode's dev-only mount→unmount→remount cycle cancels the
-      // first invocation's in-flight fetch and the second invocation
-      // bails on the marker — so a dev build never hydrates. The
-      // remount re-runs the effect with a clean slate; in production
-      // (single mount) this cleanup only runs on real unmounts, where
-      // the ref dies anyway.
-      if (hydrateAttemptedRef.current === threadId) {
-        hydrateAttemptedRef.current = null;
-      }
     };
-    // A web-remote reconnect re-attaches the channel (useAgentChatEvents, on
-    // the same epoch and declared earlier, so its attach is registered
-    // first) and re-runs this warm hydrate to fetch the rows the gap missed.
   }, [threadId, paneWorkspaceId, reconnectEpoch]);
 
-  // Start a session only after the user interacts with this provider's chat
-  // pane. Restoring an empty persisted pane during application startup must
-  // not launch (and potentially leave behind) a provider child process.
   const startAttempted = useRef(false);
-  /**
-   * Follow the pane binding that won a start-session race.
-   *
-   * Every connected client reads one shared snapshot, so two of them can
-   * mount the same freshly created pane while it is still unbound and both
-   * try to start a session on it. The backend claims the pane before it
-   * spawns anything, so the loser's provider never ran — there is nothing
-   * to clean up and nothing worth toasting. Adopting the winner's thread
-   * (and provider, if it differs from what this pane assumed) is exactly
-   * what the `pane.thread_id` update would have done a beat later.
-   */
   const adoptPaneBinding = useCallback(
     (claim: { threadId: string; provider: AgentChatProviderKind | null }) => {
       ensureThread(claim.threadId);
@@ -1442,34 +1029,13 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
       if (claim.provider !== null && claim.provider !== provider) {
         setProvider(claim.provider);
       }
-      // The pane is bound now, so the effect's `threadId` branch short
-      // circuits ahead of any restart — but clear the marker so a genuine
-      // later start (New Chat, a thread reset) isn't blocked by this race.
       startAttempted.current = false;
     },
     [ensureThread, commitPendingSessionDraft, provider],
   );
-  // Tracks whether we've already attempted to recover a partial
-  // materialise on this mount. Unlike `startAttempted` (which resets
-  // on failure to allow a hot retry), recovery is a one-shot per
-  // mount: if it fails, the draft stays in SendFailed state and the
-  // user can retry by re-opening the workspace.
   const recoveryAttempted = useRef(false);
   useEffect(() => {
     if (!conversationWritable) return;
-    /**
-     * Finish a half-completed materialise: the draft got a workspace and a
-     * pane but never a session, so adopt its orphan thread id (which already
-     * holds the user's optimistic message) and start what step 3 missed.
-     *
-     * Shared by both entry points below, because such a draft can now reach
-     * this effect two ways. Panes are born bound to the draft's thread, so
-     * the usual shape is a pane already carrying `draft.threadId` with no
-     * session behind it; an older unbound pane still arrives with no binding
-     * at all. The work is identical — only the claim differs, and the
-     * backend accepts a claim whose expected thread is the binding the pane
-     * already has.
-     */
     const startRecovery = (
       draft: NonNullable<typeof recoveryDraft>,
       startCwd: string,
@@ -1502,8 +1068,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
       };
       agentChatStartSession(pane.pane_id, provider, startInput, expectedThread)
         .then((id) => {
-          // The provider just ran — retire any stale failure banner
-          // (no-op when nothing is bannered).
           void useProviderHealth.getState().noteProviderSuccess(provider);
           ensureThread(id);
           commitPendingSessionDraft(id);
@@ -1520,23 +1084,15 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
           setStoreContextWindow(id, draft.contextWindow);
           setStoreServiceTier(id, draft.serviceTier ?? "default");
           setSessionLaunchMode(id, recoveryMode);
-          // Mark the draft as promoted so subsequent mounts take the
-          // existing promotedDraftThreadId branch above instead of
-          // re-attempting recovery.
           markDraftPromoted(draft.draftId, {
             workspaceId: draft.workspaceId,
             paneId: draft.paneId,
             threadId: id,
           });
-          // Sweep the now-promoted draft on the same 5s grace window
-          // the success path uses (DraftChatSurface.tsx, preset-bar.tsx).
           const draftIdToClear = draft.draftId;
           setTimeout(() => clearDraft(draftIdToClear), 5000);
         })
         .catch((err) => {
-          // Another client got to this pane first and the backend refused
-          // the claim without spawning anything. Its binding is the truth:
-          // adopt it instead of reporting a failure the user can't act on.
           const claim = parsePaneAlreadyBound(err);
           if (claim) {
             adoptPaneBinding(claim);
@@ -1545,11 +1101,7 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
           toast.error(
             `Failed to recover chat session: ${formatProviderError(err)}`,
           );
-          // A start failure is a strong provider-health signal — re-probe
-          // now (bypassing the TTL) so the status banner explains why.
           void useProviderHealth.getState().refresh(provider, { force: true });
-          // Leave the draft in SendFailed state. The user can re-open
-          // the workspace to retry, or close it and start over.
         })
         .finally(() => setStarting(false));
     };
@@ -1557,11 +1109,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     if (threadId) {
       ensureThread(threadId);
       commitPendingSessionDraft(threadId);
-      // A bound pane is normally a live session, but materialize binds the
-      // pane at create time — so a draft whose `start_session` failed leaves
-      // the pane bound to `draft.threadId` with nothing running behind it.
-      // That shape can only be recovered from here; the unbound branch below
-      // is unreachable once the pane carries a binding.
       if (
         providerRuntimeIntent &&
         recoveryDraft &&
@@ -1574,9 +1121,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
       }
       return;
     }
-    // Stage C race fix: if a promoted draft owns this workspace, it
-    // already started the session under `draft.threadId`. Just adopt
-    // that id — don't spin up a second session.
     if (promotedDraftThreadId) {
       ensureThread(promotedDraftThreadId);
       commitPendingSessionDraft(promotedDraftThreadId);
@@ -1584,10 +1128,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
       return;
     }
     if (!providerRuntimeIntent) return;
-    // Recovery: the draft completed step 2 (workspace + pane) but
-    // step 3 (start_session) or step 4 (send_turn) failed. Adopt
-    // the orphan thread id (which already has the user's optimistic
-    // message in its slice) and finish what materialize started.
     if (recoveryDraft && !recoveryAttempted.current) {
       if (starting) return;
       if (!cwd) return;
@@ -1624,8 +1164,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     };
     agentChatStartSession(pane.pane_id, provider, startInput)
       .then((id) => {
-        // A session that started IS the provider working: clear any
-        // stale failure banner (no-op when nothing is bannered).
         void useProviderHealth.getState().noteProviderSuccess(provider);
         ensureThread(id);
         startupThreadRef.current = id;
@@ -1639,12 +1177,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
         setSessionLaunchMode(id, startMode);
       })
       .catch((err) => {
-        // Claim lost: the pane is already bound to another client's
-        // thread and nothing was spawned. Follow that binding rather
-        // than toasting a race the user didn't cause. `adoptPaneBinding`
-        // clears `startAttempted` — the pane has a thread now, so the
-        // effect's `threadId` branch takes over, and the cleared marker
-        // only matters for a later deliberate start (New Chat, a reset).
         const claim = parsePaneAlreadyBound(err);
         if (claim) {
           adoptPaneBinding(claim);
@@ -1653,8 +1185,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
         toast.error(
           `Failed to start chat session: ${formatProviderError(err)}`,
         );
-        // Re-probe provider health now (bypassing the TTL) so the
-        // status banner explains why the session couldn't start.
         void useProviderHealth.getState().refresh(provider, { force: true });
         startAttempted.current = false;
       })
@@ -1684,28 +1214,11 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     adoptPaneBinding,
   ]);
 
-  // A queued turn loaded into the composer for editing: the next submit
-  // saves onto it instead of sending.
   const queueEditor = useQueuedTurnEditor({ threadId, provider });
   const handleSubmit = useCallback(
     (textOverride?: string, options?: { continueRun?: boolean }) => {
-    // Synchronous ref check BEFORE any React state reads — closes the
-    // same-tick race that the `useState` guard can't (captured closure
-    // sees the pre-set snapshot when two Enter presses fire in one
-    // tick). Refs mutate synchronously; the second call sees
-    // `sendInFlightRef.current === true` and bails.
     if (!conversationWritable || sendInFlightRef.current) return;
     if (!threadId) return;
-    // `textOverride` is the one-click "Continue run" path (issue #154):
-    // it sends fixed text through this same machinery so the optimistic
-    // bubble, rollback, and backend auto-resume all behave identically to
-    // a manual send. A string is only ever passed by `handleContinueRun`;
-    // the Composer always calls `onSubmit()` with no args.
-    //
-    // `continueRun` is the recovery send: it must NOT consume the composer.
-    // The user may be mid-way through typing their next message with staged
-    // attachments; resuming a dead run should leave that draft + its chips
-    // untouched and send a plain "Continue" with no images.
     const isContinue = options?.continueRun === true;
       if (queueEditor.editingId && !isContinue && typeof textOverride !== "string") {
         void queueEditor.save(draft);
@@ -1715,10 +1228,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
       const delivery = parseMessageDelivery(originalDraft);
       const rawText = delivery.text;
       if (!rawText) return;
-      // `/btw <question>` asks a read-only fork of this chat's session in
-      // the Side chat pane. Nothing reaches the main thread: no bubble, no
-      // turn, and the running turn keeps going.
-      // Side chats take text only; refuse attachments rather than drop them.
       if (
         !isContinue
         && parseBtwCommand(rawText)
@@ -1736,8 +1245,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
         if (side === "started") setInputDraft(threadId, "");
         return;
       }
-      // `/workflow <goal>` starts a CodeMux workflow beside the chat instead
-      // of a provider turn; it launches below, once attachments resolve.
       const workflowCommand = isContinue || importedConversation ? null : parseWorkflowCommand(rawText);
       if (workflowCommand) {
         if (!workflowCommand.goal) {
@@ -1758,9 +1265,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
         toast.error(STEERING_UNAVAILABLE);
         return;
       }
-    // Snapshot the pre-append interrupted state + composer draft so a failed
-    // send can restore both (the optimistic append clears `interrupted` and
-    // the store's `appendUserMessage` resets `inputDraft`).
     const preSendInterrupted =
       useAgentChatStore.getState().threads[threadId]?.interrupted ?? false;
     const composerDraft = draft;
@@ -1769,25 +1273,11 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     localSendFocusRef.current = true;
     setIsSending(true);
     void (async () => {
-      // Stage 7 — re-fetch any GitHub-kind chip whose detail is older
-      // than STALE_ATTACHMENT_THRESHOLD_MS so the agent sees fresh
-      // state (closed → reopened, new comments, label flips). Files
-      // are read fresh by the agent itself via the Read tool, so they
-      // don't need this. Failures here are non-fatal: we log and
-      // proceed with the stale resolved content rather than abort the
-      // turn — better to send something than to hard-block on a flaky
-      // gh call.
       try {
-        // A Continue send carries no attachments, so skip the stale refresh.
         const preStale = isContinue
           ? undefined
           : useAgentChatStore.getState().threads[threadId];
         const staleList = (preStale?.stagedAttachments ?? []).filter((a) => {
-          // A source conversation may still be active in another tab, so
-          // always rematerialise its handoff immediately before send. This
-          // also closes the pick-then-immediate-Enter race: the submit waits
-          // for its own authoritative read instead of silently omitting a
-          // chip whose attach-time read is still in flight.
           if (a.kind === "session") return true;
           if (a.metadata.isLoading) return false;
           if (a.kind !== "issue" && a.kind !== "pr") return false;
@@ -1883,28 +1373,12 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
       } catch (err) {
         console.warn("[agent-chat] stale re-fetch outer failure", err);
       }
-      // Mode wrappers (Stage 4 onward) live SDK-side only — the
-      // transcript stores the unwrapped (ultrathink-only) text so users
-      // see what they typed, not the framing we layered on top.
-      // Parse `/skill-name` tokens out of the raw text and resolve their
-      // bodies against the skills registry. Unmatched tokens (typos, or
-      // skills not in the registry) silently pass through as plain prose.
       const skillSelection = resolveSkillSelection(
         rawText,
         skillsForProvider(skillsRegistry, provider),
         selectProviderCommands(provider, cwd, threadId)(useProviderCommandsStore.getState()).commands,
       );
-      // Snapshot staged attachments AT submit time so the block we
-      // inject reflects exactly what the user has staged. Reading from
-      // the live store via getState() avoids stale closure bugs if a
-      // chip resolved between the last render and Enter. Step 8 Stage
-      // 2.1 — filter to attachments whose `@<basename>` token still
-      // appears in the textarea (`rawText`); deleting a token excludes
-      // its file from the prompt without an explicit chip-removal.
       const liveSlice = useAgentChatStore.getState().threads[threadId];
-      // A Continue send never carries attachments or images: it leaves the
-      // user's staged chips intact for their real next message and sends plain
-      // "Continue". An empty list makes every downstream builder a no-op.
       const liveAttachments = isContinue
         ? []
         : (liveSlice?.stagedAttachments ?? []);
@@ -1952,13 +1426,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
         }
         return;
       }
-      // Images travel as native multimodal content blocks at the SDK
-      // layer, NOT inside the text body. They were staged to disk at
-      // attach time (`agent_chat_stage_image`), so the turn carries only
-      // `{ path, media_type }` references — the raw bytes never marshal
-      // across IPC as a JSON `number[]` (the multi-minute first-send
-      // stall). The `data:` URLs for the optimistic bubble are built from
-      // the still-in-memory bytes so the thumbnail shows immediately.
       const imageDisplaySources = buildImageDisplaySources(liveAttachments);
       const sdkText = applyAllPrefixes(
         skillSelection.text,
@@ -1968,10 +1435,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
         attachmentBlock,
         selectProviderCommands(provider, cwd, threadId)(useProviderCommandsStore.getState()).commands,
       );
-      // Optimistic append carries a client nonce so a `turn_queued`
-      // event can reconcile THIS exact bubble (grey it out) instead of
-      // duplicating it, and so an outright RPC failure can roll it back
-      // (fixes the pre-queue orphan-bubble bug).
       const clientNonce = randomUUID();
         appendUserMessage(
           threadId,
@@ -1979,22 +1442,10 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
           clientNonce,
           imageDisplaySources,
         );
-      // Same batch as the optimistic append, naming that exact bubble: the
-      // transcript parks it near the top and reserves the space the answer
-      // streams into, then follows until the reader deliberately leaves.
-      // Covers every composer path through here — text, images, and the
-      // one-click "Continue run".
       requestSendAnchor(clientNonce);
       if (isContinue) {
-        // Preserve the composer: `appendUserMessage` reset `inputDraft` to ""
-        // as a side effect, so restore the user's in-progress text. Staged
-        // chips are left untouched (no `clearStagedAttachments` below).
         setInputDraft(threadId, composerDraft);
       }
-      // Images stage at attach time, so normally already done; await only
-      // stragglers (paste-then-Enter). Re-read fresh store state afterward
-      // because staging patches land on new attachment objects the
-      // submit-time snapshot doesn't reflect.
       const imageIds = imageAttachmentIds(liveAttachments);
       if (imageIds.length > 0) await awaitImageStaging(imageIds);
       const freshAttachments = isContinue
@@ -2003,16 +1454,8 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
               ?.stagedAttachments ?? []);
       const unstaged = unstagedImageAttachments(freshAttachments);
       if (unstaged.length > 0) {
-        // A staged image never landed (upload failed). The raw-bytes
-        // fallback is gone, so block the send rather than silently drop
-        // the image: roll the optimistic bubble back, restore the
-        // composer, and leave the chip (with its error) for the user.
         removeUserMessageByNonce(threadId, clientNonce, preSendInterrupted);
-        // The anchored row is gone, so its reserved response space must go
-        // with it — otherwise a failed image send leaves phantom end space.
         clearSendAnchor(clientNonce);
-        // Merge: the composer stays editable during the send, so anything
-        // typed meanwhile must survive the restore.
         setInputDraft(
           threadId,
           draftAfterFailedSend(
@@ -2050,43 +1493,23 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
         setImportResumeFailure(null);
         const result = await agentChatSendTurn(provider, input);
         if (!isContinue) {
-          // Remove only the submitted snapshot. Attachments added while the
-          // provider acknowledges this message belong to the next draft.
           for (const attachment of freshAttachments) {
             useAgentChatStore.getState().removeStagedAttachment(threadId, attachment.id);
           }
         }
         if (result?.queued_id) {
-          // Hermes can queue behind another chat in its profile. This chat
-          // has no Running event yet, so the optimistic flag must settle now.
           sendInFlightRef.current = false;
           setIsSending(false);
-          // A queued turn waits in the queue list, not the transcript.
           clearSendAnchor(clientNonce);
         }
         const explicitlySteered = result.steered && delivery.delivery === "steer";
         if (explicitlySteered) {
           toast.success("Guidance accepted", { description: "The agent will use it at its next safe opportunity." });
         }
-        // The turn was accepted, so the provider runtime is alive and
-        // authenticated — retire a stale failure banner instead of
-        // leaving it up until the next failed send.
         void useProviderHealth.getState().noteProviderSuccess(provider);
       } catch (err) {
-        // Genuine failure — roll back the optimistic bubble so no orphan
-        // is left. `restoreInterrupted` re-arms the "Run interrupted"
-        // divider + Continue chip when the failed send was itself a resume
-        // of an interrupted thread (the optimistic append cleared the flag),
-        // so one failed click never strands the run with no recovery
-        // affordance.
         removeUserMessageByNonce(threadId, clientNonce, preSendInterrupted);
-        // Same rollback discipline as the failed-image path above: the
-        // anchor dies with the bubble it pointed at.
         clearSendAnchor(clientNonce);
-        // Restore the composer text so the user doesn't lose it, merged
-        // with anything typed while the send was in flight. A Continue
-        // send never owned the draft (it preserved the user's own in-progress
-        // text above), so leave that intact rather than stamping "Continue".
         if (!isContinue) {
           setInputDraft(
             threadId,
@@ -2140,22 +1563,10 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
   ],
   );
 
-  /** One-click "Continue run" (issue #154): resume an interrupted run by
-   *  sending the fixed text "Continue" through the normal send path — the
-   *  same thing users type manually today. Routing through
-   *  `agentChatSendTurn` means the backend's `ensure_live_session` choke
-   *  point transparently rebuilds the dead session with the resume cursor.
-   *  Appending the optimistic bubble clears the interrupted flag. */
   const handleContinueRun = useCallback(() => {
     handleSubmit("Continue", { continueRun: true });
   }, [handleSubmit]);
 
-  /** Step 8 Stage 2 — orchestrates the chip lifecycle when the user
-   *  picks a file from the `@` mention popup. The Composer has
-   *  already stripped the `@<query>` token from the textarea by the
-   *  time this fires, so we just stage the chip with isLoading=true,
-   *  fire `read_file_for_attachment`, then patch the chip with the
-   *  resolved content (or an error indicator if the read failed). */
   const handleAttachFile = useCallback(
     (match: FileMatch) => {
       if (!threadId) return;
@@ -2206,10 +1617,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     [threadId, cwd, addStagedAttachment, updateStagedAttachment],
   );
 
-  /** Step 8 Stage 3 — folder counterpart to handleAttachFile.
-   *  Stages with isLoading=true, fires read_folder_for_attachment
-   *  with depth 2 (research-locked), then patches the chip with the
-   *  rendered tree. */
   const handleAttachFolder = useCallback(
     (match: FolderMatch) => {
       if (!threadId) return;
@@ -2257,10 +1664,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     [threadId, cwd, addStagedAttachment, updateStagedAttachment],
   );
 
-  /** Step 8 Stage 4 — issue counterpart. Stages with isLoading=true,
-   *  fires the cached detail fetch, then patches the chip with the
-   *  fully resolved body + metadata (state, fetchedAt). Errors render
-   *  the chip muted with the error string in the tooltip. */
   const handleAttachIssue = useCallback(
     (summary: GitHubIssue) => {
       if (!threadId) return;
@@ -2287,9 +1690,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
       });
       void (async () => {
         try {
-          // Fall back to the workspace cwd when project_root isn't on
-          // hand; backend `_by_path` accepts either as long as it's a
-          // git checkout the user has gh access to.
           const repoPath = cwd ?? "";
           const detail = await getGithubIssueByPath(repoPath, summary.number);
           updateStagedAttachment(threadId, id, {
@@ -2318,10 +1718,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     [threadId, cwd, addStagedAttachment, updateStagedAttachment],
   );
 
-  /** Step 8 Stage 5 — PR counterpart. Fetches detail + name-only
-   *  diff in parallel; resolves the chip with both. The diff is
-   *  capped at 100 KB on the Rust side so the prompt budget stays
-   *  bounded even for monorepo migrations. */
   const handleAttachPr = useCallback(
     (summary: PullRequestInfo) => {
       if (!threadId) return;
@@ -2355,9 +1751,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
       void (async () => {
         try {
           const repoPath = cwd ?? "";
-          // Detail + name-only diff fetched concurrently — both are
-          // path-cached separately so a re-pick of the same PR
-          // returns from cache after the first call.
           const [detail, diff] = await Promise.all([
             getGithubPrByPath(repoPath, summary.number),
             getGithubPrDiffByPath(repoPath, summary.number, false),
@@ -2400,13 +1793,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     paneWorkspaceId,
   );
 
-  /** Step 8 Stage 7 — flip the `expandFullDiff` flag on a staged PR
-   *  attachment and re-resolve its content with the matching diff
-   *  shape. The chip's expand affordance calls this; the resolved
-   *  body the agent sees swaps from `### Files changed (N)` to
-   *  `### Diff (full)` (or vice-versa). The detail fetch is cached
-   *  on the Rust side so the second call after a toggle is cheap;
-   *  the diff fetch with `full=true` is uncached but capped at 100KB. */
   const handleToggleExpandPr = useCallback(
     (attachmentId: string) => {
       if (!threadId) return;
@@ -2471,12 +1857,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     [threadId, cwd, updateStagedAttachment],
   );
 
-  /** Step 8 Stage 6 — image attachment. Validates the MIME against
-   *  the allowlist (png/jpeg/webp/gif), stages a chip with
-   *  isLoading=true, then resolves with the decoded bytes. The
-   *  resolved bytes are kept in-memory only (`resolvedImage` is
-   *  excluded from persistence) so a session restart re-prompts the
-   *  user to re-paste. */
   const handleAttachImage = useCallback(
     async (file: File) => {
       if (!threadId) return;
@@ -2494,10 +1874,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
         });
         return;
       }
-      // Stage 7 — animated GIFs are silently rejected by Anthropic's
-      // image API. Detect at attach time so the user sees a clear
-      // toast instead of an opaque 400 at send time. Static GIFs
-      // (single frame) pass through unchanged.
       let resolvedBuffer: ArrayBuffer | null = null;
       if (file.type === "image/gif") {
         try {
@@ -2537,9 +1913,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
             fetchedAt: Date.now(),
           },
         });
-        // Stage the bytes to disk NOW (off the send path) so the first
-        // send doesn't marshal them across IPC. Patches the chip with
-        // `stagedImage` when it lands, or a chip error if it fails.
         beginImageStaging(threadId, id, bytes, file.type);
       } catch (err) {
         updateStagedAttachment(threadId, id, {
@@ -2560,7 +1933,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     const target = revertTarget;
     setRevertingTurnIndex(target.turn_index);
     try {
-      // Captured first: the revert deletes the images only this turn used.
       const revertedMessage = findRevertedUserMessage(
         useAgentChatStore.getState().threads[threadId]?.messages ?? [],
         target.client_nonce,
@@ -2569,8 +1941,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
         ? await captureRevertedPrompt(revertedMessage)
         : null;
       await agentChatRevertTurnCheckpoint(threadId, target.turn_index, restoreFiles);
-      // The revert has landed: a failed transcript refresh must not report it
-      // as failed or skip the prompt hand-back and the undo below.
       try {
         await refreshAfterTurnRevert({
           thread_id: threadId,
@@ -2584,8 +1954,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
         console.warn("[agent-chat] failed to refresh reverted transcript:", error);
       }
       setRevertTarget(null);
-      // The usual reason to revert is to rephrase, so the prompt comes back
-      // ready to edit rather than vanishing with the turn.
       if (prompt) {
         const current =
           useAgentChatStore.getState().threads[threadId]?.inputDraft ?? "";
@@ -2643,17 +2011,8 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     if (streaming || messages.length > 0) localSendFocusRef.current = false;
   }, [streaming, messages.length]);
 
-  // Stop is turn-scoped, not conversation-scoped. Every provider recovers
-  // its query/stream after an interrupt, and a dead provider process is
-  // rebuilt by the backend on the next send. Keep the durable CodeMux thread
-  // id untouched here: minting another id made an ordinary Stop look like a
-  // new conversation whenever the in-memory resume cursor was missing.
   const handleStop = useCallback(() => {
     if (!threadId) return;
-    // Stop and restart must stay mutually exclusive in both directions:
-    // the ref is what every restart path checks, and it flips
-    // synchronously so a restart queued in the same tick cannot slip in
-    // and clear `restarting` while the teardown is still running.
     if (restarting || restartInFlightRef.current) return;
     restartInFlightRef.current = true;
     setRestarting(true);
@@ -2664,16 +2023,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
           threadId,
           null,
         );
-        // The interrupt found no live session to stop, so NO settlement
-        // event is coming — and without one the pane is trapped:
-        // `streaming` stays true, which hides the Continue chip and keeps
-        // re-rendering a Stop button that can never do anything. Stop has
-        // to be an escape hatch there.
-        //
-        // `ready` is exactly the event a provider sends when it stops
-        // during a background wait: the reducer clears `streaming` and
-        // folds an interim turn boundary, so a run that had yielded on
-        // delegated work settles the same way it would have live.
         if (!reachedLiveSession) {
           useAgentChatStore.getState().applyEvent(threadId, {
             type: "session_state_changed",
@@ -2682,22 +2031,10 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
           });
         }
       } catch (err) {
-        // Deliberately NO local settle here. A rejection is a gating or
-        // teardown failure — a registry miss, a session that would not shut
-        // down — and none of those prove the turn stopped; the provider may
-        // still be streaming into this transcript. (A provider that fails or
-        // ignores the interrupt is torn down by the backend, which then
-        // answers `false` above.) Settling on
-        // one clears `streaming` for good (only a fresh `running` re-arms
-        // it), leaving text arriving under no spinner and no Stop button.
-        // "Nothing was running" is reported as `false` above instead, which
-        // is the only answer that means it.
         toast.error(`Failed to stop turn: ${err}`);
       } finally {
         restartInFlightRef.current = false;
         setRestarting(false);
-        // The provider's interrupted settlement clears the durable turn state;
-        // release the pane-local guard even if that event is still in flight.
         sendInFlightRef.current = false;
         setIsSending(false);
       }
@@ -2708,16 +2045,9 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     restarting,
   ]);
 
-  // Follow-up queueing: cancel a queued (not-yet-dispatched) turn. The
-  // backend emits `queued_turn_cancelled`, which the reducer uses to
-  // remove the greyed bubble — so we don't optimistically remove here.
-  // The store puts the cancelled text back into the composer draft when
-  // that event arrives (whatever caused it), so nothing is restored here:
-  // an id that already dispatched emits no event and is not resurrected.
   const handleCancelQueued = useCallback(
     (queuedId: string) => {
       if (!threadId) return;
-      // A saved turn (restored after a restart) is held by Codemux, not the provider.
       const saved = useAgentChatStore.getState().threads[threadId]?.messages.some(
         (m) => m.kind === "user_message" && m.queued?.queuedId === queuedId && m.queued.saved,
       );
@@ -2731,17 +2061,9 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     [threadId, provider],
   );
 
-  // Promote a queued message using the chosen delivery mode. Provider
-  // acknowledgement drives the bubble update; failures leave it queued.
   const handleSendQueuedNow = useCallback(
     (queuedId: string, delivery: "interrupt" | "steer" = "interrupt") => {
       if (!threadId) return;
-      // Dispatching a queued turn is a send, so it gets the same navigation
-      // intent as a composer submission — anchored on the bubble that is
-      // about to become the live turn. The bubble already exists (it was
-      // appended optimistically when queued), so its `clientNonce` is
-      // already the right identity; a bubble without one (hydrated from
-      // disk) simply gets no anchor and keeps plain tail following.
       const queuedItem = useAgentChatStore
         .getState()
         .threads[threadId]?.messages.find(
@@ -2753,10 +2075,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
           : undefined;
       if (anchoredNonce) requestSendAnchor(anchoredNonce);
       agentChatSendQueuedTurnNow(provider, threadId, queuedId, delivery).catch((err) => {
-        // Unlike a composer send there is no bubble to roll back — the
-        // queued turn stays queued — so without this the list would sit
-        // anchored on a turn that is never going to stream, holding blank
-        // reserved space open beneath it.
         if (anchoredNonce) clearSendAnchor(anchoredNonce);
         toast.error(`Failed to send queued message: ${err}`);
       });
@@ -2789,36 +2107,15 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     [threadId, provider, markRequestResponding, markRequestPending],
   );
 
-  /**
-   * Shared silent-restart helper for settings a provider genuinely binds at
-   * session creation. Permission-mode, effort, and context-window trigger
-   * this flow on Claude: stop the
-   * current provider process, then rebuild it under the SAME durable
-   * CodeMux thread id with the updated launch params. The resume cursor
-   * carries provider-native state when available; the stable thread id
-   * keeps the visible transcript authoritative even if native resume
-   * ultimately has to fall back.
-   *
-   * Declared above the mode handlers so `removeMode` can use
-   * it for the silent-restart restore path (the SDK rejects live
-   * `setPermissionMode("bypassPermissions")` even when the launch
-   * carried `--dangerously-skip-permissions`).
-   */
   const restartSessionWith = useCallback(
     (updates: {
       permissionMode?: string;
       effort?: string | null;
       contextWindow?: string | null;
       model?: string | null;
-      /** Drop provider-native continuity. Required when Grok reports that
-       * the chosen model belongs to an incompatible agent family. */
       freshSession?: boolean;
-      /** Restore optimistic picker state if rebuilding the provider fails. */
       onFailure?: () => void;
     }) => {
-      // Every bail-out has to roll back the caller's optimistic picker
-      // state, otherwise the UI keeps showing a selection the native
-      // session never received.
       if (!threadId) {
         updates.onFailure?.();
         return;
@@ -2828,8 +2125,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
         updates.onFailure?.();
         return;
       }
-      // `restartInFlightRef` also covers an in-flight Stop, so a restart
-      // can never interleave with a teardown.
       if (restartInFlightRef.current) {
         updates.onFailure?.();
         return;
@@ -2859,9 +2154,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
           console.warn("[agent-chat] stop_session during restart failed", err);
         }
         try {
-          // We stopped this pane's own session a moment ago, so name the
-          // thread it is bound to: the backend's claim check accepts the
-          // owner re-starting it and still refuses a rival client.
           const newId = await agentChatStartSession(
             pane.pane_id,
             provider,
@@ -2887,7 +2179,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
           }
           setSessionLaunchMode(newId, nextMode);
           if (provider === "opencode") {
-            // The stop reset OpenCode to its build agent; keep the pill honest.
             setStoreMode(newId, "default");
             setStoreModePriorPermissionMode(newId, null);
           }
@@ -2930,32 +2221,16 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     async (requestId: string) => {
       if (!threadId) return;
       if (provider === "grok") {
-        // Grok's private exit-plan request is itself the blocking gate.
-        // The Rust ACP adapter maps this to the provider's flat
-        // `outcome: approved` response, so no synthetic follow-up turn or
-        // permission-mode mutation is needed.
         await handleRespond(requestId, { decision: "allow" }, true);
         return;
       }
       if (provider === "cursor") {
-        // Cursor's documented create_plan extension is a blocking RPC.
-        // Resolve that request directly; no synthetic follow-up turn is
-        // needed — answering it is what lets the session implement.
         await handleRespond(requestId, { decision: "allow" }, true);
-        // …but "implement it" and "read-only Plan pill" cannot both be
-        // true. Leaving the slice in plan mode kept the composer locked
-        // while Cursor edited files. Restore the mode the user had before
-        // the pill; Cursor applies it to the live session, no restart.
         const currentSlice = useAgentChatStore.getState().threads[threadId];
         if (!currentSlice) return;
         if (currentSlice.mode !== "plan" && currentSlice.permissionMode !== "plan") {
           return;
         }
-        // The stashed prior mode can be foreign — a thread handed over
-        // from another provider carries that provider's vocabulary, and
-        // Cursor's adapter rejects anything outside its own table. Run it
-        // through the same compat check the capabilities effect uses so
-        // the restore target is always a mode this provider advertises.
         const compat = planCapabilityCompatReset({
           capabilities,
           currentPermissionMode: currentSlice.modePriorPermissionMode,
@@ -2966,9 +2241,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
             : compat.resetPermissionMode) ??
           providerDefaultPermissionMode ??
           DEFAULT_THREAD_PERMISSION_MODE;
-        // Apply live FIRST. Clearing the pill on a call that then fails
-        // would leave the composer unlocked while the session was still
-        // read-only — the exact desync this branch exists to prevent.
         try {
           await agentChatSetPermissionMode(provider, threadId, restore);
         } catch (err) {
@@ -2981,21 +2253,11 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
         setStorePermissionMode(threadId, restore);
         return;
       }
-      // Collapse the plan card locally. The sidecar denied+interrupted
-      // the ExitPlanMode tool before emitting the request, so no
-      // `request-resolved` event will ever arrive — without this the
-      // card stays on its pending affordances and pins the transcript
-      // tail in a "user must act" state that suppresses the thinking
-      // indicator during the synthetic turn that follows.
       markRequestResolved(threadId, requestId, { decision: "allow" });
       try {
         await agentChatSetPermissionMode(provider, threadId, "default");
         setStorePermissionMode(threadId, "default");
         setSessionLaunchMode(threadId, "default");
-        // Stage 3: accepting a plan also clears the Plan pill so the
-        // picker reappears and the composer returns to normal. The
-        // stashed priorPermissionMode is discarded — the user explicitly
-        // opted into `default` by accepting.
         setStoreMode(threadId, "default");
         setStoreModePriorPermissionMode(threadId, null);
         await agentChatSendTurn(provider, {
@@ -3023,11 +2285,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     ],
   );
 
-  // Plan-reject: send a new user turn carrying the feedback (or a
-  // generic revise prompt when empty). The ExitPlanMode canUseTool
-  // was already denied + interrupted by the sidecar before this
-  // card rendered, so there is no approval to resolve here — just a
-  // fresh turn that lands on the still-open plan-mode session.
   const handleRejectPlan = useCallback(
     async (requestId: string) => {
       if (!threadId) return;
@@ -3047,8 +2304,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
         );
         return;
       }
-      // Same reasoning as handleAcceptPlan: no sidecar round-trip, so
-      // collapse the card locally before firing the follow-up turn.
       markRequestResolved(threadId, requestId, {
         decision: "deny",
         message: "Please revise the plan.",
@@ -3068,13 +2323,11 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     [threadId, provider, handleRespond, markRequestResolved],
   );
 
-  /** Restore the session setting when leaving the Plan pill. */
   const leavePlanPill = useCallback(async (): Promise<boolean> => {
     if (!threadId) return false;
     const currentSlice = useAgentChatStore.getState().threads[threadId];
     if (!currentSlice) return false;
     if (provider === "codex") {
-      // The session never left its mode; the next send runs without Plan.
       setStoreMode(threadId, "default");
       return true;
     }
@@ -3083,8 +2336,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
       providerDefaultPermissionMode ??
       DEFAULT_THREAD_PERMISSION_MODE;
     if (provider === "opencode") {
-      // OpenCode switches back to its build agent live; a restart would
-      // interrupt work and drop queued turns.
       try {
         await agentChatSetPermissionMode(provider, threadId, restore);
       } catch (err) {
@@ -3097,8 +2348,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
       setStoreModePriorPermissionMode(threadId, null);
       return true;
     }
-    // Snap the slice for immediate UI feedback (picker reappears,
-    // pill drops). The restart sets sessionLaunchMode itself.
     setStorePermissionMode(threadId, restore);
     restartSessionWith({ permissionMode: restore });
     setStoreMode(threadId, "default");
@@ -3138,15 +2387,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
         setStorePermissionMode(threadId, "plan");
         setSessionLaunchMode(threadId, "plan");
         setStoreMode(threadId, newMode);
-        // The Plan pill is a TRANSIENT, session-live override that
-        // lives only in the in-memory slice (`mode` +
-        // `modePriorPermissionMode`) — neither is persisted. But
-        // `agent_chat_set_permission_mode` just wrote "plan" to the DB
-        // row, so a restart would auto-resume a read-only "plan" session
-        // with the pill gone and the prior mode unrecoverable. Re-persist
-        // the user's DURABLE permission choice so the DB reflects the
-        // real per-thread mode and a restart resumes in it (pill off),
-        // instead of a stale, pill-less read-only lock.
         agentChatUpdateSessionConfig(threadId, {
           permission_mode: priorMode,
         }).catch((err) => {
@@ -3171,26 +2411,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     ],
   );
 
-  /** Synthetic cleanup turn. Switches the slice off Debug first so
-   *  the wrapper doesn't re-instruct the model to add markers, then
-   *  asks the model to grep+remove every CODEMUX_DEBUG line and any
-   *  scaffolding that supported them.
-   *
-   *  Optimistic-clear caveat: `hasDebugActivity` flips to false the
-   *  moment `agentChatSendTurn` resolves (which is RPC-accept, not
-   *  turn-completion). If Claude leaves stragglers, the banner
-   *  disappears even though markers remain. The next mount-effect
-   *  re-grep on chat-open reconciles this — so the stale state is
-   *  bounded to the current pane lifetime.
-   *
-   *  Deferred: a post-`turn_completed` verification grep would close
-   *  this gap inside the current session. Wiring it requires a
-   *  one-shot listener tied to the turn id returned from
-   *  `agentChatSendTurn` (events flow through `useAgentChatEvents`
-   *  → `applyEvent`; nothing currently subscribes per-turn). The
-   *  marginal value is low — Claude's cleanup is reliable in
-   *  practice and the user can always click Clean up again — so
-   *  this stays out of Stage 6. */
   const triggerDebugCleanup = useCallback(async () => {
     if (!threadId) return;
     if (cleanupInFlightRef.current) return;
@@ -3203,7 +2423,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
         text: CLEANUP_PROMPT,
         model_override: null,
         effort_override: null,
-        // Cleanup edits files, so it never runs in a Codex Plan turn.
         permission_mode_override: turnPermissionOverride(
           provider,
           "default",
@@ -3219,9 +2438,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     }
   }, [threadId, provider, permissionMode, setStoreMode, setStoreHasDebugActivity]);
 
-  /** Open the exit-confirmation dialog and resolve with the user's
-   *  pick. Caller awaits the choice and dispatches accordingly. The
-   *  dialog itself unmounts the moment a choice resolves. */
   const confirmDebugExit = useCallback((): Promise<DebugExitChoice> => {
     return new Promise((resolve) => {
       setDebugExitDialog({
@@ -3250,7 +2466,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
           await triggerDebugCleanup();
           return;
         }
-        // "leave" — fall through to the default pill-drop below.
       }
       setStoreMode(threadId, "default");
       return;
@@ -3267,8 +2482,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     triggerDebugCleanup,
   ]);
 
-  // A mode change can wait on the provider; a second Shift+Tab meanwhile
-  // would apply a stale change after it. Ignore presses until it settles.
   const modeChangeInFlightRef = useRef(false);
   const serializeModeChange = useCallback(
     async (change: () => Promise<void>) => {
@@ -3292,15 +2505,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     [serializeModeChange, removeMode],
   );
 
-  // Design G: mirror every picker change into the persisted session
-  // row so the user's choice survives an app restart even when no live
-  // session exists (the backend `set_model` / `set_permission_mode`
-  // paths persist too, but the effort / context-window pickers restart
-  // the session rather than calling a setter, and a mode already live
-  // on the session early-returns before any restart). Fire-and-forget:
-  // the DB write is best-effort and a failure only costs the
-  // restart-time restore of one field, so we log at console level
-  // rather than toasting.
   const persistSessionConfig = useCallback(
     (config: AgentChatSessionConfigUpdate) => {
       if (!threadId) return;
@@ -3323,7 +2527,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
       const previous = useAgentChatStore.getState().threads[threadId];
       if (!previous) return;
       const rollback = () => {
-        // A slower failed request must not undo a newer picker choice.
         if (useAgentChatStore.getState().threads[threadId]?.model !== next) {
           return;
         }
@@ -3339,10 +2542,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
         });
       };
       setStoreModel(threadId, next);
-      // Compatibility rule — use a pure planner so the decision is
-      // testable in isolation (see `planModelChange`). Reads from the
-      // fallback capability snapshot so the reset is correct even
-      // while live data is still loading.
       const nextModel = capabilities?.models.find((m) => m.id === next) ?? null;
       const plan = planModelChange({
         newModel: nextModel,
@@ -3350,9 +2549,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
         currentContextWindow: contextWindow,
         currentServiceTier: serviceTier,
       });
-      // Fold the model change and any compat-driven effort/context
-      // resets into a single persisted patch so a restart doesn't
-      // restore a stale effort that the new model no longer supports.
       const configPatch: AgentChatSessionConfigUpdate = { model: next };
       if (plan.resetEffort !== undefined) {
         setStoreEffort(threadId, plan.resetEffort);
@@ -3369,15 +2565,9 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
       persistSessionConfig(configPatch);
       agentChatSetModel(provider, threadId, next).catch((err) => {
         if (provider === "grok" && grokModelChangeRequiresRestart(err)) {
-          // This request may have failed after a newer picker choice was
-          // already accepted. Never rebuild the native session around the
-          // stale model in that case.
           if (useAgentChatStore.getState().threads[threadId]?.model !== next) {
             return;
           }
-          // Grok locks the underlying agent family after the first turn.
-          // Keep the durable Codemux transcript, but create a fresh native
-          // Grok session so the newly selected family can start cleanly.
           restartSessionWith({
             model: next,
             freshSession: true,
@@ -3422,31 +2612,18 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
       if (grokConfigurationBusy || restartInFlightRef.current) return;
       const currentSlice = useAgentChatStore.getState().threads[threadId];
       if (!currentSlice) return;
-      // Delegate the decision to `planPermissionModeChange` — it
-      // checks the mode is valid for the active provider and reads
-      // `permission_granularity` from capabilities to decide whether
-      // to restart. Returns null for unknown modes.
       const plan = planPermissionModeChange({
         nextMode: next,
         capabilities,
       });
       if (!plan) return;
       setStorePermissionMode(threadId, plan.setPermissionMode);
-      // Persist the mode BEFORE the early return below: when the mode
-      // is already live we skip the restart, so the DB write is the
-      // only thing that carries this choice across a restart.
       persistSessionConfig({ permission_mode: plan.setPermissionMode });
-      // Skip the restart when the same mode is already live on the
-      // current session — avoids a no-op session teardown.
       if (currentSlice.sessionLaunchMode === plan.setPermissionMode) return;
       if (plan.restart) {
         restartSessionWith({ permissionMode: plan.setPermissionMode });
         return;
       }
-      // PerTurn providers accept the mode on the running session. This
-      // has to happen explicitly: no send path forwards the stored mode
-      // as `permission_mode_override`, so without this call the picker
-      // would show "Ask first" while the session kept full access.
       if (plan.applyLive) {
         agentChatSetPermissionMode(provider, threadId, plan.setPermissionMode)
           .then(() => setSessionLaunchMode(threadId, plan.setPermissionMode))
@@ -3467,12 +2644,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     ],
   );
 
-  /**
-   * Effort change — delegates the decision to `planEffortChange` so
-   * the three-branch logic (ultrathink prepend / strip-and-set / plain
-   * set) can be unit-tested in isolation. This handler is pure
-   * action-dispatch.
-   */
   const handleEffortChange = useCallback(
     (next: string) => {
       if (!threadId) return;
@@ -3514,9 +2685,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
       if (grokConfigurationBusy || restartInFlightRef.current) return;
       setStoreContextWindow(threadId, next);
       persistSessionConfig({ context_window: next });
-      // Claude encodes context into the model id; Cursor exposes context as
-      // an ACP session config option. Both must be applied before the next
-      // turn, so rebuild the resumable provider session with the new value.
       if (provider === "claude" || provider === "cursor") {
         restartSessionWith({ contextWindow: next });
       }
@@ -3540,11 +2708,7 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
       const current = useAgentChatStore.getState().threads[threadId];
       if (!current || current.serviceTier === next) return;
       serviceTierChangesInFlightRef.current.add(threadId);
-      // Codex carries the service tier on `turn/start`; Cursor exposes a live
-      // ACP Fast config option. Neither requires replacing the conversation.
       agentChatSetServiceTier(provider, threadId, next)
-        // Reflect the tier only after the provider accepts it. Keep requests
-        // for this thread sequential so an older result cannot win a race.
         .then(() => setStoreServiceTier(threadId, next))
         .catch((err) => {
           const message = formatProviderError(err);
@@ -3568,19 +2732,12 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     ],
   );
 
-  // Capability payloads can change between app launches. If a persisted
-  // tier choice is no longer valid for the resolved model, resolve it
-  // against the current catalog instead of keeping a hidden premium-tier override alive.
   useEffect(() => {
     if (conversationWritable && activeModel && resolveServiceTier(activeModel, serviceTier) !== serviceTier) {
       handleServiceTierChange(resolveServiceTier(activeModel, serviceTier));
     }
   }, [conversationWritable, serviceTier, activeModel, handleServiceTierChange]);
 
-  // Grok's installed CLI owns this catalogue and the store refreshes it while
-  // Codemux is running. Reconcile removals as well as additions: a retired
-  // model or effort must not remain hidden in persisted state and then be sent
-  // back to the next turn.
   const grokReconcileAttemptsRef = useRef(new Set<string>());
   useEffect(() => {
     if (
@@ -3625,9 +2782,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
       effortAttemptKey !== null &&
       !grokReconcileAttemptsRef.current.has(effortAttemptKey);
     if (shouldApplyEffort) {
-      // Record before the optimistic write. If the native setter rejects and
-      // rolls back, the rerender must not reapply a value the live session
-      // never accepted.
       grokReconcileAttemptsRef.current.add(effortAttemptKey);
     }
     const patch: AgentChatSessionConfigUpdate = {};
@@ -3642,14 +2796,7 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     if (Object.keys(patch).length > 0) persistSessionConfig(patch);
 
     if (compat.resetEffort !== undefined && shouldApplyEffort) {
-        // Grok applies the model catalogue's current default effort when
-        // session/set_model omits _meta.reasoningEffort. Re-selecting the
-        // unchanged model therefore clears a retired effort immediately,
-        // including for turns that were queued before this catalogue refresh.
         agentChatSetModel("grok", threadId, model).catch((err) => {
-          // Keep the UI/DB truthful when the live native session rejected the
-          // reconciliation. The attempt key prevents a failing CLI from
-          // causing an effect retry loop on every render.
           const current = useAgentChatStore.getState().threads[threadId];
           if (
             current?.model !== model ||
@@ -3683,7 +2830,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
   const handleProviderModelChange = useCallback(
     (nextProvider: AgentChatProviderKind, nextModel: string | null) => {
       if (grokConfigurationBusy || restartInFlightRef.current) return;
-      // A model pick inside the current provider is the cheap live setter.
       if (provider === "acp" && nextProvider !== provider && threadId && useCustomAcp.getState().bindings[threadId]) {
         toast.error("This chat is bound to its custom agent. Create a new chat to change harnesses.");
         return;
@@ -3711,9 +2857,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
 
       void (async () => {
         try {
-          // The backend holds the thread still, stops the old provider,
-          // starts this one fresh on the same thread and hands it the
-          // conversation so far (`commands::provider_switch`).
           const startedThreadId = await agentChatSwitchProvider(
             pane.pane_id,
             { provider: oldProvider, utilitySelection: utilitySelectionFromStores() },
@@ -3722,13 +2865,10 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
               thread_id: oldThreadId,
               cwd,
               model: nextModel,
-              // Provider-native cursors are not portable.
               resume_cursor: null,
               permission_mode: nextLaunchMode,
               effort: defaults.effort,
               context_window: defaults.contextWindow,
-              // Speed tiers are provider/model-scoped: never carry a Fast
-              // selection across a provider switch.
               service_tier: "default",
               additional_directories: [],
               env: null,
@@ -3748,24 +2888,18 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
           setSessionLaunchMode(targetThreadId, nextLaunchMode);
           setStoreServiceTier(targetThreadId, "default");
           setStoreResumeCursor(targetThreadId, null);
-          // Provider-specific transient modes cannot safely cross adapters.
           setStoreMode(targetThreadId, "default");
           setStoreModePriorPermissionMode(targetThreadId, null);
         } catch (switchError) {
           const refusal = switchRefusal(switchError);
           if (refusal !== null) {
-            // Nothing changed: the old provider is still running.
             toast.error("Can't switch providers yet", { description: refusal });
             return;
           }
           if (oldProvider === "opencode") {
-            // The stop reset OpenCode to its build agent; keep the pill honest.
             setStoreMode(oldThreadId, "default");
             setStoreModePriorPermissionMode(oldThreadId, null);
           }
-          // The old DB row and pane binding are unchanged until the new
-          // provider starts successfully. Best-effort rebuild the stopped
-          // adapter so a failed switch leaves the existing chat usable.
           try {
             await agentChatStartSession(
               pane.pane_id,
@@ -3824,44 +2958,14 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
   );
 
   const sessionReady = threadId != null && !starting && !restarting;
-  // A fresh pane parks on the runtime-intent gate until the user touches
-  // it (see the start-session effect). Nothing is starting yet, so the
-  // composer must not claim it is.
   const sessionAwaitingIntent =
     threadId == null &&
     !starting &&
     (!providerRuntimeIntent || (provider === "acp" && !pendingAcpAgentId)) &&
     promotedDraftThreadId == null;
 
-  // ── Thread Scope (new-thread empty state) ──
-  //
-  // This pane is bound to a REAL workspace, which owns exactly one
-  // project root and one checkout (`cwd` / `worktree_path`), shared by
-  // every tab and pane inside it. Nothing about a thread's scope is
-  // therefore choosable here, so the row below the composer is the
-  // read-only Context Row from the FIRST render — no interactive
-  // `ThreadScopeRow`, which now serves `DraftChatSurface` alone.
-  //
-  // Both retired controls had the same defect: they looked like
-  // per-thread settings and were actually app-wide relocations.
-  // "New worktree" created a SECOND workspace off the parent repo
-  // mid-send and moved the user into it (re-asking on every extra chat
-  // tab, including tabs of an already worktree-backed workspace); the
-  // location picker activated another project's workspace, abandoning
-  // whatever the user had typed here. Creating worktrees belongs to
-  // surfaces honest about creating a workspace (`DraftChatSurface`, the
-  // sidebar worktree flow); switching project/workspace belongs to the
-  // sidebar.
-
-  // Zone 1 — nothing renders above the composer anymore: scope lives
-  // BELOW it (`belowComposerSlot`). `undefined` (no resolvable project
-  // root) keeps the Composer's default cwd label as before.
   const zone1Override = workspaceProjectRoot ? null : undefined;
 
-  // Context Row under a new chat's composer: where the first message
-  // runs, plus the branch's PR. It leaves once the chat starts; from then
-  // on the title bar's Workspace details card carries the workspace state
-  // and the pickers stay in the composer's controls row.
   const contextRow =
     workspaceProjectRoot && messages.length === 0 && !hydrating ? (
       <ComposerContextRow
@@ -3881,18 +2985,8 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
   // send path is byte-for-byte what it was.
   const handleCurrentCheckoutFirstSubmit = useCallback(
     (textOverride?: string, options?: { continueRun?: boolean }) => {
-      // Mirror `handleSubmit`'s bail-outs BEFORE naming, in the same
-      // order, so the namer fires exactly when a turn does. The
-      // `sendInFlightRef` check matters most: `messages.length === 0`
-      // (which selects this handler) only flips once the optimistic
-      // bubble lands, so two Enter presses in one tick would otherwise
-      // both reach here and race two utility-model calls into two
-      // renames — the second landing before the first's title reached
-      // the store, so the late guard couldn't stop it either.
       if (sendInFlightRef.current) return;
       if (!threadId) return;
-      // Same text resolution as `handleSubmit`, so the name is derived
-      // from the message actually sent.
       const rawText = (
         typeof textOverride === "string" ? textOverride : draft
       ).trim();
@@ -3905,18 +2999,11 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     [draft, threadId, paneWorkspaceId, workspaceProjectRoot, handleSubmit],
   );
 
-  // Intercept ONLY the empty-thread first send; everything else stays on
-  // the unmodified `handleSubmit` path. This pane always sends into its
-  // own checkout (the per-thread "New worktree" control was removed —
-  // see the Thread Scope note above), so the first send just names the
-  // workspace it is already in.
   const composerOnSubmit =
     messages.length === 0 && !isHomeWorkspace && workspaceProjectRoot !== null
       ? handleCurrentCheckoutFirstSubmit
       : handleSubmit;
 
-  // Legacy callbacks render their question above the composer. Honor a
-  // delegated question link before falling back to the first open request.
   const inputLink = conversationSearchJumpRequest?.pendingInput;
   const [selectedInputId, setSelectedInputId] = useState<string | null>(null);
   const pendingInputRef = useRef<HTMLDivElement>(null);
@@ -3961,8 +3048,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     [pendingUserInput, handleRespond, provider],
   );
 
-  // "Skip · answer in chat": decline the prompt with a note the agent can
-  // act on, then hand the keyboard to the composer for the real answer.
   const handleSkipUserInput = useCallback(() => {
     if (!pendingUserInput || pendingUserInput.kind !== "permission_request") {
       return;
@@ -3984,9 +3069,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
   const pendingInputPanelEl =
     pendingUserInput && pendingUserInput.kind === "permission_request" ? (
       <ComposerPendingInputPanel
-        // Remount when the pending request_id changes so per-question
-        // state (picks / free-text / current index) resets for a new
-        // prompt instead of leaking from the previous one.
         key={pendingUserInput.request_id}
         item={pendingUserInput}
         panelRef={pendingInputRef}
@@ -3995,11 +3077,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
       />
     ) : null;
 
-  // ── Composer strip ──
-  // One strip above the pill for everything pending: session error,
-  // monitoring, delegated tasks, running / just-finished subagents, queued
-  // follow-ups. The strip picks the lead occupant; these only describe what
-  // exists.
   const durableTasks = useDurableTasks(threadId);
   const delegationOccupant = useDelegationOccupant({
     messages,
@@ -4026,9 +3103,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     () => sessionErrorOccupant(messages, transcriptStreaming),
     [messages, transcriptStreaming],
   );
-  // Usage-limit row: the provider stopped the run on a plan limit. The
-  // backend owns the resume text (`/goal resume` on goal threads) and the
-  // schedule; this row only shows it and asks for it.
   const usageLimit = useAgentChatStore((s) =>
     threadId ? (s.threads[threadId]?.usageLimit ?? null) : null,
   );
@@ -4048,12 +3122,7 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     onResume: handleUsageResume,
     onCancel: handleUsageCancel,
   });
-  // While the usage row stands, it is the only resume affordance: the
-  // Continue chip and an interrupted goal's own Resume both stand down.
   const resumableInterrupted = interrupted && usageLimit === null;
-  // Goal row: the thread's standing `/goal`, recorded by the reducer from the
-  // user's own turn. It goes amber only when the run was cut off mid-turn —
-  // the same signal as the transcript's "Run interrupted" divider.
   const storedGoal = useAgentChatStore((s) =>
     threadId ? (s.threads[threadId]?.goal ?? null) : null,
   );
@@ -4063,8 +3132,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
   const loadProviderCommands = useProviderCommandsStore((s) => s.loadCommands);
   const hasGoal = storedGoal !== null;
   useEffect(() => {
-    // Resume's phrase depends on whether the provider has its own `/goal`;
-    // otherwise the command list only loads when the slash popup opens.
     if (conversationWritable && hasGoal) void loadProviderCommands(provider, cwd, false, threadId);
   }, [conversationWritable, hasGoal, provider, cwd, threadId, loadProviderCommands]);
   const [messageJumpRequest, setMessageJumpRequest] = useState<{
@@ -4072,8 +3139,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     turnId?: string | null;
     nonce: number;
   } | null>(null);
-  // Where an interrupted run stopped. Scanned only while the goal is cut off,
-  // so streaming deltas never pay for it.
   const goalCutOff =
     storedGoal !== null && resumableInterrupted && !transcriptStreaming;
   const goalLastRun = useMemo(
@@ -4098,8 +3163,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     return {
       goal,
       resumePhrase: phrases.resume,
-      // Both send the way the Continue chip does: through the normal send
-      // path, leaving whatever the user is typing in place.
       onResume: () => handleSubmit(phrases.resume, { continueRun: true }),
       onClear: () => handleSubmit(phrases.clear, { continueRun: true }),
       onEditResume: () => {
@@ -4172,8 +3235,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
         : null,
     [conversationWritable, messages, handleRespond, mobile],
   );
-  // Composer shortcuts: steer with the first live queued turn, or load the
-  // newest queued turn into the composer.
   const steerNextQueued = useCallback(() => {
     const next = queued.find((m) => !m.queued?.saved);
     if (!next?.queued || !conversationWritable || !capabilities?.supports_steering || !transcriptStreaming) {
@@ -4199,10 +3260,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
         : null,
     [taskSummary, paneWorkspaceId, tasksOpen, handleTasksClick],
   );
-  // A subagent drill-in keeps only the remote-task failure: the design shows
-  // the rest in the conversation view, but the parent stays subscribed and
-  // its Retry still applies. Keyed by thread so the open list never leaks
-  // across a thread switch.
   const occupants = enteredSubagent
     ? [remoteTasksRow]
     : [
@@ -4218,7 +3275,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
   const visibleGoal = enteredSubagent ? null : stripGoal;
   const visibleTasks = enteredSubagent ? null : stripTasks;
   const showQueue = !enteredSubagent && threadId && queued.length > 0;
-  // Keep the empty slot reference-stable while the transcript streams.
   const stripEl = visibleGoal || visibleTasks || showQueue || occupants.some(Boolean) ? (
     <ComposerStrip
       key={threadId ?? "no-thread"}
@@ -4246,8 +3302,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     />
   ) : null;
 
-  // A file drag anywhere over the pane turns a collapsed composer pill into
-  // a drop target. Counted, so crossing child elements doesn't flicker.
   const [paneDragDepth, setPaneDragDepth] = useState(0);
   const handlePaneDragEnter = useCallback((e: React.DragEvent) => {
     if (!e.dataTransfer.types.includes("Files")) return;
@@ -4268,17 +3322,7 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     };
   }, [paneDragDepth, resetPaneDrag]);
 
-  // The composer region floats over the transcript. Its measured height
-  // publishes `--composer-overlay-height` for the footer reserve and fade,
-  // so the tail can still be scrolled clear of the overlay. Re-pin a reader
-  // who was at the live edge when the region changed height (the pill
-  // expanding, a question card opening).
-  // Content above no longer slides as the region grows — it is out of flow —
-  // so the old scrollTop-by-delta correction would now double-count.
   const paneRootRef = useRef<HTMLDivElement | null>(null);
-  // A restored empty chat should take the first keystroke just like a
-  // newly opened one. Placing the caret ourselves isn't intent to boot a
-  // provider. Leave dialogs, other inputs and the mobile keyboard alone.
   const placingCaret = useRef(false);
   const emptyAndActive = active && !mobile && conversationWritable &&
     !hydrating && transcriptMessages.length === 0;
@@ -4302,9 +3346,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     if (!region || !root || typeof ResizeObserver === "undefined") return;
 
     let viewport: HTMLElement | null = null;
-    // Geometry as of the last scroll: by the time the observer fires the
-    // reserve has already changed, so "was at the end" has to be judged
-    // against the scrollHeight that was live when the reader last moved.
     let prevTop = 0;
     let prevClient = 0;
     let prevScrollHeight = 0;
@@ -4351,15 +3392,12 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     };
   }, [hasTranscript]);
 
-  // The glide can cross this threshold on every new line. Keep the
-  // inherited plate color off the transcript and its thousands of spans.
   const handleReadingBackChange = useCallback((readingBack: boolean) => {
     composerRegionRef.current?.toggleAttribute("data-reading-back", readingBack);
   }, []);
 
   const handleRemoveAttachment = useCallback((id: string) => {
     if (!threadId) return;
-    // Discard the staging file if this image has already finished staging.
     const staged = useAgentChatStore.getState().threads[threadId]
       ?.stagedAttachments.find((a) => a.id === id)?.stagedImage;
     if (staged) discardStagedImage(staged.path);
@@ -4411,15 +3449,7 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
       draft={draft}
       readOnly={!conversationWritable}
       cwd={cwd}
-      // An empty pane reads as a new chat: "Describe what you want the
-      // agent to do…" until the first turn lands (design D10 copy). A thread
-      // still loading its history is not a new chat.
       isDraft={messages.length === 0 && !hydrating}
-      // A local first send replaces ChatHomeLanding with the transcript;
-      // a promoted lazy draft replaces DraftChatSurface with this pane.
-      // Both swaps create a new textarea, so explicitly carry keyboard
-      // focus across them. Existing-thread mounts have neither signal and
-      // therefore do not steal focus.
       focusOnMount={isSending || localSendFocusRef.current || focusComposerAfterPromotion}
       hasActiveGoal={hasGoal}
       zone1Override={zone1Override}
@@ -4448,8 +3478,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
       supportsSteering={capabilities?.supports_steering ?? false}
       autoQueue={compacting || !!pendingApprovalOccupant}
       sending={isSending}
-      // Dead-run recovery (issue #154): a Continue chip in the composer
-      // strip when the last run died and nothing is in flight.
       interrupted={resumableInterrupted}
       onContinueRun={handleContinueRun}
       contextUsage={contextUsage}
@@ -4511,9 +3539,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
       onKeyDownCapture={() => { if (allowRuntimeIntent) observeProviderRuntimeIntent(provider); }}
       onPointerDownCapture={() => { if (allowRuntimeIntent) observeProviderRuntimeIntent(provider); }}
     >
-      {/* Provider runtime health (probe-backed, TTL-cached): a dead CLI
-          used to fail silently into a perpetual "Working…" spinner.
-          Renders as a floating top overlay; needs `relative` above. */}
       {conversationWritable && (
         <ProviderStatusNotice provider={provider} workspaceId={paneWorkspaceId} />
       )}
@@ -4583,17 +3608,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
             />
             </ChatForkProvider>
           )}
-          {/* Composer region (design D10): groups the whole composer
-              column — AskUserQuestion panel, debug banner, the strip and
-              the composer pill. Floats over the bottom of the scrolling
-              transcript rather than sitting below it. The viewport fades
-              the thread before it reaches these opaque controls. It reserves
-              the region's measured height in its footer, so nothing is
-              permanently hidden underneath. Observed to publish that
-              height and to pin the live edge while it changes.
-              `pointer-events-none` keeps the empty column gutters
-              transparent to selection and clicks on the rows behind; the
-              cards inside opt themselves back in. */}
           {!enteredSubagent && <div
             ref={composerRegionRef}
             data-composer-region=""
@@ -4622,8 +3636,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
               />
             )}
             {conversationWritable && debugBannerEl && (
-              // Docked in a `pointer-events-none` region, so the banner's
-              // own buttons have to opt back in.
               <div className="pointer-events-auto">{debugBannerEl}</div>
             )}
             {mobile && conversationWritable && !enteredSubagent && paneWorkspaceId && (

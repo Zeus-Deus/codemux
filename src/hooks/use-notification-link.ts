@@ -6,8 +6,6 @@ import { isRemoteClient } from "@/components/remote/is-remote-client";
 import { canFollowNotification, openNotificationTarget } from "@/lib/open-notification-target";
 import { toast } from "@/lib/toast";
 
-/** Open the agent a `?workspace=…&pane=…&device=…` link points at. Returns
- *  false when the link belongs to another desktop. */
 function openLink(params: URLSearchParams): Promise<boolean> | false {
   const workspace = params.get("workspace");
   if (!workspace) return false;
@@ -18,16 +16,11 @@ function openLink(params: URLSearchParams): Promise<boolean> | false {
   });
 }
 
-/** Remote clients: open the agent a web-push deep link points at, whether it
- *  arrived in the launch URL or as a tap on an already open window. */
 export function useNotificationLink() {
   const ready = useAppStore((s) => s.appState !== null);
   const handled = useRef(false);
   useEffect(() => {
     if (!ready || !isRemoteClient()) return;
-    // A tap while this window is open: the service worker focused it instead
-    // of opening a second one. Another desktop's link has to go back through
-    // device selection, which only a fresh load runs.
     setNotificationNavigator((url) => {
       if (!url.searchParams.get("workspace")) return;
       if (openLink(url.searchParams) === false && canFollowNotification({ switchDesktop: true })) {

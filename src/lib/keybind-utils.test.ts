@@ -35,10 +35,8 @@ describe("normalizeKeyCombo", () => {
     [{ ctrlKey: true, key: "]" }, "Ctrl+]"],
     [{ ctrlKey: true, key: "[" }, "Ctrl+["],
     [{ ctrlKey: true, key: "Backspace" }, "Ctrl+Backspace"],
-    // Modifiers in alphabetical order.
     [{ altKey: true, ctrlKey: true, shiftKey: true, key: "X" }, "Alt+Ctrl+Shift+X"],
     [{ ctrlKey: true, key: " " }, "Ctrl+Space"],
-    // Modifier-only presses produce no combo.
     [{ key: "Control", ctrlKey: true }, ""],
     [{ key: "Shift", shiftKey: true }, ""],
     [{ key: "Alt", altKey: true }, ""],
@@ -53,8 +51,6 @@ describe("parseKeyCombo", () => {
     ["Ctrl+Shift+D", { alt: false, ctrl: true, shift: true, key: "D" }],
     ["Escape", { alt: false, ctrl: false, shift: false, key: "Escape" }],
     ["Alt+Ctrl+Shift+X", { alt: true, ctrl: true, shift: true, key: "X" }],
-    // "+" is both the modifier delimiter and a valid key — splitting on "+"
-    // dropped the key entirely.
     ["+", { alt: false, ctrl: false, shift: false, key: "+" }],
     ["Ctrl++", { alt: false, ctrl: true, shift: false, key: "+" }],
     ["Ctrl+Shift++", { alt: false, ctrl: true, shift: true, key: "+" }],
@@ -78,7 +74,6 @@ describe("matchesKeyCombo", () => {
 
   it("round-trips a '+' key binding (e.g. zoom in)", () => {
     const ev = fakeEvent({ ctrlKey: true, key: "+" });
-    // The producer encodes Ctrl + "+" as "Ctrl++"; the matcher must accept it.
     expect(normalizeKeyCombo(ev)).toBe("Ctrl++");
     expect(matchesKeyCombo(ev, "Ctrl++")).toBe(true);
   });

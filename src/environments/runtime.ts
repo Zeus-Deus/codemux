@@ -1,12 +1,3 @@
-/**
- * Keeps one live connection to each of the account's other machines.
- *
- * The catalog is the account device registry: every machine that shares
- * itself registers there and refreshes `lastSeenAt` every five minutes. The
- * runtime re-reads it every minute, connects to machines seen recently and
- * marks the rest offline without dialing them, so a machine that is switched
- * off does not cost a grant and a dial every few seconds.
- */
 import type { DeviceRegistry, RegisteredDevice } from "@/remote/device-registry";
 import { DeviceRegistryError } from "@/remote/device-registry";
 import type { IrohDialer } from "@/remote/iroh-transport";
@@ -15,7 +6,6 @@ import { openEnvironmentConnection, type EnvironmentConnection } from "./connect
 import { useEnvironmentsStore } from "./store";
 
 const CATALOG_REFRESH_MS = 60_000;
-/** Three missed registration refreshes: the machine is off or not sharing. */
 const STALE_AFTER_MS = 15 * 60_000;
 let retryActiveConnection: ((id: string) => void) | undefined;
 
@@ -26,7 +16,6 @@ export function retryEnvironmentConnection(id: string): void {
 export interface EnvironmentRuntimeOptions {
   registry: Pick<DeviceRegistry, "listDevices" | "connectDevice">;
   dialer: IrohDialer;
-  /** This client's own environment id, excluded from the catalog. */
   selfId: string | null;
   now?(): number;
 }
@@ -84,7 +73,6 @@ export function startEnvironmentRuntime(opts: EnvironmentRuntimeOptions): Enviro
       devices = await opts.registry.listDevices();
     } catch (error) {
       if (stopped) return;
-      // Signed out or no account: there is no catalog to show.
       if (error instanceof DeviceRegistryError && error.kind === "unauthorized") {
         for (const id of [...connections.keys()]) disconnect(id);
         useEnvironmentsStore.getState().setCatalog([]);
@@ -107,7 +95,6 @@ export function startEnvironmentRuntime(opts: EnvironmentRuntimeOptions): Enviro
         continue;
       }
       wanted.add(device.deviceId);
-      // A re-registration with a new address needs a fresh connection.
       if (!sameConnection) connect(device);
     }
     for (const id of [...connections.keys()]) {

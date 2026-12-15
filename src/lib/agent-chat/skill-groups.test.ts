@@ -33,7 +33,6 @@ function makeSkill(
   };
 }
 
-/** A copy of `name` stored at its own path with the given content. */
 function copyAt(
   name: string,
   provider: SkillProvider,
@@ -80,8 +79,6 @@ describe("skillSourceLabel", () => {
 
 describe("groupSkillsForSettings", () => {
   it("merges one file reached from several providers into one version", () => {
-    // makeSkill gives same-named skills the same canonical path, the
-    // shape a symlinked source produces.
     const entries = groupSkillsForSettings([
       makeSkill("omarchy", "claude", "user"),
       makeSkill("omarchy", "codex", "user"),
@@ -148,8 +145,6 @@ describe("groupSkillsForSettings", () => {
   });
 
   it("dedupeSkillsByName keeps the first copy of a name, dropping the rest", () => {
-    // The real-world shape: one source symlinked into several provider
-    // roots, so the same name arrives once per root.
     const out = dedupeSkillsByName([
       makeSkill("omarchy", "claude", "user"),
       makeSkill("omarchy", "codex", "user"),
@@ -162,9 +157,6 @@ describe("groupSkillsForSettings", () => {
   });
 
   it("dedupeSkillsByName keeps names that differ only in case", () => {
-    // `parseSkillTokens` resolves case-sensitively, so these are two
-    // separately addressable skills. Folding them would hide one from
-    // the menu while leaving it reachable by typing.
     const out = dedupeSkillsByName([
       makeSkill("Deploy", "claude", "user"),
       makeSkill("deploy", "codex", "user"),
@@ -190,8 +182,6 @@ describe("groupSkillsForSettings", () => {
   });
 
   it("Settings keeps every install location that the popup collapses", () => {
-    // The composer only ever offers one copy; Settings still shows
-    // where each copy lives.
     const skills = [
       makeSkill("omarchy", "claude", "user"),
       makeSkill("omarchy", "codex", "user"),

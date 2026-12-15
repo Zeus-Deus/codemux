@@ -1,4 +1,3 @@
-//! Installer tests against a local bare repository (no network).
 use super::catalog::Catalog;
 use super::install::{self, check_subdir, parse_repo, scan_meta, Existing, Git};
 use super::{list, InstallMarker, ENTRY_FILE, MARKER_FILE};
@@ -25,8 +24,6 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-/// A bare repo at `<tmp>/origin.git` whose history has two commits of a
-/// plugin in `codemux/`, plus traps the installer must not copy.
 struct Fixture {
     _tmp: tempfile::TempDir,
     url: String,
@@ -46,7 +43,6 @@ fn fixture() -> Fixture {
     std::fs::write(work.join("codemux").join(ENTRY_FILE), plugin("1.0.0")).unwrap();
     std::fs::write(work.join("codemux/README.md"), "readme").unwrap();
     std::fs::write(work.join("codemux/nested/deep.js"), "nested").unwrap();
-    // A marker in the repo must never be trusted or copied.
     std::fs::write(work.join("codemux").join(MARKER_FILE), r#"{"source":"catalog","repo":"x","sha":"x","tier":"official","installedAt":"x"}"#).unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink("/etc/passwd", work.join("codemux/leak")).unwrap();
@@ -59,8 +55,6 @@ fn fixture() -> Fixture {
     let second = git(&work, &["rev-parse", "HEAD"]);
     let origin = tmp.path().join("origin.git");
     git(tmp.path(), &["clone", "-q", "--bare", work.to_str().unwrap(), origin.to_str().unwrap()]);
-    // Serve like GitHub: any commit by id (the first is not a tip), and
-    // partial fetches, so a `--filter` git ignored would fail the tests.
     git(&origin, &["config", "uploadpack.allowAnySHA1InWant", "true"]);
     git(&origin, &["config", "uploadpack.allowFilter", "true"]);
     let root = tmp.path().join("plugins");
@@ -90,7 +84,6 @@ fn marker(sha: &str) -> InstallMarker {
 #[test]
 fn installs_a_pinned_commit_from_a_bare_repo_then_updates_and_removes() {
     let f = fixture();
-    // Install the older commit by sha.
     let fetched = install::fetch_plugin(&test_git(), &f.url, None, Some(&f.first), None).unwrap();
     assert_eq!(fetched.sha, f.first);
     assert_eq!(fetched.subdir.as_deref(), Some("codemux"), "found codemux/plugin.js");
@@ -110,7 +103,6 @@ fn installs_a_pinned_commit_from_a_bare_repo_then_updates_and_removes() {
     assert!(!f.root.join("hello/leak").exists());
     assert!(!f.root.join("PWNED").exists() && !f.root.join("hello/PWNED").exists(), "no repo scripts ran");
 
-    // Update to the branch tip.
     let newer = install::fetch_plugin(&test_git(), &f.url, None, Some("main"), Some("codemux")).unwrap();
     assert_eq!(newer.sha, f.second);
     assert_eq!(newer.git_ref.as_deref(), Some("main"));
@@ -150,15 +142,12 @@ fn only_commits_on_a_branch_or_tag_of_the_repository_install() {
         git(&work, &["rev-parse", "HEAD"])
     };
 
-    // Reachable only through an annotated tag, one commit behind its tip.
     git(&work, &["checkout", "-q", "-b", "release", &f.first]);
     let tagged_parent = commit("1.1.0");
     commit("1.2.0");
     git(&work, &["tag", "-a", "v1.2.0", "-m", "v1.2.0"]);
     git(&work, &["push", "-q", origin, "refs/tags/v1.2.0"]);
 
-    // What GitHub serves through a parent's URL but no branch or tag holds:
-    // a pull request head, and a commit whose only ref is gone (a fork's).
     git(&work, &["checkout", "-q", "-b", "fork", &f.second]);
     let pull = commit("6.6.6");
     git(&work, &["push", "-q", origin, "HEAD:refs/pull/1/head"]);
@@ -178,7 +167,6 @@ fn only_commits_on_a_branch_or_tag_of_the_repository_install() {
         assert!(err.contains("isn't on any branch or tag") && err.contains("fork"), "{err}");
     }
 
-    // Branch tips, older branch commits and tagged history still install.
     for (want, sha) in [
         ("main", &f.second),
         (f.second.as_str(), &f.second),
@@ -193,8 +181,6 @@ fn only_commits_on_a_branch_or_tag_of_the_repository_install() {
     assert_eq!(fetched.sha, tagged_parent);
 }
 
-/// Commits `count` more versions on the fixture's work tree and returns
-/// their ids, oldest first.
 fn commits(work: &Path, count: usize) -> Vec<String> {
     (0..count)
         .map(|n| {
@@ -232,15 +218,12 @@ fn provenance_search_is_bounded_and_says_when_it_gave_up() {
     };
     let push = |refspec: &str| git(&work, &["push", "-q", "-f", origin.to_str().unwrap(), refspec]);
 
-    // On a branch, eight commits below its tip: found once the search
-    // reaches it, and refused with the budget message before then.
     let main = commits(&work, 8);
     push("main");
     check(&f.second, &[2, 4, 16]).unwrap();
     let err = check(&f.second, &[2, 4]).unwrap_err();
     assert!(err.contains("Could not confirm") && err.contains("within the last 4 commits"), "{err}");
 
-    // Reachable only through an annotated tag (no branch ever held it).
     git(&work, &["checkout", "-q", "-b", "release", &f.first]);
     let release = commits(&work, 3);
     git(&work, &["tag", "-a", "v9", "-m", "v9"]);
@@ -248,15 +231,12 @@ fn provenance_search_is_bounded_and_says_when_it_gave_up() {
     check(&release[0], &[1, 3, 16]).unwrap();
     check(&release[2], &[1]).unwrap();
 
-    // On no branch or tag: every history is complete within the search, so
-    // it is refused as unreachable, not as out of budget.
     git(&work, &["checkout", "-q", "-b", "stray", &main[7]]);
     let stray = commits(&work, 1);
     push("HEAD:refs/heads/stray");
     git(&origin, &["update-ref", "-d", "refs/heads/stray"]);
     let err = check(&stray[0], &[2, 100]).unwrap_err();
     assert!(err.contains("isn't on any branch or tag"), "{err}");
-    // A search too short to see everything can't call it unreachable.
     let err = check(&stray[0], &[2]).unwrap_err();
     assert!(err.contains("within the last 2 commits"), "{err}");
 }
@@ -268,16 +248,12 @@ fn provenance_searches_older_default_pin_before_large_unrelated_refs() {
     let work = origin.parent().unwrap().join("work");
     let origin = origin.to_str().unwrap();
 
-    // An unrelated branch and tag have a large, hard-to-compress commit
-    // object. Neither should consume the budget needed to deepen main.
     git(&work, &["checkout", "-q", "-b", "zlarge"]);
     large_commit(&work);
     git(&work, &["push", "-q", origin, "zlarge"]);
     git(&work, &["tag", "-a", "v99-large", "-m", "unrelated"]);
     git(&work, &["push", "-q", origin, "refs/tags/v99-large"]);
 
-    // The pinned commit is deeper than the first round on main. Searching
-    // unrelated refs first would hit the large branch and exhaust the budget.
     git(&work, &["checkout", "-q", "main"]);
     commits(&work, 5);
     git(&work, &["push", "-q", origin, "main"]);
@@ -307,8 +283,6 @@ fn provenance_checks_release_tags_before_costly_default_history() {
     git(&work, &["tag", "-a", "v9", "-m", "v9"]);
     git(&work, &["push", "-q", origin, "refs/tags/v9"]);
 
-    // The default tip is small, but its older history has a large commit
-    // beyond the first depth. A second default fetch would exhaust 1 MiB.
     git(&work, &["checkout", "-q", "main"]);
     large_commit(&work);
     commits(&work, 2);
@@ -330,8 +304,6 @@ fn provenance_deepens_tag_only_history_after_the_default_branch_is_complete() {
     git(&work, &["push", "-q", origin.to_str().unwrap(), "refs/tags/v9"]);
 
     let verifier = test_git();
-    // Main is only two commits long, but this pin is three commits behind
-    // the tag tip and no branch contains the release commits.
     let short = verifier.check_on_branch_or_tag_within(&f.url, &release[0], &[1]).unwrap_err();
     assert!(short.contains("Could not confirm") && !short.contains("isn't on any branch"), "{short}");
     verifier.check_on_branch_or_tag_within(&f.url, &release[0], &[1, 5]).unwrap();
@@ -462,7 +434,6 @@ fn plugin_install_identity_is_checked_before_writing() {
             assert_eq!(super::read_marker(&root.path().join("hello")).unwrap(), Some(original.clone()));
             assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1, "no staging or backup folders");
         }
-        // A catalog entry whose repository moved is still an update.
         if original.source == "catalog" {
             install::write_install(root.path(), "hello", &files, &moved).unwrap();
             assert_eq!(super::read_marker(&root.path().join("hello")).unwrap(), Some(moved));
@@ -480,7 +451,6 @@ fn ids_and_paths_refuse_traversal_and_symlinks() {
     for bad in ["../x", "/etc", "a/../b", "a\\b", "./a", "a//b"] {
         assert!(check_subdir(bad).is_err(), "{bad}");
     }
-    // A file name with a separator from a hostile tree is dropped, not written.
     install::write_install(
         &f.root,
         "safe",
@@ -492,7 +462,6 @@ fn ids_and_paths_refuse_traversal_and_symlinks() {
     assert!(!f.root.parent().unwrap().join("escape.js").exists());
     #[cfg(unix)]
     {
-        // Removing a symlinked folder unlinks it and leaves the target alone.
         let target = tempfile::tempdir().unwrap();
         std::fs::write(target.path().join(ENTRY_FILE), "keep").unwrap();
         std::os::unix::fs::symlink(target.path(), f.root.join("link")).unwrap();
@@ -565,7 +534,6 @@ fn the_catalog_validates_and_blocks() {
     ] {
         assert!(Catalog::parse(bad.as_bytes()).is_err(), "{bad}");
     }
-    // The bundled catalog shipped with the app is valid.
     let _ = super::catalog::bundled();
 }
 
@@ -588,9 +556,6 @@ async fn a_failed_catalog_fetch_keeps_the_previous_catalog() {
 
 #[test]
 fn a_late_catalog_result_never_undoes_a_newer_one() {
-    // Two refreshes started from revision 1. The newer response (revision 3,
-    // which adds a block) lands first; the older one (revision 2) and a
-    // failing one land after it. Both are merged against what is cached NOW.
     let cache = super::catalog::CatalogCache::default();
     let parse = |json: &str| Catalog::parse(json.as_bytes());
     cache.accept(parse(r#"{"schemaVersion":1,"revision":1,"plugins":[]}"#));

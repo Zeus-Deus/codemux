@@ -202,17 +202,14 @@ describe("createIrohConnection ticket minting", () => {
       onPending,
       nonceFactory: () => "NONCE",
     });
-    // First ticket + dial.
     await conn.fetchImpl("https://app.local/api/ws-ticket", { method: "POST" });
     conn.wsFactory("wss://ignored");
     await tick();
-    // Desktop fatally rejects the grant.
     streams[0].deliver(
       encodeFrame(KIND_TEXT, enc.encode(JSON.stringify({ t: "unauthorized", reason: "grant_invalid" }))),
     );
     await tick();
     expect(onPending).not.toHaveBeenCalled();
-    // Next ticket is refused so the transport stops the reconnect loop.
     const res = await conn.fetchImpl("https://app.local/api/ws-ticket", {
       method: "POST",
     });
@@ -248,7 +245,7 @@ describe("createIrohConnection ticket minting", () => {
       },
     });
     const ready = transport.connect();
-    void ready.catch(() => {}); // Cleanup can close an incomplete connection.
+    void ready.catch(() => {});
     try {
       await vi.advanceTimersByTimeAsync(0);
       expect(streams[0].firstFrame().json).toMatchObject({
@@ -257,7 +254,6 @@ describe("createIrohConnection ticket minting", () => {
         nonce: "nonce-1",
       });
 
-      // Verifier unavailability closes the stream before any handshake reply.
       streams[0].close();
       await vi.advanceTimersByTimeAsync(999);
       expect(connectDevice).toHaveBeenCalledTimes(1);
@@ -298,7 +294,6 @@ describe("createIrohConnection ticket minting", () => {
     );
     await tick();
     expect(onPending).toHaveBeenCalledTimes(1);
-    // Still allowed to mint again (poll for approval).
     const res = await conn.fetchImpl("https://app.local/api/ws-ticket", {
       method: "POST",
     });
@@ -307,7 +302,6 @@ describe("createIrohConnection ticket minting", () => {
 });
 
 describe("createIrohConnection overlapping mints", () => {
-  /** A registry whose mints stay pending until the test settles them. */
   function slowRegistry() {
     const mints: Array<{
       nonce: string;

@@ -28,16 +28,9 @@ interface Props {
    *  alongside the choice-resolving promise so the modal closes
    *  exactly once per decision. */
   open: boolean;
-  /** Resolves the parent's `confirmDebugExit()` promise with the
-   *  user's pick. The dialog calls this for all three buttons and on
-   *  Esc / overlay-click (treated as "cancel"). */
   onChoose: (choice: DebugExitChoice) => void;
 }
 
-/** Confirm dialog rendered when the user removes the Debug pill while
- *  `// CODEMUX_DEBUG` markers exist in the workspace. Three exits:
- *  Remove markers (run cleanup turn), Leave them (drop pill, no
- *  cleanup), Cancel (keep pill on). */
 export function DebugExitDialog({ open, onChoose }: Props) {
   return (
     <Dialog

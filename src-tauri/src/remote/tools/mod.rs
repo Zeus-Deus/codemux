@@ -1,26 +1,3 @@
-//! The tools `codemux-remote serve` runs for agents on this host.
-//!
-//! They manage this host's folders, git worktrees and shells: the
-//! workspaces they register show up under Devices in the Codemux app.
-//! They do not run Codemux chats and do not control the Codemux app.
-//!
-//! Each tool is a thin function taking the daemon's shared state, an
-//! [`Identity`] and its arguments, and returning a `serde_json::Value`
-//! payload. Handlers don't branch on `Identity` in v1; see `identity.rs`
-//! for why the argument exists anyway.
-//!
-//! Arguments follow the desktop's names where both have the concept
-//! (`workspace_id`), and unknown arguments are refused, so a call written
-//! for the desktop's tools fails loudly here instead of half-working. The
-//! terminal tools keep their own names (`terminal_id`, `max_bytes`) and
-//! every tool keeps its output shape: vexis-agent's remote dialect
-//! depends on both.
-//!
-//! A new tool goes in [`catalog`] and in [`dispatch`], both in this file.
-//! `codemux-remote mcp` lists [`catalog`] directly and the daemon's HTTP
-//! routes serve it. Tests live in this file's `mod tests` and in
-//! `remote/server.rs` and `remote/mcp.rs`.
-
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -33,25 +10,15 @@ use super::identity::Identity;
 use super::pty::PtyManager;
 use super::workspace::{Workspace, WorkspaceStore};
 
-/// Longest one tool call to the daemon may take. `worktree_create` is the
-/// slow one: it fetches the base (itself capped at 10 s), checks out the
-/// branch and copies the include files before it answers.
 pub const CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
 
-/// Static metadata for every tool the daemon exposes. `codemux-remote mcp`
-/// builds its `tools/list` reply from this list, and the daemon's
-/// `/tools/list` route serves it as is.
 #[derive(Debug, Serialize, Clone)]
 pub struct ToolSpec {
     pub name: &'static str,
     pub description: &'static str,
-    /// JSON Schema as a `serde_json::Value` so we can hand it to
-    /// the MCP client as-is.
     pub input_schema: Value,
 }
 
-/// The argument that names a workspace. Models only see `workspace_id`;
-/// `id` stays accepted for older callers.
 fn workspace_id_property() -> Value {
     json!({ "type": "string", "description": "The workspace's id, from workspace_list or workspace_create." })
 }
@@ -217,7 +184,7 @@ pub type ToolResult = Result<Value, ToolError>;
 pub fn dispatch(
     name: &str,
     params: &Value,
-    _identity: &Identity, // v1: tools don't branch on it; see identity.rs
+    _identity: &Identity,
     workspaces: &WorkspaceStore,
     ptys: &PtyManager,
     started_at: &str,
@@ -239,18 +206,10 @@ pub fn dispatch(
     }
 }
 
-// Every input refuses unknown fields: the schemas say
-// `additionalProperties: false`, and a desktop-style call such as
-// `workspace_close{delete_worktree: true}` must fail instead of quietly
-// doing less than asked.
-
-/// The input of a tool that takes no arguments. It refuses every key too,
-/// so `terminal_list{workspace_id}` fails instead of listing every shell.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NoInput {}
 
-/// Accepts `{}`, or null: the daemon reads a missing `arguments` as null.
 fn no_arguments(params: &Value) -> Result<(), ToolError> {
     serde_json::from_value::<Option<NoInput>>(params.clone())
         .map(|_| ())
@@ -288,14 +247,10 @@ struct WorktreeCreateInput {
     name: Option<String>,
 }
 
-/// Create a worktree and register it on this host.
 pub fn worktree_create(params: &Value, store: &WorkspaceStore) -> ToolResult {
     let input: WorktreeCreateInput =
         serde_json::from_value(params.clone()).map_err(|e| ToolError::invalid(e.to_string()))?;
 
-    // The daemon process owns HOME; resolve the worktree root against it
-    // so a new worktree lands at the same `~/.codemux/worktrees/...`
-    // location the desktop uses.
     let home = dirs::home_dir()
         .ok_or_else(|| ToolError::internal("could not resolve home directory"))?;
 
@@ -313,25 +268,16 @@ pub fn worktree_create(params: &Value, store: &WorkspaceStore) -> ToolResult {
     let path = created.worktree_path.to_string_lossy().to_string();
     let repo_root = created.repo_root.to_string_lossy().to_string();
 
-    // Asking again for the same branch reuses the worktree, so reuse its
-    // registry row too instead of listing it twice. A leftover row at the
-    // same path for another branch (branch names can sanitise to the same
-    // folder) is corrected rather than duplicated.
     let ws = match store.find_by_path(&path).map_err(workspace_err)? {
         Some(ws) if ws.branch.as_deref() == Some(created.branch.as_str()) => ws,
         Some(ws) => store
             .update(&ws.id, None, Some(created.branch.clone()), None)
             .map_err(workspace_err)?,
-        // `project_root` is the parent repo (so the daemon stamps the
-        // shared project_uid + `worktree` kind), exactly as the desktop
-        // worktree-create path does.
         None => store
             .create(input.name, path, Some(created.branch.clone()), Some(repo_root.clone()))
             .map_err(workspace_err)?,
     };
 
-    // Copy includes for a new checkout. Running repository setup on this
-    // host is a separate, explicit CLI action.
     let setup = include_paths.map_or(Value::Null, |paths| provision_worktree_workspace(&ws, paths));
 
     Ok(json!({
@@ -342,11 +288,9 @@ pub fn worktree_create(params: &Value, store: &WorkspaceStore) -> ToolResult {
     }))
 }
 
-/// Copy worktree includes and report repository setup commands for review.
 fn provision_worktree_workspace(ws: &Workspace, paths: Result<LifecyclePaths, String>) -> Value {
     let config = read_workspace_config(Path::new(&ws.path));
 
-    // Step 1: worktree includes (file → setting is desktop-only → defaults).
     let setting_patterns = config.as_ref().map_or(&[][..], |c| &c.worktree_includes);
     let (includes_copied, includes_skipped_nested) = match paths.and_then(|paths| {
         ScriptLocation::Checked(&paths).copy_includes(setting_patterns)
@@ -401,7 +345,6 @@ fn log_setup_event(ws_id: &str, event: crate::scripts::SetupEvent<'_>) {
     }
 }
 
-/// Run the worktree's setup commands when explicitly requested on this host.
 pub fn run_worktree_setup(
     workspace_path: &Path,
     name: &str,
@@ -435,8 +378,6 @@ fn workspace_list(params: &Value, store: &WorkspaceStore) -> ToolResult {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WorkspaceIdInput {
-    /// `id` was this tool's first name for it; vexis-agent's remote
-    /// dialect still sends `{"id": …}`. Sending both is a duplicate field.
     #[serde(alias = "id")]
     workspace_id: String,
 }
@@ -451,7 +392,6 @@ fn workspace_info(params: &Value, store: &WorkspaceStore) -> ToolResult {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct UpdateInput {
-    /// Also accepted as `id`, like [`WorkspaceIdInput`].
     #[serde(alias = "id")]
     workspace_id: String,
     name: Option<String>,
@@ -525,9 +465,6 @@ fn terminal_read(params: &Value, ptys: &PtyManager) -> ToolResult {
     let bytes = ptys
         .read(&input.terminal_id, input.max_bytes)
         .map_err(pty_err)?;
-    // Lossy UTF-8: PTY output is overwhelmingly text + ANSI escapes.
-    // Anyone needing the raw bytes can base64 them at a higher
-    // protocol revision.
     Ok(json!({
         "data": String::from_utf8_lossy(&bytes).into_owned(),
         "byte_count": bytes.len(),
@@ -587,7 +524,7 @@ fn pty_err(e: super::pty::PtyError) -> ToolError {
     }
 }
 
-#[allow(dead_code)] // Workspace type re-exported only so external callers can name it
+#[allow(dead_code)]
 pub fn _workspace_typename() -> &'static str {
     std::any::type_name::<Workspace>()
 }
@@ -634,9 +571,6 @@ mod tests {
     #[test]
     #[serial]
     fn worktree_create_dispatch_registers_worktree_workspace() {
-        // The handler resolves HOME via dirs::home_dir(); point it at a
-        // temp dir for the duration of this (serialized) test so the
-        // worktree lands somewhere disposable.
         let home = private_test_dir();
         let prev_home = std::env::var_os("HOME");
         std::env::set_var("HOME", home.path());
@@ -654,8 +588,6 @@ mod tests {
         let out = worktree_create(&params, &store).expect("worktree_create");
         let ws = &out["workspace"];
 
-        // Registered as a worktree of the repo, with a populated checkout
-        // under ~/.codemux/worktrees/<repo>/<branch>.
         assert_eq!(ws["kind"], "worktree");
         // The git branch name is preserved verbatim; only the on-disk
         // path segment is sanitized (`feature/login` → `feature-login`).
@@ -668,18 +600,14 @@ mod tests {
             ws["project_root"].as_str().unwrap(),
             repo.path().to_string_lossy()
         );
-        // main + worktree of the same local repo share a project_uid.
         assert!(ws["project_uid"].is_string());
 
-        // restore HOME
         match prev_home {
             Some(v) => std::env::set_var("HOME", v),
             None => std::env::remove_var("HOME"),
         }
     }
 
-    /// Commit any pending changes in `dir` (used to land `.codemux/`
-    /// config + `.gitignore` after `init_repo`).
     fn commit_all(dir: &std::path::Path, message: &str) {
         for args in [&["add", "."][..], &["commit", "-m", message][..]] {
             assert!(
@@ -696,9 +624,6 @@ mod tests {
         }
     }
 
-    /// Desktop-parity provisioning (issue #78): the daemon's
-    /// worktree_create must copy gitignored include files into the new
-    /// worktree and leave setup for an explicit action on the host.
     #[test]
     #[serial]
     fn worktree_create_copies_includes_and_waits_for_explicit_setup() {
@@ -708,14 +633,11 @@ mod tests {
 
         let repo = private_test_dir();
         init_repo(repo.path());
-        // The root include is copied. The nested match is reported to the caller.
         std::fs::write(repo.path().join(".gitignore"), ".env\nconfig/local.env\nsetup-ran.txt\n").unwrap();
         std::fs::write(repo.path().join(".codemuxinclude"), ".env\nconfig/local.env\n").unwrap();
         std::fs::write(repo.path().join(".env"), "SECRET=from-root").unwrap();
         std::fs::create_dir_all(repo.path().join("config")).unwrap();
         std::fs::write(repo.path().join("config/local.env"), "NESTED=fixture").unwrap();
-        // Committed setup config: the script records its env into a
-        // marker file inside the worktree.
         std::fs::create_dir_all(repo.path().join(".codemux")).unwrap();
         std::fs::write(
             repo.path().join(".codemux/config.json"),
@@ -736,7 +658,6 @@ mod tests {
         let setup = &out["setup"];
         let wt = std::path::PathBuf::from(ws["path"].as_str().unwrap());
 
-        // The tool response reports the provisioning summary.
         assert_eq!(setup["setup_commands"], 1);
         assert_eq!(setup["setup_running"], false);
         assert_eq!(setup["setup_requires_explicit_run"], true);
@@ -745,8 +666,6 @@ mod tests {
         assert_eq!(setup["includes_copied"], json!([".env"]));
         assert_eq!(setup["includes_skipped_nested"], json!(["config/local.env"]));
 
-        // Includes are copied synchronously: present as soon as the
-        // tool returns.
         assert_eq!(
             std::fs::read_to_string(wt.join(".env")).unwrap(),
             "SECRET=from-root"
@@ -785,8 +704,6 @@ mod tests {
         }
     }
 
-    /// No `.codemux/config.json` → no setup commands, but the tool
-    /// still succeeds and reports an allocated port (graceful path).
     #[test]
     #[serial]
     fn worktree_create_without_setup_config_is_graceful() {
@@ -815,7 +732,6 @@ mod tests {
         }
     }
 
-    /// Repository setup is informational during worktree creation.
     #[test]
     #[serial]
     fn worktree_create_with_failing_setup_still_succeeds() {
@@ -852,8 +768,6 @@ mod tests {
         }
     }
 
-    /// Asking again for the same branch returns the same worktree and
-    /// registry row, flagged `created: false`, without re-provisioning.
     #[test]
     #[serial]
     fn worktree_create_again_reuses_the_worktree_and_its_row() {
@@ -886,8 +800,6 @@ mod tests {
         }
     }
 
-    /// An explicit setup runs its commands to completion
-    /// with the same env the daemon's thread uses.
     #[test]
     fn run_worktree_setup_runs_commands_synchronously() {
         let repo = private_test_dir();
@@ -930,9 +842,6 @@ mod tests {
         }
     }
 
-    /// Runs `body` with `HOME` pointed at a fresh temp dir, so anything a
-    /// tool writes under `~/.codemux` lands somewhere disposable. Callers
-    /// are `#[serial]`: the environment is process-wide.
     fn with_temp_home(body: impl FnOnce(&std::path::Path)) {
         let home = private_test_dir();
         let prev_home = std::env::var_os("HOME");
@@ -1044,8 +953,6 @@ mod tests {
         assert_eq!(store.get(&id).unwrap().id, id, "the row still exists");
     }
 
-    /// Every tool that takes arguments refuses one it doesn't know, before it
-    /// does any work. The desktop's argument names are the likely mistakes.
     #[test]
     #[serial]
     fn tool_inputs_reject_unknown_fields() {
@@ -1149,8 +1056,6 @@ mod tests {
                     err.message
                 );
             }
-            // The tools with no arguments still take `{}`, and null, which
-            // is what the daemon reads when a call leaves `arguments` out.
             for tool in ["workspace_list", "terminal_list", "app_status"] {
                 for args in [json!({}), Value::Null] {
                     call(tool, args.clone(), &store)
@@ -1181,7 +1086,6 @@ mod tests {
                 json!(false),
                 "{tool}"
             );
-            // One name for models; `id` is only mentioned, never advertised.
             assert!(
                 spec.input_schema["properties"].get("id").is_none(),
                 "{tool}"
@@ -1210,13 +1114,10 @@ mod tests {
         let out = call("app_status", json!({}), &store).expect("app_status");
         assert_eq!(out["host_id"], json!("test-host"));
         assert_eq!(out["mode"], json!("headless"));
-        // The desktop dialect's discriminators must never appear here.
         assert!(out.get("active_workspace_id").is_none());
         assert!(out.get("focused_pane_id").is_none());
     }
 
-    /// The arguments the desktop's `codemux-remote worktree create` builds
-    /// carry only keys the tool knows.
     #[test]
     #[serial]
     fn desktop_worktree_create_arguments_still_work() {

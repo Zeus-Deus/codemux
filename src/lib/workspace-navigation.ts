@@ -1,16 +1,7 @@
-/** The only workspace field navigation needs. Keeping the selector structural
- * makes it usable with snapshots, tests, and non-React callers alike. */
 export interface WorkspaceNavigationItem {
   workspace_id: string;
 }
 
-/**
- * Select a workspace by the same ordered, modular rule as Rust's
- * `AppStateStore::workspace_navigation_target`.
- *
- * The current id is explicit so renderer callers can pass the optimistically
- * selected workspace while backend/control callers can pass the snapshot id.
- */
 export function selectWorkspaceNavigationTarget(
   workspaces: readonly WorkspaceNavigationItem[],
   currentWorkspaceId: string | null | undefined,

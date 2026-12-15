@@ -18,11 +18,8 @@
  * two elements, for containers whose inner box is a visible card.
  */
 
-/** One-element form: content resolves to min(47.5rem, paneWidth - 2rem). */
 export const CHAT_COLUMN = "mx-auto w-full max-w-[49.5rem] px-4";
 
-/** Two-element form — gutter element. Pair with `CHAT_COLUMN_INNER`. */
 export const CHAT_COLUMN_OUTER = "w-full px-4";
 
-/** Two-element form — the centered 47.5rem box itself. */
 export const CHAT_COLUMN_INNER = "mx-auto w-full max-w-[47.5rem]";

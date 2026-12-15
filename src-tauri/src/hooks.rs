@@ -34,7 +34,6 @@ pub fn hook_endpoint() -> Option<(&'static str, &'static str)> {
         .map(|endpoint| (endpoint.address.as_str(), endpoint.token.as_str()))
 }
 
-/// Start the agent hook listener on an account-protected local transport.
 pub fn start_hook_server<R: Runtime>(app: AppHandle<R>) {
     let listener = {
         let runtime = tauri::async_runtime::handle();
@@ -193,25 +192,12 @@ fn apply_hook_event<R: Runtime>(app: &AppHandle<R>, event: HookEvent) {
     }
 }
 
-/// Map agent-specific event names to canonical PaneStatus.
-///
-/// The vocabulary spans every agent Codemux can register hooks for:
-/// Claude Code (`UserPromptSubmit`, `PostToolUse`, `Stop`, ...), Codex
-/// (`task_started`, `task_complete`, `exec_approval_request`, ...),
-/// Gemini (`BeforeAgent`, `AfterAgent`, `AfterTool`, ...), and OpenCode
-/// (the plugin pre-normalizes to `Start` / `Stop` / `PermissionRequest`).
-/// This is the single source of truth for event-name → status; the
-/// per-agent registration just decides which of these names actually
-/// get wired up.
 fn map_event_type(event_type: &str) -> Option<PaneStatus> {
     match event_type {
-        // Start events → Working
         "Start" | "UserPromptSubmit" | "PostToolUse" | "PostToolUseFailure" | "BeforeAgent"
         | "AfterTool" | "sessionStart" | "session_start" | "userPromptSubmitted"
         | "postToolUse" | "task_started" => Some(PaneStatus::Working),
-        // Stop events → Review (caller decides idle vs review)
         "Stop" | "agent-turn-complete" | "AfterAgent" | "task_complete" => Some(PaneStatus::Review),
-        // Session end → Idle (agent is exiting, always clear)
         "sessionEnd" | "SessionEnd" | "session_end" => Some(PaneStatus::Idle),
         // Permission events.
         //
@@ -230,7 +216,6 @@ fn map_event_type(event_type: &str) -> Option<PaneStatus> {
 fn handle_lifecycle_event<R: Runtime>(app: &AppHandle<R>, session_id: &str, status: PaneStatus) {
     let state: tauri::State<'_, AppStateStore> = app.state();
 
-    // For Stop events, check if the pane is in the active workspace+tab — if so, go idle
     let snapshot = state.snapshot();
     let is_active = if status == PaneStatus::Review {
         is_pane_active_for_session(&snapshot, session_id)
@@ -247,21 +232,8 @@ fn handle_lifecycle_event<R: Runtime>(app: &AppHandle<R>, session_id: &str, stat
     let is_active_status =
         matches!(resolved_status, PaneStatus::Working | PaneStatus::Permission);
     state.set_pane_status_by_session(session_id, resolved_status.clone());
-    // Coalesced: agent hooks can fire many times per second during a
-    // streaming turn (PreToolUse / PostToolUse / Notification). The
-    // 16 ms window collapses bursts into one frontend render — the
-    // status pill update is not perception-sensitive at that scale.
     state::schedule_emit_app_state(app);
 
-    // Notify on agent completion. `notify_agent` skips it when the user can
-    // already see the pane, or when the workspace is muted (right-click → Mute
-    // notifications) — useful when a pane runs a process that spawns agent
-    // subprocesses of its own, whose lifecycle hooks would otherwise pop
-    // notifications for this pane. Terminal agents notify only on Review: in
-    // an approve-each-tool session their hooks alternate Permission
-    // (`PermissionRequest` / `Notification`) with Working (`PostToolUse`), so
-    // a transition-based rule would notify once per approved tool call. Chat
-    // agents report approvals precisely and notify then.
     if status == PaneStatus::Review {
         if let Some(target) = state.notification_target_for_session(session_id) {
             crate::notifications::notify_agent(
@@ -272,9 +244,6 @@ fn handle_lifecycle_event<R: Runtime>(app: &AppHandle<R>, session_id: &str, stat
         }
     }
 
-    // When status becomes Working/Permission, start monitoring for agent exit.
-    // This catches cases where the agent exits without sending a Stop hook
-    // (e.g., user presses Ctrl+C or Escape to kill/exit the agent CLI).
     if is_active_status {
         let pty_state: tauri::State<'_, crate::terminal::PtyState> = app.state();
         if let Some(shell_pid) = pty_state.get_session_pids().get(session_id).copied() {
@@ -283,7 +252,6 @@ fn handle_lifecycle_event<R: Runtime>(app: &AppHandle<R>, session_id: &str, stat
     }
 }
 
-/// Check if the pane for a session is in the currently active workspace.
 fn is_pane_active_for_session(snapshot: &state::AppStateSnapshot, session_id: &str) -> bool {
     for ws in &snapshot.workspaces {
         if ws.workspace_id != snapshot.active_workspace_id {
@@ -310,24 +278,15 @@ fn find_session_in_node(node: &state::PaneNodeSnapshot, target_session_id: &str)
     }
 }
 
-// ── Agent exit monitor ──
-// Detects when an agent process exits without sending a Stop hook by polling
-// the shell's foreground process group via /proc. When the shell becomes the
-// foreground process (no child command running), any stuck Working/Permission
-// status is cleared.
-
 fn monitor_sessions() -> &'static Mutex<HashMap<String, Arc<AtomicBool>>> {
     MONITOR_SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Check if the shell process is the foreground process group (no child command
-/// running). Returns `true` when the shell's pgrp equals the terminal's
-/// foreground pgrp, or when the process no longer exists.
 #[cfg(target_os = "linux")]
 fn shell_is_foreground(shell_pid: u32) -> bool {
     match crate::terminal::read_pgrp_tpgid(shell_pid) {
         Some((pgrp, tpgid)) => tpgid == pgrp,
-        None => true, // Process gone — treat as exited
+        None => true,
     }
 }
 
@@ -336,13 +295,10 @@ fn shell_is_foreground(_shell_pid: u32) -> bool {
     false
 }
 
-/// Start a background thread that monitors when an agent exits so that stuck
-/// Working/Permission status indicators can be cleared.
 fn start_agent_exit_monitor<R: Runtime>(app: AppHandle<R>, session_id: String, shell_pid: u32) {
     let monitors = monitor_sessions();
     let mut guard = monitors.lock().unwrap_or_else(|e| e.into_inner());
 
-    // Don't spawn duplicate monitors for the same session
     if let Some(active) = guard.get(&session_id) {
         if active.load(Ordering::Relaxed) {
             return;
@@ -354,13 +310,11 @@ fn start_agent_exit_monitor<R: Runtime>(app: AppHandle<R>, session_id: String, s
     drop(guard);
 
     std::thread::spawn(move || {
-        // Give the agent time to start before polling
         std::thread::sleep(Duration::from_secs(2));
 
         while active.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(1000));
 
-            // Check if the pane status is still active (Working/Permission)
             let state: tauri::State<'_, AppStateStore> = app.state();
             let still_active = matches!(
                 state.pane_status_for_session(&session_id),
@@ -368,13 +322,10 @@ fn start_agent_exit_monitor<R: Runtime>(app: AppHandle<R>, session_id: String, s
             );
 
             if !still_active {
-                break; // Status already cleared by a hook or terminal exit
+                break;
             }
 
-            // Check if the shell is the foreground process (agent has exited)
             if shell_is_foreground(shell_pid) {
-                // Clearing the stuck status is this path's entire mutation, so
-                // it ships as a `PaneStatus` delta instead of a full snapshot.
                 if let Some(delta) = state.clear_transient_pane_status_by_session_delta(&session_id)
                 {
                     state::emit_app_state_delta(&app, delta);
@@ -383,14 +334,11 @@ fn start_agent_exit_monitor<R: Runtime>(app: AppHandle<R>, session_id: String, s
             }
         }
 
-        // Cleanup
         if let Ok(mut guard) = monitor_sessions().lock() {
             guard.remove(&session_id);
         }
     });
 }
-
-// ── Hook script and agent registration ──
 
 #[cfg(not(target_os = "windows"))]
 const HOOK_SCRIPT: &str = r#"#!/bin/sh
@@ -548,11 +496,6 @@ if (-not (Send-CodemuxHook $env:CODEMUX_HOOK_ENDPOINT $env:CODEMUX_HOOK_TOKEN)) 
 exit 0
 "#;
 
-/// Gemini CLI lifecycle hook. Unlike Claude/Codex, the Gemini CLI *blocks*
-/// on a hook until it receives valid JSON on stdout — so this script must
-/// `printf '{}'` before doing anything slow. The event type is passed as
-/// the literal `$1` arg (same model as `notify.sh`); stdin JSON is only
-/// mined for the agent `session_id`.
 #[cfg(not(target_os = "windows"))]
 const GEMINI_HOOK_SCRIPT: &str = r#"#!/bin/sh
 # Codemux Gemini lifecycle hook — notifies the hook server of agent status.
@@ -608,7 +551,6 @@ fn user_home_dir() -> Option<String> {
         if let Ok(profile) = std::env::var("USERPROFILE") {
             return Some(profile);
         }
-        // Fallback for users who do have HOME set (Git Bash, MSYS2 launches).
         std::env::var("HOME").ok()
     }
     #[cfg(not(target_os = "windows"))]
@@ -710,7 +652,6 @@ impl HookFile {
         #[cfg(unix)]
         if self.permissions.is_none() {
             use std::os::unix::fs::PermissionsExt;
-            // Let creation apply the user's umask, just like a normal file write.
             builder.permissions(std::fs::Permissions::from_mode(if executable {
                 0o755
             } else {
@@ -740,8 +681,6 @@ impl HookFile {
                     if matches!(error.error.raw_os_error(), Some(5 | 32))
                         && std::time::Instant::now() < deadline
                     {
-                        // Readers and scanners can briefly block replacement on Windows.
-                        // Keep the staged file and recheck for edits before each retry.
                         staged = error.file;
                         #[cfg(test)]
                         before_retry();
@@ -776,7 +715,6 @@ fn write_hook_artifact(path: &Path, body: &str, executable: bool) -> Option<()> 
     }
 }
 
-/// Write a shared notifier only when its content changes, keeping existing mode.
 fn write_hook_file(name: &str, body: &str, executable: bool) -> Option<String> {
     let home = user_home_dir()?;
     let path = PathBuf::from(home).join(".codemux/hooks").join(name);
@@ -803,13 +741,9 @@ fn is_codemux_hook(hook: &serde_json::Value, generated_command: &str) -> bool {
     let Some(command) = hook.get("command").and_then(|command| command.as_str()) else {
         return false;
     };
-    // Our current generated command is authoritative even when HOME contains
-    // shell metacharacters. The heuristic below is only for older invocations.
     if command == generated_command {
         return true;
     }
-    // Match generated invocations, not user commands that merely mention the
-    // script or combine it with other work in the same shell command.
     let command = command
         .strip_prefix("powershell -NoProfile -ExecutionPolicy Bypass -File \"")
         .unwrap_or(command);
@@ -838,7 +772,6 @@ fn is_codemux_hook(hook: &serde_json::Value, generated_command: &str) -> bool {
         })
 }
 
-/// Remove only our commands from a mixed entry, keeping its matcher and options.
 fn remove_codemux_hooks(entry: &mut serde_json::Value, generated_command: &str) -> bool {
     if let Some(hooks) = entry
         .get_mut("hooks")
@@ -933,7 +866,6 @@ fn try_merge_nested_hooks_file(
         .entry("hooks")
         .or_insert_with(|| serde_json::json!({}));
     let hooks = hooks.as_object_mut().ok_or("hooks must be an object")?;
-    // Validate only the events we mutate; leave unrelated event shapes alone.
     for (event_name, _) in hook_events {
         let Some(entries) = hooks.get(*event_name) else {
             continue;
@@ -980,7 +912,6 @@ fn try_merge_nested_hooks_file(
         entries.retain_mut(|entry| !remove_codemux_hooks(entry, &generated_command));
         entries.push(desired);
     }
-    // Preserve original bytes (including formatting) for semantic no-ops.
     if settings != original {
         file.replace(&serde_json::to_vec_pretty(&settings)?, false)?;
     }
@@ -1009,7 +940,6 @@ pub fn register_claude_code_hooks() {
     merge_nested_hooks_file(&settings_path, &CLAUDE_HOOK_EVENTS, &script_path);
 }
 
-/// Hook events registered with Claude Code. See `register_claude_code_hooks`.
 const CLAUDE_HOOK_EVENTS: [(&str, &str); 6] = [
     ("UserPromptSubmit", "UserPromptSubmit"),
     ("Stop", "Stop"),
@@ -1019,22 +949,6 @@ const CLAUDE_HOOK_EVENTS: [(&str, &str); 6] = [
     ("SessionEnd", "sessionEnd"),
 ];
 
-/// Hook events registered with Codex via `~/.codex/hooks.json`.
-///
-/// Codex (≥0.129) auto-loads `~/.codex/hooks.json` and uses the same
-/// nested hook shape as Claude. The event names are verified against the
-/// `HookEventNameWire` enum in the Codex 0.130 binary — the full set is
-/// `PreToolUse`, `PermissionRequest`, `PostToolUse`, `PreCompact`,
-/// `PostCompact`, `SessionStart`, `UserPromptSubmit`, `Stop`. Note there
-/// is **no `SessionEnd`** (unlike Claude/Gemini).
-///
-/// Codex pipes its event JSON on stdin with `hook_event_name`, so all
-/// events register the *bare* notify-script path (the empty event-type
-/// arg) and `notify.sh` recovers the event name from the payload — this
-/// matches the format Codex itself writes when other tools register.
-///
-/// `PermissionRequest` is a first-class Codex hook event, so Codex gets
-/// the red "needs input" pulse, not just the amber/green cadence.
 const CODEX_HOOK_EVENTS: [(&str, &str); 4] = [
     ("UserPromptSubmit", ""),
     ("PostToolUse", ""),
@@ -1042,11 +956,6 @@ const CODEX_HOOK_EVENTS: [(&str, &str); 4] = [
     ("Stop", ""),
 ];
 
-/// Register hooks with Codex via `~/.codex/hooks.json`.
-///
-/// Only runs if `~/.codex` already exists — i.e. the user actually has
-/// Codex — so Codemux never creates config dirs for tools that aren't
-/// installed. The merge preserves any existing Codex hooks.
 pub fn register_codex_hooks() {
     let Some(script_path) = ensure_hook_script() else {
         eprintln!("[codemux::hooks] Failed to create hook script");
@@ -1056,23 +965,13 @@ pub fn register_codex_hooks() {
 
     let codex_dir = std::path::PathBuf::from(&home).join(".codex");
     if !codex_dir.exists() {
-        return; // Codex not installed — don't create stray config.
+        return;
     }
 
     let hooks_path = codex_dir.join("hooks.json");
     merge_nested_hooks_file(&hooks_path, &CODEX_HOOK_EVENTS, &script_path);
 }
 
-/// Hook events registered with Gemini via `~/.gemini/settings.json`.
-///
-/// Gemini (verified against the CLI 0.42 bundle) exposes the hook events
-/// `SessionStart`, `SessionEnd`, `BeforeAgent`, `AfterAgent`, `BeforeTool`,
-/// `AfterTool`, `BeforeModel`, `AfterModel`, `Notification`, `Stop`. We
-/// register `BeforeAgent`/`AfterTool` (amber), `AfterAgent` (green),
-/// `Notification` (red — needs input) and `SessionEnd` (clear). We skip
-/// `SessionStart` since it fires on boot while the agent is still idle.
-/// The settings file uses the same nested hook shape as Claude/Codex, and
-/// Gemini even auto-migrates Claude-format hook entries.
 #[cfg(not(target_os = "windows"))]
 const GEMINI_HOOK_EVENTS: [(&str, &str); 5] = [
     ("BeforeAgent", "BeforeAgent"),
@@ -1082,7 +981,6 @@ const GEMINI_HOOK_EVENTS: [(&str, &str); 5] = [
     ("SessionEnd", "SessionEnd"),
 ];
 
-/// Write the Gemini hook script to `~/.codemux/hooks/gemini-notify.sh`.
 #[cfg(not(target_os = "windows"))]
 fn ensure_gemini_hook_script() -> Option<String> {
     write_hook_file("gemini-notify.sh", GEMINI_HOOK_SCRIPT, true)
@@ -1100,7 +998,7 @@ pub fn register_gemini_hooks() {
 
     let gemini_dir = std::path::PathBuf::from(&home).join(".gemini");
     if !gemini_dir.exists() {
-        return; // Gemini CLI not installed — don't create stray config.
+        return;
     }
 
     let Some(script_path) = ensure_gemini_hook_script() else {
@@ -1116,7 +1014,6 @@ pub fn register_gemini_hooks() {
 #[cfg(target_os = "windows")]
 pub fn register_gemini_hooks() {}
 
-/// Report events in order so the current pane status matches the plugin.
 #[cfg(not(target_os = "windows"))]
 const OPENCODE_TRANSPORT_JS: &str = r#"import { readFile } from "node:fs/promises";
 import { request } from "node:http";
@@ -1163,8 +1060,6 @@ const notify = (eventType) => {
 };
 "#;
 
-// Retain the exact previous generated transport so we can retire an
-// unmodified OpenCode 1.x plugin when the user upgrades OpenCode.
 #[cfg(not(target_os = "windows"))]
 const PRE_AUTH_OPENCODE_TRANSPORT_JS: &str = r#"import { readFile } from "node:fs/promises";
 
@@ -1515,8 +1410,6 @@ fn opencode_config_dir() -> Option<std::path::PathBuf> {
     Some(config_home.join("opencode"))
 }
 
-/// Render an OpenCode plugin template with the shared transport and the
-/// absolute endpoint file path inlined.
 #[cfg(not(target_os = "windows"))]
 fn render_opencode_plugin(template: &str, active_port_path: &str) -> String {
     let path_literal = serde_json::to_string(active_port_path).unwrap_or_else(|_| "\"\"".into());
@@ -1525,8 +1418,6 @@ fn render_opencode_plugin(template: &str, active_port_path: &str) -> String {
         .replace("{{ACTIVE_PORT_PATH}}", &path_literal)
 }
 
-/// Always install the terminal plugin; only the legacy file needs a version.
-/// Run in the background: passive, bounded discovery must not delay PTY restore.
 #[cfg(not(target_os = "windows"))]
 pub async fn register_opencode_plugin() {
     let Some(config_dir) = opencode_config_dir() else {
@@ -1594,24 +1485,9 @@ fn install_opencode_plugin_in(
     }
 }
 
-/// No-op on Windows, like the other agent hook registrations.
 #[cfg(target_os = "windows")]
 pub async fn register_opencode_plugin() {}
 
-/// Pi notify extension. Like OpenCode, Pi has no hook-config file — it
-/// auto-discovers TypeScript extensions in `~/.pi/agent/extensions/` at
-/// session start. This extension subscribes to Pi's agent lifecycle
-/// events and shells out to `notify.sh`.
-///
-/// Event names verified against the installed `@mariozechner/pi-coding-agent`
-/// `ExtensionAPI`: `before_agent_start`, `tool_execution_end`, `agent_end`,
-/// `session_shutdown` (note: there is no `session_end` event in this API,
-/// despite what older integrations assumed). Pi has no distinct
-/// permission/approval event, so Pi gets the amber/green working cadence
-/// but not the red needs-input pulse.
-///
-/// `{{NOTIFY_PATH}}` is substituted with the absolute `notify.sh` path.
-/// The extension no-ops unless `CODEMUX_SESSION_ID` is set.
 #[cfg(not(target_os = "windows"))]
 const PI_EXTENSION_TEMPLATE: &str = r#"// Codemux Pi notify extension
 // Installed by Codemux — bridges Pi's agent lifecycle to the Codemux
@@ -1670,23 +1546,18 @@ export default function (pi: any) {
 }
 "#;
 
-/// Render the Pi extension TypeScript with the notify script path inlined.
 #[cfg(not(target_os = "windows"))]
 fn build_pi_extension(notify_script_path: &str) -> String {
     PI_EXTENSION_TEMPLATE.replace("{{NOTIFY_PATH}}", notify_script_path)
 }
 
-/// Install the Pi notify extension into `~/.pi/agent/extensions/`.
-///
-/// Only runs if `~/.pi` already exists — i.e. the user actually has Pi.
-/// Unix-only (the extension shells out to `notify.sh`).
 #[cfg(not(target_os = "windows"))]
 pub fn register_pi_extension() {
     let Some(home) = user_home_dir() else { return };
 
     let pi_dir = std::path::PathBuf::from(&home).join(".pi");
     if !pi_dir.exists() {
-        return; // Pi not installed — don't create stray config.
+        return;
     }
 
     let Some(script_path) = ensure_hook_script() else {
@@ -1705,7 +1576,6 @@ pub fn register_pi_extension() {
     let _ = write_hook_artifact(&ext_path, &content, false);
 }
 
-/// No-op on Windows — the Pi extension shells out to a POSIX script.
 #[cfg(target_os = "windows")]
 pub fn register_pi_extension() {}
 
@@ -1726,17 +1596,14 @@ pub fn build_nested_hooks_json(
     hooks
 }
 
-/// Build the hooks JSON that would be written to ~/.claude/settings.json.
 pub fn build_claude_hooks_json(script_path: &str) -> serde_json::Value {
     build_nested_hooks_json(script_path, &CLAUDE_HOOK_EVENTS)
 }
 
-/// Build the hooks JSON that would be written to ~/.codex/hooks.json.
 pub fn build_codex_hooks_json(script_path: &str) -> serde_json::Value {
     build_nested_hooks_json(script_path, &CODEX_HOOK_EVENTS)
 }
 
-/// Build the hooks JSON that would be written to ~/.gemini/settings.json.
 #[cfg(not(target_os = "windows"))]
 pub fn build_gemini_hooks_json(script_path: &str) -> serde_json::Value {
     build_nested_hooks_json(script_path, &GEMINI_HOOK_EVENTS)
@@ -1748,7 +1615,6 @@ mod tests {
 
     #[test]
     fn map_event_type_covers_all_agent_vocabularies() {
-        // Claude Code
         assert_eq!(map_event_type("UserPromptSubmit"), Some(PaneStatus::Working));
         assert_eq!(map_event_type("PostToolUse"), Some(PaneStatus::Working));
         assert_eq!(map_event_type("Stop"), Some(PaneStatus::Review));
@@ -1759,7 +1625,6 @@ mod tests {
         );
         assert_eq!(map_event_type("Notification"), Some(PaneStatus::Permission));
 
-        // Codex
         assert_eq!(map_event_type("task_started"), Some(PaneStatus::Working));
         assert_eq!(map_event_type("task_complete"), Some(PaneStatus::Review));
         assert_eq!(map_event_type("session_end"), Some(PaneStatus::Idle));
@@ -1776,42 +1641,30 @@ mod tests {
             Some(PaneStatus::Permission)
         );
 
-        // Gemini
         assert_eq!(map_event_type("BeforeAgent"), Some(PaneStatus::Working));
         assert_eq!(map_event_type("AfterTool"), Some(PaneStatus::Working));
         assert_eq!(map_event_type("AfterAgent"), Some(PaneStatus::Review));
 
-        // OpenCode plugin pre-normalizes to these.
         assert_eq!(map_event_type("Start"), Some(PaneStatus::Working));
         assert_eq!(map_event_type("permission.ask"), Some(PaneStatus::Permission));
 
-        // Unknown / empty → no status change.
         assert_eq!(map_event_type("totally-made-up"), None);
         assert_eq!(map_event_type(""), None);
     }
 
     #[test]
     fn codex_hooks_json_uses_bare_command() {
-        // Verified against the Codex 0.130 HookEventNameWire enum + the
-        // ~/.codex/hooks.json format Codex itself writes: every event
-        // registers the *bare* notify.sh path (no event arg) and Codex
-        // pipes the event name on stdin.
         let hooks = build_codex_hooks_json("/home/test/.codemux/hooks/notify.sh");
 
-        // SessionEnd is NOT a Codex hook event — must not be registered.
         assert!(
             hooks.get("SessionEnd").is_none(),
             "SessionEnd is not in Codex's HookEventNameWire enum"
         );
-        // PermissionRequest IS a Codex hook event — Codex gets the red pulse.
         assert!(
             hooks.get("PermissionRequest").is_some(),
             "PermissionRequest must be registered for Codex"
         );
 
-        // The bare command is the script path with no event-type arg. On
-        // Windows it's wrapped in the `powershell ... -File` invocation, so
-        // compare against `build_hook_command` rather than the literal path.
         let bare = build_hook_command("/home/test/.codemux/hooks/notify.sh", "");
         for (event_name, _) in CODEX_HOOK_EVENTS {
             let cmd = hooks[event_name][0]["hooks"][0]["command"]
@@ -1847,8 +1700,6 @@ mod tests {
     #[cfg(not(target_os = "windows"))]
     #[test]
     fn gemini_hook_script_emits_json_before_work() {
-        // The Gemini CLI blocks on the hook until it gets JSON on stdout —
-        // the `printf '{}'` must come before any network call.
         let printf_idx = GEMINI_HOOK_SCRIPT
             .find("printf '{}")
             .expect("Gemini hook must emit {} on stdout");
@@ -1879,7 +1730,6 @@ mod tests {
                 plugin.contains("CODEMUX_SESSION_ID") && plugin.contains("CODEMUX_HOOK_ENDPOINT"),
                 "plugin must report this pane and no-op outside Codemux"
             );
-            // Normalizes to the canonical vocabulary map_event_type understands.
             for token in ["\"Start\"", "\"Stop\"", "\"PermissionRequest\""] {
                 assert!(plugin.contains(token), "plugin must emit the {token} canonical event");
             }
@@ -1922,7 +1772,6 @@ mod tests {
     #[test]
     fn opencode_v2_plugin_is_a_terminal_plugin_on_verified_events() {
         let plugin = OPENCODE_TUI_PLUGIN_TEMPLATE;
-        // OpenCode 2 calls `setup` on a default export in the terminal.
         assert!(plugin.contains("export default {") && plugin.contains("setup(api)"));
         for event in [
             "session.execution.started",
@@ -1937,15 +1786,9 @@ mod tests {
         ] {
             assert!(plugin.contains(&format!("\"{event}\"")), "2.x plugin must handle {event}");
         }
-        // The shared service streams every terminal's sessions; the plugin
-        // must scope itself to the session shown in this one.
         assert!(plugin.contains("api.ui.router.current()"));
     }
 
-    /// Drives the rendered 2.x plugin under Node against a fake terminal API
-    /// whose cache hydrates only after the route already shows the session,
-    /// with events arriving both before the cache catches up and before an
-    /// older snapshot lands. Skipped when `node` is not installed.
     #[cfg(not(target_os = "windows"))]
     #[test]
     fn opencode_v2_plugin_follows_late_cache_hydration() {
@@ -2067,7 +1910,6 @@ console.log(JSON.stringify(reported));
             ext.contains("CODEMUX_SESSION_ID"),
             "extension must no-op unless running inside a Codemux terminal"
         );
-        // Verified @mariozechner/pi-coding-agent ExtensionAPI events.
         for ev in [
             "before_agent_start",
             "tool_execution_end",
@@ -2076,7 +1918,6 @@ console.log(JSON.stringify(reported));
         ] {
             assert!(ext.contains(ev), "extension must subscribe to {ev}");
         }
-        // `session_end` is NOT a real Pi event (older integrations assumed it).
         assert!(
             !ext.contains("\"session_end\""),
             "extension must not subscribe to the non-existent session_end event"
@@ -2086,8 +1927,6 @@ console.log(JSON.stringify(reported));
     #[cfg(not(target_os = "windows"))]
     #[test]
     fn notify_script_recovers_event_from_stdin_when_no_arg() {
-        // Codex registers a bare command and the Pi extension pipes only
-        // JSON — both rely on notify.sh reading hook_event_name from stdin.
         assert!(
             HOOK_SCRIPT.contains("hook_event_name"),
             "notify.sh must fall back to hook_event_name from the JSON payload"
@@ -2213,7 +2052,6 @@ console.log(JSON.stringify(reported));
         std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
         write_active_hook_endpoint_in(dir.path(), "/fixtures/current.sock", "22222222222222222222222222222222").unwrap();
 
-        // The inherited socket fails and the active-endpoint retry succeeds.
         let bin_dir = dir.path().join("bin");
         std::fs::create_dir_all(&bin_dir).unwrap();
         let fake_curl = bin_dir.join("curl");
@@ -2302,8 +2140,6 @@ printf '%s %s %s %s\n' "$LABEL" "$ENDPOINT" "$SESSION" "$EVENT" >> "$HOOK_TEST_L
             "notify.sh must forward Notification only for permission/approval messages"
         );
 
-        // The message guard must run before the curl dispatch so the idle
-        // reminder is dropped, not merely classified after the fact.
         let guard_idx = HOOK_SCRIPT
             .find("*permission*")
             .expect("notify.sh must guard the Notification event");
@@ -2320,7 +2156,6 @@ printf '%s %s %s %s\n' "$LABEL" "$ENDPOINT" "$SESSION" "$EVENT" >> "$HOOK_TEST_L
     fn hook_json_matches_claude_code_format() {
         let hooks = build_claude_hooks_json("/home/test/.codemux/hooks/notify.sh");
 
-        // Each event key must be an array
         for event in [
             "UserPromptSubmit",
             "Stop",
@@ -2332,12 +2167,10 @@ printf '%s %s %s %s\n' "$LABEL" "$ENDPOINT" "$SESSION" "$EVENT" >> "$HOOK_TEST_L
             assert!(!arr.is_empty(), "{event} array must not be empty");
 
             for entry in arr {
-                // Each entry must have "matcher" (string)
                 assert!(
                     entry.get("matcher").and_then(|m| m.as_str()).is_some(),
                     "{event} entry must have a string 'matcher' field"
                 );
-                // Each entry must have "hooks" (array)
                 let inner_hooks = entry
                     .get("hooks")
                     .and_then(|h| h.as_array())
@@ -2345,13 +2178,11 @@ printf '%s %s %s %s\n' "$LABEL" "$ENDPOINT" "$SESSION" "$EVENT" >> "$HOOK_TEST_L
                 assert!(!inner_hooks.is_empty(), "{event} hooks array must not be empty");
 
                 for hook in inner_hooks {
-                    // Each hook must have "type": "command"
                     assert_eq!(
                         hook.get("type").and_then(|t| t.as_str()),
                         Some("command"),
                         "{event} hook must have type 'command'"
                     );
-                    // Each hook must have "command" (string)
                     let cmd = hook
                         .get("command")
                         .and_then(|c| c.as_str())
@@ -2481,7 +2312,6 @@ printf '%s %s %s %s\n' "$LABEL" "$ENDPOINT" "$SESSION" "$EVENT" >> "$HOOK_TEST_L
                         &command
                     ));
                 }
-                // Start with duplicates, including one with a nonempty matcher.
                 let mut settings = serde_json::json!({"hooks":hooks});
                 for (event, _) in *events {
                     let entries = settings["hooks"][event].as_array_mut().unwrap();
@@ -2783,7 +2613,6 @@ printf '%s %s %s %s\n' "$LABEL" "$ENDPOINT" "$SESSION" "$EVENT" >> "$HOOK_TEST_L
             .file_type()
             .is_symlink());
         assert!(target.exists());
-        // A failed replacement must leave the generated legacy plugin alone.
         let blocked = home.path().join("blocked");
         fixture_settings(
             home.path(),
@@ -2920,8 +2749,6 @@ printf '%s %s %s %s\n' "$LABEL" "$ENDPOINT" "$SESSION" "$EVENT" >> "$HOOK_TEST_L
         assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 1);
     }
 
-    /// Set CODEMUX_TEST_OPENCODE_BINARY to a prepared native OpenCode 2.x binary.
-    /// No launcher, account, real HOME, background service, or model is used.
     #[cfg(unix)]
     #[test]
     #[ignore = "requires an explicitly selected installed OpenCode executable"]
@@ -2995,7 +2822,6 @@ printf '%s %s %s %s\n' "$LABEL" "$ENDPOINT" "$SESSION" "$EVENT" >> "$HOOK_TEST_L
         let active = active.to_str().unwrap();
         install_opencode_plugin_in(&config, active, Some(1)).unwrap();
         assert_eq!(major, 2, "select an installed OpenCode 2.x binary");
-        // Reproduce F17 using the actual legacy file, even outside Codemux.
         let (_, errors) = run(&["plugin", "list", "--standalone", "--print-logs"]);
         assert!(errors.contains("failed to load plugin") && errors.contains("codemux-notify.js"));
         install_opencode_plugin_in(&config, active, Some(2)).unwrap();

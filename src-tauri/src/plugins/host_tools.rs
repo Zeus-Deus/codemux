@@ -28,13 +28,11 @@ enum Archive {
 struct Asset {
     os: &'static str,
     arch: &'static str,
-    /// Platform label in the release and in the install folder name.
     label: &'static str,
     url: &'static str,
     sha256: &'static str,
     bytes: u64,
     archive: Archive,
-    /// Files copied from the archive root; anything else is ignored.
     files: &'static [&'static str],
     executable: &'static str,
 }
@@ -42,12 +40,9 @@ struct Asset {
 struct Tool {
     id: &'static str,
     version: &'static str,
-    /// Exact stdout line of `<executable> --version`.
     version_line: &'static str,
-    /// Environment for the version check.
     env: &'static [(&'static str, &'static str)],
     assets: &'static [Asset],
-    /// Platforms with a release that cannot simply be unpacked.
     unsupported: &'static [(&'static str, &'static str)],
 }
 
@@ -65,7 +60,6 @@ const CUA_WINDOWS_FILES: &[&str] = &[
     "cua-driver-uia.exe",
 ];
 
-// Values from the release's checksums.txt and release-manifest.json.
 const TOOLS: &[Tool] = &[Tool {
     id: "cua-driver",
     version: "0.21.0",
@@ -117,10 +111,6 @@ const TOOLS: &[Tool] = &[Tool {
             executable: "cua-driver.exe",
         },
     ],
-    // macOS attributes Accessibility and Screen Recording grants to the
-    // signed CuaDriver.app bundle in /Applications. A copy unpacked elsewhere
-    // would not keep that identity, and replacing /Applications/CuaDriver.app
-    // would overwrite the user's own install.
     unsupported: &[(
         "macos",
         "Codemux can’t install the driver on macOS. macOS permissions need the driver app in /Applications, which the official installer sets up.",
@@ -138,7 +128,6 @@ pub struct ToolStatus {
     version: &'static str,
     supported: bool,
     unsupported_reason: Option<String>,
-    /// The installed managed executable, when present.
     executable: Option<String>,
 }
 
@@ -214,7 +203,6 @@ pub(super) fn status(id: &str) -> Result<ToolStatus, String> {
     ))
 }
 
-/// One install per tool at a time in this process.
 static INSTALLING: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
 struct InstallLock(&'static str);
 impl InstallLock {
@@ -252,7 +240,6 @@ fn temp_name(kind: &str) -> String {
     format!(".{kind}-{}", uuid::Uuid::new_v4().simple())
 }
 
-/// Remove leftovers of an interrupted install: dot-entries older than a day.
 fn sweep(dir: &Path) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -294,7 +281,6 @@ fn verify(path: &Path, sha256: &str, bytes: u64) -> Result<(), String> {
     Ok(())
 }
 
-/// A pinned file name inside the archive, or `None` for anything else.
 fn wanted<'a>(asset: &'a Asset, name: &str) -> Option<&'a str> {
     let name = name.trim_start_matches("./");
     let path = Path::new(name);
@@ -339,8 +325,6 @@ fn write_file(
     Ok(())
 }
 
-/// Copy the pinned regular files out of the archive. Links, devices and
-/// unlisted entries are skipped; every pinned file must be present.
 fn extract(archive: &Path, asset: &Asset, staging: &Path) -> Result<(), String> {
     let mut found = HashSet::new();
     let damaged = |e: &dyn std::fmt::Display| format!("The download could not be unpacked: {e}");
@@ -393,8 +377,6 @@ fn extract(archive: &Path, asset: &Asset, staging: &Path) -> Result<(), String> 
     Ok(())
 }
 
-/// Rename the validated staging folder over the install folder. A previous
-/// managed copy moves aside first and is restored if the swap fails.
 fn activate(staging: &Path, target: &Path) -> Result<(), String> {
     let parent = target.parent().ok_or("Install folder has no parent")?;
     let old = parent.join(temp_name("old"));
@@ -415,8 +397,6 @@ fn activate(staging: &Path, target: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Unpack a verified archive, check the staged executable with `validate`,
-/// then activate it. Returns the installed executable.
 fn install_archive(
     root: &Path,
     tool: &Tool,
@@ -444,8 +424,6 @@ fn version_matches(stdout: &str, line: &str) -> bool {
     stdout.lines().any(|candidate| candidate.trim() == line)
 }
 
-/// Run `<executable> --version` and require the pinned line. The child is
-/// killed if it outlives the timeout.
 fn check_version(tool: &Tool, executable: &Path) -> Result<(), String> {
     let mut command = std::process::Command::new(executable);
     command
@@ -697,7 +675,6 @@ mod tests {
                 ("libextra.so", b"skip", 0o755),
             ],
         );
-        // A previous managed copy is replaced; nothing outside the tool folder changes.
         let target = root.path().join("fixture/1.0.0-test");
         fs::create_dir_all(&target).unwrap();
         fs::write(target.join("stale"), "old").unwrap();
@@ -721,7 +698,6 @@ mod tests {
             "notes"
         );
         assert!(!target.join("stale").exists() && !target.join("libextra.so").exists());
-        // The tar builder refuses to write traversal names, so check the filter directly.
         for name in ["../tool", "/tool", "helper/../tool", "./helper/../../tool"] {
             assert_eq!(wanted(&FIXTURE, name), None, "{name}");
         }
@@ -847,7 +823,6 @@ mod tests {
     fn plugin_tools_sweep_removes_only_old_install_leftovers() {
         let dir = tempfile::tempdir().unwrap();
         let old = std::time::SystemTime::now() - Duration::from_secs(2 * 86400);
-        // Leftovers are files here; sweep treats folders the same way.
         for name in [
             ".download-a",
             ".staging-b",
@@ -877,7 +852,6 @@ mod tests {
         );
     }
 
-    /// Live check against the real release: `cargo test plugin_tools_live -- --ignored`.
     #[tokio::test]
     #[ignore]
     async fn plugin_tools_live_cua_driver_release_installs_on_this_platform() {

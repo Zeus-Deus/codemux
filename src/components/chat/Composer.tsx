@@ -154,32 +154,12 @@ const EMPTY_FOLDER_MATCHES: FolderMatch[] = [];
 const EMPTY_ISSUE_MATCHES: GitHubIssue[] = [];
 const EMPTY_PR_MATCHES: PullRequestInfo[] = [];
 const EMPTY_SESSION_MATCHES: AgentChatSessionMention[] = [];
-/** Chat rows shown above FILES on a bare `@`. Small on purpose: the
- *  group exists to advertise handoffs, not to compete with file
- *  search. `@session:` shows the unfiltered list. */
 const BARE_MENTION_SESSION_ROWS = 3;
-/** Step 8 Stage 2 — debounce window for `listProjectFiles` so fast
- *  typing doesn't flood the backend during the popup's open lifetime. */
 const MENTION_FETCH_DEBOUNCE_MS = 100;
-/** How many file matches the `@` popup requests at most. The fuzzy
- *  matcher already pre-sorts by score, so the first 20 are always the
- *  highest-ranked relative to the query. */
 const MENTION_FETCH_LIMIT = 20;
-/** Step 8 Stage 3 — `+` popup browses alphabetical without live
- *  search (search lives on `@`). 30 entries fits the popup's max-h
- *  cap with room to scroll. */
 const ATTACH_BROWSE_LIMIT = 30;
-/** Step 8 Stage 7 — soft cap for the staged-attachment list. The attach
- *  handlers reject adds beyond the hard cap (see
- *  `@/lib/agent-chat/attachment-limits`) with a toast; the composer surfaces
- *  the warning copy so the user knows where they sit relative to it. */
 const ATTACHMENT_SOFT_LIMIT = 10;
 
-/** Views the `+` popup can show. `main` lists categories +
- *  navigation nudges; `file` / `folder` list browsable rows that
- *  insert an inline `@<basename>` token on pick; `issue` and `pr`
- *  swap the row pipeline for a dedicated picker panel that owns
- *  search + state colours. */
 type AttachSubmode =
   | "main"
   | "file"
@@ -201,7 +181,6 @@ const ATTACH_TITLE: Record<AttachSubmode, string> = {
 
 interface Props {
   draft: string;
-  /** Retain the focused textarea while provenance is unresolved, without edits. */
   readOnly?: boolean;
   cwd: string | null;
   provider: AgentChatProviderKind;
@@ -217,179 +196,55 @@ interface Props {
   streaming: boolean;
   supportsSteering?: boolean;
   autoQueue?: boolean;
-  /** True while THIS composer's send RPC is in flight (before the
-   *  backend acks). Blocks submit to avoid a double-send, but — unlike
-   *  `streaming` — does not block queueing a follow-up. Defaults false. */
   sending?: boolean;
-  /** True when the thread's last run died without cleanly settling
-   *  (issue #154). When set (and nothing is in flight) the composer
-   *  strip shows a one-click "Continue run" chip. Defaults false. */
   interrupted?: boolean;
-  /** Click handler for the "Continue run" chip. Sends the fixed text
-   *  "Continue" through the normal send path. Required for the chip to
-   *  render. */
   onContinueRun?: () => void;
   sessionReady: boolean;
-  /** True while a fresh pane is waiting for the user's first interaction
-   *  before it starts a provider session (runtime intent gate). The
-   *  composer stays typeable — the keystroke itself is the intent and the
-   *  text is carried into the session — so the copy must read as an
-   *  invitation rather than the "Starting session…" progress state that
-   *  `!sessionReady` otherwise implies. Defaults to false. */
   sessionAwaitingIntent?: boolean;
-  /** Whether provider/model/runtime controls may mutate the native session.
-   *  Submit and attachments remain governed by `sessionReady`, so a provider
-   *  can freeze configuration during a turn without disabling follow-ups. */
   configurationReady?: boolean;
   showProviderPicker: boolean;
-  /** True on the pre-session draft surface (no live session yet). Only
-   *  affects the default-mode placeholder copy: draft reads "Describe
-   *  what you want the agent to do…", a live session reads "Reply or
-   *  steer the agent…" (design D10). Mode-specific placeholders
-   *  (plan/ask/debug) are unaffected. Defaults to false. */
   isDraft?: boolean;
-  /** Reclaim keyboard focus when this composer is mounted as part of a
-   *  first-send layout transition. Opt-in so opening an existing pane does
-   *  not steal focus from another control. */
   focusOnMount?: boolean;
-  /** When set, overrides the computed textarea placeholder entirely.
-   *  Used by the subagent drill-in to swap in "Steering goes to the
-   *  orchestrator…" while the composer stays parent-bound. */
   placeholderOverride?: string;
-  /** The thread has a standing goal. Gates goal-management subcommands
-   *  (`/goal resume` …) and picks the `/goal ` ghost hint. Defaults to
-   *  false (no thread yet, or no goal set). */
   hasActiveGoal?: boolean;
-  /** Composer-level Cursor-style mode pill. Swaps the placeholder,
-   *  hides the permission picker, and toggles the mode selector
-   *  (dropdown → pill). */
   mode: ChatMode;
-  /** When set, renders a muted inline banner above the textarea. Used
-   *  for draft-send retry affordance (§8). `null` hides the banner. */
   errorMessage?: string | null;
-  /** Informational draft notice without failure or retry wording. */
   noticeMessage?: string | null;
   noticeAction?: { label: string; onClick: () => void };
-  /** When false, hides the Stop button even while streaming. The draft
-   *  surface uses this during materialise because there is no live
-   *  session to interrupt. Defaults to true. */
   showStopButton?: boolean;
-  /** Above the input, drafts show their toolbar, undefined shows the cwd,
-   *  and null suppresses both. */
   zone1Override?: React.ReactNode;
-  /** Workspace context for an existing chat below the input. */
   belowComposerSlot?: React.ReactNode;
-  /** Shared strip docked ABOVE the composer box (`ComposerStrip`):
-   *  subagents, monitoring, queued messages, session errors.
-   *  `undefined`/`null` renders nothing. */
   stripSlot?: React.ReactNode;
-  /** Composer shortcuts for the follow-up queue (`steerNextQueued`,
-   *  `editLastQueued`). Each returns whether it acted, so an unused key
-   *  keeps its usual meaning. */
   onSteerNextQueued?: () => boolean;
   onEditLastQueued?: () => boolean;
   /** Present while the composer edits the text of a queued message. */
   onCancelQueueEdit?: () => void;
-  /** Submit an empty draft too: a queued message's edit may drop its
-   *  words while keeping its images. */
   submitWhenEmpty?: boolean;
-  /** Floor for the textarea box, padding included. Defaults to
-   *  {@link MIN_TEXTAREA_PX} when `isDraft` (a spacious prompt card) and
-   *  to a single line otherwise. */
   minTextareaPx?: number;
-  /** A file drag is over the owning pane (not necessarily this card): the
-   *  box names itself as the drop target. */
   paneDragActive?: boolean;
-  /** Latest context-window occupancy for the thread. The toolbar only
-   *  shows it as a warning once the window is nearly full. Optional
-   *  (defaults to `null`): the draft surface has no session yet. */
   contextUsage?: ContextUsageSnapshot | null;
-  /** Capability-registry window size seeding the meter's first paint. */
   contextUsageSeedMaxTokens?: number | null;
-  /** Display name of the agent for the meter's auto-compaction note. */
   contextUsageProviderLabel?: string | null;
-  /** Step 8 Stage 1 — staged attachments rendered as a chip strip
-   *  inside the composer card, above the textarea. Empty array hides
-   *  the strip. Defaults to `[]` so existing call sites keep working
-   *  without changes. */
   stagedAttachments?: Attachment[];
-  /** Step 8 Stage 1 — chip removal callback. Required for chips to be
-   *  interactive; if omitted, the X button is a no-op. */
   onRemoveAttachment?: (attachmentId: string) => void;
-  /** Step 8 Stage 7 — PR-only: toggles the staged PR's `expandFullDiff`
-   *  flag, swapping its resolved content from name-only to full diff
-   *  (or vice-versa). The chip surfaces the affordance; this prop just
-   *  forwards the click. Optional so non-PR call sites stay terse. */
   onToggleExpandPr?: (attachmentId: string) => void;
-  /** Step 8 Stage 2 — invoked when the user picks a file from the `@`
-   *  mention popup OR the `+ → File…` browser. The Composer inserts
-   *  the inline `@<basename>` token; the parent stages the chip +
-   *  drives the readFileForAttachment resolution. Optional so
-   *  existing call sites keep compiling. */
   onAttachFile?: (match: FileMatch) => void;
-  /** Step 8 Stage 3 — invoked when the user picks a folder from the
-   *  `+ → Folder…` browser. Mirrors `onAttachFile` for folders. */
   onAttachFolder?: (match: FolderMatch) => void;
-  /** Step 8 Stage 4 — invoked when the user picks an issue from the
-   *  `+ → GitHub Issue…` browser OR an `@issue:` mention. The Composer
-   *  has already inserted the inline `@#<number>` token; the parent
-   *  stages the chip + drives the detail fetch. */
   onAttachIssue?: (issue: GitHubIssue) => void;
-  /** Step 8 Stage 5 — invoked when the user picks a PR from the
-   *  `+ → GitHub PR…` browser OR an `@pr:` mention. The Composer
-   *  has already inserted the inline `@!<number>` token; the parent
-   *  stages the chip + drives the detail + diff fetch. */
   onAttachPr?: (pr: PullRequestInfo) => void;
-  /** Attach one persisted GUI conversation as a safe, budgeted handoff. */
   onAttachSession?: (session: AgentChatSessionMention) => void;
-  /** Open the host-task consent dialog without sending or changing the draft. */
   onDelegateTask?: () => void;
-  /** Overrides whether `/workflow` is offered. A new-chat draft has no
-   *  workspace yet but can still start one when it targets this machine. */
   workflowsAvailable?: boolean;
-  /** Step 8 Stage 6 — invoked when the user attaches an image via
-   *  paste, drag-drop, or the `+ → Image…` picker. Composer just
-   *  forwards the raw File; the parent runs the allowlist check and
-   *  drives the staging lifecycle (loading chip → resolved bytes). */
   onAttachImage?: (file: File) => void | Promise<void>;
-  /** Step 8 Stage 6 — gates the image attach affordances. When false
-   *  (or null while capability data is loading) paste/drop are still
-   *  bound — the user just sees a disabled `+ → Image…` row with a
-   *  "doesn't support images" hint. The parent decides this from
-   *  `activeModel.supports_images`. */
   modelSupportsImages?: boolean;
-  /** Does a hosting product Codemux can serve back this `cwd`? Drives:
-   *   - `attach:issue` / `attach:pr` enable state in the `+` popup,
-   *   - whether `@issue:` autocomplete fetches at all.
-   *  `null` means "not yet known"; the parent runs the preflight on
-   *  mount and patches this in. While `null`, the popup keeps the
-   *  hosting entries disabled so a slow preflight can't flash an
-   *  enabled-then-disabled affordance. */
   repoSupported?: boolean | null;
-  /** Is that product's CLI on PATH at all? `false` gates the hosting
-   *  entries the same way a signed-out CLI does — neither can serve a
-   *  picker — but the hint names the download rather than the login
-   *  command, since there is nothing to sign in to yet. `null` means
-   *  not yet known. */
   providerCliInstalled?: boolean | null;
-  /** Is that product's CLI signed in to the instance this checkout
-   *  points at? `false` surfaces the auth-recovery hint in the popup
-   *  footer, naming that product's own login command. A CLI that is not
-   *  installed is `false` here too — it cannot act on the checkout —
-   *  with `providerCliInstalled` carrying the difference in the copy.
-   *  `null` means not yet known. */
   providerAuthenticated?: boolean | null;
-  /** `provider_kind` of the workspace this composer is bound to, so the
-   *  attach rows and footer hints name the right product and CLI.
-   *  Absent means GitHub, matching the rest of the app. */
   providerKind?: string | null;
-  /** Workspace/session scope for `@session:` discovery. Omit on an
-   *  unmaterialised Home/project draft where no workspace exists yet. */
   workspaceId?: string | null;
   threadId?: string | null;
   onDraftChange: (draft: string) => void;
   onSubmit: () => void;
-  /** First-send only: leave the agent running and open a fresh draft. */
   onBackgroundSubmit?: () => void;
   onStop: () => void;
   onProviderModelChange: (
@@ -405,57 +260,32 @@ interface Props {
   onModeRemove: () => void;
 }
 
-const MAX_ROWS_APPROX_PX = 20 + 10 * 20; // ~10 rows of text plus padding
+const MAX_ROWS_APPROX_PX = 20 + 10 * 20;
 
-/** Draft-surface resting height of the (empty) textarea box, padding
- *  included: a new chat's prompt box leaves room to write a paragraph. The
- *  auto-grow effect only ever grows past the floor, never below it. */
 export const MIN_TEXTAREA_PX = 72;
 
-/** A live thread's box rests on one line of text above the toolbar. A
- *  phone-width composer keeps no floor. */
 export const OPEN_TEXTAREA_PX = 46;
 
-/** Below this box width the composer counts as narrow: the textarea keeps
- *  no floor and the toolbar keeps its labels until the gap is nearly gone. */
 const NARROW_BELOW_PX = 400;
 
 export function isNarrowComposer(boxWidth: number): boolean {
   return boxWidth < NARROW_BELOW_PX;
 }
 
-/** The toolbar compacts until the gap between its leading controls and
- *  send is at least this wide, so the row never reads as one crowded bar. */
 export const FOOTER_MIN_GAP_PX = 48;
 
-/** A narrow composer keeps its labels until the gap is this narrow instead,
- *  which is what lets a phone show "Opus 5.5" rather than a lone provider
- *  mark. */
 export const FOOTER_MIN_GAP_EXPANDED_PX = 8;
 
-/** The gap the toolbar must leave before it stops compacting.
- *  `gapFloorPx` is the narrowest the gap can get (its CSS min-width or its
- *  padding): an overflowing row measures exactly that floor, so the target
- *  stays above it or the row would overflow without ever stepping down. */
 export function footerMinGapFor(boxWidth: number, gapFloorPx = 0): number {
   if (!isNarrowComposer(boxWidth)) return FOOTER_MIN_GAP_PX;
   return Math.max(FOOTER_MIN_GAP_EXPANDED_PX, gapFloorPx + 4);
 }
 
-/** What the controls row gives up, one step at a time, while its gap is
- *  narrower than `FOOTER_MIN_GAP_PX`. The steps key on the measured gap
- *  rather than fixed pill widths, so a short label ("gpt-5.4") keeps its
- *  text where a long one ("Claude Opus 5.5") would already be truncated. */
 export interface ComposerFooterLadder {
-  /** Step 1: the model label shortens to its leaf name. */
   leafModelLabel: boolean;
-  /** Step 2: access and delivery drop their text labels. */
   accessIconOnly: boolean;
-  /** Step 3: the model button drops the effort beside the model name. */
   effortIconOnly: boolean;
-  /** Step 4: the model keeps only its provider mark. */
   modelIconOnly: boolean;
-  /** Step 5: access moves into the `+` menu. */
   configInMenu: boolean;
 }
 
@@ -472,18 +302,11 @@ export function composerFooterLadder(level: number): ComposerFooterLadder {
 }
 
 export interface FooterFit {
-  /** Signature of the footer's content; a change re-fits from step 0. */
   key: string;
   level: number;
-  /** `fitWidths[i]`: pill width at which step `i` fits again. Recorded
-   *  when stepping past it, so widening steps back without re-measuring
-   *  every step. */
   fitWidths: number[];
 }
 
-/** One fit step from measured widths. Returns `prev` when nothing changes,
- *  so a no-op measurement never re-renders the composer. The context row
- *  reuses it with its own gap floor and step count. */
 export function nextFooterFit(
   prev: FooterFit,
   key: string,
@@ -510,7 +333,6 @@ export function nextFooterFit(
   return prev;
 }
 
-/** The `+` menu's MODES heading names the textarea's mode-cycle key. */
 const MODE_CYCLE_SHORTCUT = { MODES: "Shift+Tab" } as const;
 
 export function Composer({
@@ -593,8 +415,6 @@ export function Composer({
   const remoteDisconnected = connectionStatus === "offline" || connectionStatus === "reconnecting";
   const workspaceWorkflowsAvailable = useWorkflowsAvailable(workspaceId);
   const workflowsAvailable = workflowsAvailableOverride ?? workspaceWorkflowsAvailable;
-  // The composer shortcut is opt-in (Settings → Workflows); `/workflow`
-  // and the + menu always work.
   const workflowButton = useWorkflowSettings().composerButton;
   const workflowsOpen = useUIStore((state) => workspaceId ? state.rightPanelTabs[workspaceId] === "workflows" : false);
   const customAgentsAllowed = useAppStore(s => {
@@ -609,33 +429,13 @@ export function Composer({
   }
   const unsupportedAcpImages = provider === "acp" && !acp.catalog?.supports_images && stagedAttachments.some(a => a.kind === "image");
   const configurationEnabled = (sessionReady || (provider === "acp" && sessionAwaitingIntent)) && configurationReady && !acp.busy && !acp.loading;
-  // Named apart from the `provider` prop above, which is the AI agent
-  // backend (claude/codex/…) — a different axis entirely.
   const scProvider = resolveProvider(providerKind);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const pluginComposer = usePluginComposerBinding(workspaceId, threadId, draft, onDraftChange, textareaRef);
   const pluginActions = usePluginComposerActions(pluginComposer);
-  // Mirror layer that paints the colored highlights behind the
-  // transparent textarea. The textarea owns scroll position; the
-  // mirror's `scrollTop` is slaved to it on every textarea scroll so
-  // both layers stay aligned when the user types past `MAX_ROWS_APPROX_PX`.
-  // Without this sync, long prompts surface a textarea scrollbar that
-  // does nothing visible (textarea text is `text-transparent`; only the
-  // mirror is painted, and a stale mirror clips the overflow).
   const mirrorRef = useRef<HTMLDivElement | null>(null);
-  // Step 8 Stage 6 — hidden file input used by the `+ → Image…`
-  // picker. We trigger `.click()` from the popup's onSelect; the
-  // input's onChange forwards each picked File to onAttachImage.
-  // Kept hidden so the visible affordance stays the popup row.
   const imageInputRef = useRef<HTMLInputElement | null>(null);
 
-  // The first send moves the composer between distinct layout branches
-  // (empty-state -> transcript, and draft -> live pane), which replaces the
-  // textarea DOM node. Restore the caret on the replacement without allowing
-  // the browser to scroll the newly bottom-docked composer out of position.
-  // This is deliberately opt-in: a normal pane mount must not steal focus.
-  // Touch screens skip it: focusing raises the on-screen keyboard, which a
-  // send deliberately closes and opening a chat must not pop up.
   useEffect(() => {
     if (!focusOnMount || isTouchScreen()) return;
     textareaRef.current?.focus({ preventScroll: true });
@@ -668,7 +468,6 @@ export function Composer({
     return () => observer.disconnect();
   }, [nativeSizing, resizeTextarea]);
 
-  // Keep the optional highlight layer aligned when the textarea scrolls.
   const handleTextareaScroll = useCallback(() => {
     const ta = textareaRef.current;
     const mirror = mirrorRef.current;
@@ -676,14 +475,7 @@ export function Composer({
     mirror.scrollTop = ta.scrollTop;
   }, []);
 
-  // ─── Slash command popup state ────────────────────────────────────
-  // The popup is purely a discoverability surface: when the user types
-  // `/` the popup opens; arrow keys move the highlight; Enter activates;
-  // Esc closes leaving the typed `/` intact so the user can still type
-  // a literal slash.
   const [slashAnchor, setSlashAnchor] = useState<SlashAnchor | null>(null);
-  // Last caret the textarea reported, tagged with the value it was read
-  // against so a stale report never applies to a newer draft.
   const [caret, setCaret] = useState<{ value: string; atEnd: boolean } | null>(
     null,
   );
@@ -699,38 +491,18 @@ export function Composer({
   }, []);
   const slashHighlight = usePopupHighlightStore();
   const slashHasHighlight = usePopupHighlightSelector(slashHighlight, (id) => id !== null);
-  // IME composition guard — slash detection must not fire mid-composition,
-  // otherwise dead-key sequences for non-Latin keyboards trigger the
-  // popup unexpectedly.
   const composingRef = useRef(false);
 
-  // ─── Mention (@) popup state — Step 8 Stage 2 ────────────────────
-  // Parallel to slashAnchor: opens when the textarea contains `@`
-  // followed by a query at the cursor (start-of-line or after
-  // whitespace). Files are fetched asynchronously via
-  // `listProjectFiles`, debounced so fast typing doesn't flood the
-  // backend. Only one of slash/mention can be open at a time —
-  // `handleTextareaChange` enforces mutual exclusion.
   const [mentionAnchor, setMentionAnchor] = useState<MentionAnchor | null>(null);
   const mentionHighlight = usePopupHighlightStore();
-  // Landing on a chat row is the one move the auto-highlight effect
-  // may need to correct; other moves leave the composer unrendered.
   const mentionChatHighlight = usePopupHighlightSelector(mentionHighlight, (id) =>
     id?.startsWith("session:") ? id : null,
   );
-  /** True once the user has moved the mention highlight themselves
-   *  with the arrow keys. Until then the highlight is ours to re-pick
-   *  as late-arriving matches land — see the auto-highlight effect. */
   const mentionHighlightPinnedRef = useRef(false);
   const [fileMatches, setFileMatches] = useState<FileMatch[]>(EMPTY_FILE_MATCHES);
-  /** Step 8 Stage 4 — `@issue:` mode. The mention popup decodes the
-   *  category prefix on every keystroke; when it lands on `issue`
-   *  these matches drive the popup rows instead of `fileMatches`. */
   const [mentionIssueMatches, setMentionIssueMatches] = useState<GitHubIssue[]>(
     EMPTY_ISSUE_MATCHES,
   );
-  /** Stage 5 — `@pr:` mention popup. Mirrors the issue match state;
-   *  numeric direct-fetch produces a single-row result. */
   const [mentionPrMatches, setMentionPrMatches] = useState<PullRequestInfo[]>(
     EMPTY_PR_MATCHES,
   );
@@ -743,28 +515,15 @@ export function Composer({
   );
   const mentionOpen = mentionAnchor !== null;
   const mentionQuery = mentionAnchor?.query ?? "";
-  /** Decode the category prefix once per render so popup item
-   *  derivation, fetch effects, and the keyboard handler all share
-   *  the same view of "what is this query asking for". */
   const parsedMention = useMemo(
     () => parseMentionQuery(mentionQuery),
     [mentionQuery],
   );
 
-  // ─── Attach (+) popup state — Step 8 Stage 3 ─────────────────────
-  // Triggered by the `+` button in the footer (button-anchored, not
-  // textarea-anchored). Submode pivots in-place inside the same
-  // popup: main → file/folder → pick → close. Mutual exclusion with
-  // slash + mention popups is enforced at the toggle point.
   const mobileLayout = useMobileLayout();
   const mobileQueueEdit = mobileLayout && !!onCancelQueueEdit;
   const [attachOpen, setAttachOpen] = useState(false);
   const [attachSubmode, setAttachSubmode] = useState<AttachSubmode>("main");
-  // Redesigned command menu — the search box is a real focused cmdk
-  // input, so keyboard nav (arrows / Enter) is owned by cmdk and the
-  // highlight is no longer parent-controlled. This holds the query the
-  // parent filters `attachPopupItems` against so the visible list and
-  // cmdk's navigable list stay identical.
   const [attachQuery, setAttachQuery] = useState("");
   const [attachFileMatches, setAttachFileMatches] = useState<FileMatch[]>(
     EMPTY_FILE_MATCHES,
@@ -772,23 +531,11 @@ export function Composer({
   const [attachFolderMatches, setAttachFolderMatches] = useState<FolderMatch[]>(
     EMPTY_FOLDER_MATCHES,
   );
-  // `+ → Chat…` submode. Mirrors the file/folder submode pattern
-  // (own cached match array, fetched on submode entry) rather than
-  // sharing the mention popup's state, so the two surfaces can be
-  // open-and-stale independently.
   const [attachSessionMatches, setAttachSessionMatches] = useState<
     AgentChatSessionMention[]
   >(EMPTY_SESSION_MATCHES);
   const [attachSessionsLoading, setAttachSessionsLoading] = useState(false);
-  // (issue submode renders <IssuePickerPanel /> directly, which
-  // owns its own list + loading + error state — no flat-row state
-  // needed at the Composer level.)
 
-  // MCP submode (Stage 4) — fetched lazily on submode entry. The
-  // popup row uses `useMcpRuntime` for live status and the zustand
-  // store for the toggle persistence; the config list itself is
-  // refreshed each time the submode opens so toggles in another
-  // session show up here.
   const [attachMcpServers, setAttachMcpServers] = useState<
     McpServerConfig[]
   >([]);
@@ -822,13 +569,8 @@ export function Composer({
     ],
   );
 
-  // `/model` — GUI-local built-in. Picking it strips the typed text
-  // and pops the footer's model picker via an incrementing signal
-  // (state-only activation, same handling as mode picks).
   const [modelPickerOpenSignal, setModelPickerOpenSignal] = useState(0);
   const [permissionPickerOpenSignal, setPermissionPickerOpenSignal] = useState(0);
-  // Whether the footer ladder has moved effort + access into the `+` menu.
-  // Read by `/permissions`, which is defined before the ladder resolves.
   const configInMenuRef = useRef(false);
   const [hooksOpen, setHooksOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -842,17 +584,11 @@ export function Composer({
     [configurationEnabled],
   );
 
-  // `/workflow` — starts a CodeMux workflow for any provider when the chat
-  // belongs to a local workspace. Shared between the typed `/` popup and
-  // the `+` menu so the gating logic lives in one place.
   const workflowCommand = useMemo(
     () => buildWorkflowCommand({ available: workflowsAvailable }),
     [workflowsAvailable],
   );
 
-  // `/btw` — a side question answered by a read-only fork of this chat.
-  // Shown for every provider so it stays discoverable; disabled with the
-  // reason where the provider can't fork a session.
   const sideChatCommand = useMemo(
     () => buildSideChatCommand({
       supported: sideChatSupported(provider),
@@ -885,12 +621,6 @@ export function Composer({
   const skillsError = useSkillsStore((s) => s.error);
   const skillAdapterError = useSkillsStore((s) => s.adapterErrors.find((error) => error.provider === provider)?.message);
 
-  // The popup-side `onInvoke` handler is a no-op signal: the actual
-  // textarea mutation happens inside `handleSlashSelect` based on the
-  // item's id prefix. Modes still need their `onSelect` activator.
-  // Provider catalogues come from SDK/server discovery or the adapter's
-  // executable RPC actions. Load lazily for this project and session;
-  // selecting a row inserts `/name ` for dispatch through that adapter.
   const providerCommandsEntry = useProviderCommandsStore(
     useMemo(() => selectProviderCommands(provider, cwd, threadId), [provider, cwd, threadId]),
   );
@@ -898,8 +628,6 @@ export function Composer({
     (s) => s.loadCommands,
   );
 
-  // Local actions own their names. Skills use dollar syntax on a native
-  // command collision so both choices stay available in the picker.
   const reservedCommandNames = useMemo(() => {
     const names = new Set<string>([
       "plan",
@@ -939,12 +667,6 @@ export function Composer({
     [providerCommandsEntry.commands, reservedCommandNames, provider],
   );
 
-  // ─── Executable-command recognition ──────────────────────────────
-  // One registry shared by the inline highlight and the "runs on send"
-  // chip, so both agree on what counts as a real invocation. Provider
-  // commands Codemux intercepts locally (`/plan`, `/model`, …) are
-  // excluded the same way the popup excludes them — the text the user
-  // is left holding for those is prose, not a command.
   const commandRegistry = useMemo(
     () => {
       const registry = buildCommandRegistry(
@@ -953,38 +675,22 @@ export function Composer({
           (command) => !reservedCommandNames.has(command.name.toLowerCase()),
         ),
       );
-      // Local controls open immediately; they must never promise a model
-      // invocation through the "runs on send" chip. Keep dollar skill aliases.
       for (const name of reservedCommandNames) registry.delete(name);
       return registry;
     },
     [skills, providerCommandsEntry.commands, reservedCommandNames],
   );
 
-  // The command this draft will run on send, or null for a plain
-  // prompt. Drives the chip above the textarea.
   const pendingCommand = useMemo(
     () => parseLeadingCommand(draft, commandRegistry),
     [draft, commandRegistry],
   );
 
-  // Highlight segments for the mirror overlay. Recomputed on every
-  // keystroke; cheap (one regex pass + map) for realistic draft sizes.
-  // Step 8 Stage 2.1 — folds attachment tokens into the same segment
-  // stream so `@filename` mentions render as inline chips alongside
-  // `/skill-name` highlights.
   const highlightSegments = useMemo(
     () => segmentDraftHighlight(draft, skills, stagedAttachments, commandRegistry),
     [draft, skills, stagedAttachments, commandRegistry],
   );
 
-  // Provider-native commands are forwarded to the provider verbatim,
-  // and the provider only interprets a slash command when it *leads*
-  // the message. So the COMMANDS group is offered only when the `/`
-  // starts the draft (ignoring leading whitespace). A `/` typed
-  // mid-message still opens the popup for Codemux-local rows (modes,
-  // `/model`, `/workflow`, skills — all handled client-side) but omits
-  // provider commands the provider would ignore anyway.
   const slashLeadsMessage = useMemo(
     () =>
       slashAnchor !== null &&
@@ -1005,8 +711,6 @@ export function Composer({
         group: "MESSAGE DELIVERY", onSelect: () => {},
       })) : []),
       ...(slashLeadsMessage || helpOpen ? providerCommandItems : []),
-      // Kept beside the other CHAT rows: arrow keys walk this flat list,
-      // and the popup draws it grouped, so a group must stay contiguous.
       sideChatCommand,
       {
         id: "composer:help", label: "Commands and skills", command: "/help", icon: SquareSlash,
@@ -1018,7 +722,6 @@ export function Composer({
         { name: "usage", label: "Usage", section: "usage", description: "View provider usage and limits" }].map((action): SlashCommandItem => ({
           id: `composer:${action.name}`, label: action.label, command: `/${action.name}`, icon: Settings,
           description: action.description, disabled: provider === "acp" && action.name !== "settings", group: "CHAT",
-          // Usage opens beside the sidebar; the others are Settings sections.
           onSelect: () => action.section === "usage"
             ? useUIStore.getState().setShowUsage(true)
             : useUIStore.getState().setShowSettings(true, action.section),
@@ -1033,8 +736,6 @@ export function Composer({
         description: "Choose this provider's access mode", group: "CHAT",
         disabled: !configurationEnabled || mode !== "default" || !permissionModes?.length,
         onSelect: () => {
-          // A narrow composer keeps the access picker in the `+` menu's
-          // header: open the menu, then the picker once it has mounted.
           if (configInMenuRef.current) {
             setAttachOpen(true);
             setAttachSubmode("main");
@@ -1074,20 +775,11 @@ export function Composer({
     ],
   );
 
-  // Surface skill-loading + skill-error in the popup footer so the user
-  // never sees a silent empty `SKILLS` group on first open or a quiet
-  // failure when the backend scan errors. Loading shows only while the
-  // skills haven't loaded yet — refreshes after the first success
-  // populate in the background without a UI hint.
   const slashPopupFooter = useMemo(() => {
-    // The subcommand list is static; load state belongs to the full list.
     if (slashAnchor?.command) return null;
     if (skillsError || skillAdapterError) {
       return { tone: "error" as const, message: `Skills: ${skillsError ?? skillAdapterError}` };
     }
-    // Command loading/error only surfaces when the COMMANDS group is
-    // actually offered (leading `/`) — mirrors the allSlashItems gate
-    // so a mid-message popup never reports a group it won't show.
     if (slashLeadsMessage && providerCommandsEntry.error) {
       return {
         tone: "error" as const,
@@ -1117,9 +809,6 @@ export function Composer({
     providerCommandsEntry.loaded,
   ]);
 
-  // In a command's argument slot (`/goal re|`) the popup lists that
-  // command's subcommands instead — but only when the provider actually
-  // advertised the command.
   const slashArgCommand = slashAnchor?.command;
   const filteredItems = useMemo(() => {
     const query = slashAnchor?.query ?? "";
@@ -1139,11 +828,6 @@ export function Composer({
     hasActiveGoal,
   ]);
 
-  // Muted ghost text after an empty `/<command> ` argument slot. Purely
-  // visual: painted in the mirror layer, never part of the value. The
-  // caret is only known once the textarea reports it for the current
-  // value; programmatic inserts (accepting a popup row) land the caret at
-  // the end, so an unreported caret counts as at-the-end.
   const caretAtEnd =
     caret !== null && caret.value === draft ? caret.atEnd : true;
   const argumentGhost = useMemo(
@@ -1157,16 +841,11 @@ export function Composer({
     [draft, caretAtEnd, providerCommandItems, hasActiveGoal],
   );
 
-  // Let the textarea paint plain text directly. Only special tokens
-  // and argument hints need a second, synchronized layer of glyphs.
   const showHighlights = argumentGhost !== null || highlightSegments.some((seg) => seg.kind !== "plain");
   useLayoutEffect(() => {
     if (showHighlights) handleTextareaScroll();
   }, [showHighlights, handleTextareaScroll]);
 
-  // Keep highlighted item valid: if the current highlight no longer
-  // matches the filter, jump to the first visible item. This also
-  // initialises the highlight when the popup first opens.
   useEffect(() => {
     if (!slashAnchor) return;
     const current = slashHighlight.get();
@@ -1174,34 +853,18 @@ export function Composer({
     slashHighlight.set(filteredItems[0]?.id ?? null);
   }, [slashAnchor, filteredItems, slashHasHighlight, slashHighlight]);
 
-  // Popup visibility is driven by *anchor presence only*, not by
-  // filter results. An empty filter shows the "No commands match"
-  // empty state rather than unmounting; auto-close happens via
-  // `findSlashContextAtCursor` returning null (cursor moved out of slash
-  // context) or explicit Esc. The exception is the argument slot: text
-  // that matches no subcommand is most likely the argument itself
-  // (`/goal ship the release`), so the popup stays out of the way.
   const slashOpen =
     slashAnchor !== null &&
     (!slashAnchor.command || filteredItems.length > 0);
 
-  // A draft can open with a command without the popup ever having been
-  // opened — a paste, a restored draft, or a cursor moved past the
-  // token all land there. Discovery has to run in those paths too, or
-  // the command silently reads as prose right up until send.
   const draftLeadsWithSlash = useMemo(() => /^\s*[/$]/.test(draft), [draft]);
   const commandsWanted = slashOpen || draftLeadsWithSlash;
 
-  // First-open lazy load. The store guards against double-fetch via its
-  // loaded + in-flight loading flags, so re-firing this effect on every
-  // open is harmless and keeps the popup snappy after the initial scan.
   useEffect(() => {
     if (!commandsWanted && !helpOpen) return;
     void loadSkills(cwd ?? null);
   }, [commandsWanted, helpOpen, cwd, loadSkills, skillsGeneration]);
 
-  // Do not restart the watcher when its events invalidate discovery. The
-  // load effect above retries even while the popup stays open.
   useEffect(() => {
     if (!slashOpen) return;
     void startSkillsWatcher(cwd ?? null, includePluginSkills).catch(
@@ -1211,33 +874,17 @@ export function Composer({
 
   useEffect(() => {
     if (!commandsWanted && !helpOpen) return;
-    // Provider command discovery rides the same trigger. A session-fed
-    // catalogue is re-read every time the user enters command context,
-    // because the first read can predate the session that publishes it.
-    // The deps are booleans, so this runs on entering or leaving command
-    // context rather than on every keystroke.
     void loadProviderCommands(
       provider,
       cwd ?? null,
       catalogueFollowsSession(provider),
       threadId,
     );
-    // ACP catalogues can change while the picker remains open. These are
-    // inexpensive session reads, with no subprocess or inference startup.
     if (!catalogueFollowsSession(provider) || (!slashOpen && !helpOpen)) return;
     const timer = window.setInterval(() => void loadProviderCommands(provider, cwd ?? null, true, threadId), 2000);
     return () => window.clearInterval(timer);
   }, [commandsWanted, helpOpen, slashOpen, cwd, loadProviderCommands, provider, threadId]);
 
-  // ─── Mention popup: debounced file fetch ─────────────────────────
-  // Fires on every query change while the popup is open. The 100ms
-  // debounce is short enough for the popup to feel live while still
-  // collapsing burst typing to a single backend roundtrip. When `cwd`
-  // is null (Home draft, no project anchored), don't fetch — the
-  // footer note tells the user to anchor a project first.
-  // Stage 4 — only fires for the default `file` category. Issue/PR
-  // categories route to their own fetch effects so they don't fight
-  // over `fileMatches`.
   useEffect(() => {
     if (!mentionOpen) return;
     if (parsedMention.category !== "file") return;
@@ -1256,9 +903,6 @@ export function Composer({
         );
         if (!cancelled) setFileMatches(matches);
       } catch {
-        // Backend errors (missing project, transient I/O, etc.) just
-        // empty the popup. The "No matches" empty state is good enough
-        // signal — no need to surface the raw error to the user.
         if (!cancelled) setFileMatches(EMPTY_FILE_MATCHES);
       }
     }, MENTION_FETCH_DEBOUNCE_MS);
@@ -1268,11 +912,6 @@ export function Composer({
     };
   }, [mentionOpen, parsedMention.category, parsedMention.filter, cwd]);
 
-  // ─── Mention popup: `@issue:<query>` fetch ───────────────────────
-  // Decoupled from the file fetch so we can branch on numeric query
-  // (direct fetch by number) vs text (gh search). Same 100ms debounce
-  // collapse so fast typing doesn't flood gh; cancellation flag
-  // prevents stale roundtrips from clobbering newer ones.
   useEffect(() => {
     if (!mentionOpen) return;
     if (parsedMention.category !== "issue") return;
@@ -1288,9 +927,6 @@ export function Composer({
     const filter = parsedMention.filter.trim();
     const timer = setTimeout(async () => {
       try {
-        // Numeric filter → direct single-issue fetch. We surface the
-        // result as a one-row popup so the user can confirm before
-        // attaching, even when the issue isn't in the open list.
         if (/^\d+$/.test(filter)) {
           const num = Number.parseInt(filter, 10);
           const issue = await getGithubIssueByPath(cwd, num);
@@ -1320,11 +956,6 @@ export function Composer({
     providerAuthenticated,
   ]);
 
-  // ─── Mention popup: `@pr:<query>` fetch ──────────────────────────
-  // Stage 5 mirror of the issue branch. Numeric → direct PR fetch;
-  // text → fuzzy filter against the open-PR list (gh `pr list`
-  // doesn't have a `--search` flag, so server-side text search isn't
-  // available — the local filter on titles is the best we can do).
   useEffect(() => {
     if (!mentionOpen) return;
     if (parsedMention.category !== "pr") return;
@@ -1374,16 +1005,6 @@ export function Composer({
     providerAuthenticated,
   ]);
 
-  // `@session:` is intentionally a GUI-session index, not provider-specific
-  // filesystem scraping. One workspace-scoped query supplies every provider's
-  // persisted conversations; adding another GUI provider therefore requires
-  // no picker changes as long as it writes the standard session records.
-  //
-  // Fetched for the bare `@` query too, not just `@session:`. The
-  // prefix is not discoverable on its own — a user who never types it
-  // never learns handoffs exist — so the default mention list carries
-  // a short CHATS group above FILES and `@session:` stays as the way
-  // to see every conversation.
   useEffect(() => {
     if (!mentionOpen) return;
     if (
@@ -1439,17 +1060,8 @@ export function Composer({
     setAttachOpen(false);
     setAttachSubmode("main");
     setAttachQuery("");
-    // Keep the cached match arrays so reopening the popup is snappy;
-    // the next open's effect re-fetches anyway when cwd / submode
-    // changes invalidate them.
   }, []);
 
-  // Dismiss any open popup when the user clicks outside of it. Without
-  // this, the only escape hatches are the textarea Escape handler or
-  // re-clicking the `+` trigger — clicking elsewhere on screen leaves
-  // the popup stranded. The trigger button is excluded so its own
-  // toggle handler fires unhindered; pickers' interior elements are
-  // excluded so dragging the scrollbar / clicking items still works.
   useEffect(() => {
     // On mobile Radix owns dismissal, including taps on the sheet header.
     if ((!attachOpen || mobileLayout) && !slashAnchor && !mentionAnchor) return;
@@ -1457,7 +1069,6 @@ export function Composer({
       const target = e.target as HTMLElement | null;
       if (!target) return;
       if (
-        // Pickers hosted inside the `+` menu open portalled popovers.
         target.closest("[data-radix-popper-content-wrapper]") ||
         target.closest('[data-testid="slash-command-popup"]') ||
         target.closest('[data-testid="composer-command-menu"]') ||
@@ -1487,9 +1098,6 @@ export function Composer({
     closeMention,
   ]);
 
-  // Insert text at the textarea's current cursor, preserving prose
-  // around the insertion point. Schedules a focus + caret restore
-  // via rAF so React's render flush doesn't fight us.
   const insertAtCursor = useCallback(
     (insertion: string) => {
       const ta = textareaRef.current;
@@ -1509,9 +1117,6 @@ export function Composer({
     [draft, onDraftChange],
   );
 
-  // Insert an inline `@<basename> ` token at the cursor, used by the
-  // `+ → File…` and `+ → Folder…` paths. Mirrors the strip-and-
-  // insert flow that the `@` mention popup uses, minus the strip.
   const insertInlineToken = useCallback(
     (basename: string) => {
       const ta = textareaRef.current;
@@ -1523,9 +1128,6 @@ export function Composer({
     [draft, insertAtCursor],
   );
 
-  // Toggle the `+` popup. Closes any open slash / mention popup so
-  // only one popup is visible at a time. Resets the submode so the
-  // user always lands on the main category list.
   const handleAttachClick = useCallback(() => {
     if (attachOpen) {
       closeAttachPopup();
@@ -1547,9 +1149,6 @@ export function Composer({
     closeMention,
   ]);
 
-  // Lazy-fetch the `+` popup's MCP server list each time the
-  // submode opens. The store-level toggles fire updates back to the
-  // backend; the list itself is just a hydration of `list_mcp_servers`.
   useEffect(() => {
     if (!attachOpen) return;
     if (attachSubmode !== "mcp") return;
@@ -1566,10 +1165,6 @@ export function Composer({
     };
   }, [attachOpen, attachSubmode, cwd]);
 
-  // `+ → Chat…` — same lazy-on-submode-entry shape as file/folder.
-  // Workspace-scoped (not cwd-scoped) so conversations from sibling
-  // worktrees stay reachable; the row's own copy says which checkout
-  // each one came from.
   useEffect(() => {
     if (!attachOpen || attachSubmode !== "session") return;
     if (!workspaceId) {
@@ -1593,12 +1188,6 @@ export function Composer({
     };
   }, [attachOpen, attachSubmode, workspaceId, cwd, threadId]);
 
-  // Lazy-fetch the `+` popup's file/folder list when its submode
-  // changes. Uses alphabetical ordering (no live search) — the user
-  // searches via `@`. 30 entries is the popup's browse cap. The
-  // issue submode does NOT participate here: it mounts the
-  // `IssuePickerPanel` component which owns its own fetch + search +
-  // loading state.
   useEffect(() => {
     if (!attachOpen) return;
     if (attachSubmode !== "file" && attachSubmode !== "folder") return;
@@ -1630,9 +1219,6 @@ export function Composer({
     };
   }, [attachOpen, attachSubmode, cwd]);
 
-  // Session rows, shared by three surfaces: the `@session:` list, the
-  // capped CHATS group on a bare `@`, and the `+ → Chat…` submode.
-  // `group` and `limit` are the only things that differ between them.
   const buildSessionRows = useCallback(
     (
       sessions: AgentChatSessionMention[],
@@ -1693,26 +1279,11 @@ export function Composer({
     [stagedAttachments, cwd],
   );
 
-  // Build SlashCommandItem[] from the fuzzy matches. The popup
-  // component renders these generically — no file-specific knowledge.
-  // `onSelect` is intentionally a no-op here because the popup-side
-  // dispatch goes through `handleMentionPopupSelect`, which has the
-  // full anchor + draft state in scope (the per-item closure would
-  // capture stale values otherwise).
-  // Stage 4 — branched by `parsedMention.category`. The id prefix
-  // (`file:` vs `issue:`) routes the pick handler.
   const mentionItems = useMemo<SlashCommandItem[]>(() => {
     if (parsedMention.category === "session") {
       return buildSessionRows(mentionSessionMatches, parsedMention.filter);
     }
     if (parsedMention.category === "issue") {
-      // Match the IssuePickerPanel's visual language so users see
-      // the same chrome whether they got here via `+` or `@`:
-      //   open  → CircleDot (filled circle), tinted `text-ok`
-      //   closed → CircleCheck (circle with tick), muted
-      // The right-aligned `command` slot keeps the textual
-      // open/closed badge as a fallback for users with degraded
-      // colour perception.
       return mentionIssueMatches.map((issue) => {
         const isOpen = issue.state.toUpperCase() !== "CLOSED";
         return {
@@ -1728,9 +1299,6 @@ export function Composer({
       });
     }
     if (parsedMention.category === "pr") {
-      // Stage 5 — PR rows mirror the PrPickerPanel's icon mapping so
-      // both surfaces stay consistent. State + draft both contribute
-      // to the icon shape + tint.
       return mentionPrMatches.map((pr) => {
         const upper = pr.state.toUpperCase();
         let Icon = GitPullRequest;
@@ -1761,11 +1329,6 @@ export function Composer({
         };
       });
     }
-    // Default (bare `@`) — files, preceded by a short CHATS group so
-    // handoffs are discoverable without knowing the `@session:`
-    // prefix. Capped at three: enough to advertise the affordance,
-    // small enough that file search stays the dominant result set.
-    // `@session:` remains the way to browse all of them.
     return [
       ...buildSessionRows(mentionSessionMatches, parsedMention.filter, {
         group: "CHATS",
@@ -1790,11 +1353,6 @@ export function Composer({
     buildSessionRows,
   ]);
 
-  // Why the hosting affordances are inert, in the product's own words:
-  // no host Codemux serves, no CLI on PATH, or a CLI that is signed
-  // out. Ordered most-fundamental first — a missing CLI is not a login
-  // problem, so it must be named before the login command is. `null`
-  // when nothing is blocking them.
   const hostingBlockedHint = useMemo<string | null>(() => {
     if (repoSupported === false) return `Not a ${scProvider.name} repo`;
     if (providerCliInstalled === false && scProvider.cli) {
@@ -1804,19 +1362,11 @@ export function Composer({
     return null;
   }, [repoSupported, providerCliInstalled, providerAuthenticated, scProvider]);
 
-  // Both hosting attach rows gate on the same three answers; a row that
-  // stays enabled while any of them is negative opens a picker that can
-  // only error.
   const hostingAttachDisabled =
     repoSupported !== true ||
     providerCliInstalled === false ||
     providerAuthenticated === false;
 
-  // Footer hint per category. File hints stay file-flavoured; issue
-  // and pr hints surface the hosting-product failure modes (not a
-  // supported repo, CLI missing, CLI not authenticated). Keeps the user
-  // oriented when the popup is empty for *reasons* rather than just
-  // no-matches.
   const mentionPopupFooter = useMemo(() => {
     if (parsedMention.category === "session") {
       if (!workspaceId) {
@@ -1899,8 +1449,6 @@ export function Composer({
         message: "Open this chat in a project to attach files.",
       };
     }
-    // Bare `@` — name the prefix that opens the full list, since the
-    // CHATS group above is deliberately only a few rows deep.
     if (mentionItems.some((item) => item.id.startsWith("session:"))) {
       return {
         tone: "muted" as const,
@@ -1924,20 +1472,8 @@ export function Composer({
     scProvider,
   ]);
 
-  // ─── Attach popup items + pick handler ───────────────────────────
-  // Items are derived per-submode. The `main` view is static
-  // (categories + nav nudges); `file` and `folder` map the cached
-  // match arrays into picker rows. Disabled rows render muted and
-  // skip selection (Stage 4–6 promise; the popup discovers them now
-  // so users see what's coming without the row being live).
   const attachPopupItems = useMemo<SlashCommandItem[]>(() => {
     if (attachSubmode === "main") {
-      // MODES come first (primary affordance — the popup is the
-      // canonical mode selector now that the `+ Mode` dropdown is
-      // gone). The currently-active mode is disabled so users can't
-      // double-activate it. ATTACH follows; the disabled coming-soon
-      // entries (Issue/PR/Image) stay for discoverability ahead of
-      // Stages 4–6.
       const mainRows: SlashCommandItem[] = [
         // MODES — design tones (sky / amber / violet) on the icon
         // chips; the lucide icons stay in sync with MODE_CONFIG /
@@ -1981,12 +1517,7 @@ export function Composer({
             !isChatModeSupported(provider, "ask"),
           onSelect: () => {},
         },
-        // WORKFLOWS — keep the command visible-but-disabled outside a
-        // local workspace (design D-parity with the `attach:image`
-        // capability gate) so the affordance stays discoverable.
         workflowCommand,
-        // Panel navigation stays in + even when its optional controls-row
-        // shortcut is off, so the resting composer stays uncluttered.
         ...(workspaceId && workflowsAvailable
           ? [
               {
@@ -2023,9 +1554,6 @@ export function Composer({
         {
           id: "attach:image",
           label: "Image…",
-          // Stage 6 — capability gate. When `modelSupportsImages` is
-          // false the entry stays visible (so users discover that the
-          // affordance exists) but disabled with a model-specific hint.
           description: modelSupportsImages
             ? "Pick an image from disk"
             : "Current model doesn't support images",
@@ -2038,9 +1566,6 @@ export function Composer({
         {
           id: "attach:session",
           label: "Chat…",
-          // Local + provider-neutral, so unlike Issue/PR this row has
-          // no CLI or repo-host preflight to fail — only a workspace
-          // to belong to.
           description: workspaceId
             ? "Hand off another conversation's context"
             : "Open a workspace to attach a conversation",
@@ -2053,13 +1578,6 @@ export function Composer({
         {
           id: "attach:issue",
           label: `${scProvider.name} Issue…`,
-          // Stage 4 — flavoured disabled-state copy so the user knows
-          // whether the row is disabled because the repo has no
-          // supported host, because the CLI is missing or signed out,
-          // or because the preflight is still running. The row stays
-          // VISIBLE and dimmed with its reason in the description;
-          // once the preflight resolves to a usable CLI it enables and
-          // the copy returns to the active-affordance line.
           description: hostingBlockedHint ?? "Pick an issue from this repo",
           command: "",
           icon: CircleDot,
@@ -2099,8 +1617,6 @@ export function Composer({
         }] : []),
         ...pluginActions,
       ];
-      // Without a ready chat session nothing here can act on the chat,
-      // but the workflows panel is workspace navigation and still works.
       return sessionReady
         ? mainRows
         : mainRows.map((row) =>
@@ -2121,12 +1637,7 @@ export function Composer({
           command: "",
           icon: Server,
           group: "MCP SERVERS",
-          // The Switch in `rightAdornment` owns the click; the row's
-          // own onSelect is intentionally a no-op so users don't
-          // accidentally toggle by hitting Enter on the highlighted row.
           onSelect: () => {},
-          // The Switch owns its own clicks — see
-          // `rightAdornmentInteractive` on SlashCommandItem.
           rightAdornmentInteractive: true,
           rightAdornment: isCodemuxSelf ? null : (
             <Switch
@@ -2150,8 +1661,6 @@ export function Composer({
       return rows;
     }
     if (attachSubmode === "session") {
-      // The menu's own search box filters these rows, so the builder
-      // gets an empty filter and does no matching of its own.
       return buildSessionRows(attachSessionMatches, "", {
         group: "CHATS",
         idPrefix: "attach-session",
@@ -2167,9 +1676,6 @@ export function Composer({
         onSelect: () => {},
       }));
     }
-    // Folder submode — `attachSubmode === "folder"` is the only
-    // remaining branch (issue submode renders IssuePickerPanel
-    // outside this items pipeline).
     return attachFolderMatches.map((match) => ({
       id: `attach-folder:${match.absolute_path}`,
       label: match.path,
@@ -2262,21 +1768,11 @@ export function Composer({
     provider,
   ]);
 
-  // Rows the command menu actually shows for the current query.
-  // Filtering here (rather than inside the menu) keeps the visible
-  // list identical to the one cmdk navigates. Disabled rows survive
-  // the filter so they stay visible with their reason; cmdk skips
-  // them during keyboard nav. `filterCommandMenuItems` also matches a
-  // leading `/` against the mode tags (so `/pl` finds Plan).
   const visibleAttachItems = useMemo(
     () => filterCommandMenuItems(attachPopupItems, attachQuery),
     [attachPopupItems, attachQuery],
   );
 
-  // Escape inside the command menu: a submode walks back to `main`
-  // (clearing the search); `main` closes the popup and restores focus
-  // to the textarea. Mirrors the prior macOS / Slack-style nested-menu
-  // UX, now that the menu's own focused search input receives the key.
   const handleAttachEscape = useCallback(() => {
     if (attachSubmode !== "main") {
       setAttachSubmode("main");
@@ -2297,7 +1793,6 @@ export function Composer({
         onDelegateTask?.();
         return;
       }
-      // Submode pivots
       if (item.id === "attach:file") {
         setAttachSubmode("file");
         setAttachQuery("");
@@ -2329,16 +1824,9 @@ export function Composer({
         return;
       }
       if (item.id === "mcp:settings") {
-        // Navigate to Settings → MCP Servers and close the popup.
-        // Settings panel reads its initial section from the URL hash;
-        // the chat-pane shell exposes a "settings" event the AppShell
-        // listens to. Both work; we use the hash + window event fallback
-        // so this works whether or not the listener is wired in tests.
         try {
           window.location.hash = "#settings/mcp";
-        } catch {
-          // jsdom may not let us set location — ignore.
-        }
+        } catch {}
         window.dispatchEvent(
           new CustomEvent("codemux:open-settings", {
             detail: { section: "mcp" },
@@ -2347,13 +1835,6 @@ export function Composer({
         setAttachOpen(false);
         return;
       }
-      // Stage 6 — `+ → Image…` triggers the hidden file input. Close
-      // the popup first so the file dialog doesn't render under it.
-      // The input's onChange handler dispatches each picked File to
-      // onAttachImage; the input's `accept` attribute enforces the
-      // png/jpeg/webp/gif allowlist on Linux/Windows file pickers
-      // (the parent re-validates anyway because some file dialogs
-      // ignore the hint).
       if (item.id === "attach:image") {
         closeAttachPopup();
         // iOS requires the file picker to open during the initiating tap.
@@ -2361,11 +1842,6 @@ export function Composer({
         else requestAnimationFrame(() => imageInputRef.current?.click());
         return;
       }
-      // Mode picks — close the popup and activate the mode. The
-      // mode pill renders in the chip strip above the textarea
-      // (Stage 3 refactor); the footer no longer carries a mode
-      // selector after the `+ Mode` dropdown was retired. Focus
-      // returns to the textarea (it was on the menu's search input).
       if (
         item.id === "mode:plan" ||
         item.id === "mode:debug" ||
@@ -2377,9 +1853,6 @@ export function Composer({
         requestAnimationFrame(() => textareaRef.current?.focus());
         return;
       }
-      // `/workflow` — insert the literal command text at the cursor so
-      // the user types their goal after it; the chat pane starts the
-      // workflow when the message is sent.
       if (item.id === "workflow") {
         insertAtCursor("/workflow ");
         closeAttachPopup();
@@ -2391,8 +1864,6 @@ export function Composer({
         requestAnimationFrame(() => textareaRef.current?.focus());
         return;
       }
-      // File / folder picks: insert the inline token, dispatch the
-      // resolve callback to the parent, close the popup.
       if (item.id.startsWith("attach-file:")) {
         const match = attachFileMatches.find(
           (m) => `attach-file:${m.absolute_path}` === item.id,
@@ -2417,9 +1888,6 @@ export function Composer({
         closeAttachPopup();
         return;
       }
-      // Chat picks — same inline-token + stage-the-chip contract as
-      // the `@session:` path, so a handoff picked from `+` and one
-      // picked from `@` produce an identical draft.
       if (item.id.startsWith("attach-session:")) {
         const sourceThreadId = item.id.slice("attach-session:".length);
         const session = attachSessionMatches.find(
@@ -2432,10 +1900,6 @@ export function Composer({
         closeAttachPopup();
         return;
       }
-      // Note: issue picks are handled by IssuePickerPanel directly,
-      // not via this items pipeline. The pivot above
-      // (`attach:issue` → setAttachSubmode("issue")) is the only
-      // entry point that touches this code path for issues.
     },
     [
       attachFileMatches,
@@ -2455,21 +1919,6 @@ export function Composer({
     ],
   );
 
-  // Keep the highlighted file id valid as the match list shifts.
-  //
-  // On a bare `@` the CHATS group renders first (that's what makes it
-  // discoverable), but the default highlight deliberately skips it:
-  // `@foo` + Enter has always meant "the top file match", and silently
-  // attaching a whole conversation instead would be a nasty surprise.
-  // The rule is "never auto-land on a chat unless the user asked for
-  // chats", so only `@session:` — where the chat rows ARE the list —
-  // lets the first row win. Everywhere else a chat is skipped
-  // outright rather than used as a fallback: `@folder:` builds no
-  // rows of its own and falls through to the same builder, so a
-  // fallback would leave a chat highlighted with nothing to displace
-  // it and Enter would attach a whole conversation. No highlight at
-  // all is the honest answer — Enter then sends the prose, exactly as
-  // it did before chats appeared here.
   const mentionAutoPicksChats = parsedMention.category === "session";
   useEffect(() => {
     if (!mentionOpen) return;
@@ -2479,9 +1928,6 @@ export function Composer({
       ? (ids[0] ?? null)
       : (ids.find((id) => !id.startsWith("session:")) ?? null);
     if (mentionHighlighted && ids.includes(mentionHighlighted)) {
-      // The highlight is still valid. Re-pick it anyway in exactly one
-      // case: we auto-landed on a chat row because chat results (a
-      // local query) beat the file scan, and files have since arrived.
       const strandedOnChat =
         !mentionHighlightPinnedRef.current &&
         !mentionAutoPicksChats &&
@@ -2492,10 +1938,6 @@ export function Composer({
     mentionHighlight.set(autoPick);
   }, [mentionOpen, mentionItems, mentionChatHighlight, mentionAutoPicksChats, mentionHighlight]);
 
-  /** Replace the typed `@<query>` with the picked token + trailing
-   *  space and keep the cursor right after the insertion. Shared
-   *  between file and issue picks so the inline-mirror stays in lock-
-   *  step regardless of which kind landed. */
   const replaceMentionWithToken = useCallback(
     (token: string) => {
       if (!mentionAnchor) {
@@ -2535,10 +1977,6 @@ export function Composer({
         onAttachSession?.(session);
         return;
       }
-      // Stage 4 — `@issue:` picks. Insert `@#<number>` as the
-      // inline token and let the parent stage the chip + drive the
-      // detail fetch. The id is `issue:<num>`, minted by the popup
-      // builder.
       if (item.id.startsWith("issue:")) {
         const num = Number.parseInt(item.id.slice("issue:".length), 10);
         const issue = mentionIssueMatches.find((i) => i.number === num);
@@ -2551,8 +1989,6 @@ export function Composer({
         onAttachIssue?.(issue);
         return;
       }
-      // Stage 5 — `@pr:` picks. Insert `@!<number>` (one-char
-      // distinct from issue tokens) and dispatch to onAttachPr.
       if (item.id.startsWith("pr:")) {
         const num = Number.parseInt(item.id.slice("pr:".length), 10);
         const pr = mentionPrMatches.find((p) => p.number === num);
@@ -2572,13 +2008,6 @@ export function Composer({
         closeMention();
         return;
       }
-      // Step 8 Stage 2.1 — inline insertion. Replace the typed
-      // `@<query>` with `@<basename> ` so the token stays in the
-      // textarea and the mirror renders it as a chip. The trailing
-      // space lets the user keep typing context without an extra
-      // keystroke (collapsed when the next char is already a space).
-      // Mirrors the skill-insertion pattern at the slash popup —
-      // both inline-token systems share the same shape.
       const filename = basename(match.path);
       replaceMentionWithToken(filename);
       closeMention();
@@ -2599,10 +2028,6 @@ export function Composer({
   );
 
   const handleSlashSelect = (item: SlashCommandItem) => {
-    // Mirrors the `+` menu's `handleAttachPopupSelect` guard — Enter on
-    // a highlighted-but-disabled row (e.g. `/workflow` on a non-Claude
-    // provider) must no-op rather than expand/activate it. Mouse clicks
-    // are already double-guarded inside SlashCommandPopup itself.
     if (item.disabled) return;
     if (slashAnchor) {
       const consumedLength = slashAnchor.command
@@ -2619,20 +2044,10 @@ export function Composer({
         item.id === "workflow" ||
         item.id === "btw"
       ) {
-        // Inline token expansion. Replace the typed `/<query>` with
-        // the full `/<skill-name> `, `/workflow `, provider
-        // `/<command> `, or `/<command> <subcommand> ` (trailing space
-        // so the user can keep typing context after the token without
-        // an extra keystroke). The
-        // mirror overlay highlights skill tokens; `/workflow` and
-        // provider commands are handled by the provider runtime —
-        // this composer only ever inserts the text.
         const tokenName = item.command.replace(/^[/$]/, "");
         const insertion = `${slashAnchor.trigger === "$" || item.command.startsWith("$") ? "$" : "/"}${tokenName}${after.startsWith(" ") ? "" : " "}`;
         const next = before + insertion + after;
         onDraftChange(next);
-        // Cursor lands right after the inserted token (and the space we
-        // added, if any). Schedule for after onDraftChange propagates.
         const newCursor = (before + insertion).length;
         requestAnimationFrame(() => {
           const el = textareaRef.current;
@@ -2640,8 +2055,6 @@ export function Composer({
           el.focus();
           el.setSelectionRange(newCursor, newCursor);
         });
-        // A command with subcommands (`/goal`) moves straight on to
-        // listing them instead of closing.
         const argHit = item.id.startsWith("provider-command:")
           ? findSlashArgAtCursor(next, newCursor)
           : null;
@@ -2652,8 +2065,6 @@ export function Composer({
           return;
         }
       } else {
-        // Mode picks (and any future non-text-token items) strip the
-        // typed `/<query>` because the activation is state-only.
         onDraftChange(before + after);
         // `/model` hands focus to the footer's model-picker popover —
         // refocusing the textarea here would immediately dismiss it
@@ -2670,13 +2081,6 @@ export function Composer({
     item.onSelect();
   };
 
-  // ─── Image attach: paste + drop wiring ───────────────────────────
-  // Stage 6 — listens on the textarea for paste events, on the
-  // composer wrapper for drops. Both paths defer file-type validation
-  // (and the unsupported-type toast) to the parent's onAttachImage so
-  // Composer stays display-only. When onAttachImage is undefined
-  // (e.g. older call sites that haven't wired Stage 6 yet) the
-  // handlers no-op rather than crash.
   const handlePasteImage = useCallback(
     async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
       if (!onAttachImage) return;
@@ -2701,22 +2105,10 @@ export function Composer({
       // A paired desktop's clipboard is unrelated to a paste on this device.
       if (isRemoteClient()) return;
 
-      // ── Fallback: Linux/WebKit2GTK strips image payloads from the JS
-      // paste event, so `clipboardData.items` never contains an image
-      // file. Read the OS clipboard server-side instead (mirrors the
-      // new-workspace dialog's `paste_clipboard_image_to_file`). The
-      // Rust command encodes a real PNG and returns the bytes; we wrap
-      // them in a File so the parent's onAttachImage runs the exact
-      // same MIME/size/animated-GIF validation + staging as the "+"
-      // picker. Composer stays display-only — the bytes flow straight
-      // through onAttachImage. ──
       let payload: Awaited<ReturnType<typeof pasteClipboardImage>>;
       try {
         payload = await pasteClipboardImage();
       } catch {
-        // No image on the OS clipboard (text-only) or plugin error.
-        // We did NOT preventDefault above, so the default paste has
-        // already run — plain text lands in the textarea normally.
         return;
       }
       if (!payload.bytes.length) return;
@@ -2736,17 +2128,10 @@ export function Composer({
 
   const handleDragOver = useCallback((e: React.DragEvent) => {
     if (e.dataTransfer.types.includes("Files")) {
-      // Without this preventDefault, the drop target rejects the
-      // operation and the user gets a "no-entry" cursor. Keep it
-      // permissive so the drop event below can decide what to do.
       e.preventDefault();
     }
   }, []);
 
-  // Stage 7 — visual drop-target feedback. Counts enters/leaves so
-  // moving across child elements doesn't flicker the highlight on
-  // and off. Only counts file drags; ignores text/internal drags so
-  // the highlight never fires on selecting text in the textarea.
   const handleDragEnter = useCallback((e: React.DragEvent) => {
     if (!e.dataTransfer.types.includes("Files")) return;
     setDragDepth((d) => d + 1);
@@ -2758,8 +2143,6 @@ export function Composer({
 
   const handleDrop = useCallback(
     async (e: React.DragEvent) => {
-      // Always reset the drag highlight on drop, regardless of whether
-      // the payload is something we can attach.
       setDragDepth(0);
       if (!onAttachImage) return;
       const files = Array.from(e.dataTransfer?.files ?? []);
@@ -2773,10 +2156,6 @@ export function Composer({
     [onAttachImage],
   );
 
-  // Total bytes across staged image attachments. Drives the soft
-  // 5MB warning chip rendered below the strip — non-blocking, the
-  // user can still submit but the warning nudges them to compress
-  // before sending.
   const totalImageBytes = useMemo(
     () =>
       stagedAttachments
@@ -2786,10 +2165,6 @@ export function Composer({
   );
   const showImageSizeWarning = totalImageBytes > 5 * 1024 * 1024;
 
-  // Step 8 Stage 7 — soft warn at SOFT_LIMIT, hard cap at HARD_LIMIT.
-  // The pane handlers enforce HARD_LIMIT at attach time; here we just
-  // surface the "you're getting close" / "at the limit" copy so the
-  // user can self-correct before the next add bounces.
   const stagedCount = stagedAttachments.length;
   const stripAttachments = stagedAttachments.filter((a) =>
     a.kind === "image" || a.kind === "pr" || a.kind === "session",
@@ -2803,19 +2178,9 @@ export function Composer({
     stagedCount >= ATTACHMENT_SOFT_LIMIT && stagedCount < ATTACHMENT_HARD_LIMIT;
   const showCountHardWarning = stagedCount >= ATTACHMENT_HARD_LIMIT;
 
-  // Step 8 Stage 7 — drag-over state drives the wrapper's ring +
-  // background tint so the user gets a visible "drop here" target.
-  // Using a counter (rather than a bool) sidesteps the standard
-  // dragenter/dragleave glitch where moving over a child element
-  // fires `dragleave` on the parent before `dragenter` on the child:
-  // every enter increments, every leave decrements, and the visual
-  // is on whenever the count is > 0.
   const [dragDepth, setDragDepth] = useState(0);
   const isDragging = dragDepth > 0;
 
-  // ─── Footer fit ──────────────────────────────────────────────────
-  // Keys on the box's own measured size, so a split pane and a narrow
-  // window degrade the same way.
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const footerGapRef = useRef<HTMLDivElement | null>(null);
   const [narrow, setNarrow] = useState(false);
@@ -2824,33 +2189,20 @@ export function Composer({
     level: 0,
     fitWidths: [],
   });
-  // The fit the DOM currently shows. A measurement only describes that
-  // fit, so an update queued against an older one is dropped — the
-  // layout effect re-measures after the newer fit commits.
   const committedFitRef = useRef(footerFit);
-  // Measures the box and the controls row's gap, then takes one fit step.
-  // Resize callbacks omit `key` and keep the current content signature.
   const fitFooter = useCallback((key?: string) => {
     const pill = wrapperRef.current?.getBoundingClientRect().width ?? 0;
     const gapEl = footerGapRef.current;
     if (!gapEl) return;
-    // Content that can't shrink (the context warning) may spill out of a gap
-    // with no min-width — on a phone, over the model control.
     const spill = Math.max(0, gapEl.scrollWidth - gapEl.clientWidth);
     const gap = gapEl.getBoundingClientRect().width;
-    // No layout yet (or jsdom): stay at full width.
     if (pill <= 0) return;
     setNarrow(isNarrowComposer(pill));
-    // An overflowing row squeezes the gap to its min-width or, without
-    // one, to its own padding — never to zero.
     const gapStyle = getComputedStyle(gapEl);
     const gapFloor = Math.max(
       parseFloat(gapStyle.minWidth) || 0,
       (parseFloat(gapStyle.paddingLeft) || 0) + (parseFloat(gapStyle.paddingRight) || 0),
     );
-    // Any remaining overflow must advance the ladder, even if the gap
-    // already exceeds the small phone minimum. Record the width needed
-    // to fit all its contents before allowing labels to expand again.
     const minGap = Math.max(footerMinGapFor(pill, gapFloor), gap + spill);
     const measured = committedFitRef.current;
     setFooterFit((prev) =>
@@ -2859,8 +2211,6 @@ export function Composer({
   }, []);
   useEffect(() => {
     if (typeof ResizeObserver === "undefined") return;
-    // The gap is observed too: a label that resolves late ("Loading…" →
-    // the model name) narrows it without resizing the box.
     const observer = new ResizeObserver(() => fitFooter());
     if (wrapperRef.current) observer.observe(wrapperRef.current);
     if (footerGapRef.current) observer.observe(footerGapRef.current);
@@ -2874,13 +2224,8 @@ export function Composer({
     markPluginComposerFocused();
   }, [markPluginComposerFocused]);
 
-  // A phone keyboard has no spare modifier for a newline, so while it is up
-  // Enter writes one and the send button sends. A send then closes it so
-  // the reply is readable.
   const softwareKeyboardOpen = useSoftwareKeyboardOpen();
   const submit = useCallback((background = false) => {
-    // Read admission synchronously: a picker click may precede React's
-    // subscribed busy-state commit in the same event batch.
     if (provider === "acp" && threadId && useCustomAcp.getState().busy[threadId]) return;
     if (remoteDisconnected || (provider === "acp" && (!acp.ready || acp.busy || !customAgentsAllowed || unsupportedAcpImages))) return;
     const action = allSlashItems.find((item) => item.id.startsWith("composer:") && item.command.toLowerCase() === draft.trim().toLowerCase());
@@ -2913,8 +2258,6 @@ export function Composer({
       ? null
       : `Enter to ${sendAction}`;
 
-  // Anything that changes the controls' natural widths. A change re-fits
-  // from step 0, so a shorter label can win its text back.
   const footerKey = [
     provider,
     model,
@@ -2926,12 +2269,8 @@ export function Composer({
     delivery.delivery,
     sendAction,
     streaming && draft.trim().length > 0,
-    // The context readout appearing or changing adds width inside the gap
-    // without resizing it, so no observer would notice.
     contextReadoutText(contextUsage, contextUsageSeedMaxTokens, mobileLayout) ?? "",
   ].join("|");
-  // Layout effect: each fit step re-renders and re-measures before paint,
-  // so the row never flashes an overflowing intermediate state.
   useLayoutEffect(() => {
     committedFitRef.current = footerFit;
     fitFooter(footerKey);
@@ -2944,10 +2283,6 @@ export function Composer({
     sessionReady || sessionAwaitingIntent
       ? (placeholderOverride ?? placeholderForMode(mode, isDraft))
       : "Starting session…";
-  // The tab's leave button goes inert as the tab slides out, which would
-  // drop focus to the document. Leaving is a return to writing, so the
-  // caret moves to the message first. Only this explicit action does it:
-  // a mode cleared from anywhere else never steals focus.
   const handleModeTabLeave = useCallback(() => {
     textareaRef.current?.focus({ preventScroll: true });
     onModeRemove();
@@ -2971,9 +2306,6 @@ export function Composer({
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (composingRef.current || e.nativeEvent.isComposing) return;
-    // Shift+Tab cycles modes regardless of popup state. preventDefault
-    // is critical — the browser would otherwise move focus out of the
-    // textarea via native tab navigation.
     if (e.shiftKey && e.key === "Tab") {
       e.preventDefault();
       if (!configurationEnabled) return;
@@ -2988,17 +2320,11 @@ export function Composer({
     }
 
     if (slashOpen) {
-      // Esc always closes — even when there are no items to pick.
       if (e.key === "Escape") {
         e.preventDefault();
         closeSlash();
         return;
       }
-      // When the filter returned no matches, the popup is still
-      // visible (showing "No commands match"), but keyboard nav has
-      // nothing to do. Fall through to the normal Enter-to-submit
-      // path so the user can still send the message-with-slash-text
-      // without first dismissing the popup.
       if (filteredItems.length > 0) {
         if (e.key === "ArrowDown" || e.key === "ArrowUp") {
           e.preventDefault();
@@ -3015,15 +2341,7 @@ export function Composer({
       }
     }
 
-    // The redesigned command menu owns a real focused search input, so
-    // its keyboard nav (arrows / Enter / Escape) is handled by cmdk +
-    // the menu itself — not here on the textarea. When the menu is
-    // open the textarea isn't focused, so no attach branch is needed.
-
     if (mentionOpen) {
-      // Esc closes the mention popup; falls through to the normal
-      // Enter-to-submit path when the filter returned no matches so
-      // an "@unknown" mention can still be sent as plain prose.
       if (e.key === "Escape") {
         e.preventDefault();
         closeMention();
@@ -3054,8 +2372,6 @@ export function Composer({
       return;
     }
 
-    // Ctrl+; starts a `/btw` side question in this draft. It never sends:
-    // the user finishes the question and presses Enter as usual.
     if (sideQuestionKeys && matchesKeyCombo(e.nativeEvent, sideQuestionKeys)) {
       e.preventDefault();
       if (!sideChatSupported(provider)) {
@@ -3071,7 +2387,6 @@ export function Composer({
       return;
     }
 
-    // Popups had first claim on Escape above; with none open it stops the run.
     if (busy && showStopButton && isInterruptKey(e.nativeEvent, interruptKeys, draft)) {
       interruptUnlessClaimed(e.nativeEvent, onStop);
       return;
@@ -3084,11 +2399,6 @@ export function Composer({
     }
   };
 
-  // ─── Slash & mention detection on text change ────────────────────
-  // Pure cursor-aware detection — handles trigger-at-position-0,
-  // trigger-after-whitespace, and refuses trigger-inside-word.
-  // Mutual exclusion enforced: at most one popup is open at any time
-  // (the cursor walk-back can only land on one trigger character).
   const handleTextareaChange = (
     e: React.ChangeEvent<HTMLTextAreaElement>,
   ) => {
@@ -3119,9 +2429,6 @@ export function Composer({
     }
   };
 
-  // Selection changes (arrow keys, mouse click) can move the cursor
-  // out of a trigger context without changing the text — close
-  // whichever popup was open when that happens.
   const handleSelect = (e: React.SyntheticEvent<HTMLTextAreaElement>) => {
     const el = e.currentTarget;
     recordCaret(el);
@@ -3147,10 +2454,6 @@ export function Composer({
         mentionHit.start !== mentionAnchor.start ||
         mentionHit.query !== mentionAnchor.query
       ) {
-        // Moving to a different `@` in the same draft re-anchors
-        // without ever closing the popup, so drop the pin from the
-        // previous mention — it was intent about that list, not this
-        // one.
         if (mentionAnchor && mentionHit.start !== mentionAnchor.start) {
           mentionHighlightPinnedRef.current = false;
         }
@@ -3281,7 +2584,6 @@ export function Composer({
 
   return (
     <div data-composer-column className={cn(CHAT_COLUMN_OUTER, "pb-4")}>
-      {/* `data-composer-dock`: the floating browser peek keeps clear of it. */}
       <div data-composer-dock className={cn(CHAT_COLUMN_INNER, COMPOSER_OVERLAY_CARD)}>
         {zone1Override !== null && zone1Override !== undefined ? (
           <div className="pb-1">{zone1Override}</div>
@@ -3291,8 +2593,6 @@ export function Composer({
           </div>
         ) : null}
         {stripSlot ?? null}
-        {/* The active mode's tab rides the box's top edge, so the stack
-            reads strip → tab → box. */}
         <ModeTab
           provider={provider}
           mode={mode === "default" ? null : (mode as ActivePillMode)}
@@ -3311,18 +2611,9 @@ export function Composer({
           className={cn(
             "relative z-[1] flex flex-col",
             COMPOSER_CARD,
-            // A file held over the box: the line turns to ink, which is
-            // enough to confirm the drop target without a colour.
             isDragging && "border-foreground focus-within:border-foreground",
           )}
         >
-          {/* Step 8 Stage 6 — hidden image picker. The `+ → Image…`
-              row triggers .click() on this input to surface the
-              system file dialog. Multiple selection is allowed so
-              users can attach a batch in one go. The `accept` attr
-              filters png/jpeg/webp/gif at the OS picker level on
-              platforms that respect it; the parent's onAttachImage
-              re-validates because some platforms ignore the hint. */}
           <input
             ref={imageInputRef}
             type="file"
@@ -3335,7 +2626,6 @@ export function Composer({
               for (const file of files) {
                 if (onAttachImage) await onAttachImage(file);
               }
-              // Reset so re-picking the same file fires onChange again.
               e.target.value = "";
             }}
           />
@@ -3352,13 +2642,6 @@ export function Composer({
           <StoreSlashCommandPopup
             items={mentionItems}
             highlight={mentionHighlight}
-            // Hover is a deliberate move, so it pins exactly like
-            // ArrowUp/ArrowDown — without that, the correction below
-            // yanks the highlight straight back off the row the
-            // cursor is sitting on. cmdk also fires `onValueChange`
-            // for its own internal re-selection (list churn); that
-            // arrives as `"list"` and must NOT pin, or the auto-pick
-            // freezes on whichever row happened to land first.
             onHighlightChange={(id, source) => {
               if (source === "pointer") {
                 mentionHighlightPinnedRef.current = true;
@@ -3405,11 +2688,6 @@ export function Composer({
               {unsupportedAcpImages && <p role="alert" className="px-3.5 pt-3 text-body-sm text-muted-foreground">This custom agent does not advertise image support. Remove image attachments to send a text prompt.</p>}
               {provider === "acp" && !customAgentsAllowed && <p role="alert" className="px-3.5 pt-3 text-body-sm text-muted-foreground">Custom agents are local-workspace only. Create a local chat to use this harness.</p>}
               {provider === "acp" && (acp.error || acp.loading || acp.warning) && <p role={acp.error ? "alert" : "status"} className="px-3.5 pt-3 text-body-sm text-muted-foreground">{acp.error ?? acp.warning ?? "Restoring custom agent identity…"}</p>}
-              {/* Strip above the textarea hosts image / PR / session
-                  attachment chips. File / folder chips render INSIDE the
-                  textarea via the mirror overlay below; images can't live
-                  inline as text so they stay here. The active mode is a
-                  tab on the card's top edge (`ModeTab`), not a chip. */}
               {(pendingCommand !== null ||
                 stripAttachments.length > 0 ||
                 (interrupted && !streaming && !sending && !!onContinueRun)) && (
@@ -3417,13 +2695,6 @@ export function Composer({
                   data-testid="composer-attachment-strip"
                   className="flex flex-wrap gap-1.5 px-3 pt-3"
                 >
-                  {/* A leading `/name` the runtime will execute. The
-                      inline token in the mirror below can only carry
-                      colour — it shares character metrics with the
-                      textarea, so no icon or padding can go in there.
-                      This chip is where the invocation gets said out
-                      loud: icon, the literal command, and the registry's
-                      own one-liner. */}
                   {pendingCommand && (
                     <span
                       data-testid="composer-command-chip"
@@ -3431,8 +2702,6 @@ export function Composer({
                       role="status"
                       className="inline-flex h-6 min-w-0 max-w-full items-center gap-1.5 rounded-sm bg-sel px-2 text-label text-foreground"
                     >
-                      {/* Same icon the popup row carried, so the chip is
-                          recognisably the thing the user just picked. */}
                       {pendingCommand.kind === "skill" ? (
                         <BookOpen className="size-3 shrink-0 text-muted-foreground" aria-hidden />
                       ) : (
@@ -3441,9 +2710,6 @@ export function Composer({
                       <span className="shrink-0 font-medium">
                         Runs <span className="font-mono">{pendingCommand.token}</span>
                       </span>
-                      {/* The argument placeholder only shows while the
-                          command is still bare, so a filled-in command
-                          doesn't keep nagging with a hint it satisfied. */}
                       {!pendingCommand.args && pendingCommand.argumentHint && (
                         <span data-command-arguments className="shrink-0 text-subtle-foreground">
                           {pendingCommand.argumentHint}
@@ -3456,9 +2722,6 @@ export function Composer({
                       )}
                     </span>
                   )}
-                  {/* Dead-run recovery (issue #154): a one-click chip that
-                      resumes the interrupted run, in the attachment chips'
-                      shape. */}
                   {interrupted && !streaming && !sending && onContinueRun && (
                     <button
                       type="button"
@@ -3507,11 +2770,6 @@ export function Composer({
                   )}
                 </div>
               )}
-              {/* Step 8 Stage 6 — soft 5MB warning. Non-blocking by
-                  design: the user can still send, but a request that big
-                  hits Anthropic's 32MB request cap fast and slows
-                  response time noticeably. We show actual bytes so the
-                  user can decide whether to compress before sending. */}
               {showImageSizeWarning && (
                 <div
                   data-testid="composer-image-size-warning"
@@ -3521,9 +2779,6 @@ export function Composer({
                   — consider reducing for faster requests
                 </div>
               )}
-              {/* Step 8 Stage 7 — soft warning at the SOFT_LIMIT line so
-                  the user can self-trim before the hard cap blocks the
-                  next add. The hard-cap copy renders separately below. */}
               {showCountSoftWarning && (
                 <div
                   data-testid="composer-attachment-count-warning"
@@ -3542,15 +2797,6 @@ export function Composer({
                 </div>
               )}
               <div className="relative">
-                {/*
-                  Mirror overlay: renders the same text as the textarea but
-                  with `/skill-name` tokens wrapped in a colored span. The
-                  textarea on top has transparent text + a visible caret, so
-                  the user sees the highlighted mirror through the
-                  transparent layer. Critical that the two layers share
-                  identical padding/font/line-height so cursor and mirror
-                  stay glued together at every position.
-                */}
                 {showHighlights && <div
                   ref={mirrorRef}
                   aria-hidden
@@ -3559,23 +2805,12 @@ export function Composer({
                     "pointer-events-none absolute inset-0",
                     COMPOSER_TEXT_LAYOUT,
                     "whitespace-pre-wrap break-words text-foreground",
-                    // `overflow-y-auto` (rather than `overflow-hidden`) is
-                    // required so we can imperatively assign `scrollTop` —
-                    // setting `scrollTop` on a clipped element is a no-op in
-                    // some browsers. The mirror's own scrollbar is hidden
-                    // (next two utilities) so only the textarea's scrollbar
-                    // is ever visible to the user.
                     "overflow-y-auto",
                     "no-scrollbar",
                   )}
                 >
                   {highlightSegments.map((seg, i) => {
                     if (seg.kind === "command") {
-                      // Fill and colour only. The mirror's glyph advances
-                      // have to match the textarea's exactly, so padding,
-                      // icons and even a heavier font-weight are off
-                      // limits — any of them drifts the caret off the
-                      // painted text.
                       return (
                         <span
                           key={i}
@@ -3588,10 +2823,6 @@ export function Composer({
                       );
                     }
                     if (seg.kind === "skill") {
-                      // A skill named mid-prompt is still an invocation,
-                      // just not the leading one — same fill as the
-                      // command token so both read as "this runs", with
-                      // the chip above naming only the leading one.
                       return (
                         <span
                           key={i}
@@ -3603,11 +2834,6 @@ export function Composer({
                       );
                     }
                     if (seg.kind === "attachment") {
-                      // Inline chip rendering. Background fills the text
-                      // bounding box only — no padding tricks — so the
-                      // mirror's character widths stay glued to the
-                      // textarea's caret positions. Loading state dims
-                      // the chip; an unresolvable read renders red.
                       return (
                         <span
                           key={i}
@@ -3644,9 +2870,6 @@ export function Composer({
                       );
                     }
                     if (seg.kind === "issue-attachment") {
-                      // Open issues read as live (the done/open tone);
-                      // closed ones stay neutral so the eye isn't drawn to
-                      // them. Error / loading override as file tokens do.
                       return (
                         <span
                           key={i}
@@ -3668,11 +2891,6 @@ export function Composer({
                       );
                     }
                     if (seg.kind === "pr-attachment") {
-                      // PR token, matching the staged chip's tones so the two
-                      // read as the same thing:
-                      //   open    → the open tone
-                      //   merged  → the merged hue (chart-4)
-                      //   closed / draft → neutral
                       const stateClass =
                         seg.state === "open"
                           ? "bg-ok-soft text-ok"
@@ -3699,9 +2917,6 @@ export function Composer({
                     }
                     return <Fragment key={i}>{seg.text}</Fragment>;
                   })}
-                  {/* Trailing newline doesn't render unless followed by a
-                      glyph — pad with a zero-width space so the mirror's
-                      height matches the textarea's after a fresh Enter. */}
                   {draft.endsWith("\n") || draft === "" ? "​" : null}
                   {argumentGhost !== null && (
                     <span
@@ -3729,8 +2944,6 @@ export function Composer({
                   }}
                   onCompositionEnd={(e) => {
                     composingRef.current = false;
-                    // After composition ends, run detection on the now-final
-                    // value so popup state catches up with what was typed.
                     const el = e.currentTarget;
                     const cursor = el.selectionStart ?? el.value.length;
                     const slashHit = findSlashContextAtCursor(el.value, cursor);
@@ -3768,9 +2981,6 @@ export function Composer({
                     "placeholder:text-subtle-foreground",
                     "outline-none",
                   )}
-                  // min-height (rather than a floor in the auto-grow effect)
-                  // so the imperative `style.height` can never shrink the box
-                  // below the resting size.
                   style={{
                     minHeight: `${textareaMinPx}px`,
                     maxHeight: mobileLayout ? `min(${MAX_ROWS_APPROX_PX}px, var(--composer-text-limit, 100dvh))` : `${MAX_ROWS_APPROX_PX}px`,
@@ -3855,8 +3065,6 @@ export function Composer({
             />
           )}
         </div>
-        {/* The scope row / context row under the box. Slot content owns
-            any spacing it needs below itself. */}
         {belowComposerSlot ?? null}
         <Slot area={COMPOSER_FOOTER_AREA} props={{ workspaceId, threadId }} variant="block" />
       </div>
@@ -3875,13 +3083,6 @@ export function Composer({
   );
 }
 
-/** Placeholder text per Cursor-style mode. `default` keeps the
- *  existing copy; Plan/Ask/Debug swap in mode-specific prompts so
- *  users see at a glance what the pill changes about their next
- *  message. */
-/** Step 9 Stage 4 — `+` popup MCP submode row description. Mirrors the
- *  Settings status badges in plain text so the popup row can convey
- *  the same state at a glance. */
 function formatMcpRowStatus(
   runtime: import("@/tauri/commands").McpServerRuntime | undefined,
   isOff: boolean,
@@ -3908,14 +3109,8 @@ function formatMcpRowStatus(
   }
 }
 
-/** Box and type metrics shared by the textarea and the mirror painted
- *  behind it. One constant so the two layers can't drift apart and
- *  desync the caret from the painted text (or the argument ghost). */
 const COMPOSER_TEXT_LAYOUT = "px-3.5 pt-3 pb-2 conversation-text leading-relaxed";
 
-/** Muted colour of the textarea's native placeholder, reused for the
- *  argument ghost so both hints read the same. Keep in step with the
- *  textarea's `placeholder:` utility. */
 const COMPOSER_PLACEHOLDER_COLOR = "text-subtle-foreground";
 
 function placeholderForMode(mode: ChatMode, isDraft: boolean): string {
@@ -3927,8 +3122,6 @@ function placeholderForMode(mode: ChatMode, isDraft: boolean): string {
     case "debug":
       return "Debug and troubleshoot issues…";
     case "default":
-      // Design D10: the empty draft surface invites a fresh task; a
-      // live session invites a follow-up / steer.
       return isDraft
         ? "Describe what you want the agent to do…"
         : "Reply or steer the agent…";

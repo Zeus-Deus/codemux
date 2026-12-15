@@ -51,8 +51,6 @@ describe("buildCommandRegistry", () => {
       makeSkill("review", { id: "b", provider: "codex", scope: "user" }),
     ];
     const registry = buildCommandRegistry(skills, []);
-    // Both definitions survive under distinct addresses; neither is
-    // reachable as the bare `/review`, exactly as the popup inserts them.
     expect(registry.size).toBe(4);
     expect(registry.has("review")).toBe(false);
   });
@@ -104,8 +102,6 @@ describe("parseLeadingCommand", () => {
   });
 
   it("ignores a command that does not lead the message", () => {
-    // Providers only interpret a leading slash, so a mid-sentence
-    // mention is literal text and must not be advertised as a run.
     expect(parseLeadingCommand("please run /goal later", registry)).toBeNull();
   });
 

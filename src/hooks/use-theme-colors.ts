@@ -99,8 +99,6 @@ export function subscribeSyntaxTheme(listener: () => void): () => void {
   };
 }
 
-/** ANSI/syntax palette selected by Settings → Terminal: the active app theme
- * or the desktop/Omarchy theme. Shared by xterm, Shiki, and CodeMirror. */
 export function useSyntaxThemeColors(): ThemeColors {
   return useSyncExternalStore(subscribeSyntaxTheme, getSyntaxThemeSnapshot, getSyntaxThemeSnapshot);
 }

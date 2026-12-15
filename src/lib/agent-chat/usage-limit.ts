@@ -2,29 +2,16 @@ import { formatClockTime } from "./goal";
 import type { UsageLimitState } from "./types";
 import type { UsageResumeBlockedReason } from "@/tauri/events";
 
-/**
- * Presentation helpers for a provider usage-limit stop: the transcript
- * record, the composer-strip countdown, and the automatic resume turn.
- */
-
-/** Exact prefix the backend stamps on the turn it sends when it resumes a
- *  usage-limited run on its own. */
 export const AUTO_RESUME_PREFIX =
   "[Resumed automatically after a provider usage limit reset";
 
-/** How long "Resuming…" waits for the backend before offering Resume. The
- *  backend fires within ~15s of the resume time. */
 export const RESUME_GRACE_MS = 2 * 60_000;
 
-/** Countdowns switch to a per-second tick inside this window. */
 export const FINE_TICK_WINDOW_MS = 2 * 60_000;
 
 export const FINE_TICK_MS = 1_000;
 export const COARSE_TICK_MS = 15_000;
 
-/** Why nothing is armed, in the past tense so a row hydrated hours later or
- *  read after the reset still holds. Never names a button: the same note
- *  sits beside "Try now" before the reset and "Resume" after it. */
 const BLOCKED_REASON_TEXT: Record<UsageResumeBlockedReason, string> = {
   disabled: "Automatic resume was turned off in Settings → Agents.",
   unknown_reset: "No reset time was reported.",
@@ -46,7 +33,6 @@ export function usageResumeExplanation(limit: UsageLimitState, now: number): str
   }
   const reason =
     limit.autoResumeBlockedReason ??
-    // Old transcript rows do not carry a reason. Explain only what is known.
     (limit.resetsAtMs === null ? "unknown_reset" : null);
   return reason ? `${BLOCKED_REASON_TEXT[reason]} ${MANUAL_ONLY}` : null;
 }
@@ -59,21 +45,15 @@ const WINDOW_LABELS: Record<string, string> = {
   overage: "overage limit",
 };
 
-/** Friendly name for the exhausted window, or `null` when unknown. */
 export function usageWindowLabel(window: string | null | undefined): string | null {
   if (!window) return null;
   return WINDOW_LABELS[window] ?? null;
 }
 
-/** Whether a user turn is the backend's automatic usage-limit resume. */
 export function isAutoResumeText(text: string): boolean {
   return text.startsWith(AUTO_RESUME_PREFIX);
 }
 
-/**
- * Viewer-local wall-clock time of a reset: `23:40` today, `Sat 09:00`
- * within the coming week, `Sep 25, 09:00` beyond that.
- */
 export function formatResetTime(ms: number, now: number = Date.now()): string {
   const time = formatClockTime(ms);
   const at = new Date(ms);
@@ -90,11 +70,6 @@ function startOfDay(d: Date): number {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 }
 
-/**
- * Time left until a reset or resume: `45s` and `1m 05s` inside the last two
- * minutes, then whole minutes rounded up (`12m`, `1h 12m`, `2d 3h`) so the
- * label never reads zero while time remains.
- */
 export function formatCountdown(ms: number): string {
   const seconds = Math.max(0, Math.ceil(ms / 1000));
   if (seconds < 60) return `${seconds}s`;
@@ -111,7 +86,6 @@ export function formatCountdown(ms: number): string {
   return rest ? `${days}d ${rest}h` : `${days}d`;
 }
 
-/** The transcript record: "Usage limit reached · 5-hour limit · resets 23:40". */
 export function usageLimitRecordText(
   resetsAtMs: number | null,
   window: string | null,
@@ -124,14 +98,6 @@ export function usageLimitRecordText(
   return parts.join(" · ");
 }
 
-/**
- * Where the composer row stands at `now`:
- * - `armed`: an automatic resume is scheduled in the future.
- * - `resuming`: the resume time passed; the backend is about to send.
- * - `waiting`: nothing armed, but the limit lifts at a known future time.
- * - `reset`: the reset (or a resume that never came) is behind us.
- * - `reached`: nothing armed and no reset time reported.
- */
 export type UsageLimitPhase =
   | { kind: "armed"; at: number }
   | { kind: "resuming" }
@@ -153,11 +119,6 @@ export function usageLimitPhase(
   return now < resetsAtMs ? { kind: "waiting", at: resetsAtMs } : { kind: "reset" };
 }
 
-/**
- * The next instant the row must re-render on its own: a phase change, or
- * a countdown entering its per-second window. `null` when nothing more
- * changes without a new event.
- */
 export function nextUsageLimitBoundary(
   limit: UsageLimitState,
   now: number,
@@ -177,7 +138,6 @@ export function nextUsageLimitBoundary(
   return future.length > 0 ? Math.min(...future) : null;
 }
 
-/** Tick cadence for a countdown to `at`. */
 export function countdownIntervalMs(at: number, now: number): number {
   return at - now <= FINE_TICK_WINDOW_MS ? FINE_TICK_MS : COARSE_TICK_MS;
 }

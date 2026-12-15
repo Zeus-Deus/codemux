@@ -10,35 +10,11 @@ import { isRecord } from "@/lib/is-record";
 import { safeStringify } from "@/lib/agent-chat/tool-fields";
 
 interface Props {
-  /** Must be `request_kind === "plan"`. The payload is the
-   *  `ExitPlanModeInput` the model emitted — a markdown `plan`
-   *  string with optional `allowedPrompts`. */
   item: PermissionRequestItem;
-  /** Accept & execute: flip permission mode to `default` live and
-   *  send a synthetic "Proceed with the plan." turn. */
   onAccept: () => void | Promise<void>;
-  /** Reject: parent sends a generic "Please revise the plan." turn. */
   onReject: () => void | Promise<void>;
 }
 
-/**
- * Specialized renderer for `request_kind: "plan"`. The generic
- * PermissionRequestBlock falls back to a JSON dump, which loses all
- * structure on a markdown plan. This component renders:
- *
- *   • a "Plan proposed" title carrying the needs-you symbol, like every
- *     other ask
- *   • the plan body via `ChatMarkdown` (headings, bullets, code
- *     blocks styled to match assistant prose)
- *   • an optional `allowedPrompts` summary line when the model
- *     declared the Bash prompts it needs
- *   • Accept / Reject buttons — both fire their handler immediately,
- *     matching Cursor / VS Code plan UIs (no follow-up feedback popup)
- *
- * Defensive fallback: if `payload.plan` is not a string (unexpected
- * SDK shape), the block renders the raw payload via ToolCallBlock so
- * nothing is silently dropped.
- */
 export const PlanProposalBlock = memo(function PlanProposalBlock({
   item,
   onAccept,
@@ -47,10 +23,6 @@ export const PlanProposalBlock = memo(function PlanProposalBlock({
   const [submitted, setSubmitted] = useState(false);
 
   if (item.resolution.state !== "pending") {
-    // Collapse to a terminal one-liner once resolution has landed,
-    // matching PermissionRequestBlock's resolved/responding behavior
-    // so the transcript doesn't keep showing interactive controls
-    // after the user has acted.
     const state = item.resolution.state;
     return (
       <AskResolvedLine
@@ -74,8 +46,6 @@ export const PlanProposalBlock = memo(function PlanProposalBlock({
     try {
       await onAccept();
     } catch {
-      // Let the parent surface the error via toast; re-enable the
-      // buttons so the user can retry.
       setSubmitted(false);
     }
   };
@@ -90,9 +60,6 @@ export const PlanProposalBlock = memo(function PlanProposalBlock({
   };
 
   return (
-    // `overflow-hidden` clips any stray protrusion (wide code, long
-    // unbreakable tokens, list-marker overflow). Internal scroll surfaces
-    // (`pre`, `table`) keep their own `overflow-x-auto`.
     <AskSection aria-label="Plan from the agent" className="overflow-hidden">
       {headline ? (
         <div className="flex min-w-0 flex-col gap-1">
@@ -104,8 +71,6 @@ export const PlanProposalBlock = memo(function PlanProposalBlock({
       )}
 
       {planText === null ? (
-        // Unexpected SDK shape — show whatever we got rather than
-        // swallow it.
         <ToolCallBlock content={null} text={safeStringify(item.payload)} />
       ) : plan ? (
         <div className="conversation-text break-words leading-relaxed text-foreground">
@@ -147,10 +112,6 @@ export const PlanProposalBlock = memo(function PlanProposalBlock({
   );
 });
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
 function extractPlanText(payload: unknown): string | null {
   if (!isRecord(payload)) {
     return typeof payload === "string" ? (payload as string) : null;
@@ -159,11 +120,6 @@ function extractPlanText(payload: unknown): string | null {
   return typeof plan === "string" ? plan : null;
 }
 
-/**
- * A plan that opens with a heading names itself: that heading becomes the
- * ask's title and the rest is the body. Inline markers are dropped from the
- * title because it renders as plain text.
- */
 function splitPlanHeadline(plan: string): { headline: string | null; body: string } {
   const match = /^\s*#{1,6}[ \t]+([^\n]+?)[ \t#]*(?:\n|$)/.exec(plan);
   const headline = match?.[1].replace(/[`*_]/g, "").trim();
@@ -195,7 +151,6 @@ function extractAllowedPrompts(payload: unknown): AllowedPrompt[] {
 function resolvedLabel(
   state: "pending" | "responding" | "resolved",
 ): string {
-  // `pending` is handled above; this only fires for terminal states.
   switch (state) {
     case "responding":
       return "Submitting decision…";

@@ -1,9 +1,3 @@
-/**
- * `?mockEnvironments`: seed the account's other machines in the browser
- * preview, so their workspaces can be inspected in the sidebar without a
- * second Codemux and an account. One machine is live, one is offline with its
- * last workspaces, one is waiting for approval.
- */
 import { useEnvironmentsStore } from "@/environments/store";
 import type { AppStateSnapshot, PaneStatus, WorkspaceSnapshot } from "@/tauri/types";
 

@@ -2,7 +2,6 @@ import type { SlashCommandItem } from "@/lib/agent-chat/slash-commands";
 import { ProviderLogo } from "./provider-logo";
 import codemuxMark from "@/assets/codemux-logomark.svg";
 
-/** One source mark; the accessible label and selected-row detail identify the type. */
 export function CommandSourceIcon({ identity }: {
   identity: NonNullable<SlashCommandItem["identity"]>;
 }) {

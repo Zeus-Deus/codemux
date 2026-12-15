@@ -6,8 +6,6 @@ import { TranscriptCacheProvider } from "./transcript-cache";
 import { TranscriptBindingContext } from "./transcript-cache-binding";
 import type { ChatViewItem } from "@/lib/agent-chat/types";
 
-// Real ChatTranscript, MessageList, row rendering AND LegendList. jsdom only
-// needs a deterministic browser layout/scroll adapter; no renderer mocks.
 function heightOf(element: HTMLElement): number {
   if (element.dataset.slot === "transcript-list") return 500;
   if (element.style.height.endsWith("px")) return parseFloat(element.style.height);
@@ -44,9 +42,6 @@ beforeEach(() => {
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
   vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(800);
   vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) { return Math.max(500, heightOf(this.querySelector<HTMLElement>(".legend-list-content-container") ?? this)); });
-  // Browser scrollTop assignment queues a scroll event, including cache
-  // restoration. jsdom's silent plain property otherwise leaves LegendList's
-  // observed offset stale even though the DOM assertion reads the new value.
   const offsets = new WeakMap<HTMLElement, number>();
   vi.spyOn(HTMLElement.prototype, "scrollTop", "get").mockImplementation(function (this: HTMLElement) { return offsets.get(this) ?? 0; });
   vi.spyOn(HTMLElement.prototype, "scrollTop", "set").mockImplementation(function (this: HTMLElement, value: number) {
@@ -118,9 +113,6 @@ it("keeps a reader's offset through host parking while the pane-owned refs are r
   const view = render(tree("a", messages));
   await frames(40);
   const viewport = view.getByTestId("pane").querySelector<HTMLElement>('[data-slot="transcript-list"]')!;
-  // A real wheel gesture produces successive changed offsets. LegendList
-  // clears its pending initial footer target on the first movement, then its
-  // retained bottom target on the next; one jsdom teleport is not that gesture.
   fireEvent.wheel(viewport, { deltaY: -100 });
   viewport.scrollTop = 600;
   fireEvent.scroll(viewport);
@@ -129,9 +121,6 @@ it("keeps a reader's offset through host parking while the pane-owned refs are r
   viewport.scrollTop = 400;
   fireEvent.scroll(viewport);
   await frames(5);
-  // Rows realized above the reader measure under their estimate, and size
-  // anchoring compensates so the visible text holds still. The contract is
-  // that parking keeps whatever offset that settled on.
   const settled = viewport.scrollTop;
   expect(Math.abs(settled - 400)).toBeLessThan(112);
   view.rerender(tree("b"));

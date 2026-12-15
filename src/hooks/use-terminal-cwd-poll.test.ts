@@ -14,8 +14,6 @@ import {
   useTerminalCwdPoll,
 } from "./use-terminal-cwd-poll";
 
-// ── Fixtures ──
-
 function makeWs(id: string, sessionIds: string[]): WorkspaceSnapshot {
   return {
     workspace_id: id,
@@ -78,8 +76,6 @@ function makeAppState(workspaces: WorkspaceSnapshot[]): AppStateSnapshot {
   };
 }
 
-// ── Pure helpers ──
-
 describe("collectLiveSessionIds", () => {
   it("walks every workspace, not just the active one", () => {
     const state = makeAppState([
@@ -102,13 +98,6 @@ describe("sameSessionSet", () => {
   });
 });
 
-// ── Prune scheduling ──
-//
-// The pane-tree walk used to run on every 2 Hz tick regardless of whether
-// anything could possibly have been freed. It must now run only when the
-// snapshot identity changes, and write to the store only when the live
-// session set genuinely moved.
-
 describe("useTerminalCwdPoll pruning", () => {
   let pruneSpy: ReturnType<typeof vi.fn>;
 
@@ -117,8 +106,6 @@ describe("useTerminalCwdPoll pruning", () => {
     useAppStore.setState({ appState: null });
     useTerminalCwdStore.setState({ cwds: {} });
     pruneSpy = vi.fn();
-    // The hook reads the store through `getState()`, so replacing the
-    // action on the state object is enough to observe the calls.
     useTerminalCwdStore.setState({ pruneCwds: pruneSpy as never });
   });
 
@@ -134,9 +121,6 @@ describe("useTerminalCwdPoll pruning", () => {
     expect(pruneSpy).toHaveBeenCalledTimes(1);
     expect(pruneSpy).toHaveBeenCalledWith(new Set(["s1"]));
 
-    // Ten ticks over the same snapshot object — the shape `shareStructural`
-    // guarantees for a no-op backend emit. Async advancement so the in-flight
-    // IPC settles and each tick really runs.
     for (let i = 0; i < 10; i += 1) await vi.advanceTimersByTimeAsync(2000);
     expect(pruneSpy).toHaveBeenCalledTimes(1);
   });
@@ -146,8 +130,6 @@ describe("useTerminalCwdPoll pruning", () => {
     renderHook(() => useTerminalCwdPoll());
     expect(pruneSpy).toHaveBeenCalledTimes(1);
 
-    // A different object (e.g. a git-metadata emit) with an identical
-    // session set: the walk runs, the store write does not.
     useAppStore.setState({ appState: makeAppState([makeWs("ws-a", ["s1"])]) });
     await vi.advanceTimersByTimeAsync(2000);
     expect(pruneSpy).toHaveBeenCalledTimes(1);

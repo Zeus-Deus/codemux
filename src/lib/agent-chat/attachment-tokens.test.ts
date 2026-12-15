@@ -124,7 +124,6 @@ describe("parseFileTokens", () => {
 
   it("requires a non-name terminator after the basename (rejects partial)", () => {
     const att = makeFileAttachment();
-    // Token is `@Composer.tsxxxx` — name continues, doesn't match `Composer.tsx`.
     expect(parseFileTokens("@Composer.tsxxxx", [att])).toEqual([]);
   });
 
@@ -211,7 +210,6 @@ describe("activeAttachments", () => {
       ref: "image:1",
       metadata: { label: "shot.png" },
     };
-    // No text token for the file → file dropped, image kept.
     expect(activeAttachments("nothing", [file, img])).toEqual([img]);
   });
 });
@@ -345,8 +343,6 @@ function makePrAttachment(overrides: Partial<Attachment> = {}): Attachment {
   };
 }
 
-// Issues (`@#<n>`) and PRs (`@!<n>`) share one token model; each case runs
-// against both parsers.
 describe.each([
   { kind: "issue", parse: parseIssueTokens, make: makeIssueAttachment, token: "@#21", other: "@#42", foreign: "@!21", segment: "issue-attachment" },
   { kind: "pr", parse: parsePrTokens, make: makePrAttachment, token: "@!7", other: "@!42", foreign: "@#7", segment: "pr-attachment" },
@@ -412,8 +408,6 @@ describe("activeAttachments / segmentDraftHighlight — mixed tokens", () => {
     const file = makeFileAttachment();
     const issue = makeIssueAttachment();
     const pr = makePrAttachment();
-    // Tokens appear in source order: pr → file → issue, regardless of the
-    // staged-attachments array order.
     const out = activeAttachments(
       "see @!7 then @Composer.tsx and @#21",
       [file, issue, pr],
@@ -432,8 +426,6 @@ describe("activeAttachments / segmentDraftHighlight — mixed tokens", () => {
     for (const state of ["merged", "draft", "closed"] as const) {
       expect(stateOf(makePrAttachment({ metadata: { label: "#7", state } }), "@!7")).toBe(state);
     }
-    // An addStagedAttachment without state set still resolves to a sensible
-    // default rather than crashing the renderer.
     expect(stateOf(makePrAttachment({ metadata: { label: "#7" } }), "@!7")).toBe("open");
   });
 

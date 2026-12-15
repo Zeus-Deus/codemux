@@ -80,8 +80,6 @@ describe("code fence remounts", () => {
     const second: string[] = [];
     mount("const value = 1;", highlighter, second);
     expect(second[0]).toContain("#ff0000");
-    // Tooltip registration can commit independently; none of those commits
-    // should substitute raw tokens for the already completed highlight.
     expect(second.every(style => style.includes("#ff0000"))).toBe(true);
     expect(highlighter.highlight).not.toHaveBeenCalled();
   });
@@ -258,7 +256,6 @@ describe("code fence highlight cost", () => {
 
     a.rerender(tree("const a = 1;\nconst b", highlighter));
     a.rerender(tree("const a = 1;\nconst b = 2;", highlighter));
-    // Text shows immediately; the tail stays uncolored until the next pass.
     expect(a.container.querySelector("code")?.textContent).toContain("const b = 2;");
     expect(highlighter.highlight).toHaveBeenCalledOnce();
 
@@ -284,7 +281,6 @@ describe("code fence highlight cost", () => {
       if (callback) pending.push(callback);
       return null;
     });
-    // A cold highlighter load: appends arrive before the first pass lands.
     const a = mount("const a = 1;", highlighter);
     a.rerender(tree("const a = 1;\nconst b = 2;", highlighter));
     a.rerender(tree("const a = 1;\nconst b = 2;\nconst c = 3;", highlighter));
@@ -293,14 +289,12 @@ describe("code fence highlight cost", () => {
 
     act(() => pending[0](tokens("const a = 1;")));
     expect(highlighter.highlight).toHaveBeenCalledOnce();
-    // The next pass waits out the last one's cost, which here includes the load.
     act(() => vi.advanceTimersByTime(STREAMING_HIGHLIGHT_INTERVAL_MS * 4));
     expect(highlighter.highlight).toHaveBeenCalledTimes(2);
     expect(vi.mocked(highlighter.highlight).mock.lastCall?.[0].code).toBe(
       "const a = 1;\nconst b = 2;\nconst c = 3;",
     );
 
-    // A settled message highlights at once, even with a pass in flight.
     message.streaming = false;
     a.rerender(tree("const a = 1;\nconst b = 2;\nconst c = 3;", highlighter));
     expect(highlighter.highlight).toHaveBeenCalledTimes(3);

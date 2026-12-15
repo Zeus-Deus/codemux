@@ -6,9 +6,7 @@ import type {
   AgentConnectorStatus,
 } from "@/tauri/types";
 
-/** The connector listener's default port (its own, not Remote Access's). */
 export const MOCK_CONNECTOR_PORT = 4378;
-/** A renewing sign-in lapses when it goes this long unused (the refresh-token lifetime). */
 export const MOCK_SIGN_IN_LIFETIME_MS = 30 * 86_400_000;
 const PENDING_TTL_MS = 300_000;
 const EXCHANGE_TTL_MS = 60_000;
@@ -17,22 +15,16 @@ const MAX_TOKEN_HOURS = 365 * 24;
 const ACCESS_LEVELS: readonly string[] = ["read_only", "supervised", "full_access"];
 const TOKEN_LABEL = /^[A-Za-z0-9][A-Za-z0-9 ._@-]{0,63}$/;
 
-/** Synthetic browser-dev state only; never loaded by native/production code.
- *  The connector owns its loopback listener, so Remote Access never changes it. */
 export function createAgentConnectorMock(changed: () => void) {
   let enabled = false;
   let publicOrigin: string | null = null;
   let port = MOCK_CONNECTOR_PORT;
-  /** Why the listener could not bind; it binds whenever this is null. */
   let failure: string | null = null;
   let sequence = 0;
   let pending: AgentConnectorPending[] = [];
   let clients: AgentConnectorClient[] = [];
-  /** The resource each grant is bound to; an address change revokes the others. */
   const grantResource = new Map<string, string>();
-  /** Token clients keep their id and first label spelling across reissues, keyed by lower-case label. */
   const tokenClients = new Map<string, { clientId: string; label: string }>();
-  /** OAuth clients approved before, so a new request reads as reconnecting. */
   const approvedBefore = new Set<string>();
   const awaitingExchange = new Map<string, { request: Extract<AgentConnectorPending, { phase: "approved_awaiting_client" }>; expiresAt: number }>();
 
@@ -78,7 +70,6 @@ export function createAgentConnectorMock(changed: () => void) {
       }
       prune();
       const before = resource();
-      // A different port binds afresh; the same one stays as busy as it was.
       if (nextPort !== port) failure = null;
       enabled = args.enabled;
       publicOrigin = args.publicOrigin === null ? null : new URL(args.publicOrigin as string).origin;
@@ -88,7 +79,6 @@ export function createAgentConnectorMock(changed: () => void) {
         pending = [];
         awaitingExchange.clear();
       }
-      // Turning the connector off only pauses grants; a new address ends them.
       const kept = moved ? clients.filter((client) => grantResource.get(client.id) === resource()) : clients;
       const revokedGrants = clients.length - kept.length;
       clients = kept;
@@ -122,8 +112,6 @@ export function createAgentConnectorMock(changed: () => void) {
     },
     agent_connector_revoke_all: () => {
       clients = [];
-      // Approvals not yet exchanged for a token are withdrawn too, so nothing
-      // mints right after the incident switch. Undecided requests stay.
       pending = pending.filter((request) => request.phase !== "approved_awaiting_client");
       awaitingExchange.clear();
       changed();
@@ -141,7 +129,6 @@ export function createAgentConnectorMock(changed: () => void) {
         throw new Error("Token expiry must be between 1 hour and 365 days");
       }
       const access = args.access as AgentConnectorAccess;
-      // A label matches in any case and keeps its first spelling, as the store does.
       const known = tokenClients.get(label.toLowerCase());
       const clientId = known?.clientId ?? `mock-token-${++sequence}`;
       const firstLabel = known?.label ?? label;
@@ -149,7 +136,6 @@ export function createAgentConnectorMock(changed: () => void) {
       const replaced = clients.some((client) => client.id === clientId);
       const now = Date.now();
       const expiresAt = new Date(now + hours * 3_600_000).toISOString();
-      // Reissuing keeps the client id but mints a new grant, as the store does.
       const grantId = `mock-grant-${++sequence}`;
       grant({
         id: clientId, grantId, kind: "token", clientName: firstLabel, callbackOrigin: null, access,
@@ -177,7 +163,6 @@ export function createAgentConnectorMock(changed: () => void) {
       }
       changed();
     },
-    /** Fixture-only exchange: creates a synthetic display grant, not a token. */
     exchangePendingClient(requestId: string): void {
       prune();
       if (!running()) throw new Error("HTTP listener is unavailable");
@@ -194,7 +179,6 @@ export function createAgentConnectorMock(changed: () => void) {
       awaitingExchange.delete(requestId);
       changed();
     },
-    /** Browser QA hook: creates no codes, tokens or other credential material. */
     addPendingClient(clientName = "Example assistant", callbackOrigin = "https://assistant.example.test"): string {
       prune();
       if (!running()) throw new Error("Turn on network connections and let the listener start first");
@@ -209,7 +193,6 @@ export function createAgentConnectorMock(changed: () => void) {
       changed();
       return id;
     },
-    /** Browser QA hook: the listener fails to bind (`reason`) or binds again (`null`). */
     failListener(reason: string | null): void {
       failure = reason;
       changed();

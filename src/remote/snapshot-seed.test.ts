@@ -3,9 +3,6 @@ import { fetchSnapshot } from "./snapshot-seed";
 import { installShim, type ShimHandle } from "./shim";
 import { FakeWebSocket, createFakeFetch, flushMicrotasks } from "./testing";
 
-// ── fetchSnapshot (the HTTP prefetch) ─────────────────────────────────
-
-/** A one-shot fake `fetch` for `/api/snapshot`, recording the request. */
 function snapshotFetch(
   response:
     | { ok: true; status?: number; body: unknown }
@@ -62,8 +59,6 @@ describe("fetchSnapshot", () => {
   });
 });
 
-// ── Shim seeding (get_app_state) ──────────────────────────────────────
-
 interface Internals {
   invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
   transformCallback: (fn: (payload: unknown) => void, once?: boolean) => number;
@@ -74,7 +69,6 @@ function internals(): Internals {
 
 const handles: ShimHandle[] = [];
 
-/** Install the shim with an injected snapshot prefetch and open a socket. */
 async function setup(
   fetchSnapshotImpl?: () => Promise<unknown | null>,
 ): Promise<{ ws: FakeWebSocket; snapshotCalls: () => number }> {
@@ -101,7 +95,6 @@ async function setup(
   const ws = FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
   ws.open();
   await p;
-  // Let the prefetch's settle-tracking microtask run.
   await flushMicrotasks();
   return { ws, snapshotCalls: () => snapshotCalls };
 }
@@ -121,14 +114,12 @@ describe("shim get_app_state seeding", () => {
 
     const result = await internals().invoke("get_app_state", {});
     expect(result).toEqual(seedState);
-    // The seeded call never went over the wire.
     expect(
       ws.parsedSent().some((m) => m.t === "invoke" && m.cmd === "get_app_state"),
     ).toBe(false);
   });
 
   it("serves the seed even while the socket is still pending (WS not open yet)", async () => {
-    // Install + settle the prefetch, but do NOT open the socket.
     const ticket = createFakeFetch();
     const handle = installShim({
       baseUrl: "http://desk.local:4377",
@@ -143,8 +134,6 @@ describe("shim get_app_state seeding", () => {
     const cancelled = expect(handle.transport.connect()).rejects.toThrow(/connection closed/);
     await flushMicrotasks();
 
-    // Socket is not open — a raw transport invoke would reject with "not
-    // connected", but the seed answers get_app_state anyway.
     await expect(internals().invoke("get_app_state", {})).resolves.toEqual(seedState);
     handle.transport.close();
     await cancelled;
@@ -155,7 +144,6 @@ describe("shim get_app_state seeding", () => {
 
     await expect(internals().invoke("get_app_state", {})).resolves.toEqual(seedState);
 
-    // Second call forwards over the socket.
     const p = internals().invoke("get_app_state", {});
     const sent = ws.lastSent();
     expect(sent).toMatchObject({ t: "invoke", cmd: "get_app_state" });
@@ -166,14 +154,12 @@ describe("shim get_app_state seeding", () => {
   it("discards the seed when a newer app-state already arrived over the WS", async () => {
     const { ws } = await setup(() => Promise.resolve(seedState));
 
-    // A real WS snapshot lands before the app asks — it is authoritative.
     ws.recvText({
       t: "event",
       event: "app-state-changed",
       payload: { schema_version: 1, workspaces: [], active_workspace_id: "ws-fresh" },
     });
 
-    // get_app_state must NOT return the stale seed; it forwards to the socket.
     const p = internals().invoke("get_app_state", {});
     const sent = ws.lastSent();
     expect(sent).toMatchObject({ t: "invoke", cmd: "get_app_state" });
@@ -228,9 +214,8 @@ describe("shim reconnect re-seeding", () => {
     ws1.open();
     await p;
     await flushMicrotasks();
-    expect(snapshotCalls).toBe(1); // initial prefetch only
+    expect(snapshotCalls).toBe(1);
 
-    // Subscribe a listener for the app-state event.
     const received: unknown[] = [];
     const cb = internals().transformCallback((ev) =>
       received.push((ev as { payload: unknown }).payload),
@@ -240,7 +225,6 @@ describe("shim reconnect re-seeding", () => {
       handler: cb,
     });
 
-    // Drop, let backoff fire, reopen → this is the reconnect.
     ws1.drop();
     await vi.advanceTimersByTimeAsync(1000);
     await flushMicrotasks();
@@ -248,8 +232,7 @@ describe("shim reconnect re-seeding", () => {
     ws2.open();
     await flushMicrotasks();
 
-    expect(snapshotCalls).toBe(2); // refetched on reconnect
-    // The reconnect snapshot was pushed into the app via the normal event path.
+    expect(snapshotCalls).toBe(2);
     expect(received).toContainEqual(reconnectState);
   });
 
@@ -257,7 +240,6 @@ describe("shim reconnect re-seeding", () => {
     vi.useFakeTimers();
     const ticket = createFakeFetch();
     const reconnectState = { schema_version: 1, active_workspace_id: "http-stale" };
-    // A deferred prefetch we resolve manually, so a WS event can win the race.
     let resolvePrefetch: (v: unknown) => void = () => {};
     const handle = installShim({
       baseUrl: "http://desk.local:4377",
@@ -295,10 +277,8 @@ describe("shim reconnect re-seeding", () => {
     ws2.open();
     await flushMicrotasks();
 
-    // A real, newer WS snapshot arrives BEFORE the reconnect prefetch resolves.
     const fresh = { schema_version: 1, active_workspace_id: "ws-fresh" };
     ws2.recvText({ t: "event", event: "app-state-changed", payload: fresh });
-    // Now the stale prefetch resolves — it must be discarded.
     resolvePrefetch(reconnectState);
     await flushMicrotasks();
 

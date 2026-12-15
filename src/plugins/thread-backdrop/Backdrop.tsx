@@ -18,30 +18,8 @@ import {
   type Pulse,
 } from "./field";
 
-/**
- * The empty thread's backdrop: one of the sidebar's engravings, rebuilt from
- * monospace type across the whole thread.
- *
- * Opening the thread types the plate in from the top and runs one pass of
- * light across it. A press on empty space sends a ring of light out from the
- * pointer. Otherwise it is a still image with no frame loop.
- *
- * Cost stays small: every glyph is pre-drawn once per brightness step into a
- * small atlas, so a frame is image copies rather than text layout; each frame
- * repaints only the cells whose look changed; and the animation runs at 30
- * fps, plenty for flickering type. Once it settles, the canvas is swapped for
- * a plain image of the same pixels and its backing store is released. A
- * canvas is its own compositing layer, re-blended on every frame anything
- * else on screen animates; an image paints once into the page and is free
- * from then on. Colours come from the theme (muted ink, foreground light) and
- * are re-read whenever the theme changes, so any palette works.
- */
-
-/** Distinct artworks, in plate order. */
 const ARTWORKS = [...new Set(PLATES.map((p) => p.src))];
 
-/** A random artwork other than `avoid` (the one the sidebar shows), so the two
- *  surfaces don't print the same engraving side by side. `rand` is in [0, 1). */
 export function pickBackdropArt(avoid: string | null, rand: number): string {
   const pool = ARTWORKS.filter((src) => src !== avoid);
   const from = pool.length > 0 ? pool : ARTWORKS;
@@ -50,14 +28,11 @@ export function pickBackdropArt(avoid: string | null, rand: number): string {
 
 const REDUCE_QUERY = "(prefers-reduced-motion: reduce)";
 
-/** The app's reduce-motion setting or the OS preference. */
 export function reducedMotion(host: Host): boolean {
   const os = window.matchMedia?.(REDUCE_QUERY).matches ?? false;
   return host.reducedMotion() || os;
 }
 
-/** Calls `fn` with the combined preference whenever either source changes,
- *  so a mounted backdrop stops animating the moment motion is reduced. */
 export function watchReducedMotion(host: Host, fn: (reduced: boolean) => void): () => void {
   let last = reducedMotion(host);
   const check = () => {
@@ -77,17 +52,11 @@ export function watchReducedMotion(host: Host, fn: (reduced: boolean) => void): 
 }
 
 const FRAME_MS = 1000 / 30;
-/** Backing store cap, in device pixels (~12 MB). A full-thread canvas on a
- *  large HiDPI display would otherwise hold tens of megabytes for a faint
- *  texture; past this it renders a little soft, which type this faint hides. */
 const MAX_BACKING_PIXELS = 3_000_000;
 const FONT = '500 10.5px "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace';
 
 type Rgb = [number, number, number];
 
-/** Resolves any CSS colour (oklch, color-mix, …) to RGB. Uses its own 1×1
- *  canvas: the backdrop's canvas is 0×0 while parked, and reading through it
- *  would return black. */
 function toRgb(colour: string): Rgb {
   const probe = document.createElement("canvas");
   probe.width = 1;
@@ -107,14 +76,12 @@ interface Atlas {
   tileH: number;
 }
 
-/** Every glyph, at every light step, drawn once. */
 function buildAtlas(scale: number, ink: Rgb, hi: Rgb): Atlas | null {
   const tileW = Math.ceil(CELL_W * scale);
   const tileH = Math.ceil(CELL_H * scale);
   const canvas = document.createElement("canvas");
   canvas.width = tileW * GLYPHS.length;
   canvas.height = tileH * (LIGHT_STEPS + 1);
-  // CPU-backed (see the main canvas below).
   const g = canvas.getContext("2d", { willReadFrequently: true });
   if (!g) return null;
   g.scale(scale, scale);
@@ -162,14 +129,11 @@ export function Backdrop({ onPulse, calmRect, onCalmChange, host }: LandingBackd
     let lastFrame = -Infinity;
     let disposed = false;
     let img: HTMLImageElement | null = null;
-    // Backing size in device pixels, and the settled image while parked.
     let backingW = 0;
     let backingH = 0;
     let parked = false;
     let settleToken = 0;
     let stillUrl: string | null = null;
-    // Device-pixel edges of each column and row, so neighbouring cells meet
-    // exactly and clearing one never smears another.
     let xs = new Int32Array(0);
     let ys = new Int32Array(0);
 
@@ -206,7 +170,6 @@ export function Backdrop({ onPulse, calmRect, onCalmChange, host }: LandingBackd
       next = swap;
     };
 
-    /** Puts the live canvas back on screen with every cell painted. */
     const present = (now: number) => {
       settleToken++;
       if (canvas.width !== backingW || canvas.height !== backingH) {
@@ -215,14 +178,12 @@ export function Backdrop({ onPulse, calmRect, onCalmChange, host }: LandingBackd
       }
       paint(now, true);
       if (parked) {
-        // Same frame: the canvas shows before the image hides, so no flash.
         canvas.hidden = false;
         still.hidden = true;
         parked = false;
       }
     };
 
-    /** Swaps the settled canvas for an image of it and frees the canvas. */
     const settle = () => {
       const token = ++settleToken;
       canvas.toBlob((blob) => {
@@ -244,7 +205,6 @@ export function Backdrop({ onPulse, calmRect, onCalmChange, host }: LandingBackd
             if (stillUrl) URL.revokeObjectURL(stillUrl);
             stillUrl = url;
             parked = true;
-            // The glyph sheet is rebuilt on the next wake; ~1 ms.
             atlas = null;
           });
       });
@@ -265,8 +225,6 @@ export function Backdrop({ onPulse, calmRect, onCalmChange, host }: LandingBackd
         lastFrame = now;
         present(now);
       } else if (!moving || now - lastFrame >= FRAME_MS - 1) {
-        // While moving, hold to 30 fps. Once still, this paints the settled
-        // frame and the loop ends: an idle backdrop schedules nothing.
         lastFrame = now;
         paint(now, false);
       }
@@ -280,7 +238,6 @@ export function Backdrop({ onPulse, calmRect, onCalmChange, host }: LandingBackd
       }
     };
 
-    /** The headline block in this backdrop's coordinates, dimmed behind. */
     const localCalm = () => {
       const a = calmRect();
       if (!a) return null;
@@ -307,7 +264,6 @@ export function Backdrop({ onPulse, calmRect, onCalmChange, host }: LandingBackd
       scale = Math.min(dpr, Math.sqrt(MAX_BACKING_PIXELS / (rect.width * rect.height)));
       backingW = Math.round(rect.width * scale);
       backingH = Math.round(rect.height * scale);
-      // Sample the plate's alpha at one value per cell.
       const cols = Math.ceil(rect.width / CELL_W);
       const rows = Math.ceil(rect.height / CELL_H);
       const probe = document.createElement("canvas");
@@ -329,7 +285,6 @@ export function Backdrop({ onPulse, calmRect, onCalmChange, host }: LandingBackd
       recolour();
     };
 
-    // Re-dim when the headline moves: a notice appears, or the pane scrolls.
     let lastCalm = "";
     const recalm = () => {
       if (!field) return;
@@ -351,8 +306,6 @@ export function Backdrop({ onPulse, calmRect, onCalmChange, host }: LandingBackd
     const offMotion = watchReducedMotion(host, (next) => {
       reduced = next;
       if (!reduced) return;
-      // Jump straight to the settled frame: with `reduced` set, elapsed time
-      // reads as finished, so the next tick paints it still and parks.
       pulses = [];
       if (raf) {
         cancelAnimationFrame(raf);
@@ -363,8 +316,6 @@ export function Backdrop({ onPulse, calmRect, onCalmChange, host }: LandingBackd
     const ro = new ResizeObserver(layout);
     let themeRaf = 0;
     const offTheme = host.theme.subscribe(() => {
-      // Variables are written before listeners run; read on the next frame
-      // so the probes' computed colours are current.
       cancelAnimationFrame(themeRaf);
       themeRaf = requestAnimationFrame(recolour);
     });
@@ -389,7 +340,6 @@ export function Backdrop({ onPulse, calmRect, onCalmChange, host }: LandingBackd
       ro.disconnect();
       cancelAnimationFrame(themeRaf);
       if (raf) cancelAnimationFrame(raf);
-      // Release the backing store and image now, not whenever GC gets to it.
       canvas.width = 0;
       canvas.height = 0;
       still.removeAttribute("src");
@@ -408,7 +358,6 @@ export function Backdrop({ onPulse, calmRect, onCalmChange, host }: LandingBackd
         alt=""
         style={{ position: "absolute", inset: 0, width: "100%", height: "100%" }}
       />
-      {/* Colour probes: the canvas reads the theme's colours from these. */}
       <span ref={inkRef} hidden style={{ color: `var(${host.theme.cssVar("mutedForeground")})` }} />
       <span ref={hiRef} hidden style={{ color: `var(${host.theme.cssVar("foreground")})` }} />
     </div>

@@ -88,14 +88,11 @@ describe("usePostPaintPendingSessionRefresh", () => {
     frames.shift()?.(32);
     expect(refresh).toHaveBeenCalledTimes(1);
 
-    // A transient verification failure leaves the session pending, so the
-    // effect stays mounted and each backoff step re-attempts verification.
     PENDING_VERIFICATION_RETRY_DELAYS_MS.forEach((delay, index) => {
       vi.advanceTimersByTime(delay);
       expect(refresh).toHaveBeenCalledTimes(index + 2);
     });
 
-    // The schedule is bounded: once exhausted, no further retries fire.
     vi.advanceTimersByTime(60 * 60 * 1000);
     expect(refresh).toHaveBeenCalledTimes(
       PENDING_VERIFICATION_RETRY_DELAYS_MS.length + 1,
@@ -120,10 +117,6 @@ describe("usePostPaintPendingSessionRefresh", () => {
     frames.shift()?.(32);
     expect(refresh).toHaveBeenCalledTimes(1);
 
-    // An unreachable verify endpoint with no cached identity RESOLVES with a
-    // still-pending status (it does not reject). The status value is
-    // unchanged, so the effect must keep its scheduled retries running
-    // through the whole schedule.
     PENDING_VERIFICATION_RETRY_DELAYS_MS.forEach((delay, index) => {
       rerender({ status: "pending-verification" });
       vi.advanceTimersByTime(delay);
