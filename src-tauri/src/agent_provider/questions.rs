@@ -1,9 +1,7 @@
-//! Conversation-owned clarification questions. They are not approval callbacks.
 use super::{ThreadId, TurnDispatchCheckpoint, TurnId};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-/// Codex encodes some MCP tool approvals as user-input questions.
 pub(crate) fn is_tool_approval_question(questions: Option<&serde_json::Value>) -> bool {
     questions
         .and_then(serde_json::Value::as_array)
@@ -26,7 +24,6 @@ pub struct UserQuestion {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UserQuestionSet {
     pub id: String,
-    /// Opaque provider-owned conversation route. Never taken from answer IPC.
     pub target: String,
     pub source_item_id: String,
     pub source_turn_id: String,
@@ -75,9 +72,6 @@ struct AskArg {
     options: Vec<String>,
 }
 
-/// Validate the arguments of Codemux's `ask_user_async` tool. The host tool
-/// and the stream translator share it, so a card appears exactly when the
-/// call succeeds. `Err` is the one-sentence refusal the model sees.
 pub fn parse_async_question_args(
     arguments: &serde_json::Value,
 ) -> Result<(String, Vec<UserQuestion>), String> {
@@ -164,14 +158,9 @@ pub struct AnswerQuestionInput {
     pub answers: Vec<String>,
     pub submission_id: String,
     pub checkpoint: Option<Arc<dyn TurnDispatchCheckpoint>>,
-    /// The composer mode the answer was given in, as on
-    /// [`super::SendTurnInput::permission_mode_override`]. Codex uses it when
-    /// the answer starts a new turn.
     pub permission_mode_override: Option<String>,
 }
 
-/// A rejection is known not to have been accepted. Transport failures after
-/// dispatch must remain uncertain, so callers cannot blindly retry them.
 #[derive(Debug)]
 pub enum QuestionDeliveryError {
     Rejected(String),

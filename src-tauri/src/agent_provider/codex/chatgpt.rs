@@ -1,4 +1,3 @@
-//! Native-only ChatGPT grant owner. Never expose credential records through IPC.
 use serde::Serialize;
 use std::path::PathBuf;
 #[derive(Clone, Serialize)]
@@ -88,8 +87,6 @@ impl IdentityError {
     }
 }
 
-// TCP reads need not align with the HTTP request line. Bound the entire read,
-// rather than extending the timeout each time another fragment arrives.
 async fn callback_target(stream: &mut tokio::net::TcpStream) -> Option<String> {
     use tokio::io::AsyncReadExt;
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
@@ -262,10 +259,6 @@ impl Owner {
         disk.epoch += 1;
         self.write(&disk).unwrap();
     }
-    /// [`Self::begin`] once a dropped runtime lock has actually unlocked.
-    /// The lock belongs to an open file, and a sibling test thread that forks
-    /// while that file is open holds a copy until its child execs, so the
-    /// unlock can land just after the last holder here drops it.
     #[cfg(test)]
     pub(crate) async fn testing_begin_once_released(
         self: &std::sync::Arc<Self>,
@@ -558,8 +551,6 @@ impl Owner {
                 };
                 use tokio::io::AsyncWriteExt;
                 let target = callback_target(&mut stream).await;
-                // Never drop an exchange on cancellation. The final attempt fence
-                // decides publication; a late issued renewable grant is revoked.
                 let accepted = match target {
                     Some(target) => owner.accept_callback(&attempt, &target).await,
                     _ => false,
@@ -848,16 +839,12 @@ impl Owner {
         self.runtime_lock(true)
     }
     pub async fn usable(&self) -> Result<Option<ManagedGrant>, String> {
-        // Own rotation independently of the request waiting for it. Dropping a
-        // renderer/launch request may not discard an issued refresh replacement.
         let owner = self.clone();
         tokio::spawn(async move { owner.usable_owned().await })
             .await
             .map_err(|_| "ChatGPT renewal task ended; try again".to_string())?
     }
     async fn usable_owned(&self) -> Result<Option<ManagedGrant>, String> {
-        // Hold both the in-process owner and kernel file lock across rotation.
-        // Every competing process re-reads the replacement, never its old token.
         let _op = self.operation.lock().await;
         let _file = self.disk_lock().await?;
         let mut disk = self.read()?;
@@ -868,9 +855,6 @@ impl Owner {
             .active_profile_id
             .clone()
             .ok_or("Reconnect ChatGPT to use your plan")?;
-        // A recovered candidate may already have expired while awaiting keys.
-        // Publish its verified refresh credential, then renew from that latest
-        // generation under these same locks before admitting inference.
         for _ in 0..2 {
             let previous = disk
                 .sessions
@@ -940,8 +924,6 @@ impl Owner {
                                 .map_err(|_| "ChatGPT renewal response was invalid")?;
                             let verify_identity = tokens.id_token.is_some();
                             let fresh = credentials(tokens, Some(&previous))?;
-                            // Preserve the issued rotating replacement before any further
-                            // networking. It is private and cannot authorize inference yet.
                             disk.pending_refresh.insert(
                                 client.clone(),
                                 PendingRefresh {
@@ -974,9 +956,6 @@ impl Owner {
                                 Ok(_) => {},
                                 Err(IdentityError::Transient(message)) => return Err(message),
                                 Err(IdentityError::Invalid(_)) => {
-                                    // This rotating candidate can never authorize inference.
-                                    // Retain the registration for explicit reconnection, and
-                                    // never retry its already-consumed predecessor.
                                     disk.pending_refresh.remove(&client);
                                     disk.sessions.remove(&client);
                                     disk.welcome_pending = false;
@@ -1014,8 +993,6 @@ impl Owner {
                             *self.error.lock().await = None;
                         }
                         Err(message) => {
-                            // A transient failure must not destroy a usable token;
-                            // a definitive removal must never fall back to it.
                             if disk.pending_refresh.contains_key(&client) {
                                 *self.error.lock().await=Some("ChatGPT renewal verification is pending. Refresh the connection to retry.".into());
                                 return Err(message);
@@ -1059,8 +1036,6 @@ impl Owner {
         }
         Err("ChatGPT credential expired during renewal. Refresh the connection to retry.".into())
     }
-    // Atomic publication makes a read-only route check safe for synchronous
-    // quota forwarding. Any unreadable state suppresses foreign quota data.
     pub(crate) fn managed_selected_now(&self) -> bool {
         self.read().map(|d| d.managed_selected).unwrap_or(true)
     }
@@ -1840,7 +1815,6 @@ mod tests {
             .cancel(&start.status.attempt_id.unwrap())
             .await
             .unwrap();
-        // Cancelling drops the sign-in's lock; see `testing_begin_once_released`.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while other.acquire_runtime().is_err() && std::time::Instant::now() < deadline {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -2021,8 +1995,6 @@ mod tests {
             .jwks_fail
             .store(true, std::sync::atomic::Ordering::SeqCst);
         assert!(value.usable().await.is_err());
-        // Simulate delayed verification: the signed ID token remains valid,
-        // but the pending access credential's original lifetime has elapsed.
         let mut disk = value.read().unwrap();
         disk.pending_refresh
             .get_mut("oaiapp_fixture")
@@ -2048,8 +2020,6 @@ mod tests {
     async fn chatgpt_expired_pending_identity_requires_reconnect_without_predecessor_reuse() {
         let dir = tempfile::tempdir().unwrap();
         let fixture = fixture().await;
-        // Retain a valid rotating candidate after a transient key-fetch
-        // failure, then reopen the owner after its signed identity expires.
         let expires = now() + 1;
         *fixture.override_claims.lock().await = serde_json::json!({"exp": expires});
         fixture

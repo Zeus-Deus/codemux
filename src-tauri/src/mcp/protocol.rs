@@ -24,47 +24,26 @@ mod tests;
 
 pub const JSONRPC_VERSION: &str = "2.0";
 
-/// Revisions negotiated through `initialize`, newest first. 2026-07-28 is a
-/// stateless revision without `initialize`, so it is never negotiated here:
-/// `initialize` selects initialize-era semantics by definition.
 pub const SUPPORTED_PROTOCOL_VERSIONS: [&str; 4] =
     ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 pub const LATEST_PROTOCOL_VERSION: &str = SUPPORTED_PROTOCOL_VERSIONS[0];
-/// Streamable HTTP: a request without the version header is assumed to speak
-/// this revision.
 pub const HTTP_DEFAULT_PROTOCOL_VERSION: &str = "2025-03-26";
 
 pub const PROTOCOL_VERSION_HEADER: &str = "mcp-protocol-version";
 pub const SESSION_HEADER: &str = "mcp-session-id";
 
-/// Serve the stateless 2026-07-28 revision beside the initialize era. `false`
-/// makes every request an initialize-era one again: per-request versions are
-/// ignored and `server/discover` is method-not-found (on the connector before
-/// authentication), which tells dual-era clients to fall back to `initialize`.
-/// Flipping it needs no test edits: tests of stateless serving skip themselves
-/// while it is off, and the real-SDK tests then expect the fallback.
 pub const MODERN_ERA_ENABLED: bool = true;
 
-/// Revisions served per request, without `initialize`, newest first.
 pub const MODERN_PROTOCOL_VERSIONS: [&str; 1] = ["2026-07-28"];
 
-/// The methods of the stateless revision Codemux serves. `initialize`,
-/// `notifications/initialized` and `ping` do not exist in it.
 pub const MODERN_METHODS: [&str; 3] = ["server/discover", "tools/list", "tools/call"];
 
-/// Streamable HTTP headers that mirror a stateless-era request's body.
 pub const METHOD_HEADER: &str = "mcp-method";
 pub const NAME_HEADER: &str = "mcp-name";
 
-/// How long a client may reuse a `server/discover` result: it changes only
-/// when Codemux is upgraded.
 pub const DISCOVER_TTL_MS: u64 = 3_600_000;
-/// How long a client may reuse a `tools/list` result. A list depends only on
-/// the build and the caller's access level, both fixed for a `codemux mcp`
-/// process and for a network grant.
 pub const TOOLS_LIST_TTL_MS: u64 = 300_000;
 
-/// `_meta` keys of the stateless revision.
 pub mod meta {
     pub const PROTOCOL_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
     pub const CLIENT_INFO: &str = "io.modelcontextprotocol/clientInfo";
@@ -80,22 +59,11 @@ pub mod code {
     pub const METHOD_NOT_FOUND: i64 = -32601;
     pub const INVALID_PARAMS: i64 = -32602;
     pub const INTERNAL_ERROR: i64 = -32603;
-    /// A failure of something the server depends on, such as a daemon it
-    /// forwards to.
     pub const SERVER_ERROR: i64 = -32000;
-    /// Stateless era, HTTP: a header disagrees with the body, or a required
-    /// header is missing or malformed.
     pub const HEADER_MISMATCH: i64 = -32020;
-    /// Stateless era: the request names a revision Codemux does not speak.
     pub const UNSUPPORTED_PROTOCOL_VERSION: i64 = -32022;
 }
 
-// ---------------------------------------------------------------------------
-// Envelope
-// ---------------------------------------------------------------------------
-
-/// A request id as the client sent it. MCP allows strings and integers only.
-/// It serializes back unchanged: `7` stays `7` and `"7"` stays `"7"`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum RequestId {
@@ -105,8 +73,6 @@ pub enum RequestId {
 }
 
 impl RequestId {
-    /// `None` for anything MCP does not allow as an id: null, floats,
-    /// booleans, arrays and objects.
     pub fn from_value(value: &Value) -> Option<Self> {
         match value {
             Value::String(id) => Some(Self::Str(id.clone())),
@@ -119,13 +85,10 @@ impl RequestId {
     }
 }
 
-/// A request the server must answer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Request {
     pub id: RequestId,
     pub method: String,
-    /// Always an object; a missing or null `params` becomes `{}`. `_meta` is
-    /// kept as the client sent it.
     pub params: Value,
 }
 
@@ -133,9 +96,6 @@ pub struct Request {
 pub enum Notification {
     Initialized,
     Cancelled { request_id: RequestId, reason: Option<String> },
-    /// Any other notification, including a malformed `notifications/cancelled`
-    /// and an id-less message whose method is not a notification. It is
-    /// acknowledged by silence and never executed.
     Other(String),
 }
 
@@ -143,8 +103,6 @@ pub enum Notification {
 pub enum Incoming {
     Request(Request),
     Notification(Notification),
-    /// A client's reply to a server request. Codemux sends none, so it is
-    /// ignored, and it is never answered.
     Response,
 }
 
@@ -155,7 +113,6 @@ pub enum Incoming {
 pub fn parse(message: Value) -> Result<Incoming, RpcError> {
     let mut message = match message {
         Value::Object(message) => message,
-        // MCP 2025-06-18 removed batching.
         Value::Array(_) => return Err(RpcError::invalid_request("Batch requests are not supported")),
         _ => return Err(RpcError::invalid_request("A JSON-RPC message must be an object")),
     };
@@ -164,7 +121,6 @@ pub fn parse(message: Value) -> Result<Incoming, RpcError> {
         Some(Value::String(method)) => Some(method),
         Some(_) => return Err(RpcError::invalid_request("method must be a string")),
     };
-    // Checked before the id so a client reply is never answered, whatever its id.
     if method.is_none() && (message.contains_key("result") || message.contains_key("error")) {
         return Ok(Incoming::Response);
     }
@@ -203,11 +159,9 @@ impl Notification {
     }
 }
 
-/// One JSON-RPC reply.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Response {
     jsonrpc: &'static str,
-    /// `null` for envelope errors, whose id could not be read.
     id: Option<RequestId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     result: Option<Value>,
@@ -231,8 +185,6 @@ impl Response {
         }
     }
 
-    /// One compact line with no embedded newline (stdio framing): JSON string
-    /// escaping turns every newline in a value into `\n`.
     pub fn to_line(&self) -> String {
         serde_json::to_string(self).expect("a JSON-RPC response always serializes")
     }
@@ -275,8 +227,6 @@ impl RpcError {
         Self::new(code::INTERNAL_ERROR, message)
     }
 
-    /// -32022 with every revision Codemux speaks, so a stateless-era client
-    /// retries with one of them instead of falling back to `initialize`.
     pub fn unsupported_version(requested: &str) -> Self {
         Self {
             code: code::UNSUPPORTED_PROTOCOL_VERSION,
@@ -296,12 +246,6 @@ impl std::fmt::Display for RpcError {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Version negotiation
-// ---------------------------------------------------------------------------
-
-/// Answer the client's `initialize` offer when Codemux speaks it, otherwise
-/// the latest revision. Versions are compared exactly and need not be dates.
 pub fn negotiate(requested: Option<&str>) -> &'static str {
     requested
         .and_then(|requested| SUPPORTED_PROTOCOL_VERSIONS.into_iter().find(|v| *v == requested))
@@ -348,24 +292,15 @@ impl std::fmt::Display for UnsupportedVersion {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Initialize
-// ---------------------------------------------------------------------------
-
-/// The `clientInfo` an MCP client sent with `initialize`. Callers that turn
-/// the name into an identity sanitise it themselves.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientInfo {
     pub name: String,
-    /// Empty when the client sent none.
     pub version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
 }
 
 impl ClientInfo {
-    /// `None` unless the value is an object with a non-empty string `name`.
-    /// Other keys (`description`, `icons`, `websiteUrl`, ...) are ignored.
     fn read(value: &Value) -> Option<Self> {
         let name = value.get("name").and_then(Value::as_str).filter(|name| !name.is_empty())?;
         let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
@@ -373,12 +308,9 @@ impl ClientInfo {
     }
 }
 
-/// The parts of `initialize` params Codemux reads. Every field is optional:
-/// local clients send `params: {}` and still get an answer.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InitializeRequest {
     pub protocol_version: Option<String>,
-    /// `None` when absent or malformed.
     pub client_info: Option<ClientInfo>,
 }
 
@@ -395,19 +327,15 @@ impl InitializeRequest {
     }
 }
 
-/// `serverInfo` in an `initialize` result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ServerInfo {
     pub name: &'static str,
     pub version: &'static str,
 }
 
-/// An `initialize` result. Each server keeps its own name, capabilities and
-/// instructions; this only fixes the shape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InitializeResult<'a> {
     pub protocol_version: &'static str,
-    /// `None` advertises `"tools": {}`; `Some(flag)` adds `listChanged`.
     pub tools_list_changed: Option<bool>,
     pub server_info: ServerInfo,
     pub instructions: Option<&'a str>,
@@ -433,7 +361,6 @@ impl ServerInfo {
     }
 }
 
-/// `None` advertises `"tools": {}`; `Some(flag)` adds `listChanged`.
 fn capabilities(tools_list_changed: Option<bool>) -> Value {
     let tools = match tools_list_changed {
         None => json!({}),
@@ -442,54 +369,31 @@ fn capabilities(tools_list_changed: Option<bool>) -> Value {
     json!({ "tools": tools })
 }
 
-// ---------------------------------------------------------------------------
-// Stateless era (2026-07-28)
-// ---------------------------------------------------------------------------
-
-/// Every revision Codemux speaks, newest first: what `server/discover` and an
-/// unsupported-version error advertise.
 pub fn supported_versions() -> Vec<&'static str> {
     MODERN_PROTOCOL_VERSIONS.into_iter().chain(SUPPORTED_PROTOCOL_VERSIONS).collect()
 }
 
-/// Whether `version` names a stateless-era revision Codemux serves.
 pub fn is_modern_version(version: &str) -> bool {
     MODERN_ERA_ENABLED && MODERN_PROTOCOL_VERSIONS.contains(&version)
 }
 
-/// Which era of MCP one request speaks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Era {
-    /// Served under initialize-era rules.
     Legacy,
-    /// Served statelessly at the revision the request names.
     Modern(ModernRequest),
 }
 
-/// What a stateless-era request says about itself in `_meta`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModernRequest {
     pub version: &'static str,
-    /// Self-reported, so good for attribution only.
     pub client_info: Option<ClientInfo>,
 }
 
 impl Era {
-    /// The era of one request, from its `params._meta`:
-    /// - `initialize` always selects the initialize era (the dual-era rule);
-    /// - no `_meta` revision, or an initialize-era one: [`Era::Legacy`];
-    /// - a stateless revision Codemux serves: [`Era::Modern`], which must
-    ///   also declare its client capabilities (-32602 otherwise);
-    /// - any other revision: -32022 listing the ones Codemux speaks.
     pub fn of(method: &str, params: &Value) -> Result<Self, RpcError> {
         era_of(MODERN_ERA_ENABLED, method, params)
     }
 
-    /// [`Era::of`] for Streamable HTTP, where `MCP-Protocol-Version` (`header`)
-    /// mirrors the body. A stateless request needs a matching header
-    /// (-32020). A stateless header on a body without a revision is -32602,
-    /// never quietly served under initialize-era rules. A header naming a
-    /// revision Codemux does not speak is -32022.
     pub fn of_http(header: Option<&str>, method: &str, params: &Value) -> Result<Self, RpcError> {
         era_of_http(MODERN_ERA_ENABLED, header, method, params)
     }
@@ -555,10 +459,6 @@ fn era_of_http(enabled: bool, header: Option<&str>, method: &str, params: &Value
     }
 }
 
-/// Check a stateless-era HTTP request's `Mcp-Method` and `Mcp-Name` headers
-/// against its body: a missing or different one is -32020. `Mcp-Name` may
-/// carry its value as `=?base64?…?=`. Requests without a name (`tools/list`,
-/// `server/discover`) need only `Mcp-Method`.
 pub fn check_standard_headers(
     method_header: Option<&str>,
     name_header: Option<&str>,
@@ -588,13 +488,10 @@ pub fn check_standard_headers(
         ))),
         (None, Some(_)) => Err(RpcError::header_mismatch("missing required Mcp-Name header")),
         (Some(_), None) => Err(RpcError::header_mismatch(format_args!("Mcp-Name header without a params.{source}"))),
-        // The method's own parameter check reports the missing name.
         (None, None) => Ok(()),
     }
 }
 
-/// A mirrored header value, decoding the `=?base64?…?=` form clients use for
-/// values that are not plain ASCII.
 fn decode_header_value(value: &str) -> Result<String, RpcError> {
     use base64::Engine;
     let Some(encoded) = value.strip_prefix("=?base64?").and_then(|rest| rest.strip_suffix("?=")) else {
@@ -607,8 +504,6 @@ fn decode_header_value(value: &str) -> Result<String, RpcError> {
         .ok_or_else(|| RpcError::header_mismatch("Mcp-Name header is not valid Base64"))
 }
 
-/// Mark a stateless-era result as final: `resultType: "complete"` and the
-/// server's identity in `_meta`. Fields the result already has are kept.
 pub fn complete_result(mut result: Value, server: ServerInfo) -> Value {
     if let Value::Object(fields) = &mut result {
         fields.entry("resultType").or_insert_with(|| json!("complete"));
@@ -619,17 +514,12 @@ pub fn complete_result(mut result: Value, server: ServerInfo) -> Value {
     result
 }
 
-/// Who may keep a cached result (`cacheScope`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CacheScope {
-    /// The same for every caller, so shared caches may keep it.
     Public,
-    /// Only for the caller's own authorization.
     Private,
 }
 
-/// Add the cache hints the stateless era requires on `tools/list` and
-/// `server/discover` results.
 pub fn cacheable(mut result: Value, ttl_ms: u64, scope: CacheScope) -> Value {
     if let Value::Object(fields) = &mut result {
         let scope = match scope {
@@ -642,8 +532,6 @@ pub fn cacheable(mut result: Value, ttl_ms: u64, scope: CacheScope) -> Value {
     result
 }
 
-/// A `server/discover` result: every revision Codemux speaks (both eras), its
-/// capabilities, identity and instructions, ready to send.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DiscoverResult<'a> {
     pub tools_list_changed: Option<bool>,
@@ -660,22 +548,14 @@ impl DiscoverResult<'_> {
         if let Some(instructions) = self.instructions {
             result["instructions"] = json!(instructions);
         }
-        // Nothing in it depends on who asks.
         cacheable(complete_result(result, self.server_info), DISCOVER_TTL_MS, CacheScope::Public)
     }
 }
 
-// ---------------------------------------------------------------------------
-// Tool calls and results
-// ---------------------------------------------------------------------------
-
-/// `tools/call` params.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CallToolParams {
     pub name: String,
-    /// Always an object; missing or null becomes `{}`.
     pub arguments: Value,
-    /// `_meta` when it is an object; anything else is ignored.
     pub meta: Option<Value>,
 }
 
@@ -696,19 +576,14 @@ impl CallToolParams {
     }
 }
 
-/// A successful text tool result: `{"content":[text]}`, with no `isError` key.
 pub fn text_result(text: impl Into<String>) -> Value {
     json!({ "content": [text_content(text.into())] })
 }
 
-/// A failed text tool result: `{"content":[text],"isError":true}`. The model
-/// sees it; it is not a JSON-RPC error.
 pub fn error_result(text: impl Into<String>) -> Value {
     text_with_status(text, true)
 }
 
-/// A text tool result that always states `isError`, for servers whose clients
-/// read the flag on every result.
 pub fn text_with_status(text: impl Into<String>, is_error: bool) -> Value {
     json!({ "content": [text_content(text.into())], "isError": is_error })
 }

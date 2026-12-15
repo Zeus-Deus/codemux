@@ -1,12 +1,3 @@
-//! The stdio transport for Codemux's MCP servers: newline-delimited JSON-RPC
-//! read from one stream and written to another.
-//!
-//! Cheap methods are answered in arrival order before the next line is read.
-//! Other requests run concurrently and can be cancelled with
-//! `notifications/cancelled`; a cancelled request gets no reply, as MCP asks.
-//! Nothing is ever written that the client did not ask for, so a client that
-//! sends one request and reads exactly one line keeps working.
-
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -20,31 +11,16 @@ use tokio::task::{JoinError, JoinSet};
 
 use super::{parse, Incoming, Notification, Request, RequestId, Response, RpcError};
 
-/// How a [`Handler`] answers one request.
 pub enum Reply {
-    /// Written before the next line is read, so replies keep arrival order.
-    /// For cheap methods that set up or describe the session: `initialize`,
-    /// `ping`, `tools/list`.
     Now(Result<Value, RpcError>),
-    /// Runs alongside later requests and can be cancelled. `parks` marks work
-    /// that waits on events, such as a long `thread_wait`: when the input
-    /// closes nobody can read its result, so it is cancelled instead of
-    /// awaited.
     Later {
         future: BoxFuture<'static, Result<Value, RpcError>>,
         parks: bool,
     },
-    /// Like `Later`, for work that waits its turn in a queue the handler
-    /// keeps, such as tools that must run one at a time in arrival order. It
-    /// does not count toward [`MAX_IN_FLIGHT`]: a burst of such calls is
-    /// queued, not refused, as a sequential server would have done. It never
-    /// parks.
     Queued(BoxFuture<'static, Result<Value, RpcError>>),
 }
 
 impl Reply {
-    /// Rewrite the successful result whenever it arrives; errors pass
-    /// through. Scheduling (`Now`, `Later`, `Queued`, `parks`) is unchanged.
     pub fn map_result(self, rewrite: impl FnOnce(Value) -> Value + Send + 'static) -> Self {
         match self {
             Self::Now(outcome) => Self::Now(outcome.map(rewrite)),
@@ -55,22 +31,11 @@ impl Reply {
 }
 
 pub trait Handler: Send + Sync + 'static {
-    /// Called on the reader, one request at a time and in arrival order, so
-    /// work a handler queues here keeps that order.
     fn request(&self, request: Request) -> Reply;
 }
 
-/// Most `Later` requests running at once. Past it a request is refused
-/// rather than queued, so the reader stays free to read cancellations.
-/// `Queued` requests are not counted.
 pub const MAX_IN_FLIGHT: usize = 64;
 
-/// Serve MCP over `input` and `output` until `input` ends.
-///
-/// At end of input, parked requests are cancelled and every other running
-/// request finishes and is answered, so piped one-shot use
-/// (`printf '...' | codemux mcp`) gets its replies. Fails when reading the
-/// input or writing the output fails.
 pub async fn serve<I, O, H>(input: I, output: O, handler: Arc<H>) -> Result<(), String>
 where
     I: AsyncRead + Unpin,
@@ -87,7 +52,6 @@ where
         line.clear();
         let read = tokio::select! {
             read = input.read_until(b'\n', &mut line) => read,
-            // The writer only stops on its own when the output fails.
             written = &mut writer => {
                 tasks.abort_all();
                 return Err(writer_result(written).err().unwrap_or_else(|| "stdout closed".into()));
@@ -122,8 +86,6 @@ fn handle_line<H: Handler>(
         Ok(message) => message,
         Err(error) => return send(out, Response::error(None, RpcError::parse_error(error))),
     };
-    // An invalid message whose id is still readable is answered with that id,
-    // so a client matching replies by id is not left waiting; otherwise null.
     let error_id = message.get("id").and_then(RequestId::from_value);
     let request = match parse(message) {
         Ok(Incoming::Request(request)) => request,
@@ -144,7 +106,6 @@ fn handle_line<H: Handler>(
         Reply::Later { future, parks } => (future, parks, true),
         Reply::Queued(future) => (future, false, false),
     };
-    // Dropping `future` here abandons the work before it starts.
     let Some(mut call) = in_flight.begin(id.clone(), parks, counted) else {
         return send(out, Response::error(Some(id), RpcError::internal("Too many concurrent requests")));
     };
@@ -157,8 +118,6 @@ fn handle_line<H: Handler>(
                 Err(RpcError::internal("The request failed unexpectedly"))
             })),
         };
-        // Free the id before replying: the client may reuse it as soon as it
-        // reads the reply.
         drop(call);
         if let Some(outcome) = outcome {
             send(&out, Response::from_outcome(id, outcome));
@@ -167,7 +126,6 @@ fn handle_line<H: Handler>(
 }
 
 fn send(out: &mpsc::UnboundedSender<String>, response: Response) {
-    // Fails only once the writer has stopped, which `serve` reports itself.
     let _ = out.send(response.to_line());
 }
 
@@ -187,7 +145,6 @@ fn writer_result(joined: Result<Result<(), String>, JoinError>) -> Result<(), St
     joined.unwrap_or_else(|error| Err(format!("stdout writer failed: {error}")))
 }
 
-/// Requests running on one connection, keyed by their JSON-RPC id.
 #[derive(Default)]
 struct InFlight {
     calls: Arc<Mutex<HashMap<RequestId, Entry>>>,
@@ -196,7 +153,6 @@ struct InFlight {
 struct Entry {
     cancel: watch::Sender<bool>,
     parks: bool,
-    /// Counts toward [`MAX_IN_FLIGHT`] (`Reply::Later`, not `Reply::Queued`).
     counted: bool,
 }
 
@@ -209,9 +165,6 @@ impl InFlight {
         self.lock().contains_key(id)
     }
 
-    /// `None` for a `counted` request when [`MAX_IN_FLIGHT`] counted requests
-    /// are already running. The caller has checked that `id` is not one of
-    /// them.
     fn begin(&self, id: RequestId, parks: bool, counted: bool) -> Option<Call> {
         let mut calls = self.lock();
         if counted && calls.values().filter(|entry| entry.counted).count() >= MAX_IN_FLIGHT {
@@ -222,7 +175,6 @@ impl InFlight {
         Some(Call { id, cancelled, calls: Arc::clone(&self.calls) })
     }
 
-    /// An unknown or finished id is ignored, as MCP asks.
     fn cancel(&self, id: &RequestId) {
         if let Some(entry) = self.lock().get(id) {
             entry.cancel.send_replace(true);
@@ -236,7 +188,6 @@ impl InFlight {
     }
 }
 
-/// One running request. Dropping it frees the id.
 struct Call {
     id: RequestId,
     cancelled: watch::Receiver<bool>,
@@ -245,8 +196,6 @@ struct Call {
 
 impl Call {
     async fn cancelled(&mut self) {
-        // The sender lives in the map until this call drops, so the wait can
-        // only end with a cancellation.
         if self.cancelled.wait_for(|cancelled| *cancelled).await.is_err() {
             std::future::pending::<()>().await;
         }
@@ -272,21 +221,12 @@ mod tests {
     use tokio::sync::Notify;
     use tokio::task::JoinHandle;
 
-    /// A handler whose methods say how they answer:
-    /// - `echo`: `Now`, returns its params;
-    /// - `slow`: `Later`, finishes when the test releases `gate`;
-    /// - `park`: `Later` with `parks`, never finishes on its own;
-    /// - `quick`: `Later`, finishes at once;
-    /// - `queue`: `Queued`, finishes when the test releases `gate`;
-    /// - `boom`: `Later`, panics.
     #[derive(Default)]
     struct Fake {
         gate: Arc<Notify>,
-        /// Labels of `slow` and `park` work dropped before it finished.
         dropped: Arc<Mutex<Vec<String>>>,
     }
 
-    /// Records its label in `dropped` unless the work finished.
     struct Unfinished {
         label: String,
         finished: bool,
@@ -310,8 +250,6 @@ mod tests {
                 method @ ("slow" | "queue") => {
                     let gate = Arc::clone(&self.gate);
                     let future: BoxFuture<'static, Result<Value, RpcError>> = Box::pin(async move {
-                        // Bind the whole guard: naming only its field would
-                        // capture a copy of the flag and drop the guard now.
                         let mut unfinished = unfinished;
                         gate.notified().await;
                         unfinished.finished = true;
@@ -375,7 +313,6 @@ mod tests {
             serde_json::from_str(&line).unwrap()
         }
 
-        /// Nothing more is written within a short grace period.
         async fn quiet(&mut self) {
             let next = tokio::time::timeout(Duration::from_millis(200), self.output.next_line()).await;
             assert!(next.is_err(), "unexpected output: {next:?}");
@@ -385,7 +322,6 @@ mod tests {
             self.input.take();
         }
 
-        /// Closes the input and collects every remaining line until the server ends.
         async fn finish(mut self) -> Vec<Value> {
             self.close_input();
             let mut lines = Vec::new();
@@ -428,7 +364,6 @@ mod tests {
         let mut session = Session::start(Arc::clone(&handler));
         session.send(request(json!("w"), "park", "parked")).await;
         session.send(cancel(json!("w"))).await;
-        // A later request with the same id is accepted once the cancelled one is gone.
         session.send(request(json!(9), "echo", "after")).await;
         assert_eq!(session.next().await["id"], 9);
         session.quiet().await;
@@ -454,12 +389,10 @@ mod tests {
         assert_eq!(reply["id"], 1);
         assert_eq!(reply["error"]["code"], -32600);
         assert!(reply["error"]["message"].as_str().unwrap().contains("already in flight"));
-        // The string id "1" is a different id.
         session.send(request(json!("1"), "echo", "string")).await;
         assert_eq!(session.next().await["id"], "1");
         handler.gate.notify_one();
         assert_eq!(session.next().await["result"]["done"], "first");
-        // Once answered, the id can be used again straight away.
         session.send(request(json!(1), "echo", "again")).await;
         assert_eq!(session.next().await["result"]["label"], "again");
     }
@@ -472,7 +405,6 @@ mod tests {
         session.send(request(json!(2), "quick", "quick")).await;
         assert_eq!(session.next().await["id"], 2);
         session.close_input();
-        // The running call is still answered after the input closed.
         tokio::time::sleep(Duration::from_millis(50)).await;
         handler.gate.notify_one();
         let lines = session.finish().await;
@@ -520,7 +452,6 @@ mod tests {
             (json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": [1] }), json!(5)),
             (json!({ "jsonrpc": "2.0", "id": "s" }), json!("s")),
             (json!({ "jsonrpc": "2.0", "id": 6, "method": 7 }), json!(6)),
-            // An id MCP does not allow cannot be echoed.
             (json!({ "jsonrpc": "2.0", "id": 1.5, "method": "echo" }), Value::Null),
         ] {
             session.send(message.clone()).await;
@@ -551,7 +482,6 @@ mod tests {
         let reply = session.next().await;
         assert_eq!(reply["id"], "over");
         assert_eq!(reply["error"]["code"], -32603);
-        // Cheap requests still work, and a slot frees up after a cancel.
         session.send(request(json!("ping"), "echo", "ping")).await;
         assert_eq!(session.next().await["id"], "ping");
         session.send(cancel(json!(0))).await;
@@ -568,14 +498,11 @@ mod tests {
         for id in 0..MAX_IN_FLIGHT {
             session.send(request(json!(id), "park", "held")).await;
         }
-        // Queued work waits its turn instead of failing, however much is
-        // already running or queued.
         for id in 0..2 * MAX_IN_FLIGHT {
             session.send(request(json!(format!("q{id}")), "queue", "queued")).await;
         }
         session.send(request(json!("ping"), "echo", "ping")).await;
         assert_eq!(session.next().await["id"], "ping", "no queued call was refused");
-        // Running calls are still capped.
         session.send(request(json!("over"), "park", "refused")).await;
         assert_eq!(session.next().await["error"]["code"], -32603);
         handler.gate.notify_one();

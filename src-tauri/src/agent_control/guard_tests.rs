@@ -203,9 +203,6 @@ async fn native_ui_start_and_auto_resume_launch_one_session() {
         )
         .await
     });
-    // If resume reaches start_session before the first publishes its session,
-    // it lacks the UI start's lifecycle owner. A short timeout is a negative
-    // concurrency assertion; both tasks are released before checking results.
     let _ = tokio::time::timeout(
         std::time::Duration::from_millis(80),
         provider.entered.notified(),
@@ -637,8 +634,6 @@ async fn guarded_send_rechecks_permission_after_activity_wait() {
     );
     tokio::pin!(second);
     assert!(futures_util::poll!(second.as_mut()).is_pending());
-    // Direct persisted mutation is a fixture for a post-admission change,
-    // not a connector grant or an alternative native permission owner.
     app.state::<crate::database::DatabaseStore>()
         .update_agent_chat_session_config(
             "permission-wait",
@@ -882,7 +877,6 @@ async fn review_l1_ui_stop_then_provider_switch_accepts_real_missing_old_session
         },
     ).await.unwrap());
     let (app, root, _, pane) = fixture(old.clone(), "switch-after-stop").await;
-    // Real adapter contract: the renderer already removed the old session.
     assert!(matches!(old.stop_session(ThreadId("switch-after-stop".into())).await,
         Err(ProviderError::SessionNotFound { .. })));
     agent_chat::agent_chat_stop_session(app.handle().clone(), ProviderKind::Claude,
@@ -980,7 +974,6 @@ async fn review_s2_actual_acp_queue_drain_revalidates_native_worker_ceiling() {
     let native_id = agent_chat::send_desktop_turn(app.handle().clone(), ProviderKind::Cursor, native).await.unwrap().queued_id.unwrap();
     app.state::<crate::database::DatabaseStore>().update_agent_chat_session_config("guarded-queue",
         &crate::database::AgentChatSessionConfig {permission_mode:Some(Some("agent".into())),..Default::default()}).unwrap();
-    // Interrupt the selected turn: a blanket Stop holds the queue instead.
     provider.interrupt_turn(ThreadId("guarded-queue".into()), Some(first.turn_id)).await.unwrap();
     let observed = tokio::time::timeout(std::time::Duration::from_secs(3), async {
         let mut observed = Vec::new(); let mut native_turn = None;
@@ -1035,8 +1028,6 @@ async fn assert_refused_queue(app: &tauri::AppHandle<tauri::test::MockRuntime>, 
 }
 
 fn review_acp_rig(root: &std::path::Path) -> std::path::PathBuf {
-    // Optional retained evidence for external reducer replay; ordinary tests
-    // own all peer files beneath their disposable TempDir.
     std::env::var_os("CODEMUX_FR1_PEER_DIR")
         .map(|base| std::path::PathBuf::from(base).join(root.file_name().unwrap()))
         .unwrap_or_else(|| root.join("acp-fixture"))
@@ -1049,7 +1040,6 @@ async fn review_acp_fixture(thread: &str) -> (
     let root = tempfile::tempdir().unwrap();
     let rig = review_acp_rig(root.path());
     std::fs::create_dir_all(&rig).unwrap();
-    // A compiled, direct owned child on every platform; no interpreter or shell.
     let binary = std::env::var_os("CODEMUX_NATIVE_CURSOR_FIXTURE").map(std::path::PathBuf::from)
         .unwrap_or_else(|| crate::test_isolation::fixture_bin(format!("fake_cursor_acp{}", std::env::consts::EXE_SUFFIX)));
     assert!(binary.is_file(), "build the fake_cursor_acp test fixture first");
@@ -1059,8 +1049,6 @@ async fn review_acp_fixture(thread: &str) -> (
     let (app, root, workspace, pane) = fixture_with_root(provider.clone(), thread, root).await;
     app.state::<ProviderRegistry>().set_cursor(provider.clone()).await;
     let mut input = start(thread, root.path()); input.permission_mode = Some("ask".into());
-    // StartSessionInput exposes the child overlay as `env` (not extra_env).
-    // Never mutate the process environment: parallel peers get distinct rigs.
     input.env = Some(std::collections::HashMap::from([(
         "CODEMUX_AGENT_CONTROL_FIXTURE_ROOT".into(), rig.to_string_lossy().into_owned(),
     )]));
@@ -1069,8 +1057,6 @@ async fn review_acp_fixture(thread: &str) -> (
     (app, root, workspace, provider)
 }
 
-// Scheduling-only wrapper: the native owner still creates the real guard,
-// and Cursor/ACP still own intake, the queue, prompt workers and transport.
 #[derive(Debug)]
 struct Fr1DispatchBarrier {
     entered: tokio::sync::Notify,
@@ -1355,20 +1341,13 @@ async fn c1_stop_control(mode: &'static str) {
     let stop_app = app.handle().clone(); let stop_thread = thread.clone();
     let stop = tokio::spawn(async move { agent_chat::agent_chat_stop_session(stop_app, ProviderKind::Cursor, ThreadId(stop_thread)).await });
     if mode == "abort" {
-        // Stop must preserve the independent in-flight abort cleanup, not
-        // double-abort or drop its prepared checkpoint with the worker.
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
-            // Cursor's stop owner may retain its registry write guard while
-            // awaiting shutdown. Use its real cancellation event, not a
-            // has_session read that would itself wait behind that guard.
             while !observed.lock().unwrap().iter().any(|e| matches!(e, ProviderRuntimeEvent::QueuedTurnCancelled {queued_id,..} if queued_id == &selected)) { tokio::task::yield_now().await; }
         }).await.unwrap();
         assert_eq!(schedule.abort_done.load(Ordering::SeqCst), 0);
         assert!(!stop.is_finished(), "Stop returned while owned checkpoint cleanup was outstanding");
         schedule.release.add_permits(1);
     }
-    // Child shutdown joins the watchdog's reap, which follows pending-RPC
-    // cleanup, so Stop can only return after the held watchdog is released.
     if let Some(exit) = exit { tokio::time::timeout(std::time::Duration::from_secs(3), exit.entered.notified()).await.unwrap(); exit.release.add_permits(1); }
     tokio::time::timeout(std::time::Duration::from_secs(3), stop).await.unwrap().unwrap().unwrap();
     if let Some(before_prepare) = before_prepare { before_prepare.release.add_permits(1); }
@@ -1417,10 +1396,6 @@ async fn c1_idle_promotion_control(before_prepare: bool) {
     let bridge = tokio::spawn(async move {
         while let Some(event) = stream.next().await { agent_chat::forward_event(&bridge_app, event.clone()); captured.lock().unwrap().push(event); }
     });
-    // Reach the adapter's existing idle-queue selection branch without
-    // inventing queue state: a real initial configuration RPC fails after
-    // the adapter has accepted a follow-up. Only this initial dispatch uses
-    // the adapter API directly; follow-ups and Stop use the native owner.
     let initial: SendTurnInput = serde_json::from_value(serde_json::json!({"thread_id":thread,"text":"c1-initial-never-prompt","model_override":"stop-race-reject"})).unwrap();
     let initial_provider = provider.clone();
     let first = tokio::spawn(async move { initial_provider.send_turn(initial).await });
@@ -1524,8 +1499,6 @@ async fn review_fr1_c1_r1_failed_locked_drain_native_stop_preserves_trailing_ids
     }).await.expect("selected Q2 must issue its actual configuration RPC");
     assert_eq!(config["method"], "session/set_config_option");
     assert_eq!(config["params"]["value"], "stop-race-held");
-    // Only the PID written by this owned synthetic ACP child is terminated.
-    // Its outstanding configuration request fails through the real transport.
     let pid: u32 = std::fs::read_to_string(rig.join("peer-pid")).unwrap().parse().unwrap();
     assert!(pid > 1);
     assert!(std::process::Command::new("kill").args(["-TERM", &pid.to_string()]).status().unwrap().success());
@@ -1535,9 +1508,6 @@ async fn review_fr1_c1_r1_failed_locked_drain_native_stop_preserves_trailing_ids
     assert!(!provider.has_session(&ThreadId(thread.into())).await);
     let stop = agent_chat::agent_chat_stop_session(app.handle().clone(), ProviderKind::Cursor, ThreadId(thread.into()));
     tokio::pin!(stop);
-    // Poll the actual native Stop once while the worker owns the state lock.
-    // FIFO mutex admission puts it ahead of selected cleanup. A single-thread
-    // runtime then runs Stop to abort before repolling the suspended worker.
     assert!(poll!(stop.as_mut()).is_pending());
     drain.release.add_permits(1);
     tokio::time::timeout(std::time::Duration::from_secs(3), stop).await.unwrap().unwrap();
@@ -1549,8 +1519,6 @@ async fn review_fr1_c1_r1_failed_locked_drain_native_stop_preserves_trailing_ids
     let status = super::service::thread_status(app.handle(), serde_json::json!({"workspace_id":workspace,"thread_id":thread})).await.unwrap();
     let events = observed.lock().unwrap().clone();
     let wire = std::fs::read_to_string(rig.join("peer-wire.jsonl")).unwrap();
-    // Preserve real Channel payloads before the outer TempDir is dropped,
-    // including RED missing dispositions; never synthesize reducer events.
     std::fs::write(rig.join("correction-observed.json"), serde_json::to_vec_pretty(&serde_json::json!({
         "mode":"locked-failure-drain", "events":events, "fanout":*fanout_a.lock().unwrap(),
         "fanout_b":*fanout_b.lock().unwrap(), "accepted_ids":ids, "selected_id":q2,
@@ -1619,9 +1587,6 @@ async fn review_fr1_c1_stop_during_selected_config_rpc_terminalizes_every_id() {
     assert_eq!(config["method"], "session/set_config_option");
     assert_eq!(config["params"]["value"], "stop-race-held");
     assert!(provider.has_session(&ThreadId(thread.into())).await);
-    // Hold real exit-drain cleanup after alive=false. This preserves the
-    // existing scheduling window in which shutdown aborts the worker with
-    // its real configuration request still outstanding; no fake cancellation.
     let exit = crate::json_rpc_child::install_exit_drain_test_barrier(root.path());
     agent_chat::agent_chat_stop_session(app.handle().clone(), ProviderKind::Cursor, ThreadId(thread.into())).await.unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(3), exit.entered.notified()).await.unwrap();
@@ -1650,7 +1615,6 @@ async fn review_fr1_c1_stop_during_selected_config_rpc_terminalizes_every_id() {
     assert_eq!(status["runtime_live"], false);
     assert_eq!(status["queued_ids"], serde_json::json!([]));
     assert_eq!(status["phase"], "closed");
-    // A definite shutdown settles even while explicit deliveries remain held.
     assert_eq!(status["settled"], true);
 }
 
@@ -1687,8 +1651,6 @@ async fn review_fr1_rejection_case(mode: &str) {
     let bridge_app = app.handle().clone();
     let bridge = tokio::spawn(async move {
         while let Some(event) = bridge_stream.next().await {
-            // The production bridge's actual persistence/fan-out/observer
-            // body, independent of the assertion stream below.
             agent_chat::forward_event(&bridge_app, event);
         }
     });
@@ -1719,30 +1681,21 @@ async fn review_fr1_rejection_case(mode: &str) {
     provider.respond_to_request(ThreadId(thread.into()), request, ApprovalDecision::Allow {
         updated_input: None, updated_permissions: None,
     }).await.unwrap();
-    // A's actual terminal response (or watchdog error) selects Q1. Hold
-    // its real checkpoint prepare before the real authority rejection.
     tokio::time::timeout(std::time::Duration::from_secs(3), barrier.entered.notified()).await.unwrap();
     let pid: u32 = std::fs::read_to_string(rig.join("fr1-peer-pid")).unwrap().parse().unwrap();
     assert!(pid > 1);
     if mode == "after-terminal" {
-        // Only the PID recorded by our peer while handling this prompt.
         assert!(std::process::Command::new("kill").args(["-TERM", &pid.to_string()]).status().unwrap().success());
     }
     if mode == "interrupt" {
-        // The current dispatch claim is Q1. Its interrupt must be retired
-        // on rejection rather than inherited by independent native Q2.
         provider.interrupt_turn(ThreadId(thread.into()), None).await.unwrap();
         assert!(provider.has_session(&ThreadId(thread.into())).await);
-        // The Stop holds Q2 in the queue; release it explicitly so Q2 runs
-        // under a fresh claim.
         provider.send_queued_turn_now(ThreadId(thread.into()), q2.clone()).await.unwrap();
     } else {
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
             while provider.has_session(&ThreadId(thread.into())).await { tokio::task::yield_now().await; }
         }).await.unwrap();
     }
-    // has_session=false is the production JsonRpcChild EOF/death predicate;
-    // no Stop, resume, new send or manual queue cancellation has occurred.
     barrier.release.add_permits(1);
     let mut q2_turn = None;
     let terminalized = tokio::time::timeout(std::time::Duration::from_secs(3), async {
@@ -1842,7 +1795,6 @@ async fn review_r1_denied_guarded_acp_followup_preserves_native_followup() {
     let q2 = agent_chat::send_desktop_turn(app.handle().clone(), ProviderKind::Cursor,
         native).await.unwrap().queued_id.unwrap();
     let saved = saved_queue(app.handle(), thread, &q1).await;
-    // Revoke only Q1's dispatch authority, without Stop or provider failure.
     app.state::<crate::database::DatabaseStore>().update_agent_chat_session_config(thread,
         &crate::database::AgentChatSessionConfig {permission_mode: Some(Some("agent".into())), ..Default::default()}).unwrap();
     provider.respond_to_request(ThreadId(thread.into()), request, ApprovalDecision::Allow {
@@ -1897,8 +1849,6 @@ async fn review_r1_stop_and_real_config_failure_still_cancel_queued_work() {
             loop {
                 let event=events.next().await.unwrap();
                 observed.push(event);
-                // Configuration failure publishes trailing cancellation first;
-                // completion requires both actual IDs, not their wire order.
                 let done = [&q1, &q2].iter().all(|id| observed.iter().any(|e|
                     matches!(e, ProviderRuntimeEvent::QueuedTurnCancelled {queued_id, ..} if queued_id == *id)));
                 if done { break observed; }
@@ -1943,8 +1893,6 @@ async fn review_r3_strict_owner_acp_options_emit_logical_resolution_and_preserve
             }
         }).await.unwrap();
         let mut control = guard(&workspace, &thread); control.provider=ProviderKind::Cursor;
-        // Both owner-level unsupported scope and adapter-level unknown option
-        // must leave the real callback available for the subsequent exact reply.
         if unsupported_first {
             let result = agent_chat::agent_chat_respond_to_request_guarded(app.handle().clone(), ProviderKind::Cursor,
                 ThreadId(thread.clone()), request.clone(), ApprovalDecision::Allow {updated_input:None, updated_permissions:None}, Some(control.clone())).await;
@@ -1960,9 +1908,6 @@ async fn review_r3_strict_owner_acp_options_emit_logical_resolution_and_preserve
             let mut resolved = false;
             loop {
                 let event = stream.next().await.unwrap();
-                // The peer may complete its prompt before the response writer
-                // resumes to emit RequestResolved. Observe both real events;
-                // neither order changes the strict approval assertions below.
                 completed |= matches!(&event, ProviderRuntimeEvent::TurnCompleted {..});
                 resolved |= matches!(&event, ProviderRuntimeEvent::RequestResolved {request_id, ..} if request_id == &request);
                 events.push(event);
@@ -2056,16 +2001,12 @@ async fn stop_cancels_native_send_already_waiting_for_activity() {
     );
 }
 
-/// A wedged provider must not trap the user's Stop. Whether the interrupt
-/// fails, is never answered, or is answered while the turn keeps running,
-/// the session is torn down within the bound, and the next send rebuilds it.
 #[tokio::test(start_paused = true)]
 async fn stop_tears_down_a_provider_that_never_stops() {
     use mock_agent_provider::{InterruptFault, MockCall};
     let cases = [
         ("healthy", None, false),
         ("fail", Some(InterruptFault::Fail("interrupt RPC failed: busy".into())), true),
-        // Stop raced a turn that just ended: the rejection is benign.
         ("finished", Some(InterruptFault::Fail("no active turn".into())), false),
         ("hang", Some(InterruptFault::Hang), true),
         ("running", None, true),
@@ -2109,7 +2050,6 @@ async fn stop_tears_down_a_provider_that_never_stops() {
             started.elapsed()
         );
         if wedged {
-            // A torn-down session reports no turn, and the next send resumes.
             provider.set_turn_active(&thread, false);
             assert!(!provider.has_session(&ThreadId(thread.clone())).await, "{case}");
             agent_chat::send_desktop_turn(app.handle().clone(), ProviderKind::Claude, send(&thread))

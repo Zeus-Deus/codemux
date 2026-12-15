@@ -1,5 +1,3 @@
-//! Cursor Agent provider using Cursor's official ACP stdio server.
-
 pub mod capabilities;
 pub mod managed;
 
@@ -23,7 +21,6 @@ use crate::agent_provider::acp::slash_commands::AcpSlashCommandCache;
 pub struct CursorProviderConfig {
     pub binary: PathBuf,
     pub event_channel_capacity: usize,
-    /// Registry whose tools local chats receive through the MCP gateway.
     pub mcp_registry: Option<crate::mcp::registry::McpRegistry>,
 }
 
@@ -172,11 +169,6 @@ impl AgentProvider for CursorAgentProvider {
                 message: "Cursor thread already has a managed session".into(),
             });
         }
-        // Evict a corpse under the write lock so check→remove is atomic
-        // against a concurrent rebuild. A read-lock check followed by a
-        // separate write-lock remove lets two starts both observe the same
-        // dead session. A still-live session is a genuine double-start and
-        // stays a ValidationError.
         let dead_evicted = {
             let mut sessions = self.sessions.write().await;
             match sessions.get(&thread_id) {
@@ -216,10 +208,6 @@ impl AgentProvider for CursorAgentProvider {
             self.event_tx.clone(),
         )
         .await?;
-        // Spawning is async, so two starts that both got past the eviction
-        // above can arrive here with two live children. Never overwrite a
-        // live entry: the loser's `cursor-agent` process would stay running
-        // with nothing holding a handle to shut it down.
         {
             let mut sessions = self.sessions.write().await;
             if self.managed_sessions.read().await.contains_key(&thread_id)
@@ -281,8 +269,6 @@ impl AgentProvider for CursorAgentProvider {
             return session.interrupt().await;
         }
         let session = self.session(&thread_id).await?;
-        // A blanket Stop is the user's Stop button: hold the queue rather
-        // than dispatch the next message the moment this turn settles.
         if turn_id.is_none() {
             session.hold_queue().await;
         }

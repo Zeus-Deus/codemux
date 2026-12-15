@@ -1,45 +1,3 @@
-// Skills sync engine (Step 10).
-//
-// Top-level module that ties together:
-//
-//   - `path_detection` — "is this path syncable?"
-//   - `mapping`        — local↔remote_id JSON table on disk
-//   - `api_client`     — POST/PUT/GET/DELETE /api/skills wrappers
-//
-// Skills are stored **server-side** (plaintext columns, protected
-// at rest by the database — the same model `user_settings` sync
-// uses). There is no client-held encryption key, so single-sign-on
-// users sync without ever setting a sync password.
-//
-// Single public entry point: `SyncEngine::sync_now(token)`. The
-// engine is a Tauri-managed singleton. Every call walks the
-// pull-then-push cycle:
-//
-//   1. Pull the full server list.
-//   2. For each remote skill: decide whether to write to disk
-//      based on conflict-resolution rules.
-//   3. Walk all syncable user-scope skill paths on disk.
-//   4. For each local SKILL.md: decide whether to push based on
-//      mtime vs the mapping's last_synced_at.
-//   5. Persist the mapping atomically.
-//
-// **Concurrency.** `sync_now` takes the engine's outer mutex for
-// the duration of the cycle. Concurrent calls serialize at the
-// API entry point — the second waits for the first to release.
-// This is simpler than a state-machine + cancellation, fine for
-// our load (sync triggers from auth-state-changed and from a
-// "Sync now" button — neither produces concurrent demand worth
-// pipelining). Stage 6 polish can add a "skip if recently synced"
-// shortcut if it ever becomes a problem.
-//
-// **Echo-loop guard.** When pull writes to disk, the file's mtime
-// is recorded into `mapping.last_synced_at_millis`. The push
-// pipeline skips files whose mtime equals the recorded value
-// exactly. This is robust against the file watcher's normal
-// fire-on-write behavior because notify won't fire for a file
-// whose mtime stays the same — and even if it does, the equality
-// check filters it out.
-
 pub mod api_client;
 pub mod export;
 pub mod mapping;
@@ -59,8 +17,6 @@ use path_detection::{
     destination_path_after_pull, detect_skill_path, is_skill_dir_name, user_skill_root_for,
 };
 
-/// Sync result reported back to the frontend after a `sync_now`.
-/// Caller logs it; nothing here is load-bearing for correctness.
 #[derive(Debug, Default, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncResult {
@@ -70,25 +26,15 @@ pub struct SyncResult {
     pub error_count: usize,
 }
 
-/// Snapshot of the engine's current state for the frontend.
-///
-/// `rename_all` only renames the variant tags; `rename_all_fields` is what
-/// makes the variant fields camelCase, which is the shape the frontend reads.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "state")]
 pub enum SyncStateSnapshot {
-    /// Engine is between syncs.
     Idle {
-        /// Unix millis of the last successful sync, or `None` if
-        /// none has run since process start.
         last_sync_at_millis: Option<u128>,
     },
-    /// A sync is currently in flight.
     Syncing {
         started_at_millis: u128,
     },
-    /// The most recent sync failed. The next call to `sync_now`
-    /// will retry. The frontend uses this to surface a banner.
     Error {
         last_error: String,
         at_millis: u128,
@@ -103,8 +49,6 @@ impl Default for SyncStateSnapshot {
     }
 }
 
-/// The engine. Held by Tauri as managed state; cloned via Arc by
-/// every command that touches it.
 pub struct SyncEngine {
     inner: Mutex<EngineInner>,
 }
@@ -112,13 +56,10 @@ pub struct SyncEngine {
 struct EngineInner {
     state: SyncStateSnapshot,
     home: PathBuf,
-    /// Canonical destination root (`~/.codemux/skills/`) used to
-    /// short-circuit lookups during pull.
     skills_root: PathBuf,
 }
 
 impl SyncEngine {
-    /// Construct an engine with a real home dir.
     pub fn new() -> Self {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
         Self::with_home(&home)
@@ -135,7 +76,6 @@ impl SyncEngine {
         }
     }
 
-    /// Read-only state snapshot. Cheap; takes the lock briefly.
     pub fn snapshot(&self) -> SyncStateSnapshot {
         self.inner
             .lock()
@@ -143,15 +83,6 @@ impl SyncEngine {
             .unwrap_or_default()
     }
 
-    /// Run a full pull-then-push sync. Sequential; the lock
-    /// serializes concurrent callers (see module-level comment on
-    /// concurrency).
-    ///
-    /// `enumerate_paths` lets the caller inject the syncable
-    /// directory list. Production passes
-    /// `crate::skills::paths::enumerate_scan_paths(None,
-    /// false).user_paths.into_iter().map(|(p, _)| p).collect()`;
-    /// tests pass an explicit list pointing at a tempdir.
     pub async fn sync_now(
         &self,
         token: &str,
@@ -159,7 +90,6 @@ impl SyncEngine {
         enumerate_paths: Vec<PathBuf>,
     ) -> Result<SyncResult, String> {
         let started_millis = now_millis();
-        // Mark Syncing.
         {
             let mut guard = self
                 .inner
@@ -172,7 +102,6 @@ impl SyncEngine {
 
         let result = self.run_cycle(token, account_id, enumerate_paths).await;
 
-        // Update final state.
         {
             let mut guard = self
                 .inner
@@ -229,7 +158,6 @@ impl SyncEngine {
         let local_files = collect_local_skill_files(&enumerate_paths);
         let mut local = LocalSkills::new(&local_files, &mapping, &home);
 
-        // ── PULL ──────────────────────────────────────────────
         let remote = api_client::list_skills(token).await?;
 
         for wire in &remote {
@@ -249,17 +177,12 @@ impl SyncEngine {
             }
         }
 
-        // Drop mapping entries whose remote_id is no longer on the
-        // server. Server is authoritative for deletion.
         let server_ids: std::collections::HashSet<&str> =
             remote.iter().map(|w| w.remote_id.as_str()).collect();
         mapping
             .skills
             .retain(|e| server_ids.contains(e.remote_id.as_str()));
 
-        // ── PUSH ──────────────────────────────────────────────
-        // Walk every syncable directory; for each SKILL.md decide
-        // whether it needs an update.
         for local in &local_files {
             match self.push_one(local, &mut mapping, token, &home).await {
                 Ok(PushOutcome::Pushed) => result.pushed_count += 1,
@@ -275,8 +198,6 @@ impl SyncEngine {
         Ok(result)
     }
 
-    /// Apply one remote skill to the local filesystem +
-    /// mapping. Returns `true` if a write happened.
     async fn apply_remote_skill(
         &self,
         wire: &SkillWire,
@@ -285,18 +206,9 @@ impl SyncEngine {
         home: &Path,
         skills_root: &Path,
     ) -> Result<bool, String> {
-        // Skip rows the server couldn't give us a usable name for.
-        // This covers legacy ciphertext-only rows that predate the
-        // server-side migration and haven't been re-pushed yet —
-        // the server returns them with an empty name. They get
-        // rewritten in place the next time the owning device pushes.
         if wire.name.is_empty() {
             return Ok(false);
         }
-        // The name becomes a directory under the skills root. Another
-        // device, an imported export file or the server itself could send
-        // `../x` or an absolute path; such a row is not this device's to
-        // write.
         if !is_skill_dir_name(&wire.name) {
             eprintln!(
                 "[skills_sync] skipping remote skill {} with an unusable name {:?}",
@@ -308,9 +220,6 @@ impl SyncEngine {
         let server_updated_millis = parse_iso_to_millis(&wire.updated_at)
             .ok_or_else(|| format!("invalid server updated_at: {}", wire.updated_at))?;
 
-        // If we have an existing mapping for this remote_id and
-        // the server's updated_at hasn't moved, there's nothing
-        // to do. This is the common "everything in sync" path.
         let existing = mapping.find_by_remote_id(&wire.remote_id).cloned();
         if let Some(ref e) = existing {
             if e.server_updated_at_millis == server_updated_millis {
@@ -318,21 +227,13 @@ impl SyncEngine {
             }
         }
 
-        // Names + contents arrive as plaintext from the server.
         let name_plain = wire.name.clone();
         let content_plain = wire.content.clone();
 
-        // A row this mapping has never seen (first sync for the
-        // account, or a lost mapping) may still be a skill that lives
-        // on this device. Link it to that file rather than writing a
-        // second copy that the push pass would then upload as yet
-        // another row.
         if existing.is_none() {
             let key = SkillKey::from_wire(wire);
             let pull_dest = destination_path_after_pull(&name_plain, home);
             if let Some(local_path) = local.claim(&key, &pull_dest) {
-                // Identical content is already in sync; otherwise the
-                // push pass uploads the local file over this row.
                 let in_sync = fs::read_to_string(&local_path).is_ok_and(|c| c == content_plain);
                 let last_synced_at_millis = if in_sync {
                     file_mtime_millis(&local_path).unwrap_or(0)
@@ -350,25 +251,11 @@ impl SyncEngine {
                 });
                 return Ok(false);
             }
-            // Another row already owns this device's copy: a duplicate.
             if local.keys.contains(&key) || mapping.find_by_path(&pull_dest).is_some() {
                 return Ok(false);
             }
         }
 
-        // Decide the destination path. New entries always land at
-        // the canonical `~/.codemux/skills/<name>/SKILL.md`.
-        // Existing entries keep their previously-recorded path so
-        // a user who manually moved or renamed a synced skill
-        // doesn't get a duplicate written elsewhere.
-        // A recorded destination is only used while it is still a user
-        // skill location sync may write — one saved by an older build
-        // could point anywhere. Such a mapping is dropped, its target left
-        // untouched; the next pull treats the row as new.
-        //
-        // Every remote write is also confined, on disk, to the skill root
-        // its path is under: a recorded skill whose folder has since become
-        // a link to somewhere else is refused rather than written through.
         let saved_root = existing.as_ref().and_then(|e| user_skill_root_for(&e.local_path, home));
         if let Some(e) = &existing {
             if saved_root.is_none()
@@ -388,12 +275,6 @@ impl SyncEngine {
             None => destination_path_after_pull(&name_plain, home),
         };
 
-        // Conflict resolution: write to disk only if (a) we don't
-        // have a mapping yet (first-time pull) OR (b) the server's
-        // updated_at is strictly newer than what we last saw. Local
-        // edits that haven't been pushed yet are NOT clobbered —
-        // the push pass below will upload them and the next pull
-        // will see the bumped updated_at.
         let should_write = match &existing {
             None => true,
             Some(e) => server_updated_millis > e.server_updated_at_millis,
@@ -402,7 +283,6 @@ impl SyncEngine {
         if should_write {
             let root = saved_root.unwrap_or_else(|| skills_root.to_path_buf());
             let write_dest = dest.clone();
-            // A contested Windows rename can sleep between attempts.
             tokio::task::spawn_blocking(move || {
                 write_skill_to_disk(&write_dest, &content_plain, Some(&root))
             })
@@ -410,9 +290,6 @@ impl SyncEngine {
             .map_err(|e| format!("skill write task failed: {e}"))??;
         }
 
-        // Record/refresh the mapping. `last_synced_at_millis` is
-        // the file's mtime AFTER the write so the push pass'
-        // echo-guard equality check matches.
         let last_synced = if should_write {
             file_mtime_millis(&dest).unwrap_or_else(now_millis)
         } else {
@@ -422,8 +299,6 @@ impl SyncEngine {
                 .unwrap_or_else(now_millis)
         };
 
-        // Provider stays the recorded one if we have it; for first
-        // pulls it's whatever the server tagged.
         let provider = existing
             .as_ref()
             .map(|e| e.provider.clone())
@@ -443,17 +318,11 @@ impl SyncEngine {
             server_updated_at_millis: server_updated_millis,
         });
 
-        // Silence the "unused variable" lint for `skills_root` —
-        // it lives here for future use (Stage 6 might want to
-        // verify `dest` is under `skills_root` for the canonical
-        // path enforcement).
         let _ = skills_root;
 
         Ok(should_write)
     }
 
-    /// Decide whether to push a single local SKILL.md and execute
-    /// the push if so.
     async fn push_one(
         &self,
         local: &Path,
@@ -461,8 +330,6 @@ impl SyncEngine {
         token: &str,
         home: &Path,
     ) -> Result<PushOutcome, String> {
-        // Path classification first — drop anything plugin /
-        // project / unknown without reading the file.
         let path_info = match detect_skill_path(local, home) {
             Some(info) if info.is_syncable => info,
             _ => return Ok(PushOutcome::Skipped),
@@ -471,8 +338,6 @@ impl SyncEngine {
         let mtime_millis = file_mtime_millis(local)
             .ok_or_else(|| format!("could not read mtime of {}", local.display()))?;
 
-        // Echo-loop guard: if the file's mtime exactly matches
-        // what we recorded after the most recent write, skip.
         if let Some(existing) = mapping.find_by_path(local) {
             if existing.last_synced_at_millis == mtime_millis {
                 return Ok(PushOutcome::Skipped);
@@ -483,8 +348,6 @@ impl SyncEngine {
             .map_err(|e| format!("read {}: {e}", local.display()))?;
         let name = skill_name_from_path(local)
             .ok_or_else(|| format!("could not derive skill name from {}", local.display()))?;
-        // Every other device would refuse this name on pull, so it is not
-        // uploaded as if it would sync.
         if !is_skill_dir_name(&name) {
             eprintln!(
                 "[skills_sync] not syncing {}: other devices cannot use the name {name:?}",
@@ -493,10 +356,6 @@ impl SyncEngine {
             return Ok(PushOutcome::Skipped);
         }
 
-        // Use the mapping's recorded provider when available so
-        // origin survives across receiving-device edits (where the
-        // file ends up under `~/.codemux/skills/` regardless of
-        // which provider it came from).
         let existing = mapping.find_by_path(local).cloned();
         let provider = existing
             .as_ref()
@@ -518,9 +377,6 @@ impl SyncEngine {
             Some(e) => match api_client::update_skill(token, &e.remote_id, &upload).await {
                 Ok(r) => r,
                 Err(err) if err.contains("HTTP 404") => {
-                    // Server doesn't know about this remote_id
-                    // (wiped by another device); fall back to
-                    // create.
                     mapping.remove_by_remote_id(&e.remote_id);
                     api_client::create_skill(token, &upload).await?
                 }
@@ -532,9 +388,6 @@ impl SyncEngine {
         let server_updated_millis = parse_iso_to_millis(&row.updated_at)
             .ok_or_else(|| format!("server returned invalid updated_at: {}", row.updated_at))?;
 
-        // Re-stat after upload so the recorded mtime reflects the
-        // file we actually pushed (covers the race where the file
-        // changed between read and stat).
         let recorded_mtime = file_mtime_millis(local).unwrap_or(mtime_millis);
 
         mapping.upsert(MappingEntry {
@@ -563,7 +416,6 @@ enum PushOutcome {
     Skipped,
 }
 
-/// Identity of a skill across the sync boundary.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct SkillKey {
     name: String,
@@ -581,13 +433,9 @@ impl SkillKey {
     }
 }
 
-/// Syncable skills on this device, used to link unmapped server rows
-/// to existing files instead of duplicating them.
 #[derive(Default)]
 struct LocalSkills {
-    /// Files no mapping entry points at yet, in scan order.
     unclaimed: Vec<(PathBuf, SkillKey)>,
-    /// Every syncable skill present on this device.
     keys: HashSet<SkillKey>,
 }
 
@@ -615,8 +463,6 @@ impl LocalSkills {
         local
     }
 
-    /// Take the unclaimed file for `key`, else an unclaimed file at the
-    /// row's pull destination (a copy pulled before the mapping was lost).
     fn claim(&mut self, key: &SkillKey, pull_dest: &Path) -> Option<PathBuf> {
         let index = self
             .unclaimed
@@ -626,9 +472,6 @@ impl LocalSkills {
         Some(self.unclaimed.remove(index).0)
     }
 }
-
-// ────────────────────────────────────────────────────────────────
-// Helpers.
 
 fn now_millis() -> u128 {
     SystemTime::now()
@@ -649,9 +492,6 @@ fn parse_iso_to_millis(iso: &str) -> Option<u128> {
         .map(|dt| dt.timestamp_millis() as u128)
 }
 
-/// Derive the skill name from a SKILL.md path: the parent
-/// directory's last component is the name. Returns None for
-/// malformed paths (no parent, root parent, etc.).
 fn skill_name_from_path(path: &Path) -> Option<String> {
     let parent = path.parent()?;
     let name = parent.file_name()?.to_string_lossy().into_owned();
@@ -661,15 +501,12 @@ fn skill_name_from_path(path: &Path) -> Option<String> {
     Some(name)
 }
 
-/// Walk the given root directories and collect every
-/// `<root>/<name>/SKILL.md` path. Used by the push pipeline; the
-/// mapping table keys off these paths so they must be canonical.
 fn collect_local_skill_files(roots: &[PathBuf]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for root in roots {
         let read = match fs::read_dir(root) {
             Ok(r) => r,
-            Err(_) => continue, // missing root is normal
+            Err(_) => continue,
         };
         for entry in read.flatten() {
             let dir_path = entry.path();
@@ -685,12 +522,6 @@ fn collect_local_skill_files(roots: &[PathBuf]) -> Vec<PathBuf> {
     out
 }
 
-/// Write `content` to `dest` atomically.
-///
-/// With `confine_to`, `dest` must be `<root>/<name>/SKILL.md`, and the write
-/// is confined to that folder on disk: a folder that is, or becomes, a link
-/// to somewhere else is refused, never written through (see
-/// [`confined::write`]).
 fn write_skill_to_disk(dest: &Path, content: &str, confine_to: Option<&Path>) -> Result<(), String> {
     let Some(root) = confine_to else {
         return write_unconfined(dest, content);
@@ -732,16 +563,12 @@ fn write_unconfined(dest: &Path, content: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Writing `<root>/<name>/SKILL.md` so that the folder checked is the
-/// folder written, even if something swaps it for a link mid-write.
 mod confined {
     use std::ffi::OsStr;
     use std::path::Path;
 
     const FILE: &str = "SKILL.md";
 
-    /// A temporary name of this write's own: syncs can overlap, and each
-    /// must only ever rename or remove the file it created.
     fn tmp_name() -> String {
         format!("SKILL.md.{:016x}.tmp", rand::random::<u64>())
     }
@@ -806,7 +633,6 @@ mod confined {
             },
             "create the temporary file",
         )?;
-        // Removes this write's own temporary file, relative to the folder.
         let discard = || {
             // SAFETY: a live descriptor and a NUL-terminated name.
             unsafe { libc::unlinkat(dir_fd.as_raw_fd(), tmp_c.as_ptr(), 0) };
@@ -864,7 +690,6 @@ mod confined {
 
         const OBJ_CASE_INSENSITIVE: u32 = 0x40;
 
-        /// Open or create `name` relative to the directory `parent`.
         fn open_relative(
             parent: &File,
             name: &OsStr,
@@ -910,7 +735,6 @@ mod confined {
             Ok(unsafe { File::from_raw_handle(handle) })
         }
 
-        /// Delete a file through its own handle.
         fn discard(file: &File) -> bool {
             let info = FILE_DISPOSITION_INFO { DeleteFile: 1 };
             // SAFETY: a live handle opened with DELETE access, and a struct of
@@ -925,8 +749,6 @@ mod confined {
             }
         }
 
-        // The root may be a link (a dotfiles checkout, say); it is the trusted
-        // location, resolved this once.
         let root = std::fs::OpenOptions::new()
             .read(true)
             .access_mode(FILE_GENERIC_READ | FILE_TRAVERSE)
@@ -964,11 +786,6 @@ mod confined {
             return Err(format!("write the temporary file ({e})"));
         }
 
-        // Rename in place: with no root directory and a bare name, the
-        // native rename keeps the file in the directory it is already in —
-        // the held folder — so no path is resolved. FILE_RENAME_INFORMATION
-        // ends in a variable-length name; build it in an 8-byte-aligned
-        // buffer large enough for the struct plus the name.
         let wide: Vec<u16> = OsStr::new(FILE).encode_wide().collect();
         let size = std::mem::size_of::<FILE_RENAME_INFORMATION>() + wide.len() * 2;
         let mut buf = vec![0u64; size.div_ceil(8)];
@@ -985,9 +802,6 @@ mod confined {
                 wide.len(),
             );
         }
-        // Replacing `SKILL.md` fails for a moment while another write is
-        // replacing it, or while a reader that does not share delete access
-        // (a scanner, an indexer) has it open; retry briefly.
         let mut attempts = 0;
         let status = loop {
             let mut status_block = IO_STATUS_BLOCK { Anonymous: IO_STATUS_BLOCK_0 { Status: 0 }, Information: 0 };
@@ -1025,8 +839,6 @@ mod tests {
     use std::path::PathBuf;
     use tempfile::TempDir;
 
-    // Helper to build a plaintext `SkillWire` the way the server
-    // now returns them (name + content in the clear).
     fn plain_wire(
         name: &str,
         content: &str,
@@ -1044,8 +856,6 @@ mod tests {
             updated_at: updated_at_iso.into(),
         }
     }
-
-    // ── SyncStateSnapshot wire shape ───────────────────────────
 
     #[test]
     fn sync_state_snapshot_serializes_camel_case_fields() {
@@ -1082,8 +892,6 @@ mod tests {
         );
     }
 
-    // ── skill_name_from_path ───────────────────────────────────
-
     #[test]
     fn skill_name_from_standard_path() {
         let p = PathBuf::from("/home/u/.codemux/skills/my-skill/SKILL.md");
@@ -1094,8 +902,6 @@ mod tests {
     fn skill_name_returns_none_for_root() {
         assert!(skill_name_from_path(&PathBuf::from("/")).is_none());
     }
-
-    // ── now_millis / parse_iso ─────────────────────────────────
 
     #[test]
     fn parse_iso_roundtrip_returns_a_real_millis() {
@@ -1108,8 +914,6 @@ mod tests {
         assert!(parse_iso_to_millis("not a timestamp").is_none());
     }
 
-    // ── collect_local_skill_files ──────────────────────────────
-
     #[test]
     fn collect_walks_each_root_and_picks_up_skill_md() {
         let dir = TempDir::new().unwrap();
@@ -1118,7 +922,6 @@ mod tests {
         fs::create_dir_all(root.join("b")).unwrap();
         fs::write(root.join("a/SKILL.md"), "alpha").unwrap();
         fs::write(root.join("b/SKILL.md"), "beta").unwrap();
-        // `c` exists but has no SKILL.md — must be skipped.
         fs::create_dir_all(root.join("c")).unwrap();
 
         let files = collect_local_skill_files(&[root.clone()]);
@@ -1134,8 +937,6 @@ mod tests {
         let files = collect_local_skill_files(&[nonexistent]);
         assert!(files.is_empty());
     }
-
-    // ── apply_remote_skill: pull-write happy path ──────────────
 
     #[tokio::test]
     async fn apply_remote_skill_writes_file_for_first_seen_skill() {
@@ -1204,7 +1005,6 @@ mod tests {
         let home = TempDir::new().unwrap();
         let engine = SyncEngine::with_home(home.path());
 
-        // Seed mapping with a stale entry.
         let mut mapping = SkillMapping::default();
         let pre_existing_path = destination_path_after_pull("demo", home.path());
         let server_millis = parse_iso_to_millis("2026-04-29T20:00:00Z").unwrap();
@@ -1218,8 +1018,6 @@ mod tests {
             server_updated_at_millis: server_millis,
         });
 
-        // Server returns a wire with the same updated_at — nothing
-        // should be written.
         let wire = plain_wire(
             "demo",
             "ignored",
@@ -1247,8 +1045,6 @@ mod tests {
     async fn a_saved_mapping_outside_the_skill_locations_is_dropped_not_written() {
         let home = TempDir::new().unwrap();
         let engine = SyncEngine::with_home(home.path());
-        // Recorded by an older build from an escaping name; it resolves to
-        // `<home>/escaped/SKILL.md`, outside every skill root.
         let escaped = home.path().join(".codemux/skills/../../escaped/SKILL.md");
         let real_target = home.path().join("escaped").join("SKILL.md");
         fs::create_dir_all(real_target.parent().unwrap()).unwrap();
@@ -1264,7 +1060,6 @@ mod tests {
             server_updated_at_millis: 0,
         });
 
-        // A newer, valid row for the same remote id.
         let wire = plain_wire("fine", "body", "codemux", "user", "1", "2026-04-29T20:00:00Z");
         let applied = engine
             .apply_remote_skill(
@@ -1398,11 +1193,9 @@ mod tests {
         write_skill_to_disk(&dest, "new body", Some(&skills_root)).unwrap();
         assert_eq!(fs::read_to_string(&dest).unwrap(), "new body");
         assert_eq!(fs::read_to_string(&target).unwrap(), "original");
-        // The planted link is never used, so it is all that remains.
         assert_eq!(leftover_temps(dest.parent().unwrap()), ["SKILL.md.tmp"]);
     }
 
-    /// Temporary files a confined write left in a skill folder.
     fn leftover_temps(dir: &std::path::Path) -> Vec<String> {
         fs::read_dir(dir)
             .unwrap()
@@ -1438,7 +1231,6 @@ mod tests {
     fn a_new_skill_is_never_written_through_a_junction() {
         let home = TempDir::new().unwrap();
         let outside = TempDir::new().unwrap();
-        // Built per component: `cmd` would read a `/` as a switch.
         let skills_root = home.path().join(".codemux").join("skills");
         fs::create_dir_all(&skills_root).unwrap();
         let link = skills_root.join("linked");
@@ -1497,7 +1289,6 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial]
     async fn a_name_other_devices_cannot_use_is_not_uploaded() {
-        // Any request would reach this server, which expects none.
         let mut server = mockito::Server::new_async().await;
         let no_calls = server.mock("POST", "/api/skills").expect(0).create_async().await;
         let prev_url = std::env::var("CODEMUX_API_URL").ok();
@@ -1524,8 +1315,6 @@ mod tests {
         let home = TempDir::new().unwrap();
         let engine = SyncEngine::with_home(home.path());
 
-        // Seed an existing mapping pointing at a real on-disk
-        // file with old content.
         let dest = destination_path_after_pull("demo", home.path());
         write_skill_to_disk(&dest, "old body", None).unwrap();
         let mut mapping = SkillMapping::default();
@@ -1539,7 +1328,6 @@ mod tests {
             server_updated_at_millis: parse_iso_to_millis("2026-04-29T19:00:00Z").unwrap(),
         });
 
-        // Server has newer content.
         let wire = plain_wire(
             "demo",
             "new body from server",
@@ -1565,9 +1353,6 @@ mod tests {
 
     #[tokio::test]
     async fn apply_remote_skill_skips_legacy_row_with_empty_name() {
-        // A ciphertext-only row that predates the server-side
-        // migration comes back with an empty name. The engine must
-        // skip it rather than writing an empty-named skill to disk.
         let home = TempDir::new().unwrap();
         let engine = SyncEngine::with_home(home.path());
         let mut mapping = SkillMapping::default();
@@ -1587,8 +1372,6 @@ mod tests {
         assert!(!applied, "legacy empty-name row must be skipped");
         assert!(mapping.skills.is_empty());
     }
-
-    // ── snapshot / state transitions ───────────────────────────
 
     fn write_local_skill(home: &Path, root: &str, name: &str, content: &str) -> PathBuf {
         let path = home.join(root).join(name).join("SKILL.md");
@@ -1617,14 +1400,12 @@ mod tests {
         let mapping = pull(&engine, home.path(), &[same.clone(), edited.clone()], &[
             plain_wire("same", "body", "claude", "user", "1", "2026-04-29T20:00:00Z"),
             plain_wire("edited", "older", "claude", "user", "2", "2026-04-29T20:00:00Z"),
-            // Duplicate rows of a skill this device already owns.
             plain_wire("same", "body", "claude", "user", "3", "2026-04-29T20:00:00Z"),
             plain_wire("edited", "older", "claude", "user", "4", "2026-04-29T20:00:00Z"),
         ]).await;
 
         let linked: Vec<_> = mapping.skills.iter().map(|e| (e.remote_id.as_str(), e.local_path.clone())).collect();
         assert_eq!(linked, vec![("1", same.clone()), ("2", edited.clone())]);
-        // Matching content is in sync; a differing file is pushed over the row.
         assert_eq!(mapping.skills[0].last_synced_at_millis, file_mtime_millis(&same).unwrap());
         assert_eq!(mapping.skills[1].last_synced_at_millis, 0);
         assert_eq!(fs::read_to_string(&edited).unwrap(), "local edit");
@@ -1678,8 +1459,6 @@ mod tests {
             other => panic!("expected Idle, got {other:?}"),
         }
     }
-
-    // ── write_skill_to_disk atomicity ──────────────────────────
 
     #[test]
     fn write_skill_creates_parent_dirs_and_consumes_tmp() {

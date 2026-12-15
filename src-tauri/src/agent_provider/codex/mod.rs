@@ -49,22 +49,12 @@ use crate::agent_provider::{
 use self::protocol::ClientInfo;
 use self::session::{CodexSession, CodexSpawnConfig};
 
-/// Configuration for the [`CodexAgentProvider`].
 #[derive(Debug, Clone)]
 pub struct CodexProviderConfig {
-    /// Path to the `codex` binary. Defaults to `"codex"` (search on PATH).
     pub codex_binary: PathBuf,
-    /// Optional `CODEX_HOME` override applied to every session.
     pub codex_home: Option<PathBuf>,
-    /// Capacity of the broadcast channel that fans canonical events out
-    /// to subscribers. Larger values absorb bursty traffic; slow
-    /// subscribers miss old events when the buffer wraps.
     pub event_channel_capacity: usize,
-    /// Client identification to report at `initialize` time. Affects
-    /// Codex's server-side logs/tracing only.
     pub client_info: ClientInfo,
-    /// Process-wide MCP registry whose tools are exposed as Codex dynamic
-    /// tools. `None` keeps the adapter usable in isolated tests.
     pub mcp_registry: Option<crate::mcp::registry::McpRegistry>,
 }
 
@@ -84,7 +74,6 @@ impl Default for CodexProviderConfig {
     }
 }
 
-/// `AgentProvider` implementation for the Codex `app-server` binary.
 pub struct CodexAgentProvider {
     config: CodexProviderConfig,
     sessions: Arc<RwLock<HashMap<ThreadId, Arc<CodexSession>>>>,
@@ -94,8 +83,6 @@ pub struct CodexAgentProvider {
 }
 
 impl CodexAgentProvider {
-    /// Construct a new, empty provider. Sessions are lazily spawned by
-    /// [`start_session`](AgentProvider::start_session).
     pub fn new(config: CodexProviderConfig) -> Self {
         let (event_tx, _) = broadcast::channel(config.event_channel_capacity.max(16));
         Self {
@@ -107,8 +94,6 @@ impl CodexAgentProvider {
         }
     }
 
-    /// Only the default production registry opts into app-owned ChatGPT routing.
-    /// Custom configurations and synthetic adapters constructed with `new` are unchanged.
     pub fn new_managed(config:CodexProviderConfig)->Self{
         let mut value=Self::new(config);value.chatgpt_owner=Some(chatgpt::owner());value
     }
@@ -123,8 +108,6 @@ impl CodexAgentProvider {
         }
     }
 
-    /// Snapshot of the current live-session map. Useful for tests and
-    /// graceful shutdown.
     async fn collect_sessions(&self) -> Vec<Arc<CodexSession>> {
         let sessions = self.sessions.read().await;
         sessions.values().cloned().collect()
@@ -205,16 +188,11 @@ impl AgentProvider for CodexAgentProvider {
         input: StartSessionInput,
     ) -> Result<ProviderSession, ProviderError> {
         let thread_id = input.thread_id.clone();
-        // Wait for renewal/dispatch without holding the session map: dispatch
-        // can own outbound while waiting for the checkpoint timeline, whose
-        // revert owner calls turn_active (and therefore reads the session map).
         let dead_evicted = loop {
             let existing = self.sessions.read().await.get(&thread_id).cloned();
             let Some(existing) = existing else { break None };
             let _lifecycle = existing.lifecycle_guard().await;
             let mut sessions = self.sessions.write().await;
-            // Stop or another rebuild may have changed the binding while we
-            // waited. Never apply the old Arc's death classification to it.
             if !sessions.get(&thread_id)
                 .is_some_and(|current| Arc::ptr_eq(current, &existing)) {
                 continue;
@@ -230,8 +208,6 @@ impl AgentProvider for CodexAgentProvider {
             break sessions.remove(&thread_id);
         };
         if let Some(dead) = dead_evicted {
-            // Best-effort: reap the dead child's tasks before spawning the
-            // replacement. The child is already gone; this just tidies handles.
             dead.shutdown().await?;
         }
 
@@ -261,8 +237,6 @@ impl AgentProvider for CodexAgentProvider {
         )
         .await?;
         let mut startup_guard = session.managed_startup_guard().await;
-        // The mode the thread's last turn ran in, as Codemux recorded it, for
-        // servers that do not report it on resume.
         if let Some(mode) = input.extra.get("turnMode").and_then(|v| v.as_str()) {
             session.seed_recorded_mode(mode);
         }
@@ -381,8 +355,6 @@ impl AgentProvider for CodexAgentProvider {
             sessions.get(&thread_id).cloned()
         };
         let session = session.ok_or(ProviderError::SessionNotFound { thread_id })?;
-        // A blanket Stop is the user's Stop button: hold the queue rather
-        // than dispatch the next message the moment this turn settles.
         if turn_id.is_none() {
             session.hold_queue().await;
         }
@@ -548,9 +520,6 @@ impl AgentProvider for CodexAgentProvider {
         if !session.is_dead() {
             return true;
         }
-        // Do not classify a retired child as an absent session until its
-        // managed renewal/dispatch owner releases outbound. Drop the map read
-        // lock before waiting so unrelated provider operations remain live.
         let _lifecycle = session.lifecycle_guard().await;
         !session.is_dead()
     }
@@ -629,8 +598,6 @@ impl AgentProvider for CodexAgentProvider {
                 return hooks::manage(session.child().await.as_ref(), &cwd, update).await;
             }
         }
-        // Home/new drafts have no session. Probe without creating a thread
-        // or starting inference, using the same executable and Codex home.
         let lease=self.chatgpt_owner.as_ref().map(|o|o.acquire_runtime().map(Arc::new)).transpose()?;
         let grant=match self.chatgpt_owner.as_ref(){Some(owner)=>owner.usable().await?,None=>None};
         let mut env=HashMap::new();if let Some(home)=self.config.codex_home.as_ref(){env.insert("CODEX_HOME".into(),home.to_string_lossy().into_owned());}

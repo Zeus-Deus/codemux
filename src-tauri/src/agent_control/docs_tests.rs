@@ -1,6 +1,3 @@
-//! Tests that keep the outside-agent guide in step with the registry: its tool
-//! reference, the example tool calls in its flow, its wait states and its
-//! error codes.
 use super::outcome::RunState;
 use super::{registry, schema, Audience, CallerView, ControlAccess, ErrorCode};
 use serde_json::Value;
@@ -8,7 +5,6 @@ use std::collections::BTreeSet;
 
 const GUIDE: &str = include_str!("../../../docs/outside-agents.md");
 
-/// The words the guide and Settings use for each access level.
 fn label(access: ControlAccess) -> &'static str {
     match access {
         ControlAccess::ReadOnly => "Read-only",
@@ -17,7 +13,6 @@ fn label(access: ControlAccess) -> &'static str {
     }
 }
 
-/// The lines between `<!-- {name}:start -->` and `<!-- {name}:end -->`.
 fn block(name: &str) -> Vec<&'static str> {
     let (start, end) = (format!("<!-- {name}:start -->"), format!("<!-- {name}:end -->"));
     let lines: Vec<&str> = GUIDE.lines().collect();
@@ -27,19 +22,16 @@ fn block(name: &str) -> Vec<&'static str> {
     lines[from + 1..to].to_vec()
 }
 
-/// A Markdown table's body rows, as trimmed cells.
 fn rows(lines: &[&str]) -> Vec<Vec<String>> {
     lines
         .iter()
         .map(|line| line.trim())
         .filter(|line| line.starts_with('|'))
         .map(|line| line.trim_matches('|').split('|').map(|cell| cell.trim().to_owned()).collect::<Vec<_>>())
-        // The header row and the `|---|` divider.
         .skip(2)
         .collect()
 }
 
-/// A cell that is exactly one backticked name.
 fn code_cell(cell: &str) -> &str {
     cell.strip_prefix('`')
         .and_then(|rest| rest.strip_suffix('`'))
@@ -69,10 +61,6 @@ fn outside_agents_guide_lists_only_registered_tools() {
 
 #[test]
 fn outside_agents_guide_counts_the_stdio_tools() {
-    // What outside `codemux mcp` lists at full access: the legacy tools no
-    // registry tool replaces, then the registry's outside catalog.
-    // `mcp_server`'s `tool_registry_has_all_tools` checks that `tools/list`
-    // serves exactly this many.
     let kept = crate::mcp_server::LEGACY_TOOL_NAMES
         .iter()
         .filter(|name| registry::served(name, Audience::Outside).is_none())
@@ -88,16 +76,12 @@ fn outside_agents_guide_names_the_mcp_versions_codemux_speaks() {
     for version in SUPPORTED_PROTOCOL_VERSIONS {
         assert!(GUIDE.contains(version), "the guide names MCP {version}");
     }
-    // Switched off, the stateless era is gone and server/discover is unknown
-    // again, so the guide must stop offering it.
     assert_eq!(GUIDE.contains("server/discover"), MODERN_ERA_ENABLED, "the guide offers server/discover only while the stateless era is on");
     for version in MODERN_PROTOCOL_VERSIONS {
         assert_eq!(GUIDE.contains(version), MODERN_ERA_ENABLED, "the guide names MCP {version} only while the stateless era is on");
     }
 }
 
-/// One example call from a `text` fence: `tool {json arguments}`, the JSON on
-/// that line or spread over the following ones.
 struct ExampleCall {
     tool: String,
     arguments: Value,
@@ -126,7 +110,6 @@ fn example_calls() -> Vec<ExampleCall> {
             }
             continue;
         }
-        // A call starts with a tool-like name and its JSON object.
         let Some((name, rest)) = trimmed.split_once(' ') else { continue };
         if !rest.starts_with('{') || !name.chars().all(|c| c.is_ascii_lowercase() || c == '_') {
             continue;
@@ -152,7 +135,6 @@ fn outside_agents_guide_tool_calls_match_the_schemas() {
         schema::check(&tool.definition.input_schema, &call.arguments)
             .unwrap_or_else(|violation| panic!("the guide's `{}` example {} is refused: {violation}", call.tool, call.arguments));
     }
-    // The flow walks through the whole loop, so these must stay in it.
     let shown: BTreeSet<&str> = calls.iter().map(|call| call.tool.as_str()).collect();
     for tool in [
         "workspace_list", "workspace_create", "agent_capabilities", "thread_launch", "operation_status", "thread_wait",
@@ -164,8 +146,6 @@ fn outside_agents_guide_tool_calls_match_the_schemas() {
 
 #[test]
 fn outside_agents_guide_names_real_wait_states_and_error_codes() {
-    // `RunState::ALL` holds every state by construction, so a new one fails
-    // this check until the guide's table explains it.
     let expected: BTreeSet<String> = RunState::ALL
         .iter()
         .map(|state| serde_json::to_value(state).unwrap().as_str().unwrap().to_owned())
@@ -184,9 +164,6 @@ fn outside_agents_guide_names_real_wait_states_and_error_codes() {
         assert_eq!(retry == "Yes", parsed.retryable(), "{code}: the Retry column says {retry:?}");
         listed.insert(parsed.as_str());
     }
-    // The doors raise these themselves, before any tool runs: `codemux mcp`
-    // when it can't reach the app or the app can't enforce `--access`, and
-    // the network door when its waits are full. A client meets them first.
     for code in [ErrorCode::AppUnavailable, ErrorCode::ServerTooOld, ErrorCode::WaitBudgetExhausted] {
         assert!(listed.contains(code.as_str()), "the guide's error table explains {code}");
     }

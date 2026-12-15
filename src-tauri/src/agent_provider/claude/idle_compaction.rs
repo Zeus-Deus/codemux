@@ -23,44 +23,25 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-/// A compaction that has not settled by now is abandoned so queued
-/// follow-ups are never stuck behind it.
 pub const IN_FLIGHT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
-/// Leading text of the transcript notice. The frontend matches on it to
-/// render the row as a quiet informational line; the rest is the copy.
 pub const NOTICE_PREFIX: &str = "idle-compaction: ";
-/// The plugin decides the timing, so the copy only states what happened.
 pub const NOTICE_TEXT: &str = "Compacted while idle";
 
 pub fn notice_message() -> String {
     format!("{NOTICE_PREFIX}{NOTICE_TEXT}")
 }
 
-/// Why a compaction request was not started. `as_str` is the stable reason
-/// a plugin sees.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
-    /// A turn, a pending approval, a queue dispatch or another compaction
-    /// is in flight.
     Busy,
-    /// User turns are waiting in the follow-up queue.
     Queued,
-    /// The session is starting, errored, or its query cannot take a
-    /// prompt as-is.
     NotReady,
-    /// The session is closed.
     Closed,
-    /// No live session for the thread.
     NoSession,
-    /// A Claude chat that cannot be compacted from here (device chats,
-    /// managed workflow attempts).
     Unsupported,
-    /// `DISABLE_COMPACT`, `DISABLE_AUTO_COMPACT` or `autoCompactEnabled: false`.
     CompactionOff,
-    /// `idleCompaction: false`.
     IdleCompactionOff,
-    /// The sidecar did not answer the request.
     Failed,
 }
 
@@ -80,22 +61,13 @@ impl Refusal {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Claude Code's own opt-outs
-// ---------------------------------------------------------------------------
-
-/// Settings layers the session's CLI reads, highest precedence first.
 #[derive(Debug, Default)]
 pub struct ClaudeSettings {
     layers: Vec<Value>,
-    /// `~/.claude.json`, where older CLIs keep `autoCompactEnabled`.
     legacy_global: Option<Value>,
 }
 
 impl ClaudeSettings {
-    /// Read the layers for a session in `cwd`. `flag` is the settings
-    /// object Codemux passes to the CLI with `--settings`; `env` is the
-    /// environment the CLI runs with (for `CLAUDE_CONFIG_DIR` and `HOME`).
     pub fn load(cwd: &Path, flag: Option<&Value>, env: &dyn Fn(&str) -> Option<String>) -> Self {
         let home = env("HOME")
             .filter(|dir| !dir.is_empty())
@@ -144,7 +116,6 @@ impl ClaudeSettings {
         })
     }
 
-    /// The opt-out that applies, if any.
     pub fn opt_out(&self, process: &dyn Fn(&str) -> Option<String>) -> Option<Refusal> {
         let truthy = |key: &str| self.env(key, process).is_some_and(|v| is_truthy(&v));
         if truthy("DISABLE_COMPACT") || truthy("DISABLE_AUTO_COMPACT") {

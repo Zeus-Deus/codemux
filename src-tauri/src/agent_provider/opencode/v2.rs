@@ -1,9 +1,7 @@
-//! Native OpenCode 2.x wire boundary. Legacy SDK DTOs are not native-v2 DTOs.
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 
-/// Stable updates consumed by the runtime bridge; no v1 wire-defaulting.
 #[derive(Debug, Clone)]
 pub enum Update {
     Content {
@@ -180,8 +178,6 @@ impl State {
         let boundary = self.recovered_sequences.entry(session.into()).or_default();
         *boundary = (*boundary).max(seq);
     }
-    /// Claim a durable descendant terminal once per idle boundary. A live
-    /// terminal already observed before the first snapshot must not repeat.
     pub fn recover_terminal(&mut self, session: &str, boundary: Value) -> bool {
         let previous = self.recovered_idle.insert(session.into(), boundary.clone());
         if let Some(suffix) = boundary.as_str().and_then(|id| id.strip_prefix("msg_")) {
@@ -199,9 +195,6 @@ impl State {
     }
     pub fn reduce(&mut self, event: &Event) -> Result<Vec<Update>, String> {
         if let Some(session) = event.session_id() {
-            // The active snapshot can include a buffered start without enough
-            // current history to distinguish it from completed callbacks.
-            // Only newer starts or genuine new content/requests admit a turn.
             if event.kind == "session.execution.started"
                 && event
                     .sequence(session)
@@ -229,8 +222,6 @@ impl State {
             {
                 return Ok(vec![]);
             }
-            // A moving snapshot cannot cover content, but an observed durable
-            // terminal still proves older lifecycle records have settled.
             if matches!(
                 event.kind.as_str(),
                 "session.execution.started"
@@ -245,8 +236,6 @@ impl State {
                 return Ok(vec![]);
             }
         }
-        // Snapshot identities may recur with a newer partial value. Their
-        // per-item state/high-water guards, not event IDs, reconcile them.
         if !event.id.starts_with("snapshot:") {
             if !self.seen.insert(event.id.clone()) {
                 return Ok(vec![]);
@@ -272,8 +261,6 @@ impl State {
                 }
             }
             "session.execution.started" => {
-                // Message/tool identities span executions. Reconnect snapshots
-                // can complete them before their buffered live start arrives.
                 self.running.insert(session.into());
                 out.push(Update::Started);
             }
@@ -399,8 +386,6 @@ impl State {
                     }
                     _ => {}
                 }
-                // Tool completion is not child completion: background subagents
-                // can outlive both this call and the parent's execution.
                 if tool.name == "subagent" {
                     let metadata = d.get("metadata").unwrap_or(&tool.metadata);
                     if let Some(child) = metadata.get("sessionID").and_then(Value::as_str) {
@@ -412,7 +397,6 @@ impl State {
                     }
                 }
                 if tool.ended {
-                    // Keep a completion tombstone, not the finished payload.
                     *tool = Tool {
                         called: true,
                         ended: true,
@@ -431,8 +415,6 @@ impl State {
                 answer: d.get("answer").cloned(),
             }),
             "session.compaction.ended" => out.push(Update::Compacted),
-            // Busy/idle, step completion, and deprecated session.idle never
-            // settle the user turn. Execution terminals are authoritative.
             _ => {}
         }
         if self.awaiting_execution.contains_key(session)
@@ -456,8 +438,6 @@ impl State {
             .iter()
             .any(|update| matches!(update, Update::Terminal { .. }))
         {
-            // An idle doorbell may start and finish without delivering input.
-            // Retire its activity without inventing a successful user callback.
             self.awaiting_execution.remove(session);
         }
         Ok(out)
@@ -499,8 +479,6 @@ pub fn prompt_body(text: &str, files: Vec<Value>, steer: bool) -> Value {
     }
     body
 }
-/// Only native question-tool forms fit the existing question UI. Do not
-/// project auth, MCP-global, hidden, or conditional forms into chat inputs.
 pub fn question_payload(form: &Value) -> Result<Value, String> {
     if form["metadata"]["kind"] != "question" || form["sessionID"] == "global" {
         return Err(
@@ -525,8 +503,6 @@ pub fn question_payload(form: &Value) -> Result<Value, String> {
             .and_then(Value::as_str)
             .or_else(|| field.get("title").and_then(Value::as_str))
             .unwrap_or(required_str(field, "key")?);
-        // The current UI returns labels, so accepting differing option values
-        // would silently answer with the wrong token.
         let options = field
             .get("options")
             .and_then(Value::as_array)
@@ -537,8 +513,6 @@ pub fn question_payload(form: &Value) -> Result<Value, String> {
         }
         questions.push(json!({"id":field["key"],"question":question,"header":field["title"].as_str().unwrap_or(""),"multiSelect":kind=="multiselect","allowOther":field["custom"]==true,"options":options}));
     }
-    // The UI keys answers by question text. Preserve exact native keys in the
-    // outbound map and deny an unrepresentable duplicate instead of guessing.
     let unique: HashSet<_> = questions
         .iter()
         .map(|q| q["question"].as_str().unwrap())
@@ -609,9 +583,6 @@ pub fn question_answer(form: &Value, input: &Value) -> Result<Value, String> {
     Ok(Value::Object(answer))
 }
 
-/// Normalize the history boundary only; live native events use State. Native
-/// messages omit sessionID, so the client must install the requested session
-/// ID on info/parts after decoding a page (never infer it from process cwd).
 pub fn decode_session_messages(
     value: Value,
 ) -> Result<Vec<super::protocol::SessionMessage>, String> {

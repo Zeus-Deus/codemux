@@ -1,4 +1,3 @@
-/** The CLI sees one bridge tool; its target must retain native permissions. */
 import type {
   CanUseTool,
   HookCallback,
@@ -58,7 +57,6 @@ export function readEffectiveRules(value: unknown): Rules {
   }
   return result;
 }
-/** MCP settings rules match names; CLI deny specifiers may match scalar args. */
 export function matchesPluginRule(
   rule: string,
   name: string,
@@ -99,8 +97,6 @@ function cliRules(
   );
 }
 
-/** Runtime seam is deliberately checked: the pinned SDK implements getSettings
- * but omits it from Query's public type. The contract test pins that version. */
 export async function queryPermissionSettings(
   query: unknown,
 ): Promise<unknown> {
@@ -109,7 +105,6 @@ export async function queryPermissionSettings(
   return query.getSettings();
 }
 export interface PluginBridgeGuard {
-  /** Includes native calls through the shared server, not only bridge calls. */
   beginCall: () => () => void;
   authorizeCall: (args: unknown, extra: unknown) => Promise<void>;
   filterList: (result: unknown) => Promise<unknown>;
@@ -152,9 +147,6 @@ export function createPluginPermissions(input: {
     return () => {
       if (ended) return;
       ended = true;
-      // The SDK forwards a handler's result in promise continuations. Keep
-      // the server busy through those continuations so a control RPC cannot
-      // remove it ahead of its response (covered against the installed SDK).
       setTimeout(() => {
         if (generation === started) active--;
         changed();
@@ -162,8 +154,6 @@ export function createPluginPermissions(input: {
     };
   };
   const sessionRules: Rules = { allow: [], deny: [], ask: [] };
-  // The real CLI forwards this call ID in MCP's claudecode/toolUseId meta.
-  // No ticket or arguments are added to the model-facing tool schema.
   const tickets = new Map<
     string,
     {
@@ -309,8 +299,6 @@ export function createPluginPermissions(input: {
         decision: mode === "dontAsk" ? ("deny" as const) : ("ask" as const),
         reason: `Permission required for ${call.name}.`,
       };
-    // Native plugin tools carry no read-only annotation, so Plan asks even
-    // when an allow rule exists (observed with the real CLI).
     if (mode === "plan")
       return {
         decision: "ask" as const,
@@ -395,8 +383,6 @@ export function createPluginPermissions(input: {
           updatedInput: { ...args, arguments: call.args },
         };
       }
-      // The user may leave a prompt open indefinitely. Keep its ticket until
-      // they answer; Stop/rebuild still invalidates it through clearTickets.
       ticket.promptPending = true;
       const result = await input.canUseTarget(call.name, call.args, {
         ...options,
@@ -415,7 +401,6 @@ export function createPluginPermissions(input: {
         cancelCall(options.toolUseID);
         return result ?? { behavior: "deny", message: NO_CHECK };
       }
-      // Stop/rebuild invalidates an outstanding approval's old ticket too.
       if (tickets.get(options.toolUseID) !== ticket)
         throw new PluginPermissionError(APPROVAL_EXPIRED);
       const updated = {
@@ -466,7 +451,7 @@ export function createPluginPermissions(input: {
       throw new PluginPermissionError(NO_CHECK);
     const started = generation;
     const ticket = ticketFor(id, call);
-    cancelCall(id); // A ticket is consumed once, even on a failed dispatch.
+    cancelCall(id);
     if (!ticket.ready) throw new PluginPermissionError(NO_CHECK);
     const outcome = await evaluate(call, ticket.mode);
     if (generation !== started) throw new PluginPermissionError(NO_CHECK);
@@ -506,7 +491,6 @@ export function createPluginPermissions(input: {
     active = 0;
     for (const id of tickets.keys()) cancelCall(id);
   };
-  // Session rules belong to one CLI process, just like native grants.
   const resetSessionRules = () => {
     sessionRules.allow = [];
     sessionRules.deny = [];

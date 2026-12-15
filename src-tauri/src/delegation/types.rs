@@ -67,11 +67,8 @@ pub struct LocalTask {
     pub remote: Option<TaskSnapshot>,
     pub wake_state: WakeState,
     pub wake_error: Option<String>,
-    /// Read-time authority projection; never trusted for dispatch admission.
     #[serde(default)]
     pub delivery: DeliveryProjection,
-    /// Only current pending requests in this owned task; projected from the
-    /// durable ledger, never renderer-supplied dispatch authority.
     #[serde(default)]
     pub responses: Vec<ResponseProjection>,
 }
@@ -114,7 +111,6 @@ pub struct Parent {
     pub event_id: Option<i64>,
 }
 impl LocalTask {
-    /// Authority is the admitted tuple, not mutable display names or grant id.
     pub(crate) fn validate_target(&self, grant:&Grant)->Result<(),String> {
         if grant.host_id!=self.target_host_id || grant.ssh_target!=self.target_ssh_target || grant.workspace_path!=self.target_workspace_path || grant.provider!=self.provider || grant.permission_mode!=self.permission_mode {return Err("Original remote target authority changed".into());}
         Ok(())

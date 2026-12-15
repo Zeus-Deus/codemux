@@ -5,16 +5,12 @@ import type { Host, Initialize, Json, Ready, Runtime, Tool } from "./contract";
 import { object } from "./contract";
 
 export const OPENCODE_ADAPTER_VERSION = "opencode-managed-v1";
-// The isolation controls below were reviewed against this exact native source.
-// A new version must pass the native readiness test before extending this pin.
 export const OPENCODE_NATIVE_VERSION = "1.18.35";
 export const OPENCODE_NATIVE_VERSIONS = [OPENCODE_NATIVE_VERSION, "2.0.27"] as const;
 function reviewedVersion(version: string): string {
   if (!OPENCODE_NATIVE_VERSIONS.some((pin) => pin === version)) throw new Error(`Managed OpenCode requires a reviewed native version (${OPENCODE_NATIVE_VERSIONS.join(", ")})`);
   return version;
 }
-// Remove native tool/ambient discovery plugins, not policy, provider, config-agent
-// or private MCP plumbing. These are exact v2.0.27 built-in IDs.
 const V2_DISABLED_PLUGINS = [
   "opencode.tool.patch", "opencode.tool.edit", "opencode.tool.glob", "opencode.tool.grep",
   "opencode.tools", "opencode.tools.mcp-resources", "opencode.tool.question", "opencode.tool.read",
@@ -81,7 +77,6 @@ export function managedConfig(input: Initialize, url: string, token: string, ver
   };
 }
 
-/** Check the configuration of the process that will actually receive the prompt. */
 export function assertRuntime(config: unknown, agents: unknown, expected: Record<string, Json>, tools: Tool[]): void {
   if (!object(config) || !sameJson(config.permission, expected.permission)
       || !sameJson(config.mcp, expected.mcp)
@@ -97,8 +92,6 @@ export function assertRuntime(config: unknown, agents: unknown, expected: Record
   if (!object(agent) || agent.mode !== "primary" || !Array.isArray(agent.permission)) {
     throw new Error("OpenCode managed agent is missing");
   }
-  // OpenCode adds a tool-output directory exception to the agent. The session's
-  // verified final rules (below) override this and every native default.
   const wanted = sessionPermissions(tools);
   const actual = agent.permission;
   if (!actual.some((_: unknown, index: number) => sameJson(actual.slice(index, index + wanted.length), wanted))) {
@@ -106,7 +99,6 @@ export function assertRuntime(config: unknown, agents: unknown, expected: Record
   }
 }
 
-/** Private MCP endpoint; caller identity never comes from tool arguments. */
 export function privateMcp(host: Host, tools: Tool[]) {
   const token = randomBytes(32).toString("hex");
   const expected = Buffer.from(`Bearer ${token}`);
@@ -139,7 +131,6 @@ export function privateMcp(host: Host, tools: Tool[]) {
             const result = await host.request("managed/tool_call", { name: params.name, arguments: params.arguments as Json });
             return response({ content: [{ type: "text", text: JSON.stringify(result) }] });
           } catch (error) {
-            // Host validation errors explain repairable graph/scope failures.
             const message = error instanceof Error ? error.message.slice(0, 2000) : "Managed host tool rejected this call";
             return response({ isError: true, content: [{ type: "text", text: message }] });
           }
@@ -163,7 +154,6 @@ export function nativeTokens(value: unknown): Record<string, number> | undefined
   if (!numbers.every((number): number is number => typeof number === "number" && Number.isSafeInteger(number) && number >= 0)) return undefined;
   const [input = 0, output = 0, reasoning = 0, read = 0, write = 0] = numbers;
   if (!Number.isSafeInteger(input + output + reasoning + read + write)) return undefined;
-  // OpenCode's output and reasoning are disjoint. Canonical output includes reasoning.
   return { inputTokens: input, outputTokens: output + reasoning, reasoningTokens: reasoning, cacheReadTokens: read, cacheWriteTokens: write };
 }
 
@@ -211,7 +201,6 @@ export const nativeDeps: OpenCodeDeps = {
             const match = buffer.match(/(?:opencode )?server listening on (http:\/\/127\.0\.0\.1:([0-9]+))/);
             if (match && Number(match[2]) > 0 && Number(match[2]) <= 65535) {
               clearTimeout(timeout); resolve(match[1]!);
-              // Keep draining the owned child's stdout without exposing native logs.
               ready = true; buffer = "";
             }
           }
@@ -272,8 +261,6 @@ export class OpenCodeRuntime implements Runtime {
     try { await access("/etc/opencode"); throw new Error("Managed OpenCode cannot isolate administrator configuration"); }
     catch (error) { if (!object(error) || error.code !== "ENOENT") throw error; }
     for (const dir of ["home", "config", "data", "cache", "state", "tmp"]) await mkdir(join(stateDir, dir), { recursive: true, mode: 0o700 });
-    // The native loader skips dependency installation for nonwritable config
-    // directories. No plugins/tools need packages in this deliberately empty dir.
     const configDir = join(stateDir, "config", "opencode");
     await mkdir(configDir, { mode: 0o700 });
     if (process.platform === "linux") await chmod(configDir, 0o500);
@@ -331,8 +318,6 @@ export class OpenCodeRuntime implements Runtime {
           || (entry.path !== undefined && (typeof entry.path !== "string" || !isAbsolute(entry.path) || resolve(entry.path) !== entry.path || !roots.some((root) => entry.path === root || (entry.type === "document" && typeof entry.path === "string" && entry.path.startsWith(root + "/")))))
           || (entry.type === "directory" && entry.path === undefined)
           || (entry.type === "document" && (!object(entry.info) || (Object.keys(entry.info).length !== 0 && !sameJson(entry.info, expected)))))) throw new Error("OpenCode did not confirm the isolated managed configuration sources");
-    // Cold location registries are populated asynchronously. Wait for the exact
-    // required built-in plumbing; never retry a failed or ambient plugin.
     const deadline = Date.now() + 15_000;
     while (true) {
       const plugins = this.locationData(await this.request(`/api/plugin${query}`));
@@ -358,7 +343,6 @@ export class OpenCodeRuntime implements Runtime {
     const models = this.locationData(await this.request(`/api/model${query}`));
     const model = models.find((entry) => object(entry) && entry.providerID === ref.providerID && entry.id === ref.id && entry.enabled === true);
     if (!object(model) || (input.effort && (!Array.isArray(model.variants) || !model.variants.some((variant) => object(variant) && variant.id === input.effort)))) throw new Error("Managed OpenCode model or effort variant is unavailable");
-    // v2 session projection treats an omitted variant as the implicit "default".
     this.selectedModel = ref;
     const created = await this.request("/api/session", { title: "CodeMux managed workflow", location: { directory: input.cwd }, agent: AGENT, model: this.selectedModel, permissions: rules });
     const session = this.assertSessionV2(object(created) ? created.data : undefined);
@@ -470,8 +454,6 @@ export class OpenCodeRuntime implements Runtime {
             }
           } else knownTokens = false;
         }
-        // Native info.cost is calculated from catalogue rates, not an invoice.
-        // Keep observed counters but leave billed cost unknown.
         usage = { durationMs: Date.now() - started, numTurns: turns, model: config.model,
           ...(knownTokens && turns > 0 ? { tokens } : {}) };
         status = active.cancelled ? "cancelled" : "success";
@@ -479,12 +461,9 @@ export class OpenCodeRuntime implements Runtime {
       finally {
         try {
           await active.cancellation;
-          // A cancellation can arrive while the accounting continuation yields.
-          // It still owns this active turn until its terminal notification.
           if (active.cancelled) { await active.cancellation; status = "cancelled"; }
         } catch { /* Failed cancellation closes the owner below. */ }
         const notify = !this.disposed;
-        // An invalid v2 outcome/admission must not leave an unobserved loop alive.
         if (notify && status === "error" && this.version === "2.0.27") await this.dispose();
         if (this.active === active) this.active = undefined;
         if (notify) this.host.notify("complete", { turnId: input.turnId, status,
@@ -502,9 +481,6 @@ export class OpenCodeRuntime implements Runtime {
     active.cancellation = (async () => {
       try {
         if (this.version === "2.0.27") {
-          // Idle interrupt/wait cannot fence a prompt still being admitted.
-          // Confirm the dispatched admission before quiescing; an unknown ACK
-          // rejects into verified owned-runtime teardown below.
           await active.admission;
           const ack = await this.request(`/api/session/${session}/interrupt?resume=false`, undefined, undefined, "POST");
           if (!object(ack) || typeof ack.interrupted !== "boolean") throw new Error("OpenCode did not acknowledge interruption");
@@ -522,6 +498,5 @@ export class OpenCodeRuntime implements Runtime {
     this.active?.abort.abort();
     this.mcp?.stop();
     await this.native?.stop();
-    // Rust owns stateDir and removes it only after verified process-group stop.
   }
 }

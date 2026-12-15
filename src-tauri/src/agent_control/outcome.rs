@@ -1,13 +1,7 @@
-//! How a native run ended, shared by thread waits and delegation. A delegated
-//! child and the same chat seen through `thread_wait` never disagree about
-//! done, failed or needs input. This only classifies; it tracks no events.
 use crate::agent_provider::TurnStatus;
 use serde::Serialize;
 use serde_json::Value;
 
-/// Declares [`RunState`] and, for tests, `RunState::ALL` from one list, so a
-/// new state cannot be left out of `ALL`: the guide's wait-states table is
-/// checked against it (`docs_tests`).
 macro_rules! run_states {
     ($($state:ident),+ $(,)?) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -18,7 +12,6 @@ macro_rules! run_states {
 
         #[cfg(test)]
         impl RunState {
-            /// Every state, in declaration order.
             pub(crate) const ALL: &'static [Self] = &[$(Self::$state),+];
         }
     };
@@ -26,7 +19,6 @@ macro_rules! run_states {
 
 run_states!(Running, NeedsInput, Done, Failed);
 
-/// A run's terminal status as Codemux recorded it, live or persisted.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TurnEnd<'a> {
     pub kind: Option<&'a str>,
@@ -45,7 +37,6 @@ impl<'a> TurnEnd<'a> {
         Self { kind: Some(kind), subtype, message }
     }
 
-    /// A persisted `turn_completed` status, or the safe `last_turn.status`.
     pub(crate) fn of_json(status: &'a Value) -> Self {
         Self { kind: status["kind"].as_str(), subtype: status["subtype"].as_str(), message: status["message"].as_str() }
     }
@@ -59,15 +50,11 @@ impl<'a> TurnEnd<'a> {
     }
 }
 
-/// Why a finished run did not succeed. `code()` is safe for any caller;
-/// `message` may quote a provider diagnostic and never leaves Codemux.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Failure<'a> {
     NoFinalMessage,
     UsageLimit,
-    /// `outcome` is `turn_outcome`'s safe code: error, interrupted, max_turns or max_budget.
     Turn { outcome: &'static str, message: Option<&'a str> },
-    /// Codemux never saw the run end.
     WentIdle { last_text: Option<&'a str> },
 }
 
@@ -102,20 +89,15 @@ pub(crate) fn finished<'a>(end: Option<TurnEnd<'a>>, last_text: Option<&'a str>)
     RunEnd::Failed(Failure::Turn { outcome: end.outcome().1, message: end.message })
 }
 
-/// Waiting on a person (an open approval, question or secret card), unless
-/// the run already failed: nobody will take that answer.
 pub(crate) fn awaits_user(run_failed: bool, open_requests: bool) -> bool {
     !run_failed && open_requests
 }
 
 pub(crate) struct RunFacts<'a> {
-    /// The run stopped: thread_wait's legacy settle rule, or its session went
-    /// idle or moved on to a newer run without recording its end.
     pub ended: bool,
     pub end: Option<TurnEnd<'a>>,
     pub last_text: Option<&'a str>,
     pub open_requests: bool,
-    /// An armed usage-limit resume continues the work (delegation's child_busy rule).
     pub resume_armed: bool,
 }
 
@@ -164,7 +146,6 @@ mod tests {
             finished(Some(TurnEnd::of(&provider)), None),
             RunEnd::Failed(Failure::Turn { outcome: "error", message: Some("boom") })
         );
-        // An error whose subtype only names a limit is still an error, as before.
         let named = error("max_turns", "too many");
         assert_eq!(
             finished(Some(TurnEnd::of(&named)), None),
@@ -180,7 +161,6 @@ mod tests {
         );
         assert_eq!(finished(None, Some(" halfway ")), RunEnd::Failed(Failure::WentIdle { last_text: Some("halfway") }));
         assert_eq!(finished(None, None), RunEnd::Failed(Failure::WentIdle { last_text: None }));
-        // Persisted and live statuses read the same.
         let persisted = serde_json::to_value(&interrupted).unwrap();
         assert_eq!(finished(Some(TurnEnd::of_json(&persisted)), None), finished(Some(TurnEnd::of(&interrupted)), None));
         let safe = serde_json::json!({"kind": "interrupted"});

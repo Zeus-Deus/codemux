@@ -1,4 +1,3 @@
-//! Conservative native policy conversion shared by control and delegation.
 use super::{ControlError, ErrorCode};
 use crate::agent_provider::ProviderKind;
 
@@ -37,12 +36,7 @@ impl Ceiling {
             (Claude, "bypassPermissions")
             | (Codex, "danger-full-access")
             | (Cursor | Grok | Antigravity, "agent") => (2, 2, false),
-            // Hermes modes only choose file-edit approval; its terminal runs
-            // any command not on its dangerous-pattern list in every mode.
             (Hermes, "default" | "accept_edits" | "dont_ask") => (2, 2, false),
-            // OpenCode agents allow every tool by default and Codemux applies
-            // no restriction of its own. Plan only denies edit tools; its
-            // shell can still write, so plan keeps full reach plus intent.
             (OpenCode, "default") => (2, 2, false),
             (OpenCode, "plan") => (2, 2, true),
             _ => return None,
@@ -132,8 +126,6 @@ impl Ceiling {
             Codex if self.filesystem >= 1 && self.approvals >= 1 => "workspace-write",
             Codex => "read-only",
             Cursor | Antigravity if self.plan => "plan",
-            // Grok offers only Ask and Agent, neither of which keeps a Plan
-            // chat's intent; its start would turn `plan` into Ask.
             Grok if self.plan => {
                 return Err(ControlError::new(
                     ErrorCode::UnsupportedPermissionCeiling,
@@ -155,12 +147,10 @@ impl Ceiling {
         Ok(mode.into())
     }
 
-    /// Workspace startup also supports providers without native child tools.
     pub fn inherited_workspace(self, provider: ProviderKind) -> Result<Option<String>, ControlError> {
         use ProviderKind::*;
         let mode = match provider {
             Claude | Codex | Cursor | Grok | Antigravity | Hermes => Some(self.inherited(provider)?),
-            // OpenCode has no chat permission picker; its default is unset.
             OpenCode => Some(self.inherited(provider)?).filter(|mode| mode != "default"),
             _ => return Err(ControlError::new(ErrorCode::UnsupportedPermissionCeiling, "This provider has no workspace permission mapping within this chat's effective policy")),
         };

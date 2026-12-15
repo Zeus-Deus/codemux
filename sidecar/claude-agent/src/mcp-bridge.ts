@@ -1,22 +1,3 @@
-// In-process MCP facade for the Claude Agent SDK.
-//
-// Stage 3 of Step 9 — the sidecar exposes a SINGLE virtual MCP server
-// to the SDK (`Options.mcpServers["codemux"]` with `type: "sdk"`).
-// All tool definitions for every user-installed MCP that Codemux is
-// running funnel through this one server, with `mcp__<server>__<tool>`
-// names matching the prefix Rust assigns.
-//
-// Tool calls fan back out via `sendUpstreamRequest("mcp-tool-call",
-// ...)`, which the Claude session's incoming-requests task on the
-// Rust side dispatches through the registry to the right MCP child.
-//
-// Module-level (not session-level) because:
-//   * the SDK builds `Options.mcpServers` once per session, but the
-//     pending-promise routing for outbound RPC is a process-wide
-//     concern (responses arrive on stdin, not per-session).
-//   * tests can inject a fake `writeLine` and call
-//     `buildCodemuxMcpServer` directly without mounting a session.
-
 import {
   createSdkMcpServer,
   type McpSdkServerConfigWithInstance,
@@ -31,25 +12,14 @@ import {
   type PluginBridgeGuard,
 } from "./plugin-permissions.ts";
 
-/** Method name on the Rust side that handles tool dispatch. Mirrored
- *  in `src-tauri/src/agent_provider/claude/session.rs::METHOD_MCP_TOOL_CALL`. */
 export const METHOD_MCP_TOOL_CALL = "mcp-tool-call";
 
-// The host's BROWSER_RELAY_TIMEOUT is 120 seconds, including cold browser startup.
-// Give the reply the same 30-second margin as an ordinary MCP call.
 const BROWSER_REQUEST_TIMEOUT_MS = 150_000;
 
-/** Wire shape of one tool registration. Matches Rust's
- *  `commands/mcp.rs` serialization of `McpTool` (camelCase fields). */
 export interface RegisteredMcpTool {
-  /** Unprefixed tool name as the upstream MCP server returned it. */
   name: string;
-  /** `mcp__<server>__<tool>` — agent-facing identifier. The SDK
-   *  registers tools by this name; the model sees this exactly. */
   prefixedName: string;
   description: string | null;
-  /** JSON-Schema `inputSchema` from the upstream `tools/list`. We
-   *  convert to Zod for the SDK's typed handler hooks. */
   inputSchema: unknown;
   serverId: string;
 }
@@ -63,8 +33,6 @@ interface McpToolResult {
   [k: string]: unknown;
 }
 
-/** Process-wide writer hook. `main.ts` injects a real `process.stdout`
- *  writer; tests inject a capture buffer. */
 let writeLine: (line: string) => void = () => {
   throw new Error("MCP bridge writer not initialised");
 };
@@ -106,13 +74,6 @@ function toolToSdkDefinition(
   threadId?: string,
 ): SdkMcpToolDefinition {
   const inputSchema = jsonSchemaToZodShape(tool.inputSchema);
-  // Cast through `unknown`: the SDK's `SdkMcpToolDefinition<Schema>`
-  // infers the handler's `args` from `Schema`, but our schema is
-  // built dynamically so `Schema` resolves to the empty raw shape and
-  // the handler ends up typed `(args: { readonly [x: string]: never })`.
-  // The runtime contract is fine — the SDK validates with the schema
-  // we passed and forwards the parsed object — we just need to widen
-  // the type so the assignment compiles.
   const handler = (async (
     args: Record<string, unknown>,
     extra: unknown,
@@ -129,7 +90,6 @@ function toolToSdkDefinition(
       const result = await sendUpstreamRequest(
         METHOD_MCP_TOOL_CALL,
         {
-          // Route from the owning session, never from tool-controlled input.
           threadId, name: tool.prefixedName, arguments: args ?? {},
           ...(tool.prefixedName === "codemux_list_plugin_tools" ? { directPluginTools } : {}),
         },
@@ -171,10 +131,6 @@ function toolToSdkDefinition(
   };
 }
 
-/** Turn whatever the upstream returned into the canonical MCP tool
- *  result shape. The Rust dispatcher already produces this shape for
- *  successful calls; we tolerate stragglers (raw strings / non-objects)
- *  defensively. */
 function normalizeToolResult(raw: unknown): McpToolResult {
   if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
     const obj = raw as Record<string, unknown>;
@@ -246,8 +202,6 @@ function jsonSchemaPropertyToZod(prop: unknown): z.ZodTypeAny {
       ? (obj["description"] as string)
       : undefined;
 
-  // `enum` short-circuits the type check. Pure-string enums get a
-  // typed Zod enum; mixed-type enums fall through to z.unknown().
   if (Array.isArray(obj["enum"])) {
     const values = obj["enum"] as unknown[];
     if (values.length > 0 && values.every((v) => typeof v === "string")) {
@@ -277,9 +231,6 @@ function jsonSchemaPropertyToZod(prop: unknown): z.ZodTypeAny {
       base = z.array(jsonSchemaPropertyToZod(obj["items"]));
       break;
     case "object": {
-      // Nested objects: recurse into properties. For unrestricted
-      // objects with no properties declared, fall back to
-      // `z.record(z.unknown())` so the model can pass anything.
       const nested = jsonSchemaToZodShape(obj);
       if (Object.keys(nested).length === 0) {
         base = z.record(z.string(), z.unknown());
@@ -294,8 +245,6 @@ function jsonSchemaPropertyToZod(prop: unknown): z.ZodTypeAny {
   return description ? base.describe(description) : base;
 }
 
-// Test seam: re-export the writer for tests that want to assert on
-// the wire payload directly.
 export function _getWriterForTests(): (line: string) => void {
   return writeLine;
 }

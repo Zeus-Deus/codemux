@@ -1,9 +1,3 @@
-// Skill scan-path enumeration.
-//
-// Encodes the locked decisions from Stage 7 research: which directories
-// belong to which provider, which scope each path falls into, and how the
-// plugin pool gates on the `include_plugins` toggle.
-
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -15,21 +9,10 @@ pub struct ScanPaths {
     pub plugin_paths: Vec<(PathBuf, String)>,
 }
 
-/// Build the full list of paths the scanner should walk. Existence is NOT
-/// checked here for the user/project entries — the scanner is responsible
-/// for skipping missing directories silently. Plugin paths ARE filtered
-/// for existence because they're glob-derived and might match nothing.
-///
-/// `home` lets tests inject a fake home; production callers pass `None`
-/// and we use `dirs::home_dir()`.
 pub fn enumerate_scan_paths(project_root: Option<&Path>, include_plugins: bool) -> ScanPaths {
     enumerate_scan_paths_with_home(project_root, include_plugins, dirs::home_dir().as_deref())
 }
 
-/// Provider project roots inherited from parent directories of `cwd`.
-/// `enumerate_scan_paths` intentionally covers only the supplied directory
-/// because it is also the sync contract; cwd-scoped discovery and its watcher
-/// both extend that base with these ancestor roots.
 pub fn enumerate_ancestor_project_paths(cwd: &Path) -> Vec<(PathBuf, SkillProvider)> {
     let mut paths = Vec::new();
     let mut seen = HashSet::new();
@@ -56,19 +39,9 @@ pub fn enumerate_scan_paths_with_home(
     let mut project_paths: Vec<(PathBuf, SkillProvider)> = Vec::new();
     let mut plugin_paths: Vec<(PathBuf, String)> = Vec::new();
 
-    // One canonical-path ledger for the whole enumeration. Several of the
-    // roots below are commonly symlinked to one another (`~/.agents/skills`
-    // → `~/.codex/skills`, `~/.config/opencode/skills` →
-    // `~/.opencode/skills`, a project root that *is* `$HOME`). Walking both
-    // sides of such an alias would surface every skill twice, which reads
-    // as a name conflict in Settings even though it is one file on disk.
-    // Deduping here — at the single source of truth for scan paths — keeps
-    // every downstream consumer (scanner, watcher, conflict detection)
-    // honest without any of them needing to know about symlinks.
     let mut seen: HashSet<PathBuf> = HashSet::new();
 
     if let Some(home) = home {
-        // Claude user-wide.
         push_unique(
             &mut user_paths,
             &mut seen,
@@ -76,10 +49,6 @@ pub fn enumerate_scan_paths_with_home(
             SkillProvider::Claude,
         );
 
-        // Codex: legacy `~/.codex/skills/` plus OpenAI's newer
-        // `$HOME/.agents/skills/`. The scanner is responsible for
-        // excluding the `.system/` subdirectory of `~/.codex/skills/`
-        // (built-in skills, not user content).
         push_unique(
             &mut user_paths,
             &mut seen,
@@ -93,7 +62,6 @@ pub fn enumerate_scan_paths_with_home(
             SkillProvider::Codex,
         );
 
-        // OpenCode publishes two conventions for the same directory.
         push_unique(
             &mut user_paths,
             &mut seen,
@@ -107,7 +75,6 @@ pub fn enumerate_scan_paths_with_home(
             SkillProvider::Opencode,
         );
 
-        // Codemux's neutral location.
         push_unique(
             &mut user_paths,
             &mut seen,
@@ -115,9 +82,6 @@ pub fn enumerate_scan_paths_with_home(
             SkillProvider::Codemux,
         );
 
-        // Plugin-bundled Claude skills. The locked path globs are
-        // `~/.claude/plugins/marketplaces/*/plugins/*/skills`
-        // and `~/.claude/plugins/external_plugins/*/skills`.
         if include_plugins {
             for (path, slug) in enumerate_claude_plugin_paths(home) {
                 if seen.insert(canonical_key(&path)) {
@@ -172,18 +136,10 @@ pub fn enumerate_scan_paths_with_home(
     }
 }
 
-/// Identity used for alias detection. Resolves symlinks when the
-/// directory exists; falls back to the literal path when it doesn't.
-/// The fallback is deliberate — a missing directory can't alias anything,
-/// and the scanner skips it silently anyway.
 fn canonical_key(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// Append `path` unless some earlier root already resolved to the same
-/// directory. The *first* root to claim a directory wins, so enumeration
-/// order encodes precedence: user scope before project scope, and within
-/// a provider the canonical location before the alias.
 fn push_unique(
     out: &mut Vec<(PathBuf, SkillProvider)>,
     seen: &mut HashSet<PathBuf>,
@@ -195,8 +151,6 @@ fn push_unique(
     }
 }
 
-/// Whether the codex `.system/` subdirectory should be skipped during a
-/// scan of `~/.codex/skills/`. Centralized so tests can pin this rule.
 pub fn is_codex_system_dir(parent: &Path, child_name: &str) -> bool {
     if child_name != ".system" {
         return false;
@@ -217,7 +171,6 @@ pub fn is_codex_system_dir(parent: &Path, child_name: &str) -> bool {
 fn enumerate_claude_plugin_paths(home: &Path) -> Vec<(PathBuf, String)> {
     let mut out: Vec<(PathBuf, String)> = Vec::new();
 
-    // `~/.claude/plugins/marketplaces/*/plugins/*/skills`
     let marketplaces_glob = home
         .join(".claude")
         .join("plugins")
@@ -233,7 +186,6 @@ fn enumerate_claude_plugin_paths(home: &Path) -> Vec<(PathBuf, String)> {
             .map(ToString::to_string)
     }));
 
-    // `~/.claude/plugins/external_plugins/*/skills`
     let external_glob = home
         .join(".claude")
         .join("plugins")
@@ -340,7 +292,6 @@ mod tests {
     #[test]
     fn plugin_paths_excluded_when_include_plugins_false() {
         let home = fake_home();
-        // Even if the directories exist, include_plugins=false suppresses them.
         fs::create_dir_all(
             home.path()
                 .join(".claude/plugins/marketplaces/example/plugins/foo/skills"),
@@ -405,16 +356,12 @@ mod tests {
         assert!(is_codex_system_dir(&parent, ".system"));
         assert!(!is_codex_system_dir(&parent, "imagegen"));
 
-        // Different parent layout — must not match.
         let other = PathBuf::from("/home/user/.claude/skills");
         assert!(!is_codex_system_dir(&other, ".system"));
     }
 
     #[test]
     fn opencode_dedupes_when_paths_resolve_to_same_dir() {
-        // We can't easily symlink-test on every filesystem, but we can at
-        // least verify that two distinct paths both make it in when there
-        // is no symlink relationship.
         let home = fake_home();
         let paths = enumerate_scan_paths_with_home(None, false, Some(home.path()));
         let opencode: Vec<_> = paths
@@ -443,7 +390,6 @@ mod tests {
             .iter()
             .filter(|(_, p)| matches!(p, SkillProvider::Opencode))
             .collect();
-        // Symlink resolves to the same target — only one entry survives.
         assert_eq!(opencode.len(), 1);
     }
 
@@ -452,9 +398,6 @@ mod tests {
     fn codex_dedupes_when_agents_symlinks_to_codex() {
         use std::os::unix::fs::symlink;
 
-        // `~/.agents/skills -> ~/.codex/skills` is a common way to serve
-        // both Codex conventions from one directory. Scanning both would
-        // double every Codex skill and read as a name conflict.
         let home = fake_home();
         let real = home.path().join(".codex").join("skills");
         fs::create_dir_all(&real).unwrap();
@@ -469,7 +412,6 @@ mod tests {
             .map(|(p, _)| p.clone())
             .collect();
         assert_eq!(codex.len(), 1);
-        // The canonical root wins because it is enumerated first.
         assert!(codex[0].ends_with(".codex/skills"));
     }
 
@@ -478,8 +420,6 @@ mod tests {
     fn project_root_aliasing_home_does_not_duplicate_user_paths() {
         use std::os::unix::fs::symlink;
 
-        // A project whose `.claude/skills` symlinks at the user-wide one
-        // must not yield the same directory under both scopes.
         let home = fake_home();
         let user_skills = home.path().join(".claude").join("skills");
         fs::create_dir_all(&user_skills).unwrap();
@@ -489,7 +429,6 @@ mod tests {
         symlink(&user_skills, project.path().join(".claude").join("skills")).unwrap();
 
         let paths = enumerate_scan_paths_with_home(Some(project.path()), false, Some(home.path()));
-        // User scope claimed it first; the project alias is dropped.
         assert!(paths
             .project_paths
             .iter()

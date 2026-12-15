@@ -25,24 +25,14 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 use super::paths::{enumerate_ancestor_project_paths, enumerate_scan_paths};
 
-/// Coalesce-window for raw filesystem events. 300ms is comfortably
-/// above the typical write+close burst from text editors but short
-/// enough that a real save → refresh feels instant.
 const DEBOUNCE_MS: u64 = 300;
 
-/// Tauri event name the frontend listens for.
 pub const SKILLS_CHANGED_EVENT: &str = "skills-changed";
 
 fn changes_inventory(event: &Event) -> bool {
-    // Linux reports opening a file as an Access event. Discovery itself
-    // reads SKILL.md files, so treating reads as changes cancels its own
-    // first load (and can repeatedly trigger cloud sync).
     event.need_rescan() || !matches!(event.kind, EventKind::Access(_))
 }
 
-/// Holds the live watcher (None when not running) plus the debounce
-/// timestamp so multiple watch threads share a single window. Wrapped
-/// in a single Mutex so the lock acquisition stays trivial.
 #[derive(Default)]
 pub struct SkillsWatcherState {
     inner: Mutex<SkillsWatcherInner>,
@@ -59,9 +49,6 @@ impl SkillsWatcherState {
         Self::default()
     }
 
-    /// Start (or restart) the watcher with paths derived from the
-    /// current project root + plugin-toggle. Drops any existing
-    /// watcher first — idempotent across repeated calls.
     pub fn start<R: Runtime>(
         &self,
         app: AppHandle<R>,
@@ -72,7 +59,6 @@ impl SkillsWatcherState {
             .inner
             .lock()
             .map_err(|e| format!("lock poisoned: {e}"))?;
-        // Drop the old watcher first; notify watchers stop watching on Drop.
         inner.watcher = None;
 
         let paths = collect_paths(project_root.as_deref(), include_plugins);
@@ -81,8 +67,6 @@ impl SkillsWatcherState {
         let last_emit_for_closure = Arc::clone(&last_emit);
 
         let mut watcher = recommended_watcher(move |res: notify::Result<Event>| {
-            // notify's callback runs on a background thread it owns;
-            // we only do cheap work here (debounce check + emit).
             let Ok(event) = res else {
                 return;
             };
@@ -92,11 +76,11 @@ impl SkillsWatcherState {
             let now = Instant::now();
             let mut last = match last_emit_for_closure.lock() {
                 Ok(l) => l,
-                Err(_) => return, // poisoned — give up quietly
+                Err(_) => return,
             };
             if let Some(prev) = *last {
                 if now.duration_since(prev) < Duration::from_millis(DEBOUNCE_MS) {
-                    return; // inside the debounce window — drop
+                    return;
                 }
             }
             *last = Some(now);
@@ -106,8 +90,6 @@ impl SkillsWatcherState {
                     .state::<crate::skills::inventory::SkillInventoryService>()
                     .invalidate()
                     .await;
-                // An open picker may refetch immediately on this event.
-                // Clear the backend cache before inviting that refetch.
                 let _ = app_for_invalidation.emit(SKILLS_CHANGED_EVENT, ());
             });
         })
@@ -115,8 +97,6 @@ impl SkillsWatcherState {
 
         let mut watched = 0usize;
         for path in paths {
-            // Missing paths are normal (user hasn't created
-            // ~/.codex/skills/ yet, etc.). Skip silently.
             if !path.exists() {
                 continue;
             }
@@ -128,8 +108,6 @@ impl SkillsWatcherState {
             }
         }
 
-        // Sync the inner debounce window with the closure's so a
-        // future stop+start preserves the debounce continuity.
         if let Ok(closure_last) = last_emit.lock() {
             inner.last_emit = *closure_last;
         }
@@ -190,15 +168,8 @@ mod tests {
         }
     }
 
-    // Walks the same enumeration `start` would call. Confirms missing
-    // paths get filtered out before we ever ask `notify` to watch them
-    // (avoids spurious watch errors on machines without all providers
-    // installed).
     #[test]
     fn collect_paths_skips_nonexistent_dirs_via_existence_check() {
-        // collect_paths itself doesn't filter — that's done inside
-        // `start`. But `enumerate_scan_paths` returns paths regardless,
-        // so we should at least verify it returns something to watch.
         let project = TempDir::new().unwrap();
         fs::create_dir_all(project.path().join(".claude/skills")).unwrap();
         let paths = collect_paths(Some(project.path()), false);
@@ -216,9 +187,6 @@ mod tests {
         assert!(paths.contains(&inherited));
     }
 
-    // The debounce window is checked inline; verify the const itself
-    // hasn't drifted to something unreasonable. Refactors can update
-    // this; gives a single source of truth for the window guarantee.
     #[test]
     fn debounce_window_is_a_sane_default() {
         assert!((100..=1000).contains(&DEBOUNCE_MS));

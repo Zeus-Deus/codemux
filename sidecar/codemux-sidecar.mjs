@@ -43,7 +43,6 @@ const programs = {
 const { role, argv, source } = selectRole(process.argv, process.env);
 
 if (!Object.hasOwn(programs, role)) {
-  // stdout belongs to each program's protocol; diagnostics go to stderr.
   const from = source === "environment" ? ` from ${ROLE_ENV}` : "";
   process.stderr.write(
     `codemux-sidecar: unknown role "${role}"${from} (expected one of: ${ROLES.join(", ")})\n`,

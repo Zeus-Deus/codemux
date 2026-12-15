@@ -207,8 +207,6 @@ async fn review_r3_grok_terminal_survives_interrupt_during_standard_response_gra
     }));
     let mut events = provider.event_stream();
     let sent = provider.send_turn(input).await.unwrap();
-    // This fixture marker follows the durable terminal on the same ordered
-    // notification stream. No standard session/prompt response will arrive.
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             match events.next().await {
@@ -236,8 +234,6 @@ async fn review_r3_grok_terminal_survives_interrupt_during_standard_response_gra
     db.recover_message_deliveries("restart").unwrap();
     let recovered = db.message_delivery("grok-terminal").unwrap().unwrap();
 
-    // Reusing the same session also catches unnecessary child shutdown and
-    // stale cancellation leaking into the next prompt.
     let next = provider.send_turn(serde_json::from_value(json!({
         "thread_id": thread, "text": "process boundary follow-up"
     })).unwrap()).await;
@@ -270,7 +266,6 @@ async fn review_r3_grok_terminal_survives_interrupt_during_standard_response_gra
     assert!(matches!(next_status, Ok(TurnStatus::Success)), "follow-up must complete on the same child: {next_status:?}");
 }
 
-// Capture the actual native Channel serializer, never a hand-built DTO.
 fn mario_channel(app: &tauri::AppHandle<tauri::test::MockRuntime>, thread: &str) -> Arc<std::sync::Mutex<Vec<serde_json::Value>>> {
     let events: Arc<std::sync::Mutex<Vec<serde_json::Value>>> = Default::default();
     let output = events.clone();
@@ -438,8 +433,6 @@ fn mario_r4_early_single_owner_approval_correlates_without_child_identity_adopti
         request_kind:"tool_approval".into(),payload:json!({}),tool_use_id:None,subagent_id:Some("child".into()),
     });
     assert!(state.thread_runtime("orphan-child").unwrap().turn_id.is_none());
-    // The fresh native send ACK, not that child callback, establishes the
-    // parent while retaining the already-actionable callback and its phase.
     state.record_accepted_turn("orphan-child", &TurnStartResult {turn_id:TurnId("fresh-parent".into()),queued_id:None,steered:false});
     let view = state.thread_runtime("orphan-child").unwrap();
     assert_eq!(view.turn_id.as_deref(), Some("fresh-parent"));
@@ -474,8 +467,6 @@ fn mario_save_receipt(label: &str, value: &serde_json::Value) {
     }
 }
 
-// Scheduling-only test adapter. Native Cursor/ACP still owns all queue,
-// callback, guard, prompt and child lifecycle behavior.
 #[cfg(unix)]
 #[derive(Debug)]
 struct MarioQueueGate {
@@ -636,8 +627,6 @@ async fn mario_r3_queue_boundary(mode: &str) {
     let recovered_db = app.state::<crate::database::DatabaseStore>().control_fixture_snapshot(&snapshot);
     let rows: Vec<serde_json::Value> = recovered_db.list_agent_chat_messages(thread).iter().map(|p|serde_json::from_str(p).unwrap()).collect();
     let fanout = channel.lock().unwrap().clone();
-    // Cleanup cannot rewrite the frozen crash boundary. The actor remains
-    // unchanged; its real Stop reaps the synthetic peer after snapshotting.
     bridge.abort();let _ = bridge.await;
     let peer_pid: u32 = std::fs::read_to_string(rig.join("peer-pid")).unwrap().parse().unwrap();
     provider.stop_session(ThreadId(thread.into())).await.unwrap();
@@ -675,8 +664,6 @@ async fn mario_r3_queue_boundary(mode: &str) {
     assert!(!fanout.iter().any(|r|r["event"]["type"]=="native_queue_control"), "control journal is not an actor event");
 }
 
-// The only substituted seam is provider discovery/session construction. All
-// sends, FIFO drain, HTTP/SSE translation, native guards, bridge and DB are real.
 struct RecoveryOpenCode {
     session: Arc<crate::agent_provider::opencode::OpenCodeSession>,
     tx: tokio::sync::broadcast::Sender<crate::agent_provider::ProviderRuntimeEvent>,
@@ -797,7 +784,6 @@ async fn recovery_opencode_boundary(complete_b: bool) {
     let recovered_db = app.state::<crate::database::DatabaseStore>().control_fixture_snapshot(&snapshot);
     let rows:Vec<serde_json::Value> = recovered_db.list_agent_chat_messages(thread).iter().map(|p|serde_json::from_str(p).unwrap()).collect();
     let fanout = channel.lock().unwrap().clone();
-    // Freeze before cleanup; shutdown cannot manufacture a terminal in it.
     bridge.abort();let _ = bridge.await;
     provider.stop_session(ThreadId(thread.into())).await.unwrap();
     server.abort();let _ = server.await;
@@ -843,8 +829,6 @@ async fn review5479417968_immediate_envelope_and_late_steering_remain_one_comple
     let send_app = app.handle().clone();let send_thread=thread.to_string();
     let send = tokio::spawn(async move {agent_chat::send_desktop_turn(send_app,ProviderKind::Claude,serde_json::from_value(json!({"thread_id":send_thread,"text":"immediate visible","client_nonce":"immediate-nonce"})).unwrap()).await.unwrap()});
     tokio::time::timeout(std::time::Duration::from_secs(5),entered.notified()).await.unwrap();
-    // Scheduling-only synthetic completion before the mock send's ACK. The
-    // real command must still correlate its late visible envelope by ID.
     agent_chat::forward_event(app.handle(),ProviderRuntimeEvent::TurnCompleted {thread_id:ThreadId(thread.into()),turn_id:TurnId("mock-turn".into()),status:TurnStatus::Success,usage:None});
     release.notify_one();let result=send.await.unwrap();assert_eq!(result.turn_id.0,"mock-turn");
     agent_chat::forward_event(app.handle(),ProviderRuntimeEvent::TurnQueued {provenance: Default::default(),thread_id:ThreadId(thread.into()),queued_id:"cancel-me".into(),text:"must not replay".into(),client_nonce:None});
@@ -980,7 +964,6 @@ async fn review_l5_identical_retry_recovers_receipt_after_pane_close() {
     let mut conflict = args;
     conflict["message"] = json!("Changed dispatch");
     assert_eq!(execute(app.handle(), &ControlCaller::trusted(), "thread_send", conflict).await.unwrap_err().code, "request_key_conflict");
-    // Availability changes must not hide a launch receipt either.
     app.state::<NativeControlState>().fixture_capabilities.lock().unwrap().remove(&crate::agent_provider::ProviderKind::Claude);
     assert_eq!(execute(app.handle(), &ControlCaller::trusted(), "thread_launch", launch_args).await.unwrap()["operation_id"], launch["operation_id"]);
     assert_eq!(provider.calls.snapshot().iter().filter(|c| matches!(c, mock_agent_provider::MockCall::SendTurn(_, _))).count(), 1);
@@ -1068,7 +1051,6 @@ async fn review_s4_outside_approval_handle_survives_no_provider_id_recycling() {
     app.state::<NativeControlState>().observe_event(&request());
     let target = json!({"workspace_id":workspace,"thread_id":thread});
     let before = execute(app.handle(), &ControlCaller::trusted(), "thread_status", target.clone()).await.unwrap()["pending_approvals"][0]["request_id"].clone();
-    // Process B starts with new state and the same first provider-local id.
     let _old_state = app.unmanage::<NativeControlState>().unwrap();
     app.manage(NativeControlState::default());
     app.state::<NativeControlState>().observe_event(&request());
@@ -1140,10 +1122,6 @@ async fn capabilities_discover_provider_owned_models_and_operations() {
     assert!(provider.calls.snapshot().is_empty(), "metadata must not launch a coding session");
 }
 
-/// Naming a provider targets it, as a launch does: a catalog the composer
-/// has not cached yet is discovered, so an outside agent can pick an exact
-/// model id before its first launch. Discovery starts no coding session, and
-/// listing every provider still reads caches only.
 #[tokio::test]
 async fn naming_a_provider_discovers_its_uncached_catalog() {
     use crate::agent_provider::ProviderKind::Claude;
@@ -1163,9 +1141,6 @@ async fn naming_a_provider_discovers_its_uncached_catalog() {
     assert!(provider.calls.snapshot().is_empty(), "discovery must not launch a coding session");
 }
 
-/// Discovery can start a provider's CLI or an ACP session, so only a caller
-/// that may start threads gets it. A read-only one naming a provider with a
-/// cold cache reads caches only, and Codemux starts nothing for it.
 #[tokio::test]
 async fn read_only_callers_naming_a_provider_start_no_discovery() {
     use crate::agent_provider::ProviderKind::Claude;
@@ -1241,7 +1216,6 @@ async fn interrupt_reaches_native_provider_without_deleting_thread_or_pane() {
     })).await.unwrap();
     let launched = settle_operation(&app,&launched).await;
     let thread = launched["thread_id"].as_str().unwrap();
-    // Controller interrupt selects an existing run; an idle session has none.
     let idle = execute(app.handle(), &ControlCaller::trusted(), "thread_interrupt", json!({
         "workspace_id":workspace,"thread_id":thread,"client_request_id":"interrupt-idle",
     })).await.unwrap();
@@ -1295,8 +1269,6 @@ async fn wait_is_bounded_and_never_mistakes_missing_runtime_for_completion() {
     let (app, provider, _root, workspace) = fixture().await;
     let db = app.state::<crate::database::DatabaseStore>();
     db.upsert_agent_chat_session("wait-thread", &workspace, None, "claude").unwrap();
-    // A run on record with no runtime behind it. A thread with no run at all
-    // has nothing to wait for and reads done (wait_tests).
     db.append_agent_chat_message("wait-thread", &json!({"type":"user_message","thread_id":"wait-thread","text":"Wait fixture task"}).to_string()).unwrap();
     let response = execute(app.handle(), &ControlCaller::trusted(), "thread_wait", json!({
         "workspace_id":workspace,"thread_id":"wait-thread","timeout_ms":20,
@@ -1588,8 +1560,6 @@ async fn orchestration_message_stop_queue_release_rearms_retained_checkpoint() {
         db.stop_message_deliveries(thread).unwrap();
         assert!(checkpoint.authorize_dispatch().is_err());
         if send_now {
-            // The mock has no queue implementation; the command must still
-            // re-arm before handing control to the provider's release path.
             let _=crate::commands::agent_chat::agent_chat_send_queued_turn_now(app.handle().clone(),ProviderKind::Claude,ThreadId(thread.into()),"b".into(),None).await;
         } else {
             crate::commands::agent_chat::send_desktop_turn(app.handle().clone(),ProviderKind::Claude,serde_json::from_value(json!({"thread_id":thread,"text":"C","client_nonce":"c"})).unwrap()).await.unwrap();
@@ -1668,7 +1638,6 @@ async fn orchestration_message_controller_checks_authority_and_binding_before_ad
     let args=json!({"workspace_id":workspace,"thread_id":"unbound","client_request_id":"must-not-admit","message":"brief"});
     let error=execute(app.handle(),&ControlCaller::trusted(),"thread_send",args.clone()).await.unwrap_err();
     assert_eq!(error.code,"thread_not_bound");
-    // Calling the service itself exercises its own pre-admission guard.
     app.manage(crate::mcp_connector::McpConnectorState::default());
     app.manage(crate::web_remote::WebRemoteState::default());
     let caller=ControlCaller::outside("revoked-client".into(),"missing-grant".into(),ControlAccess::FullAccess);
@@ -1699,11 +1668,8 @@ async fn orchestration_message_remote_result_retry_uses_first_admitted_payload()
     let receipt=execute(app.handle(),&ControlCaller::trusted(),"thread_launch",json!({"workspace_id":workspace,"client_request_id":"remote-launch","provider":"claude","permission_mode":"default"})).await.unwrap();
     let launched=settle_operation(&app,&receipt).await; let thread=launched["thread_id"].as_str().unwrap();
     provider.fail_next_send(crate::agent_provider::ProviderError::ValidationError {message:"before bytes".into()});
-    // Exercise canonical retry rendering at intake. The actual remote journal
-    // guard is separately covered by delegation integration tests.
     let make=|text:&str|serde_json::from_value(json!({"thread_id":thread,"text":text,"client_nonce":"delegation:remote-id"})).unwrap();
     let mut context=super::delivery::SendContext::new(crate::commands::agent_chat::TurnOrigin::RemoteDelegation);
-    // A missing remote journal task rejects before send but after admission.
     let _=crate::commands::agent_chat::send_turn_with_context(app.handle().clone(),crate::agent_provider::ProviderKind::Claude,make("first rendering"),context.clone()).await;
     context.provenance.sender_title=Some("later mutable title".into());
     let error=crate::commands::agent_chat::send_turn_with_context(app.handle().clone(),crate::agent_provider::ProviderKind::Claude,make("changed rendering"),context).await.unwrap_err();
@@ -1824,7 +1790,6 @@ async fn orchestration_message_disposed_wake_emits_no_warning_or_draft_restorati
     assert!(!events.iter().any(|e|matches!(e["event"]["type"].as_str(),Some("runtime_warning"|"queued_turn_cancelled"))));
 }
 
-// The peer is a Python script made executable with Unix permissions.
 #[cfg(unix)]
 #[tokio::test(flavor="multi_thread",worker_threads=2)]
 async fn orchestration_message_real_acp_machine_send_cannot_release_stopped_explicit_queue() {
@@ -1857,7 +1822,6 @@ async fn orchestration_message_real_acp_machine_send_cannot_release_stopped_expl
     }).await.unwrap();
     let b=db.message_delivery_for_message(thread,"held-B").unwrap().unwrap();
     assert_eq!(b.state,"held");assert!(!b.attempted);
-    // A fresh human action re-arms B, which is still in the adapter queue.
     crate::commands::agent_chat::send_desktop_turn(app.handle().clone(),ProviderKind::Cursor,send("human-D")).await.unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(3),async {
         while !db.message_delivery_for_message(thread,"held-B").unwrap().unwrap().attempted { tokio::time::sleep(std::time::Duration::from_millis(10)).await; }
@@ -1885,14 +1849,10 @@ async fn orchestration_message_controller_queue_release_refreshes_only_stop_fenc
     assert!(checkpoint.authorize_dispatch().is_err());
     crate::commands::agent_chat::send_desktop_turn(app.handle().clone(),ProviderKind::Claude,serde_json::from_value(json!({"thread_id":thread,"text":"human C","client_nonce":"release-C"})).unwrap()).await.unwrap();
     checkpoint.authorize_dispatch().unwrap();
-    // A later provider restart/rebind is not a human release of another Stop.
     gate.cancel();
     assert!(checkpoint.authorize_dispatch().is_err());
 }
 
-/// A connector client holding a live grant, as `validate_caller` sees it. This
-/// starts the connector's own listener on a free loopback port; call
-/// `connector_off` when done.
 pub(crate) async fn connector_caller(app: &tauri::App<tauri::test::MockRuntime>, client_id: &str, grant_id: &str, access: ControlAccess) -> ControlCaller {
     app.manage(crate::mcp_connector::McpConnectorState::default());
     let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1909,14 +1869,10 @@ pub(crate) async fn connector_caller(app: &tauri::App<tauri::test::MockRuntime>,
     caller
 }
 
-/// Stops the listener `connector_caller` started.
 pub(crate) fn connector_off(app: &tauri::App<tauri::test::MockRuntime>) {
     crate::mcp_connector::agent_connector_set_config(app.handle().clone(),false,None,None).unwrap();
 }
 
-/// Saves Remote Access as switched on, as it is while a person uses a paired
-/// device, without binding a listener. Call it before anything reads the
-/// Remote Access config, which loads the saved one once.
 pub(crate) fn web_remote_on(app: &tauri::App<tauri::test::MockRuntime>) {
     let config = crate::web_remote::WebRemoteConfig { enabled: true, ..Default::default() };
     crate::web_remote::save_config_to_db(&app.state::<crate::database::DatabaseStore>(), &config).unwrap();
@@ -1971,7 +1927,6 @@ async fn orchestration_message_stop_with_disposed_queue_and_inactive_session_set
     let cursor=Arc::new(crate::agent_provider::cursor::CursorAgentProvider::new(crate::agent_provider::cursor::CursorProviderConfig {binary:"unused-synthetic-peer".into(),event_channel_capacity:16,mcp_registry:None}));
     app.state::<crate::commands::agent_chat::ProviderRegistry>().set_cursor(cursor).await;
     let db=app.state::<crate::database::DatabaseStore>();
-    // A late provider ACK can outlive a deleted/inactive persisted session.
     db.admit_message_delivery("wake","inactive","wake",&json!({"origin":"pr_watch"}),"old",0,None,true).unwrap();
     db.stop_message_deliveries("inactive").unwrap();
     db.finish_message_delivery("wake","queued",Some(&json!({"queued_id":"late-wake"})),None).unwrap();
@@ -2349,8 +2304,6 @@ async fn native_callers_workspace_launch_routes_and_keeps_admitted_thread_author
     let result=native::call(app.handle().clone(),actor.clone(),"workspace_launch".into(),json!({"title":"","message":"A complete fixture brief"})).await.unwrap();
     assert_eq!(result["isError"],true);assert!(result.to_string().contains("title"));
     assert!(!result.to_string().contains("unsupported_operation"));
-    // The host admits the same authenticated principal before handing startup
-    // to PreparedWorkspaceChat; pane changes cannot revoke accepted startup.
     app.state::<crate::database::DatabaseStore>().set_setting("agents.cross_provider_delegation","true").unwrap();
     let mut caller=native::qualify(app.handle(),&actor).await.unwrap();
     let admission=app.state::<crate::database::DatabaseStore>().admit_control_operation(&caller.principal,"workspace-launch","workspace_launch","payload",&app.state::<NativeControlState>().epoch,Some(&workspace),None).unwrap();
@@ -2465,7 +2418,6 @@ async fn native_callers_round2_stop_revokes_live_descendants_before_interrupts()
     let tasks_before = db.delegation_tasks(None).unwrap().len();
     let chats_before = db.control_thread_ids(&workspace, None, 100).unwrap();
     on_thread_stopped(app.handle(), "stopped-parent", StopKind::Stop);
-    // No yield or provider acknowledgement between Stop and these calls.
     for (name, args) in [
         ("delegate_task", json!({"provider":"claude","title":"Late child","task":"This task must never be admitted after Stop","client_request_id":"late-task"})),
         ("thread_launch", json!({"title":"Late chat","client_request_id":"late-launch"})),
@@ -2572,7 +2524,6 @@ async fn native_callers_round2_workspace_launch_inherits_lower_modes_and_keeps_p
         let refused = host.call(&caller, "mcp__codemux__workspace_launch", &json!({"title":"Over budget", "message":"This must fail before starting"})).unwrap();
         assert_eq!(refused["isError"], true, "{refused}");
         assert!(refused.to_string().contains("6 new-work admissions"), "{refused}");
-        // Only this test's checkout is removed; its repository is a TempDir.
         git(&["worktree","remove","--force",input.cwd.to_str().unwrap()]);
         std::fs::remove_dir(input.cwd.parent().unwrap()).unwrap();
     }
@@ -2588,8 +2539,6 @@ async fn native_callers_round3_workspace_provider_listing_matches_ceiling_dispat
             assert!(std::process::Command::new("git").current_dir(root.path()).args(args).output().unwrap().status.success());
         }
         let mut control = native::qualify(app.handle(), &actor).await.unwrap();
-        // Discovery must use the qualified ceiling, even if the callback's
-        // cached mode is broader than the effective turn policy.
         let caller = HostCaller {control:Some(control.clone()), thread_id:thread, provider:ProviderKind::Claude, workspace_id:Some(workspace), permission_mode:Some("bypassPermissions".into())};
         let host = crate::commands::workspace_launch::WorkspaceLaunchHost::with_install_check(app.handle().clone(), |_|true);
         let tools = host.tools_for(&caller);
@@ -2604,7 +2553,6 @@ async fn native_callers_round3_workspace_provider_listing_matches_ceiling_dispat
             let opencode = Arc::new(mock_agent_provider::MockAgentProvider::new(ProviderKind::OpenCode));
             app.state::<crate::commands::agent_chat::ProviderRegistry>().set_opencode(opencode.clone()).await;
             app.state::<NativeControlState>().fixture_capabilities.lock().unwrap().insert(ProviderKind::OpenCode, crate::agent_provider::opencode::capabilities::opencode_stage1_placeholder());
-            // Exercise actual preparation and startup, not just the enum.
             let admitted = app.state::<crate::database::DatabaseStore>().admit_control_operation(&control.principal, "opencode-workspace", "workspace_launch", "payload", &app.state::<NativeControlState>().epoch, None, Some("opencode-child")).unwrap();
             control.admitted = Some(AdmittedAuthority::Operation {operation_id:admitted.receipt.operation_id});
             let prepared = service::PreparedWorkspaceChat::prepare_selected(app.handle(), &control, ProviderKind::OpenCode, None, "", "OpenCode workspace".into(), "A complete OpenCode brief".into(), None, None).await.unwrap();
@@ -2621,8 +2569,6 @@ async fn native_callers_round3_workspace_provider_listing_matches_ceiling_dispat
 async fn native_callers_round2_dispatch_stop_fence_survives_late_callback_capture() {
     let (app, _, _root, workspace, thread, authority, actor) = native_caller_fixture("default").await;
     let db = app.state::<crate::database::DatabaseStore>();
-    // Model the interval after durable Stop but before native invalidation.
-    // Capturing callback identity now must retain the turn's old generation.
     db.stop_message_deliveries(&thread).unwrap();
     db.resume_message_delivery_thread(&thread).unwrap();
     actor.permit.identity().unwrap().verify(&thread).unwrap();
@@ -2659,8 +2605,6 @@ async fn native_launch_without_workspace_gets_its_own_titled_child_workspace() {
     use crate::agent_provider::ProviderKind;
     let (app, _, root, workspace, _thread, _authority, actor) = native_caller_fixture("bypassPermissions").await;
     let state = app.state::<crate::state::AppStateStore>();
-    // The caller sits in a linked worktree; the project's protected main
-    // checkout is open and already holds an unrelated chat.
     let main_dir = tempfile::tempdir().unwrap();
     let main_root = main_dir.path().display().to_string();
     let main = state.create_empty_workspace_at_path(main_dir.path().to_path_buf()).0;
@@ -2684,7 +2628,6 @@ async fn native_launch_without_workspace_gets_its_own_titled_child_workspace() {
         assert_eq!(outcome["workspace_id"], child);
         assert_ne!(child, workspace);
         assert_ne!(child, main);
-        // A retry reuses the receipt and creates nothing new.
         let retry = super::native::call(app.handle().clone(), actor.clone(), "thread_launch".into(), args).await.unwrap();
         assert_eq!(retry["operation_id"], receipt["operation_id"]);
         assert_eq!(retry["workspace_id"], child);
@@ -2700,7 +2643,6 @@ async fn native_launch_without_workspace_gets_its_own_titled_child_workspace() {
         assert_eq!(ws.tabs.len(), 1);
         assert_eq!(ws.tabs[0].title, title);
         assert_eq!(ws.surfaces[0].title, title);
-        // Its chat is selected inside it, so opening it shows the chat.
         assert_eq!(ws.active_tab_id, ws.tabs[0].tab_id);
         assert_eq!(ws.active_surface_id, ws.surfaces[0].surface_id);
         assert_eq!(ws.tabs[0].surface_id.as_ref(), Some(&ws.active_surface_id));
@@ -2714,7 +2656,6 @@ async fn native_launch_without_workspace_gets_its_own_titled_child_workspace() {
     assert_eq!(state.snapshot().active_workspace_id.0, workspace, "launches never take focus");
     assert_eq!(serde_json::to_value(state.find_workspace(&main).unwrap()).unwrap(), root_before, "the main checkout is untouched");
 
-    // A batch without a workspace gets one child workspace per chat.
     let batch = super::native::call(app.handle().clone(), actor.clone(), "create_threads".into(), json!({"client_request_id":"batch-1","threads":[{"provider":"claude","title":"Batch one"},{"provider":"claude","message":"Look at the parser\nand more"}]})).await.unwrap();
     let receipts = batch["threads"].as_array().unwrap();
     assert_eq!(receipts.len(), 2, "{batch}");
@@ -2726,7 +2667,6 @@ async fn native_launch_without_workspace_gets_its_own_titled_child_workspace() {
     }
     assert_eq!(state.snapshot().workspaces.len(), count_before + 4);
 
-    // An explicit workspace keeps the tab placement, titled as requested.
     let tabs_before = state.find_workspace(&workspace).unwrap().tabs.len();
     let receipt = super::native::call(app.handle().clone(), actor.clone(), "thread_launch".into(), json!({"workspace_id":workspace,"provider":"claude","title":"Explicit tab"})).await.unwrap();
     assert_eq!(settle_native(&app, &actor, &receipt).await["state"], "succeeded");
@@ -2758,7 +2698,6 @@ async fn delegated_children_get_child_workspaces_that_close_with_the_parent() {
     let child = task.workspace_id.clone();
     assert_eq!(db.delegation_tasks(Some(&thread)).unwrap().len(), 1);
 
-    // Its own workspace, nested under the parent's, in the same folder.
     let ws = state.find_workspace(&child).unwrap();
     assert_ne!(child, workspace);
     assert_eq!(ws.parent_workspace_id.as_deref(), Some(workspace.as_str()));
@@ -2771,7 +2710,6 @@ async fn delegated_children_get_child_workspaces_that_close_with_the_parent() {
     assert_eq!(state.workspace_id_for_pane(&pane).as_deref(), Some(child.as_str()));
     assert_eq!(state.find_workspace(&workspace).unwrap().tabs.len(), parent_tabs, "no tab in the parent's workspace");
 
-    // An independent launch is not owned and survives the parent's close.
     let launch = super::native::call(app.handle().clone(), actor.clone(), "thread_launch".into(), json!({"provider":"claude","title":"Independent"})).await.unwrap();
     assert_eq!(settle_native(&app, &actor, &launch).await["state"], "succeeded");
     let independent = launch["workspace_id"].as_str().unwrap().to_string();
@@ -2975,9 +2913,6 @@ async fn all_provider_queued_launch_keeps_delivery_authority_after_receipt_succe
     assert!(provider.calls.snapshot().iter().all(|c|!matches!(c,mock_agent_provider::MockCall::SendTurn(..))));
 }
 
-/// Hermes runs a configured profile. workspace_launch carries the profile
-/// through preparation: a Hermes chat keeps its own, a full-access chat of
-/// another provider names one, and lower ceilings are never offered Hermes.
 #[tokio::test]
 async fn all_provider_workspace_launch_carries_hermes_profiles() {
     use crate::agent_provider::ProviderKind;
@@ -2993,7 +2928,6 @@ async fn all_provider_workspace_launch_carries_hermes_profiles() {
     git(&["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "base"]);
     app.manage(crate::terminal::PtyState::default());
     app.manage(crate::presets::PresetStoreState::new(&app.state::<crate::database::DatabaseStore>()));
-    // A configured Hermes with a default and a `coder` profile; no process runs.
     let hermes_home = tempfile::tempdir().unwrap();
     let installation = hermes_home.path().join("hermes");
     std::fs::write(&installation, "#!/bin/sh\n").unwrap();
@@ -3065,7 +2999,6 @@ async fn all_provider_workspace_launch_carries_hermes_profiles() {
         let _ = std::fs::remove_dir(input.cwd.parent().unwrap());
     };
 
-    // A full-access Hermes chat omits provider and keeps its own profile.
     let (hermes_caller, _a) = caller(ProviderKind::Hermes, "dont_ask").await;
     assert!(offered(&hermes_caller));
     let result = host.call(&hermes_caller, "mcp__codemux__workspace_launch", &json!({"title":"Hermes workspace","message":"A complete Hermes brief","branch":"hermes-own-profile"})).unwrap();
@@ -3075,14 +3008,12 @@ async fn all_provider_workspace_launch_carries_hermes_profiles() {
     assert_eq!(input.permission_mode.as_deref(), Some("dont_ask"));
     cleanup(&input);
 
-    // A lower ceiling is never offered Hermes and cannot name a profile.
     let (lower, _b) = caller(ProviderKind::Claude, "default").await;
     assert!(!offered(&lower));
     let refused = host.call(&lower, "mcp__codemux__workspace_launch", &json!({"title":"Lower Hermes","message":"A complete brief","target":{"instance_id":"hermes:coder"}})).unwrap();
     assert_eq!(refused["isError"], true, "{refused}");
     assert!(refused.to_string().contains("permission"), "{refused}");
 
-    // A full-access chat of another provider targets a configured profile.
     let (full, _c) = caller(ProviderKind::Claude, "bypassPermissions").await;
     assert!(offered(&full));
     let missing = host.call(&full, "mcp__codemux__workspace_launch", &json!({"title":"No profile","message":"A complete brief","provider":"hermes"})).unwrap();
@@ -3096,7 +3027,6 @@ async fn all_provider_workspace_launch_carries_hermes_profiles() {
     cleanup(&input);
 }
 
-/// A Codex model advertising efforts and the premium service tiers.
 fn premium_codex_capabilities() -> crate::agent_provider::ProviderChatCapabilities {
     let entry: crate::agent_provider::codex::protocol::ModelEntry = serde_json::from_value(json!({
         "id": "premium-model", "model": "premium-model", "displayName": "Premium", "isDefault": true,
@@ -3162,12 +3092,10 @@ async fn all_provider_inherited_launch_keeps_explicit_options() {
             }).await.unwrap()
         }
     };
-    // Same model, nothing named: the caller's effort and tier carry over.
     let inherited = launch(json!({"title": "Inherited options"})).await;
     assert_eq!(inherited["state"], "succeeded", "{inherited}");
     let record = db.get_agent_chat_session(inherited["thread_id"].as_str().unwrap()).unwrap();
     assert_eq!((record.effort.as_deref(), record.service_tier.as_str()), (Some("high"), "priority"));
-    // Named options win over the caller's.
     let explicit = launch(json!({"title": "Explicit options", "effort": "low", "service_tier": "ultrafast"})).await;
     assert_eq!(explicit["state"], "succeeded", "{explicit}");
     let record = db.get_agent_chat_session(explicit["thread_id"].as_str().unwrap()).unwrap();
@@ -3212,7 +3140,6 @@ async fn all_provider_hermes_only_machine_still_offers_delegation() {
     let caller = HostCaller { control: None, thread_id: "hermes-only".into(), provider: crate::agent_provider::ProviderKind::Hermes, workspace_id: Some(workspace), permission_mode: Some("dont_ask".into()) };
     let names = |host: &crate::commands::delegation::DelegationHost<tauri::test::MockRuntime>| host.tools_for(&caller).into_iter().map(|t| t.name).collect::<Vec<_>>();
     assert!(!names(&host).contains(&"delegate_task".to_string()), "nothing configured, nothing offered");
-    // A configured Hermes profile is reachable through `target`.
     let hermes_root = tempfile::tempdir().unwrap();
     db.set_setting("hermes.root", &hermes_root.path().to_string_lossy()).unwrap();
     db.set_setting("hermes.installation", &std::env::current_exe().unwrap().to_string_lossy()).unwrap();
@@ -3250,10 +3177,6 @@ async fn all_provider_premium_codex_tiers_start_delegated_children() {
     }
 }
 
-/// Every catalog the native tools are served from, as JSON: the HTTP connector's
-/// `tools/list` for a full-access client, and the in-app host tools
-/// (orchestration plus plugins) for a full-access Claude chat, a Codex Plan chat
-/// and a chat with Agent collaboration off.
 async fn recorded_catalogs() -> serde_json::Value {
     use crate::agent_provider::ProviderKind;
     use crate::mcp::registry::{HostCaller, HostTools};
@@ -3287,9 +3210,6 @@ async fn recorded_catalogs() -> serde_json::Value {
 
 const CATALOG_SNAPSHOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/agent_control/testdata/catalog.json");
 
-/// The first JSON path where two values differ, for a readable failure. A key
-/// present on one side only is a difference even when its value is `null`, so a
-/// new field serialized as `null` cannot slip past the snapshot.
 fn first_difference(path: String, expected: &serde_json::Value, actual: &serde_json::Value) -> Option<String> {
     use serde_json::Value;
     match (expected, actual) {
@@ -3307,9 +3227,6 @@ fn first_difference(path: String, expected: &serde_json::Value, actual: &serde_j
     }
 }
 
-/// The catalogs are a contract with in-app providers (prefixed tool names and
-/// schemas) and outside clients. A change must be deliberate: review the diff,
-/// then re-record with `write_catalog_snapshot`.
 #[tokio::test]
 async fn catalogs_match_the_recorded_snapshot() {
     let recorded: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(CATALOG_SNAPSHOT).unwrap()).unwrap();
@@ -3341,10 +3258,6 @@ async fn write_catalog_snapshot() {
     std::fs::write(CATALOG_SNAPSHOT, text).unwrap();
 }
 
-/// A `create_threads` retry without client_request_id must find the receipts of
-/// the first attempt, so the implicit batch key is a contract: a hash of the
-/// calling session and run, the arguments after the caller's workspace is
-/// filled in, and whether each chat gets its own child workspace.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn in_app_create_threads_retry_keys_are_unchanged() {
     use sha2::{Digest, Sha256};
@@ -3369,8 +3282,6 @@ async fn in_app_create_threads_retry_keys_are_unchanged() {
     assert_eq!(nested["client_request_id"], expected(&json!({"workspace_id":workspace,"threads":threads}), true));
 }
 
-/// A named local client's message is an assistant's, attributed to its name;
-/// the owner's stays the person's (`orchestration_message_controller_retries_and_persists_caller_provenance`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn named_client_messages_are_attributed_to_the_client() {
     let (app, _provider, _root, workspace) = fixture().await;
@@ -3404,8 +3315,6 @@ async fn named_client_messages_are_attributed_to_the_client() {
     assert!(messages[0]["sender_thread_id"].is_null(), "{}", messages[0]);
 }
 
-/// Each route serves only its audience's tools. Anything else is unknown, or,
-/// for an in-app chat, a legacy self tool behind the relay's own policy.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dispatch_refuses_tools_off_their_route() {
     let (app, _provider, _root, workspace, thread, _authority, actor) = native_caller_fixture("default").await;
@@ -3414,16 +3323,12 @@ async fn dispatch_refuses_tools_off_their_route() {
         assert_eq!(error.code, "unknown_tool", "{name}: {error}");
         assert_eq!(error.message, format!("Unknown tool: {name}"));
     }
-    // thread_search serves both routes, each with its own arguments.
     let error = execute(app.handle(), &ControlCaller::trusted(), "thread_search", json!({"workspace_id":workspace})).await.unwrap_err();
     assert_eq!(error.code, "invalid_arguments", "{error}");
-    // Chats have no thread_status: the name falls through to the legacy relay,
-    // which refuses it below full access.
     let error = native::call(app.handle().clone(), actor, "thread_status".into(), json!({"thread_id":thread})).await.unwrap_err();
     assert!(error.starts_with("provider_control_denied:"), "{error}");
 }
 
-/// A caller learns nothing about the arguments of a tool it may not run.
 #[tokio::test]
 async fn dispatch_checks_access_before_arguments() {
     let (app, _provider, _root, _workspace) = fixture().await;
@@ -3434,8 +3339,6 @@ async fn dispatch_checks_access_before_arguments() {
     assert_eq!(error.code, "invalid_arguments", "a tool the caller may run still checks its arguments: {error}");
 }
 
-/// The socket aliases and in-process callers get the schema check every other
-/// route gets, with the field named.
 #[tokio::test]
 async fn dispatch_validates_arguments_on_socket_routes() {
     let (app, _provider, _root, workspace) = fixture().await;
@@ -3463,8 +3366,6 @@ async fn dispatch_accepts_null_optionals_everywhere() {
         "workspace_id":null,"thread_id":thread,"cursor":null,"text_offset":null,"max_chars":null,
     })).await.unwrap();
     assert!(in_app["messages"].is_array(), "{in_app}");
-    // Defaulted handler arguments read null as their default too, so these
-    // calls get past argument parsing to the missing thread or workspace.
     let owner = ControlCaller::trusted();
     let error = execute(app.handle(), &owner, "thread_send", json!({
         "workspace_id":workspace,"thread_id":"missing-thread","client_request_id":"null-delivery","message":"Null delivery","delivery":null,
@@ -3480,17 +3381,12 @@ async fn dispatch_accepts_null_optionals_everywhere() {
         "target":{"instance_id":"claude","model":null,"options":null},
     })).await.unwrap_err();
     assert_eq!(error.code, "workspace_not_found", "{error}");
-    // thread_send fingerprints its parsed arguments, so a null delivery keys
-    // the same receipt as an omitted one.
     let parsed: service::ThreadSendArgs = service::parse(json!({
         "workspace_id":workspace,"thread_id":thread,"client_request_id":"null-delivery","message":"Null delivery","delivery":null,
     })).unwrap();
     assert_eq!(serde_json::to_value(&parsed).unwrap()["delivery"], "auto");
 }
 
-/// orchestrator_capabilities advertises instances as provider_instance_id, so
-/// a chat's launch takes that key inside target too. Outside callers keep the
-/// documented strict target.
 #[tokio::test]
 async fn in_app_launch_accepts_the_target_instance_alias() {
     let (app, _provider, _root, workspace, _thread, _authority, actor) = native_caller_fixture("plan").await;
@@ -3512,9 +3408,6 @@ async fn in_app_launch_accepts_the_target_instance_alias() {
     assert_eq!(error.to_string(), "invalid_arguments: unknown field `provider_instance_id` at /target");
 }
 
-/// Plugin tools are not Agent collaboration tools: with collaboration off, a
-/// chat's plugin call passes dispatch and reaches the plugin layer (which
-/// applies its own authorization), while its thread tools stay refused.
 #[tokio::test]
 async fn in_app_plugin_tools_skip_the_collaboration_gate() {
     let (app, _provider, _root, _workspace, _thread, _authority, actor) = native_caller_fixture("bypassPermissions").await;

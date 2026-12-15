@@ -413,7 +413,6 @@ test("pinned SDK 0.3.341 getSettings control contract (review this test on SDK b
     q = query({
       prompt: prompts,
       options: {
-        // pathname leaves /C:/ on Windows and percent-escapes spaces.
         pathToClaudeCodeExecutable: fileURLToPath(fixture),
         executable: "node",
         settingSources: [],

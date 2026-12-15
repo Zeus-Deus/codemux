@@ -1,9 +1,3 @@
-//! Attempt-scoped JSON-RPC bridge for native harness sidecars.
-//!
-//! Provider authentication and configuration remain in each sidecar. This
-//! transport captures tool authority, checks readiness before any prompt and
-//! verifies the entire owned process group has stopped before releasing it.
-
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -32,7 +26,6 @@ fn pre_spawn_rejected(message: &str) -> ProviderError {
 
 pub(crate) const LAG_WARNING_PREFIX: &str = "Managed event stream lagged by ";
 
-/// Managed execution cannot recover a lost terminal event by guessing from prose.
 pub fn event_stream(
     sender: &broadcast::Sender<ProviderRuntimeEvent>,
     thread_id: &ThreadId,
@@ -58,11 +51,6 @@ pub fn event_stream(
     ))
 }
 
-/// Program and leading arguments that start the managed workflow sidecar;
-/// see [`bundled_sidecar::resolve_command`] for the search order. A
-/// [`SIDECAR_PATH_ENV`] override is launched without the role argument, as
-/// before the sidecars shared a binary. Spawn sites put nothing before the
-/// arguments: the role selector must come first.
 pub fn sidecar_command(provider: ProviderKind) -> Result<(PathBuf, Vec<String>), ProviderError> {
     let command = bundled_sidecar::resolve_command(SidecarRole::ManagedWorkflow, None).ok_or_else(|| ProviderError::ValidationError {
         message: format!("managed-start-rejected: setup_required: {provider:?} workflow sidecar is missing. Rebuild CodeMux with scripts/build-sidecars.sh."),
@@ -262,7 +250,6 @@ impl ManagedBridgeSession {
             Self::reject_start(&child, &context, &state_dir, error).await?;
             unreachable!("reject_start always returns an error");
         }
-        // Subscribe before initialize so early child failures cannot disappear.
         let notifications = child.notifications();
         let incoming = child
             .incoming_requests()
@@ -283,9 +270,6 @@ impl ManagedBridgeSession {
         let tool_context = Arc::clone(&context);
         let tool_active = Arc::clone(&active);
         let tool_stopping = Arc::clone(&stopping);
-        // Reject requests arriving during initialization immediately. Deferring
-        // this queue until after readiness could admit an old request on the
-        // first active turn.
         tokio::spawn(async move {
             while let Some(request) = incoming.recv().await {
                 let Some(child) = weak_child.upgrade() else {
@@ -517,8 +501,6 @@ impl ManagedBridgeSession {
     }
 
     async fn fail(&self, message: String) {
-        // Emit a terminal error immediately; the executor separately requires a
-        // verified shutdown before releasing ownership or retrying an attempt.
         self.stopping.store(true, Ordering::SeqCst);
         let active = self.active.lock().await.take();
         for event in child_exit_events(self.thread_id.clone(), active, message) {

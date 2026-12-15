@@ -61,7 +61,6 @@ pub fn redirect_matches(registered: &str, actual: &str) -> bool {
     let (Ok(left), Ok(right)) = (clean_url(registered), clean_url(actual)) else {
         return false;
     };
-    // HTTPS matching is deliberately literal, not URL-parser normalization.
     if left.scheme() == "https" || right.scheme() == "https" {
         return registered == actual;
     }
@@ -252,17 +251,12 @@ pub fn credential_hash(value: &str) -> String {
     ))
 }
 
-/// Bearer access tokens: OAuth access tokens and personal tokens share this
-/// format, so one bearer check covers both.
 pub const ACCESS_PREFIX: &str = "cmcp_";
-/// Refresh tokens get their own prefix so neither kind can stand in for the other.
 pub const REFRESH_PREFIX: &str = "cmcr_";
 
-/// A fresh plaintext access token. Store only its `credential_hash`.
 pub fn access_token() -> String {
     format!("{ACCESS_PREFIX}{}", opaque())
 }
-/// A fresh plaintext refresh token. Store only its `credential_hash`.
 pub fn refresh_token() -> String {
     format!("{REFRESH_PREFIX}{}", opaque())
 }
@@ -291,8 +285,6 @@ pub enum AuthorizationPhase {
 }
 
 impl Pending {
-    // Only the decision's public phase and selected ceiling may leave native
-    // state. The authorization tuple and browser bindings remain private.
     pub(crate) fn consent(&self) -> (AuthorizationPhase, Option<&str>) {
         match &self.decision {
             None => (AuthorizationPhase::AwaitingApproval, None),
@@ -320,9 +312,6 @@ pub struct TokenInput {
     pub code_verifier: String,
 }
 
-/// A `grant_type=refresh_token` request. Strict like `TokenInput`: code-grant
-/// fields such as `code` or `code_verifier` are rejected, never ignored.
-/// No `Debug`, so the presented token cannot reach a log line.
 #[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct RefreshInput {
@@ -360,8 +349,6 @@ impl RefreshInput {
         if self.resource.as_deref().is_some_and(|r| r != resource) {
             return Err("invalid_grant");
         }
-        // Narrowing is not supported: the response always carries the grant's
-        // own scope, so a requested scope only has to be one we know.
         if self
             .scope
             .as_ref()
@@ -512,8 +499,6 @@ impl AuthState {
         self.pending.retain(|_, p| p.authorization.client_id != id);
         self.codes.retain(|_, c| c.authorization.client_id != id);
     }
-    /// Revoke all: owner approvals not yet exchanged for a token (approved
-    /// requests and unredeemed codes) end too. Undecided requests stay.
     pub fn withdraw_approvals(&mut self) {
         self.pending
             .retain(|_, p| !matches!(p.decision, Some(Some(_))));
@@ -551,7 +536,6 @@ fn redirect_response(authorization: &Authorization, code: Option<&str>) -> Strin
 }
 
 pub mod protocol {
-    //! Stateless MCP transport boundaries, shared with the exact-source test lane.
     use axum::http::{HeaderMap, StatusCode};
     use serde_json::{json, Value};
 
@@ -644,9 +628,6 @@ pub mod protocol {
             && parts.all(|s| s.trim().eq_ignore_ascii_case("charset=utf-8"))
     }
 
-    /// The initialize-era header rules. `version_free` skips the version
-    /// check for requests that do not follow it: `initialize`, and a
-    /// stateless-era (2026-07-28) client's notifications.
     pub fn mcp_headers(headers: &HeaderMap, version_free: bool) -> Result<(), StatusCode> {
         if !content_type(headers, "application/json") {
             return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
@@ -666,9 +647,6 @@ pub mod protocol {
         if !has("application/json") || !has("text/event-stream") {
             return Err(StatusCode::NOT_ACCEPTABLE);
         }
-        // `initialize` negotiates in its body, so its header (Hermes sends
-        // one) is not checked. Later requests may omit it (2025-03-26) or
-        // name any revision Codemux speaks.
         let version = header_value(headers, crate::mcp::protocol::PROTOCOL_VERSION_HEADER)
             .map_err(|_| StatusCode::BAD_REQUEST)?;
         if version_free {
@@ -851,8 +829,6 @@ pub mod protocol {
                                 .get("reason")
                                 .is_none_or(|r| r.as_str().is_some_and(|s| s.len() <= 256))
                     }
-                    // A receiver must ignore notifications it does not know.
-                    // None carries authority here: the reply is a bare 202.
                     method => method.starts_with("notifications/"),
                 };
                 return if valid {
@@ -863,9 +839,6 @@ pub mod protocol {
             }
             let valid = match self.method.as_str() {
                 "initialize" => {
-                    // Any offered version string is negotiated (the reply
-                    // names one Codemux speaks); newer clientInfo fields such
-                    // as description, icons or websiteUrl are accepted.
                     keys(
                         &self.params,
                         &["protocolVersion", "capabilities", "clientInfo", "_meta"],
@@ -877,11 +850,7 @@ pub mod protocol {
                         && self.params["clientInfo"].get("title").is_none_or(label)
                 }
                 "ping" => keys(&self.params, &["_meta"]),
-                // Stateless era (2026-07-28) only; mcp() answers an
-                // initialize-era one with method-not-found. With the era
-                // switched off it is unknown here, before authentication.
                 "server/discover" if crate::mcp::protocol::MODERN_ERA_ENABLED => keys(&self.params, &["_meta"]),
-                // Codemux never paginates, so no cursor is one it handed out.
                 "tools/list" if self.params.get("cursor").is_some() => {
                     return Err((-32602, "Invalid cursor"))
                 }
@@ -889,7 +858,6 @@ pub mod protocol {
                 "tools/call" => {
                     keys(&self.params, &["name", "arguments", "_meta"])
                         && label(&self.params["name"])
-                        // `null` reads as no arguments, as on stdio and the socket.
                         && self
                             .params
                             .get("arguments")
@@ -998,8 +966,6 @@ pub mod protocol {
                 header::ACCEPT,
                 "application/json, text/event-stream".parse().unwrap(),
             );
-            // Every revision Codemux speaks is accepted; a missing header
-            // means 2025-03-26.
             for version in crate::mcp::protocol::SUPPORTED_PROTOCOL_VERSIONS {
                 h.insert("mcp-protocol-version", version.parse().unwrap());
                 assert_eq!(mcp_headers(&h, false), Ok(()), "{version}");
@@ -1009,7 +975,6 @@ pub mod protocol {
             for unsupported in ["2026-07-28", "null", "wrong"] {
                 h.insert("mcp-protocol-version", unsupported.parse().unwrap());
                 assert_eq!(mcp_headers(&h, false), Err(StatusCode::BAD_REQUEST), "{unsupported}");
-                // initialize negotiates in its body, whatever the header says.
                 assert_eq!(mcp_headers(&h, true), Ok(()), "{unsupported}");
             }
             h.append("mcp-protocol-version", "2025-11-25".parse().unwrap());
@@ -1075,7 +1040,6 @@ pub mod protocol {
                 assert!(probe.is_ok());
                 assert_eq!(extra, Err((-32602, "Invalid params")));
             } else {
-                // Switched off, discover is unknown, as it was before the stateless era.
                 assert_eq!((probe, extra), (Err((-32601, "Method not found")), Err((-32601, "Method not found"))));
             }
         }
@@ -1246,7 +1210,6 @@ mod tests {
         let hash = form("").unwrap().validate(resource).unwrap();
         assert_eq!(hash, credential_hash(&token));
         assert!(!hash.contains(token.strip_prefix(REFRESH_PREFIX).unwrap()));
-        // Code-grant fields and any other extra are refused when parsed.
         for extra in [
             "&code=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
             "&code_verifier=dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
@@ -1293,7 +1256,6 @@ mod tests {
             scope: None,
         };
         let body = token.strip_prefix(REFRESH_PREFIX).unwrap();
-        // Only `cmcr_` plus 43 base64url characters; an access token never refreshes.
         for bad in [
             String::new(),
             body.to_string(),

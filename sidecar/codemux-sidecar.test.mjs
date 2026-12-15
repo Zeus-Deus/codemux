@@ -35,13 +35,11 @@ test("no argument and no (or an empty) environment role means Claude", () => {
   }
 });
 
-// Absolute, because some tests run the binary from another working directory.
 const binary = process.env.CODEMUX_SIDECAR_TEST_BINARY && resolve(process.env.CODEMUX_SIDECAR_TEST_BINARY);
 const skip = binary ? false : "set CODEMUX_SIDECAR_TEST_BINARY to the compiled codemux-sidecar";
 function run(args, { env = {}, input, cwd, program = binary } = {}) {
   const result = spawnSync(program, args, {
     cwd,
-    // Only PATH and the variables under test: an inherited role must not leak in.
     env: { PATH: process.env.PATH, ...env }, input, encoding: "utf8", timeout: 30_000,
   });
   assert.equal(result.error, undefined);
@@ -74,8 +72,6 @@ test("compiled: an unknown role fails before any program starts", { skip }, () =
   }
 });
 test("compiled: a .env or bunfig.toml in the working directory cannot change the role or run code", { skip }, (t) => {
-  // Sidecars run in the user's workspace. Check under the installed name and
-  // the SSH alias, both started without arguments.
   const dir = mkdtempSync(join(tmpdir(), "codemux-sidecar-dotenv-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, ".env"), `${ROLE_ENV}=plugin-host\n`);

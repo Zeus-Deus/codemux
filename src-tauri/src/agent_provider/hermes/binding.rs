@@ -13,7 +13,6 @@ pub struct Binding {
     pub acp_session_id: Option<String>,
     pub current_native_id: Option<String>,
     pub root_native_id: Option<String>,
-    /// None means profile default; never replace it with the resolved model.
     pub model_override: Option<String>,
     pub resolved_model: Option<String>,
     #[serde(default)]

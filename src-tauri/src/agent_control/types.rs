@@ -9,8 +9,6 @@ pub enum ControlAccess {
 }
 
 impl ControlAccess {
-    /// ReadOnly < Supervised < FullAccess. An explicit rank rather than a
-    /// derived `Ord`, so reordering the variants can never change who may do what.
     pub fn rank(self) -> u8 {
         match self {
             ControlAccess::ReadOnly => 0,
@@ -24,7 +22,6 @@ impl ControlAccess {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CallerPrincipal {
     LocalController,
-    /// Established by the web-remote transport, never accepted from request arguments.
     RemoteClient { session_id: String },
     #[default]
     OutsideClient,
@@ -57,13 +54,10 @@ pub struct ControlCaller {
     pub(crate) admitted: Option<AdmittedAuthority>,
     pub access: ControlAccess,
     pub grant_id: Option<String>,
-    /// The name an outside client goes by, shown as the sender of its
-    /// messages. Attribution only: it never grants anything.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
 }
 
-/// A self-asserted client name (`--client`, MCP `clientInfo.name`): attribution, never authority.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientName {
     slug: String,
@@ -73,12 +67,6 @@ pub struct ClientName {
 impl ClientName {
     const MAX: usize = 64;
 
-    /// The slug keys receipts (`local:<slug>`), so one client keeps one
-    /// principal across processes: ASCII-lowercased, every run of characters
-    /// outside `[a-z0-9._-]` becomes one `-`, leading and trailing `-` and `.`
-    /// are trimmed, at most 64 bytes. The display name is the trimmed text
-    /// without control characters, at most 64 characters. `None` when nothing
-    /// is left of the slug.
     pub fn parse(raw: &str) -> Option<Self> {
         let mut slug = String::new();
         let mut replacing = false;
@@ -151,9 +139,6 @@ impl ControlCaller {
             _ => None,
         }
     }
-    /// What the access gate and tool listing treat this caller as. Named
-    /// local clients stay owners: their name is attribution, `access`
-    /// governs what they may do.
     pub fn kind(&self) -> super::CallerKind {
         match &self.identity {
             CallerPrincipal::LocalController | CallerPrincipal::RemoteClient { .. } => super::CallerKind::Owner,
@@ -167,7 +152,6 @@ impl ControlCaller {
             _ => None,
         }
     }
-    /// Trusted in-app calls, and socket callers with the owner's access.
     pub fn trusted() -> Self {
         Self {
             admitted: None,
@@ -180,9 +164,6 @@ impl ControlCaller {
         }
     }
 
-    /// A same-user client on the control socket with the owner's access.
-    /// Unnamed callers are the owner; a named one is an outside assistant
-    /// with its own receipts and attribution, still governed only by `access`.
     pub fn local(name: Option<&ClientName>, access: ControlAccess) -> Self {
         match name {
             None => Self { access, ..Self::trusted() },
@@ -196,9 +177,6 @@ impl ControlCaller {
         }
     }
 
-    /// A socket peer without the owner's access (the owner lock is on and it
-    /// sent no passphrase, or it runs under a marked Git command) may use
-    /// only the outside read catalog. It has no owner identity or grant.
     pub(crate) fn unverified_socket() -> Self {
         Self {
             admitted: None,
@@ -211,13 +189,11 @@ impl ControlCaller {
         }
     }
 
-    /// For doors that know a display name (an OAuth client name, a token label).
     pub fn labelled(mut self, label: Option<String>) -> Self {
         self.label = label;
         self
     }
 
-    /// Connector and web-remote callers reach this machine over the network.
     pub fn is_network(&self) -> bool {
         matches!(self.identity, CallerPrincipal::OutsideClient | CallerPrincipal::RemoteClient { .. })
     }
@@ -234,9 +210,6 @@ impl ControlCaller {
         }
     }
 
-    /// Receipt ownership is the authenticated registration, while every action
-    /// remains bound to the particular (replaceable/revocable) grant. Its
-    /// messages are an assistant's, never shown as the person's.
     pub fn outside(client_id: String, grant_id: String, access: ControlAccess) -> Self {
         Self {
             admitted: None,

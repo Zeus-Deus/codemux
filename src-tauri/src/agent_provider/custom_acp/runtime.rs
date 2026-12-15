@@ -70,7 +70,6 @@ fn protocol(message: impl Into<String>) -> ProviderError {
     }
 }
 fn rpc_error(method: &str, error: &RpcChildError) -> ProviderError {
-    // Never forward stderr, raw protocol lines, auth errors or arbitrary agent messages.
     match error {
         RpcChildError::RpcError(e) if e.code == -32000 => ProviderError::NotAuthenticated { provider:ProviderKind::Acp, hint:"setup_required: authenticate this agent in its own CLI, or configure an explicitly advertised agent auth method.".into() },
         RpcChildError::Timeout { .. } => ProviderError::Timeout { operation:format!("ACP {method}"),elapsed_ms:RPC_TIMEOUT.as_millis() as u64 },
@@ -83,13 +82,8 @@ fn launch_environment(
     definition: &HashMap<String, String>,
     host: Option<&HashMap<String, String>>,
 ) -> HashMap<String, String> {
-    // The command layer clears caller env before resolving this pane-owned
-    // overlay. Saved literal values win over defaults, except these routing
-    // identities, which must come from the backend's actual pane binding.
     let mut environment = host.cloned().unwrap_or_default();
     environment.extend(definition.clone());
-    // The agent-process marker is the backend's too: a saved definition
-    // cannot replace it (the spawn sets it when the host overlay has none).
     environment.remove(crate::control_identity::AGENT_PROCESS_ENV);
     for key in ["CODEMUX_WORKSPACE_ID", "CODEMUX_PANE_ID", crate::control_identity::AGENT_PROCESS_ENV] {
         if let Some(value) = host.and_then(|env| env.get(key)) {
@@ -155,7 +149,6 @@ struct State {
     interrupted: bool,
     pending: HashMap<RequestId, Pending>,
     queued: VecDeque<Queued>,
-    /// Holds the queue after a user Stop until an explicit send.
     queue_hold: crate::agent_provider::queue_hold::QueueHold,
     prose: String,
     thoughts: String,
@@ -163,19 +156,13 @@ struct State {
     tools: HashSet<String>,
 }
 impl State {
-    /// The next queued turn to dispatch, unless a user Stop holds the queue.
-    /// A released item settles in the worker, once its prompt is admitted.
     fn next_queued(&mut self) -> Option<Queued> {
         let next = self.queued.iter().position(|q| self.queue_hold.can_select(&q.id, q.input.queued_delivery_state()));
         next.and_then(|i|self.queued.remove(i))
     }
 }
-/// What a turn owes a Stop-held queue, settled when its prompt is admitted
-/// or abandoned before it.
 enum HoldClaim {
-    /// A queued item sent through the held queue.
     Release(String),
-    /// A message sent by hand that lifted the hold.
     Taken,
 }
 impl HoldClaim {
@@ -195,11 +182,7 @@ struct Session {
     caps: Mutex<Negotiation>,
     mcp: Option<crate::agent_provider::acp::mcp::ChatMcp>,
     binding: Mutex<AcpBinding>,
-    // Accessed under the binding owner. Only catalog updates are deferred;
-    // callbacks stay live and inactive-turn load history remains suppressed.
     startup_catalog_updates: Mutex<Option<Vec<SequencedNotification>>>,
-    // A mutation ACK and notifications share wire authority, not task order.
-    // Access under binding; control admits just one mutation RPC at a time.
     mutation_catalog_updates: Mutex<Option<Vec<SequencedNotification>>>,
     catalog_sequence: AtomicU64,
     state: Mutex<State>,
@@ -225,7 +208,6 @@ struct Inner {
     events: broadcast::Sender<ProviderRuntimeEvent>,
     catalogs: broadcast::Sender<AcpCatalogChanged>,
     mcp_registry: Option<crate::mcp::registry::McpRegistry>,
-    /// Probe results by agent ID and definition revision.
     probed: std::sync::Mutex<HashMap<(String, String), AcpCatalog>>,
 }
 pub struct GenericAcpProvider {
@@ -355,9 +337,6 @@ impl GenericAcpProvider {
         }
         Ok(session)
     }
-    /// Discover a definition's catalog in a throwaway session. Runs outside
-    /// the lifecycle lock so real chats can start and close meanwhile; a
-    /// definition edited during discovery is reported, never cached.
     pub async fn probe(&self, agent_id: &str, cwd: PathBuf) -> Result<AcpCatalog, ProviderError> {
         let launch = self.launch(agent_id)?;
         let revision = launch.agent.revision.clone();
@@ -387,7 +366,6 @@ impl GenericAcpProvider {
             .insert((agent_id.into(), revision), catalog.clone());
         Ok(catalog)
     }
-    /// The last probe of this exact definition revision, without starting it.
     pub fn probed_catalog(&self, agent_id: &str, revision: &str) -> Option<AcpCatalog> {
         self.inner
             .probed
@@ -495,8 +473,6 @@ impl Session {
     }
     async fn publish_catalog(&self) -> Result<(), ProviderError> {
         let binding = self.binding.lock().await;
-        // Every accepted catalog mutation, solicited or not, keeps the
-        // gateway's ceiling on the fingerprint orchestration validates.
         if let Some(mcp) = &self.mcp {
             mcp.session.authority.transition_ceiling(
                 crate::agent_control::permissions::Ceiling::opaque_policy(&binding),
@@ -537,8 +513,6 @@ impl Session {
         model: Option<String>,
         effort: Option<String>,
         durable: bool,
-        // Workspace of a chat that gets Codemux's MCP tools; `None` for a
-        // probe, which only reads the catalog.
         tool_workspace: Option<Option<String>>,
     ) -> Result<Arc<Self>, ProviderError> {
         if !cwd.is_absolute() || !cwd.is_dir() || cwd.to_str().is_none() {
@@ -661,7 +635,6 @@ impl Session {
             let mut params=json!({"cwd":cwd,"mcpServers":mcp_servers});
             let method=if let Some(native)=&native {params["sessionId"]=json!(native);caps.resume_method().map_err(invalid)?} else {"session/new"};
             let (response,sequence)=session.request_ordered(method,params).await?;
-            // Pumps are running before new/load/resume. Active=None suppresses replay.
             session.drain().await?;
             if !response.is_object() { return Err(protocol("ACP session response must be an object")); }
             let native=match native {Some(native)=>{
@@ -678,9 +651,6 @@ impl Session {
                 binding.session_id=Some(native);
                 catalog
             };
-            // Retain startup deferral until all reader-ordered updates and C
-            // have settled. Earlier modes use their wire-effective catalog;
-            // later arrivals cannot overtake replay or spend a fresh budget.
             let mut response_catalog=Some(catalog);
             let mut processed=0;
             loop {
@@ -705,7 +675,6 @@ impl Session {
             }
             session.drain().await?;
             if let Some(model)=legacy_model {session.set_model(model).await?;}
-            // Restore exact persisted intent, model first because its change can replace controls.
             let model_id={let b=session.binding.lock().await;semantic_option(&b.catalog.config_options,"model").map(|o|o.id.clone())};
             let mut intent:Vec<_>=intent.into_iter().collect();
             intent.sort_by(|(a,_),(b,_)|(Some(a) != model_id.as_ref()).cmp(&(Some(b) != model_id.as_ref())).then(a.cmp(b)));
@@ -816,8 +785,6 @@ impl Session {
                     },
                     request=requests.recv(), if requests_open=>{
                         let Some(session)=weak.upgrade() else {break;};
-                        // Closure follows transport routing, not consumption by
-                        // the awakened prompt worker. Keep its barrier alive.
                         match request {Some(request)=>session.callback(request).await,None=>requests_open=false}
                     },
                     barrier=barriers.recv()=>{match barrier {Some(ack)=>{let _=ack.send(());},None=>break}},
@@ -829,10 +796,6 @@ impl Session {
                                 session.fail("ACP process exited").await;
                                 break;
                             }
-                            // EOF may precede actual process exit. Start bounded
-                            // owned cleanup so unanswered prompts also settle,
-                            // but let the active worker consume its result and
-                            // queued updates before classifying that turn.
                             if !exit_cleanup_started {
                                 exit_cleanup_started=true;
                                 let child=child.clone();
@@ -842,7 +805,6 @@ impl Session {
                     }
                 }
             }
-            // Do not race the owning close operation and its negotiated close RPC.
             if weak.upgrade().is_none() {
                 let _ = child.shutdown().await;
             }
@@ -873,22 +835,13 @@ impl Session {
         let caps = self.caps.lock().await.clone();
         {
             let mut binding = self.binding.lock().await;
-            // Intrinsic ACK validation uses request-era membership even when
-            // a later notification has retired the acknowledged model.
             let catalog = Self::parse_catalog_update(response_base.unwrap_or(&binding.catalog), &caps, response, legacy_model)?;
             if response_base.is_some() && !self.alive() {
                 return Err(protocol("ACP transport ended during configuration"));
             }
-            // A later notification may already have been consumed while this
-            // RPC caller awaited its drain barrier. Position comes from the
-            // actual reader, not from task scheduling or peer-supplied data.
             if sequence <= self.catalog_sequence.load(Ordering::SeqCst) {
                 return Ok(binding.catalog.clone());
             }
-            // A fresh ACK owns only its present groups and the acknowledged
-            // legacy model. Omitted fields inherit the latest owner state, not
-            // the request snapshot. Re-parse this merge so a newer ACK cannot
-            // publish B if an earlier D retired B from the current membership.
             binding.catalog = if response_base.is_some() {
                 Self::parse_catalog_update(&binding.catalog, &caps, response, legacy_model)?
             } else { catalog };
@@ -903,8 +856,6 @@ impl Session {
             let mut binding = self.binding.lock().await;
             let options: Vec<_> = binding.catalog.config_options.iter()
                 .filter(|o| o.category.as_deref() == Some("mode")).collect();
-            // Agents may send legacy modes without advertising a host control.
-            // Those remain non-actionable; never infer permission policy.
             if options.is_empty() { return Ok(()); }
             for option in options { validate_value(option, &json!(mode)).map_err(protocol)?; }
             if sequence <= self.catalog_sequence.load(Ordering::SeqCst) { return Ok(()); }
@@ -916,8 +867,6 @@ impl Session {
         }
         self.publish_catalog().await
     }
-    // Caller owns control. Retain notification routing/callback responsiveness,
-    // but replay catalog mutations around C at their actual reader positions.
     async fn catalog_request(&self, method: &str, params: Value, base: &AcpCatalog, legacy_model: Option<&str>, turn: Option<&TurnId>) -> Result<AcpCatalog, ProviderError> {
         let mut response = self.request_ordered_for_turn(method, params, turn).await;
         let mut invalid_ack = false;
@@ -926,8 +875,6 @@ impl Session {
             let valid_shape = if legacy_model.is_some() { value.is_object() }
                 else { value.get("configOptions").is_some_and(Value::is_array) };
             let caps = self.caps.lock().await.clone();
-            // Intrinsic sparse ACK checks still use request-era membership,
-            // independent of later retirement or notification validation.
             if !valid_shape {
                 invalid_ack = true;
                 response = Err(protocol("ACP configuration response was invalid"));
@@ -945,8 +892,6 @@ impl Session {
             let updates = {
                 let _binding = self.binding.lock().await;
                 let mut pending = self.mutation_catalog_updates.lock().await;
-                // Retain processed entries until settlement so the 64-update
-                // budget covers the whole RPC, including replay-time arrivals.
                 let updates = pending.as_ref().expect("catalog RPC owns deferral")[processed..].to_vec();
                 processed += updates.len();
                 if updates.is_empty() && acknowledgement.is_none() {
@@ -971,14 +916,10 @@ impl Session {
         if invalid_ack { self.fail("ACP configuration response was invalid").await; }
         result?;
         if !self.alive() { return Err(protocol("ACP transport ended during configuration")); }
-        // A request/validation failure has no ACK, but valid unsolicited
-        // catalog traffic remains authoritative even when the mutation fails.
         Ok(self.binding.lock().await.catalog.clone())
     }
     async fn set_config(&self, id: &str, value: Value) -> Result<AcpCatalog, ProviderError> {
         let _control = self.control.lock().await;
-        // Any option may change the agent's reach, so the change is a policy
-        // transition and the ceiling follows the catalog the agent reports.
         let Some(mcp) = &self.mcp else {
             return self.set_config_locked(id, value, None).await;
         };
@@ -989,7 +930,6 @@ impl Session {
         mcp.session.authority.set_ceiling(policy);
         result
     }
-    // Caller owns control; internal turn overrides must not re-enter the gate.
     async fn set_config_locked(&self, id: &str, value: Value, turn: Option<&TurnId>) -> Result<AcpCatalog, ProviderError> {
         if !self.alive() {
             return Err(ProviderError::SessionClosed {
@@ -1022,7 +962,6 @@ impl Session {
             params["type"] = json!("boolean");
         }
         let catalog = self.catalog_request("session/set_config_option", params, &response_base, None, turn).await?;
-        // Save the acknowledged intent, not merely a requested value.
         {
             let mut b = self.binding.lock().await;
             if let Some(option) = b.catalog.config_options.iter().find(|o| o.id == id) {
@@ -1071,8 +1010,6 @@ impl Session {
                 turn,
             )
             .await?;
-        // Legacy model intent cannot masquerade as a config ID. Native resume
-        // restores it; subsequent startup model changes remain explicitly validated.
         self.publish_catalog().await?;
         Ok(())
     }
@@ -1267,9 +1204,6 @@ impl Session {
         let _callbacks = self.callbacks.lock().await;
         let (pending, outcome) = {
             let mut s = self.state.lock().await;
-            // Interrupt/close publish cancellation before waiting on callbacks.
-            // Recheck after acquiring the gate; leave the pending callback for
-            // their cancellation drain instead of delivering a queued approval.
             if self.ended.load(Ordering::SeqCst) || s.interrupted {
                 return Err(ProviderError::RequestNotPending { request_id: id });
             }
@@ -1343,9 +1277,6 @@ impl Session {
         }
         let native = {
             let binding = self.binding.lock().await;
-            // Cold resume/load already owns N. Foreign or missing identities
-            // cannot consume N's startup budget, even before its RPC settles.
-            // New-session identity is unknown, so its queue remains bounded.
             if binding.session_id.as_deref().is_some_and(|id| Some(id) != text(&incoming.notification.params, "sessionId")) {
                 return;
             }
@@ -1425,7 +1356,7 @@ impl Session {
         let mut s = self.state.lock().await;
         let Some(turn) = s.active.clone() else {
             return;
-        }; // Do not replay native load history into Codemux history.
+        };
         match kind {
             "agent_message_chunk" | "agent_thought_chunk" => {
                 if update.pointer("/content/type").and_then(Value::as_str) != Some("text") {
@@ -1442,8 +1373,6 @@ impl Session {
                 if (thinking && !s.prose.is_empty()) || (!thinking && !s.thoughts.is_empty()) {
                     self.flush_segments(&mut s, &turn);
                 }
-                // Segment completion must not reset the original per-kind
-                // whole-turn output budget.
                 let index = usize::from(thinking);
                 let bytes = s.output_bytes[index].saturating_add(chunk.len());
                 if bytes > PROMPT_LIMIT {
@@ -1677,8 +1606,6 @@ impl Session {
             s.interrupted = true;
         }
         self.cancel.notify_one();
-        // Resolve callbacks immediately, before waiting for prompt settlement.
-        // A batch shares one deadline, not 64 independent five-second waits.
         {
             let _callbacks = self.callbacks.lock().await;
             if !self.cancel_callbacks_locked().await {
@@ -1723,8 +1650,6 @@ impl Session {
         {
             return Err(invalid("ACP per-turn model is not advertised"));
         }
-        // Reasoning membership is model-dependent. set_effort validates against
-        // the acknowledged model's replacement catalog in the dispatch worker.
         Ok(())
     }
     async fn send(
@@ -1760,8 +1685,6 @@ impl Session {
                 id: id.clone(),
                 input,
             };
-            // Sent by hand while a Stop settles: it goes first and releases
-            // the held queue behind it once it starts.
             if releases_hold && s.queue_hold.goes_first() {
                 s.queued.push_front(queued);
                 s.queue_hold.release_with(&id);
@@ -1778,8 +1701,6 @@ impl Session {
         let turn = TurnId(format!("acp-turn-{}", Uuid::new_v4()));
         s.active = Some(turn.clone());
         s.interrupted = false;
-        // A message sent by hand goes first; the held queue follows it once
-        // its prompt is admitted.
         let claim = (input.releases_queue_hold() && s.queue_hold.take()).then_some(HoldClaim::Taken);
         drop(s);
         let session = self.clone();
@@ -1807,15 +1728,11 @@ impl Session {
         loop {
             let cancelled = self.cancel.notified();
             tokio::pin!(cancelled);
-            // Register before checking state: interrupt publishes its flag
-            // before notifying. Old notify_one permits are not turn authority.
             cancelled.as_mut().enable();
             if !self.turn_admitted(turn).await { return; }
             cancelled.await;
         }
     }
-    /// `claim` is what this turn owes a Stop-held queue; it settles on
-    /// whether the prompt was admitted.
     async fn worker(
         self: Arc<Self>,
         mut turn: TurnId,
@@ -1831,10 +1748,6 @@ impl Session {
                     checkpoint.prepare().await;
                 }
             }
-            // Own configuration and dispatch together. External mutations may
-            // not overlap an admitted prompt, and internal overrides use the
-            // same gate without recursive locking. Stop/interrupt never wait
-            // for this mutex, so a slow setter cannot disable cancellation.
             let control = tokio::select! {
                 biased;
                 _ = self.admission_cancelled(&turn) => None,
@@ -1876,9 +1789,6 @@ impl Session {
                     }
                 }
                 let native = self.binding.lock().await.session_id.clone().unwrap();
-                // Status, checkpoint commit and binding reads can all yield.
-                // Recheck before issuing the first prompt byte, just as for
-                // every still-unsent override. Already-wired RPCs settle owned.
                 if !self.turn_admitted(&turn).await {
                     if let Some(checkpoint) = &input.turn_checkpoint { checkpoint.abort().await; }
                     Ok(json!({"stopReason":"cancelled"}))
@@ -1902,9 +1812,6 @@ impl Session {
                                 Ok(()) => true,
                                 Err(_) => { dispatch_refused = true; false }
                             });
-                        // Set only under the acquired writer, on successful
-                        // exact-turn admission. A revoked unsent prompt needs
-                        // neither a frame nor a session/cancel notification.
                         if allowed {
                                 let policy =
                                     crate::agent_control::permissions::Ceiling::opaque_policy(
@@ -1938,8 +1845,6 @@ impl Session {
                     },
                 );
                 tokio::pin!(request);
-                // Keep an admitted request polled through cancellation, even
-                // while its partial frame owns the FIFO stdin writer.
                 let cancel_at = tokio::time::sleep(Duration::from_secs(24 * 60 * 60));
                 tokio::pin!(cancel_at);
                 let mut cancellation_seen = false;
@@ -1980,14 +1885,10 @@ impl Session {
                 if prompt_responded {
                     checkpoint.accepted(&turn).await;
                 } else if result.is_err() {
-                    // A terminal transport failure has no native acceptance
-                    // evidence, including cancellation whose reply never arrived.
                     checkpoint.abort().await;
                 }
             }
             drop(control);
-            // Cancelled or misconfigured before its prompt: the rest of a held
-            // queue stays held.
             if let Some(claim) = claim.take() {
                 let mut state = self.state.lock().await;
                 claim.settle(&mut state.queue_hold, false);
@@ -2109,8 +2010,6 @@ impl AgentProvider for GenericAcpProvider {
         ProviderKind::Acp
     }
     fn capabilities(&self) -> ProviderCapabilities {
-        // Dynamic model/resume support belongs to the instance catalog, not a
-        // guessed static promise for every configured binary. These two are ACP baseline.
         ProviderCapabilities {
             supports_synchronous_tool_approval: true,
             supports_interrupt: true,
@@ -2244,8 +2143,6 @@ impl AgentProvider for GenericAcpProvider {
         turn: Option<TurnId>,
     ) -> Result<(), ProviderError> {
         let session = self.session(&thread).await?;
-        // A blanket Stop is the user's Stop button: hold the queue rather
-        // than dispatch the next message the moment this turn settles.
         if turn.is_none() {
             session.state.lock().await.queue_hold.hold();
         }
@@ -2367,20 +2264,13 @@ impl AgentProvider for GenericAcpProvider {
         s.queued[index].input.authorize_queue_promotion()?;
         let queued = s.queued.remove(index).unwrap();
         if s.active.is_some() {
-            // The promoted item goes through a held queue; the hold lifts
-            // once it dispatches.
             s.queue_hold.release_with(&id);
             s.queued.push_front(queued);
             session.emit(crate::agent_provider::queue_edit::reordered(&s.queued, &thread));
             let turn = s.active.clone();
             drop(s);
-            // A failed interrupt leaves the item first in line, released, so
-            // it still goes first once the running turn ends.
             return session.interrupt(turn).await;
         }
-        // Idle with a queue only happens while a Stop holds it, so nothing
-        // will drain this item: dispatch it as the worker would. The hold
-        // lifts once its prompt is admitted.
         s.queue_hold.release_with(&id);
         let turn = TurnId(format!("acp-turn-{}", Uuid::new_v4()));
         s.active = Some(turn.clone());

@@ -36,10 +36,8 @@ use crate::agent_provider::ProviderError;
 /// `ProcessError { source: "Text file busy (os error 26)" }` to the UI.
 const ETXTBSY: i32 = 26;
 const ETXTBSY_RETRY_DELAY: Duration = Duration::from_millis(20);
-const ETXTBSY_MAX_ATTEMPTS: u32 = 25; // ~500 ms total worst case.
+const ETXTBSY_MAX_ATTEMPTS: u32 = 25;
 
-/// Wrap [`Command::output`] with retry-on-ETXTBSY. Any non-ETXTBSY error
-/// (and the success case) is returned immediately on the first attempt.
 async fn output_retrying_etxtbsy(mut cmd: Command) -> std::io::Result<std::process::Output> {
     for attempt in 0..ETXTBSY_MAX_ATTEMPTS {
         match cmd.output().await {
@@ -53,7 +51,6 @@ async fn output_retrying_etxtbsy(mut cmd: Command) -> std::io::Result<std::proce
     unreachable!("loop above always returns when attempt+1 == MAX_ATTEMPTS")
 }
 
-/// Bound the initialize/account handshake; labels are best-effort.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone)]
@@ -62,7 +59,6 @@ pub enum AuthStatus {
     Unauthenticated { message: String },
 }
 
-/// The CLI home used when no account-specific home was selected.
 pub(crate) fn config_home() -> Option<PathBuf> {
     std::env::var_os("CODEX_HOME")
         .filter(|v| !v.is_empty())
@@ -81,9 +77,6 @@ pub(crate) fn read_user_config(home: &Path) -> Result<Option<toml::Value>, Strin
         .map_err(|_| "could not parse Codex provider configuration".into())
 }
 
-/// Run `codex --version` and return the parsed version string if the CLI
-/// is on PATH. `Ok(None)` means the binary was not runnable; `Err` covers
-/// timeouts and other unexpected failures.
 pub async fn probe_installed(codex_binary: &Path) -> Result<Option<String>, ProviderError> {
     let mut cmd = Command::new(codex_binary);
     cmd.arg("--version").kill_on_drop(true);
@@ -91,8 +84,6 @@ pub async fn probe_installed(codex_binary: &Path) -> Result<Option<String>, Prov
     let output = match result {
         Ok(Ok(out)) => out,
         Ok(Err(err)) => {
-            // A spawn failure with NotFound means "binary not on PATH",
-            // which is the normal "not installed" signal.
             if err.kind() == std::io::ErrorKind::NotFound {
                 return Ok(None);
             }
@@ -110,8 +101,6 @@ pub async fn probe_installed(codex_binary: &Path) -> Result<Option<String>, Prov
     };
 
     if !output.status.success() {
-        // Some builds exit non-zero on `--version`. Return None rather
-        // than surface a spurious error.
         return Ok(None);
     }
 
@@ -120,16 +109,12 @@ pub async fn probe_installed(codex_binary: &Path) -> Result<Option<String>, Prov
     if trimmed.is_empty() {
         Ok(Some("unknown".into()))
     } else {
-        // Typical output is "codex 1.2.3" — extract the last whitespace
-        // token when available, otherwise return the whole first line.
         let first_line = trimmed.lines().next().unwrap_or(trimmed);
         let token = first_line.split_whitespace().last().unwrap_or(first_line);
         Ok(Some(token.to_string()))
     }
 }
 
-/// Probe native CLI routing. The Codemux-owned ChatGPT route is checked by
-/// the caller before reaching this function.
 pub async fn probe_authenticated(codex_binary: &Path) -> Result<AuthStatus, ProviderError> {
     probe_authenticated_in_home(codex_binary, None).await
 }
@@ -138,8 +123,6 @@ pub(crate) async fn probe_authenticated_in_home(
     codex_binary: &Path,
     home: Option<&Path>,
 ) -> Result<AuthStatus, ProviderError> {
-    // A malformed config can make account/read look like a fresh signed-out
-    // home. Preserve an advisory result instead of telling the user to log in.
     let config = home
         .map(Path::to_path_buf)
         .or_else(config_home)
@@ -182,7 +165,6 @@ pub(crate) async fn probe_authenticated_in_home(
             .notify("initialized", json!({}))
             .await
             .map_err(rpc_error)?;
-        // Reading cached account data must not refresh or replace credentials.
         let response = child
             .request("account/read", json!({"refreshToken": false}))
             .await
@@ -211,8 +193,6 @@ pub(crate) async fn probe_authenticated_in_home(
     let result = async {
         let account = result?;
         let name = if account.account.is_none() {
-            // A rejected config must not be mistaken for missing login. A
-            // Codex build without `config/read` simply names nothing.
             let response = match tokio::time::timeout(
                 Duration::from_secs(1),
                 child.request("config/read", json!({"includeLayers": false})),
@@ -243,7 +223,6 @@ pub(crate) async fn probe_authenticated_in_home(
     result
 }
 
-/// JSON-RPC "method not found".
 const METHOD_NOT_FOUND: i64 = -32601;
 
 fn rpc_error(error: crate::json_rpc_child::RpcChildError) -> ProviderError {

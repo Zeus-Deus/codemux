@@ -1,11 +1,3 @@
-// Stage 3 bug repro — simulate the full chain from Rust-shaped
-// `mcpTools` payload → `buildCodemuxMcpServer` → SDK config → assert
-// the registered tools actually surface on the McpServer instance.
-//
-// If this test passes but the live agent doesn't see the tools, the
-// bug is downstream (in SDK ↔ CLI wire). If this test fails, the bug
-// is in our facade.
-
 import { describe, expect, test } from "bun:test";
 
 import {
@@ -14,12 +6,8 @@ import {
   type RegisteredMcpTool,
 } from "../src/mcp-bridge.ts";
 
-// Reset the writer between tests.
 setMcpBridgeWriter(() => {});
 
-/** Five real Codemux tool entries, copied verbatim from
- *  `mcp_server.rs::register_tools` shapes. If buildCodemuxMcpServer
- *  fails to register any of these, the live agent path also breaks. */
 const REAL_CODEMUX_TOOLS: RegisteredMcpTool[] = [
   {
     name: "browser_navigate",
@@ -94,10 +82,6 @@ describe("buildCodemuxMcpServer with real Codemux tool shapes", () => {
 
   test("instance has the right tool count registered", () => {
     const config = buildCodemuxMcpServer(REAL_CODEMUX_TOOLS);
-    // The McpServer instance internally tracks registered tools. We
-    // can't enumerate them via the public API, but a non-zero
-    // registration is observable via the toolCount property if it
-    // exists, or by inspecting the underlying server.
     const inst = config.instance as unknown as {
       _registeredTools?: Record<string, unknown>;
       server?: { _registeredTools?: Record<string, unknown> };

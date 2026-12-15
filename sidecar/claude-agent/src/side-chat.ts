@@ -31,23 +31,16 @@ import type { EventEmitter, QueryFactory } from "./session.ts";
 export interface SideChatStartInput {
   sideId: string;
   cwd: string;
-  /** SDK session id of the main chat to fork. */
   resume: string;
   pathToClaudeCodeExecutable: string;
   model?: string;
-  /** The main chat's reasoning effort, applied the way a main session
-   *  applies it (`start-session`): `ultracode` runs as `xhigh` plus the
-   *  `ultracode` setting, `ultrathink` prefixes each question. */
   effort?: string;
-  /** The first side question. */
   text: string;
   appendSystemPrompt?: string;
 }
 
-/** Tools a side chat may use: reading and searching the workspace. */
 export const SIDE_CHAT_TOOLS = ["Read", "Grep", "Glob"];
 
-/** Never offered, even if a setting or plugin would add them back. */
 export const SIDE_CHAT_DISALLOWED_TOOLS = [
   "Bash",
   "BashOutput",
@@ -67,8 +60,6 @@ export const SIDE_CHAT_DISALLOWED_TOOLS = [
 
 const READ_ONLY = new Set(SIDE_CHAT_TOOLS);
 
-/** Deny everything outside the read-only set. Read tools are allowed
- *  without a prompt: the side pane has no approval UI. */
 export const sideChatCanUseTool: CanUseTool = async (toolName, input) =>
   READ_ONLY.has(toolName)
     ? { behavior: "allow", updatedInput: input }
@@ -91,9 +82,6 @@ export function buildSideChatOptions(input: SideChatStartInput): Options {
     disallowedTools: [...SIDE_CHAT_DISALLOWED_TOOLS],
     permissionMode: "default",
     canUseTool: sideChatCanUseTool,
-    // No user/project settings: their hooks, permission rules and plugins
-    // could act. Only their provider routing is carried over. The fork
-    // still carries the main thread's context.
     settingSources: [],
     settings: {
       disableAllHooks: true,
@@ -116,16 +104,11 @@ export function buildSideChatOptions(input: SideChatStartInput): Options {
   return options as Options;
 }
 
-/** The `--effort` value for a stored effort level, matching
- *  `buildSdkOptions`: `ultracode` is not a CLI level and runs as `xhigh`
- *  (its setting is merged above); `ultrathink` is prompt-injected only. */
 export function sideChatCliEffort(effort: string | undefined): string | undefined {
   if (!effort || effort === "ultrathink") return undefined;
   return effort === "ultracode" ? "xhigh" : effort;
 }
 
-/** Prefix a question the way a main session prefixes its turns when the
- *  chat runs at `ultrathink`. Idempotent. */
 export function sideChatPrompt(text: string, effort: string | undefined): string {
   if (effort !== "ultrathink" || text.trimStart().startsWith("Ultrathink:")) return text;
   return `Ultrathink:\n${text}`;
@@ -139,7 +122,6 @@ function userMessage(text: string): SDKUserMessage {
   } as SDKUserMessage;
 }
 
-/** Text of a streamed `content_block_delta`, or null. */
 function deltaText(message: SDKMessage): string | null {
   const m = message as unknown as {
     type?: string;
@@ -223,9 +205,7 @@ export class SideChat {
     this.queue.close();
     try {
       this.query.close();
-    } catch {
-      // already gone
-    }
+    } catch {}
     await this.done.catch(() => {});
   }
 }

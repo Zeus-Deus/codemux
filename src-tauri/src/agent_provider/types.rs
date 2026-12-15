@@ -1,11 +1,3 @@
-//! Shared types used by the [`AgentProvider`](crate::agent_provider::AgentProvider)
-//! trait.
-//!
-//! These structs and newtypes are the lingua franca between the chat runtime
-//! and any concrete provider implementation. The orchestration layer treats
-//! them as opaque identifiers and values so new providers can slot in without
-//! touching the engine.
-
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -399,10 +391,6 @@ impl SendTurnInput {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Chat-side capabilities (UI-facing)
-// ---------------------------------------------------------------------------
-
 /// Granularity at which a provider applies an effort / reasoning change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -514,12 +502,6 @@ pub struct ChatModelInfo {
     /// to a 400-from-the-API.
     #[serde(default)]
     pub supports_images: bool,
-    /// Step 12 Stage 3 — for federated providers (OpenCode), the
-    /// upstream provider id this model belongs to (e.g. `"openai"`,
-    /// `"anthropic"`, `"openrouter"`). `None` for direct providers
-    /// (Claude, Codex) where the driver IS the provider. Drives the
-    /// picker's grouping rail and the secondary label rendered
-    /// below the model name.
     #[serde(default)]
     pub sub_provider: Option<String>,
     /// True when the model is free-tier on the upstream provider's

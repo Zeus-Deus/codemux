@@ -1,19 +1,3 @@
-//! Webhook-triggered automations.
-//!
-//! A webhook automation runs when its URL receives a request. The HTTP
-//! route hands each request to [`accept_delivery`], which checks the URL
-//! token and the optional signature, renders the prompt from the request,
-//! and records the run. `executor::dispatch_webhook` wraps it to start the
-//! agent.
-//!
-//! [`render_prompt`] and [`verify_signature`] are pure. They follow T3
-//! Code's `webhookTemplate` / `webhookVerification`, so a template or a
-//! signature setup written for one works in the other.
-//!
-//! The rendered prompt carries request content, which the sender controls.
-//! Anyone holding the URL can therefore steer the agent, so the URL token
-//! and the signing secret matter as much as the prompt itself.
-
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
@@ -26,29 +10,20 @@ use sha2::{Digest, Sha256};
 use crate::database::automation_triggers::{SignatureEncoding, WebhookSignature};
 use crate::database::{AutomationRecord, AutomationRunRecord, DatabaseStore};
 
-/// Largest request body accepted. The HTTP route should refuse bigger
-/// bodies before reading them; [`accept_delivery`] checks again.
 pub const MAX_WEBHOOK_BODY_BYTES: usize = 1024 * 1024;
 
-/// Largest rendered prompt. The prompt is passed to the agent CLI as one
-/// argument, and Linux caps a single argument at 128 KiB.
 pub const MAX_RENDERED_PROMPT_BYTES: usize = 100_000;
 
-/// One incoming webhook request.
 #[derive(Debug, Clone)]
 pub struct WebhookRequest {
     pub method: String,
     pub path: String,
-    /// Raw query string without the leading `?`.
     pub query: String,
-    /// Header names are lowercase.
     pub headers: BTreeMap<String, String>,
     pub body: Vec<u8>,
 }
 
 impl WebhookRequest {
-    /// Build a request, lowercasing header names and joining repeated
-    /// headers with `", "` as HTTP allows.
     pub fn new<'a>(
         method: &str,
         path: &str,
@@ -79,17 +54,12 @@ impl WebhookRequest {
     }
 }
 
-// ── Prompt rendering ──
-
-/// A prompt rendered from a request, with the placeholders that had no
-/// value (rendered empty).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenderedPrompt {
     pub prompt: String,
     pub missing: Vec<String>,
 }
 
-/// Header and query names that commonly carry credentials.
 static CREDENTIAL_NAME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)^(authorization|proxy-authorization|cookie|set-cookie)$|token|secret|signature|key|password|auth",
@@ -97,8 +67,6 @@ static CREDENTIAL_NAME: LazyLock<Regex> = LazyLock::new(|| {
     .expect("credential-name pattern compiles")
 });
 
-/// `{{ expression }}`. Braces cannot appear inside, so a stray `{{` never
-/// swallows the rest of the template.
 static PLACEHOLDER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\{\{([^{}]*)\}\}").expect("placeholder pattern compiles"));
 
@@ -144,9 +112,6 @@ fn redact_query(query: &str) -> String {
         .join("&")
 }
 
-/// The body as JSON, or as an object of fields for a form-encoded body.
-/// Senders are inconsistent about content types, so any other body that
-/// parses as JSON is addressable too.
 fn parse_body(request: &WebhookRequest) -> Option<Value> {
     let content_type = request
         .headers
@@ -170,11 +135,8 @@ fn lookup<'a>(root: &'a Value, segments: &[&str]) -> Option<&'a Value> {
     })
 }
 
-/// A rendered value would push the prompt past its byte budget.
 struct OverBudget;
 
-/// Collects output until `limit` bytes, then refuses more, so pretty
-/// printing a deeply nested body stops early instead of ballooning.
 struct BoundedWriter {
     buf: Vec<u8>,
     limit: usize,
@@ -194,8 +156,6 @@ impl std::io::Write for BoundedWriter {
     }
 }
 
-/// Strings and numbers render as text, objects and arrays as JSON. `null`
-/// counts as missing. Fails once the text would exceed `limit` bytes.
 fn stringify(value: &Value, limit: usize) -> Result<Option<String>, OverBudget> {
     let text = match value {
         Value::Null => return Ok(None),
@@ -230,24 +190,6 @@ fn format_request(request: &WebhookRequest) -> String {
     lines.join("\n")
 }
 
-/// Render a webhook automation's prompt from the request that triggered
-/// it. The syntax is plain `{{path}}` lookups, with no conditionals or
-/// filters:
-///
-/// - `{{body.a.b.0}}`: a field of a JSON or form-encoded body
-/// - `{{headers.name}}`: a request header (case-insensitive)
-/// - `{{query.name}}`: a URL query parameter
-/// - `{{body}}`: the raw body text
-/// - `{{request}}`: method, path, query, headers and body
-///
-/// A path with no value renders empty and is listed in `missing`.
-/// Credential-looking headers and query values are redacted wherever the
-/// whole set renders (`{{request}}`, `{{headers}}`, `{{query}}`); naming
-/// one (`{{headers.authorization}}`) gives its raw value. Substitution is
-/// a single pass, so placeholders inside the request are left as text.
-///
-/// Returns `None` as soon as the prompt would exceed `max_bytes`, before
-/// building it, so a template that repeats `{{body}}` cannot balloon.
 pub fn render_prompt(
     template: &str,
     request: &WebhookRequest,
@@ -328,10 +270,6 @@ pub fn render_prompt(
     Some(RenderedPrompt { prompt, missing })
 }
 
-// ── Signature verification ──
-
-/// Compare two byte strings in time that depends on neither their content
-/// nor their length.
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     let (a, b) = (Sha256::digest(a), Sha256::digest(b));
     a.iter().zip(b.iter()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
@@ -347,10 +285,6 @@ fn decode_hex(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-/// Check an HMAC-SHA256 signature over the raw body bytes, as GitHub,
-/// Linear, Shopify and most other signing senders do. The header value is
-/// `<prefix><digest>`; the prefix matches case-insensitively and a hex
-/// digest may use either case.
 pub fn verify_signature(
     signature: &WebhookSignature,
     secret: &[u8],
@@ -387,7 +321,6 @@ pub fn verify_signature(
     mac.verify_slice(&decoded).is_ok()
 }
 
-/// Normalise and check a signature setup before it is saved.
 pub fn clean_signature(mut signature: WebhookSignature) -> Result<WebhookSignature, String> {
     signature.header = signature.header.trim().to_ascii_lowercase();
     if signature.header.is_empty() {
@@ -409,30 +342,18 @@ pub fn clean_signature(mut signature: WebhookSignature) -> Result<WebhookSignatu
     Ok(signature)
 }
 
-// ── Delivery ──
-
-/// Why a webhook request did not start a run. `Display` text is safe to
-/// return to the sender: it never includes the token, the secret or the
-/// request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeliveryRejection {
-    /// No webhook automation has this id, or the token is wrong. The two
-    /// are indistinguishable on purpose.
     NotFound,
     Disabled,
     PayloadTooLarge,
-    /// A signature is configured and the request's did not match.
     BadSignature,
     /// A signature is configured but it or its secret could not be read.
     /// Fails closed rather than running unverified.
     SignatureUnavailable,
-    /// The rendered prompt was empty.
     EmptyPrompt,
     PromptTooLarge,
-    /// A run is already in flight; this delivery is recorded as
-    /// `skipped_busy`.
     Busy,
-    /// A run for the same instant already exists.
     Duplicate,
     Storage(String),
 }
@@ -455,13 +376,10 @@ impl std::fmt::Display for DeliveryRejection {
     }
 }
 
-/// A delivery that started a run.
 #[derive(Debug, Clone)]
 pub struct AcceptedDelivery {
-    /// The automation, with `prompt` replaced by the rendered prompt.
     pub automation: AutomationRecord,
     pub run: AutomationRunRecord,
-    /// Placeholders that had no value in this request.
     pub missing: Vec<String>,
 }
 
@@ -488,12 +406,6 @@ fn token_pattern(token: &str) -> Regex {
     Regex::new(&pattern).expect("token pattern compiles")
 }
 
-/// Validate one webhook request and record its run.
-///
-/// Checks, in order: body size, the URL token, that the automation is
-/// enabled, and the signature (when configured). Then it renders the
-/// prompt, with every copy of the URL token redacted, and records a `scheduled` run, or a `skipped_busy` one when a
-/// run is already in flight. The caller executes the returned run.
 pub fn accept_delivery(
     db: &DatabaseStore,
     webhook_id: &str,
@@ -514,9 +426,6 @@ pub fn accept_delivery(
     if !automation.enabled {
         return Err(DeliveryRejection::Disabled);
     }
-    // The signature and its secret are saved together, so a secret without
-    // a readable signature means the stored check could not be decoded.
-    // Refuse rather than run unverified.
     match (&automation.webhook_signature, automation.webhook_secret_ref.as_deref()) {
         (None, None) => {}
         (Some(signature), Some(secret_ref)) => {
@@ -529,10 +438,6 @@ pub fn accept_delivery(
         _ => return Err(DeliveryRejection::SignatureUnavailable),
     }
 
-    // The URL token must never reach the agent. It can arrive anywhere the
-    // prompt reads from: the path, the query, a proxy header such as
-    // `x-original-uri`, or the body (a GitHub `ping` carries the hook URL).
-    // Scrubbing the finished prompt covers every source at once.
     let mut rendered = render_prompt(&automation.prompt, request, MAX_RENDERED_PROMPT_BYTES)
         .ok_or(DeliveryRejection::PromptTooLarge)?;
     rendered.prompt = token_pattern(expected)
@@ -542,8 +447,6 @@ pub fn accept_delivery(
         return Err(DeliveryRejection::EmptyPrompt);
     }
 
-    // Microsecond precision keeps each delivery's key distinct under the
-    // `UNIQUE(automation_id, scheduled_for)` constraint.
     let key = now.to_rfc3339_opts(SecondsFormat::Micros, true);
     let run = db
         .record_webhook_run(automation.id, &key)
@@ -601,8 +504,6 @@ mod tests {
             .collect()
     }
 
-    // ── render_prompt ──
-
     fn render(template: &str, request: &WebhookRequest) -> RenderedPrompt {
         render_prompt(template, request, usize::MAX).expect("within budget")
     }
@@ -614,7 +515,6 @@ mod tests {
         assert!(render_prompt(&template, &req, 5_000).is_none());
         assert!(render_prompt("short", &req, 5).is_some());
         assert!(render_prompt("short!", &req, 5).is_none());
-        // Missing placeholders cost nothing.
         assert_eq!(
             render_prompt("{{nope}}ab", &req, 2).unwrap().prompt,
             "ab"
@@ -685,7 +585,6 @@ mod tests {
         assert!(!whole.contains("Bearer abc"));
         assert!(whole.ends_with("\n\nbody text"));
 
-        // Naming a credential explicitly is the user's choice.
         assert_eq!(
             render("{{headers.authorization}}", &req).prompt,
             "Bearer abc"
@@ -708,8 +607,6 @@ mod tests {
         );
     }
 
-    // ── verify_signature ──
-
     #[test]
     fn accepts_a_valid_github_signature() {
         let body = br#"{"action":"opened"}"#;
@@ -723,7 +620,6 @@ mod tests {
 
     #[test]
     fn matches_githubs_documented_example() {
-        // From GitHub's "Validating webhook deliveries" docs.
         let mut headers = BTreeMap::new();
         headers.insert(
             "x-hub-signature-256".to_string(),
@@ -823,8 +719,6 @@ mod tests {
         .is_err());
     }
 
-    // ── accept_delivery ──
-
     fn webhook_automation(db: &DatabaseStore, prompt: &str) -> AutomationRecord {
         db.insert_automation(&AutomationInput {
             name: "On issue".into(),
@@ -863,7 +757,6 @@ mod tests {
         assert_eq!(accepted.missing, vec!["body.nope"]);
         assert_eq!(accepted.run.status, "scheduled");
         assert_eq!(accepted.run.trigger_type, AutomationTrigger::Webhook);
-        // The stored template is untouched.
         assert_eq!(
             db.get_automation(a.id).unwrap().prompt,
             "Triage {{body.issue}} {{body.nope}}"
@@ -964,7 +857,6 @@ mod tests {
         );
         let (id, token) = (a.webhook_id.clone().unwrap(), a.webhook_token.clone().unwrap());
         let path = format!("/hooks/automations/{id}/{token}");
-        // The token percent-encoded, one byte at a time.
         let encoded: String = token.bytes().map(|b| format!("%{b:02X}")).collect();
         let query = format!("t={token}&e={encoded}");
         let original_uri = format!("/hooks/automations/{id}/{encoded}");
@@ -1014,8 +906,6 @@ mod tests {
 
     #[test]
     fn nested_json_cannot_balloon_past_the_budget() {
-        // Pretty printing indents every element by its depth, so a ~1 KB
-        // body of deeply nested numbers renders to ~100 KB.
         let items = vec!["1"; 500].join(",");
         let nested = format!("{}{items}{}", "[".repeat(100), "]".repeat(100));
         let req = request("application/json", &format!(r#"{{"a":{nested}}}"#));

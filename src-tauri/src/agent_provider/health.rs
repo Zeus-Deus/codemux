@@ -1,17 +1,3 @@
-//! Cross-provider runtime health reporting.
-//!
-//! Every chat provider is backed by a local CLI/runtime that can be
-//! missing, broken, or unauthenticated — and until now the chat UI only
-//! learned about that indirectly (a wedged "Working…" spinner, or a
-//! stall notice many minutes later). This module gives each provider a
-//! uniform, probe-backed health snapshot the frontend can render as a
-//! status banner *before* the user burns time on a dead session.
-//!
-//! The probes themselves already existed per provider (install/auth
-//! checks used at session start); this module only maps their outcomes
-//! onto one wire shape. Mapping functions are pure and unit-tested;
-//! the async entry points just run the probes and delegate.
-
 use serde::{Deserialize, Serialize};
 
 use super::errors::ProviderError;
@@ -23,10 +9,6 @@ use crate::agent_provider::grok;
 use crate::agent_provider::opencode;
 use std::time::Duration;
 
-/// Coarse severity for a provider health snapshot.
-///
-/// `Warning` renders as an amber advisory (probe inconclusive), `Error`
-/// as a red banner (provider cannot run a session as-is).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderHealthStatus {
@@ -35,32 +17,19 @@ pub enum ProviderHealthStatus {
     Error,
 }
 
-/// Probe-backed snapshot of one provider's local runtime.
-///
-/// Consumed verbatim by the frontend (`src/tauri/types.ts` mirrors the
-/// field names) — add fields, do not rename.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProviderHealthReport {
     pub provider: ProviderKind,
     pub status: ProviderHealthStatus,
-    /// False when the CLI/runtime binary could not be found at all.
     pub installed: bool,
-    /// Human-readable explanation when not `Ready`; `None` when `Ready`.
     pub message: Option<String>,
-    /// CLI version when a probe surfaced one. Best-effort.
     pub version: Option<String>,
-    /// Set only when the CLI is installed but signed out: the command that
-    /// signs it in. Its presence is what tells the UI to offer "Sign in"
-    /// and to hold a first send instead of creating a workspace for it.
     #[serde(default)]
     pub login_command: Option<String>,
-    /// How this CLI is authenticated, when the probe knows.
     #[serde(default)]
     pub auth_label: Option<String>,
 }
 
-/// The interactive command that signs `provider`'s CLI in. `None` when the
-/// provider has no single login command (Hermes profiles own their auth).
 pub fn provider_login_command(provider: ProviderKind) -> Option<&'static str> {
     match provider {
         ProviderKind::Claude => Some("claude auth login"),
@@ -73,9 +42,6 @@ pub fn provider_login_command(provider: ProviderKind) -> Option<&'static str> {
     }
 }
 
-/// The official install command for the agents a first run offers to set
-/// up. It is typed into a terminal and left for the user to run, never run
-/// for them. `None` for agents installed some other way.
 pub fn provider_install_command(provider: ProviderKind) -> Option<&'static str> {
     match provider {
         #[cfg(windows)]
@@ -120,7 +86,6 @@ impl ProviderHealthReport {
         }
     }
 
-    /// Installed but signed out: an error that carries the login command.
     fn signed_out(provider: ProviderKind, version: Option<String>, message: String) -> Self {
         Self {
             version,
@@ -142,8 +107,6 @@ impl ProviderHealthReport {
     }
 }
 
-/// Probe the health of `provider`'s local runtime. Never errors — a
-/// failed probe IS the answer, folded into the report.
 pub async fn check_provider_health(provider: ProviderKind) -> ProviderHealthReport {
     match provider {
         ProviderKind::Claude => check_claude_health().await,
@@ -157,11 +120,7 @@ pub async fn check_provider_health(provider: ProviderKind) -> ProviderHealthRepo
     }
 }
 
-// ── Claude ──────────────────────────────────────────────────────────
-
 async fn check_claude_health() -> ProviderHealthReport {
-    // The Rust side never shells the `claude` binary directly (ToS
-    // boundary); both probes go through the bundled sidecar.
     let sidecar = match claude::sidecar_path::resolve_sidecar_path() {
         Ok(path) => path,
         Err(err) => {
@@ -192,10 +151,6 @@ async fn check_claude_health() -> ProviderHealthReport {
     report
 }
 
-/// `claude --version` timed out or failed on a binary that exists. A
-/// conclusive auth answer still wins; an inconclusive one says what was
-/// actually observed instead of claiming the CLI is missing. Pure;
-/// unit-tested.
 fn claude_unresponsive_report(auth_report: ProviderHealthReport) -> ProviderHealthReport {
     if auth_report.status != ProviderHealthStatus::Warning {
         return auth_report;
@@ -208,8 +163,6 @@ fn claude_unresponsive_report(auth_report: ProviderHealthReport) -> ProviderHeal
     )
 }
 
-/// Map a failed install probe (the sidecar itself would not run) onto a
-/// report. Pure; unit-tested.
 fn claude_probe_failure_report(err: &ProviderError) -> ProviderHealthReport {
     match err {
         ProviderError::NotInstalled { hint, .. } => ProviderHealthReport::error(
@@ -225,7 +178,6 @@ fn claude_probe_failure_report(err: &ProviderError) -> ProviderHealthReport {
     }
 }
 
-/// Map an auth probe outcome onto a report. Pure; unit-tested.
 fn claude_report_from_auth(
     auth: Result<claude::auth::AuthStatus, ProviderError>,
     version: Option<String>,
@@ -235,16 +187,11 @@ fn claude_report_from_auth(
             auth_label,
             ..ProviderHealthReport::ready(ProviderKind::Claude, version)
         },
-        // The probe's wording names a retired command; the report carries
-        // the current one in `login_command`.
         Ok(claude::auth::AuthStatus::Unauthenticated { .. }) => ProviderHealthReport::signed_out(
             ProviderKind::Claude,
             version,
             "Claude Code isn't signed in.".into(),
         ),
-        // Inconclusive output / probe failure after a confirmed install:
-        // advisory only — sessions may still work (e.g. API-key auth the
-        // probe can't see), so don't block with a red banner.
         Ok(claude::auth::AuthStatus::Unknown { raw, auth_label }) => ProviderHealthReport {
             auth_label,
             ..ProviderHealthReport::warning(
@@ -264,8 +211,6 @@ fn claude_report_from_auth(
         ),
     }
 }
-
-// ── Codex ───────────────────────────────────────────────────────────
 
 async fn check_codex_health() -> ProviderHealthReport {
     let binary = match which::which("codex") {
@@ -293,14 +238,6 @@ pub(crate) async fn check_codex_health_owned(binary:&std::path::Path,owner:&std:
     codex_report_from_auth(codex::auth::probe_authenticated(binary).await,version)
 }
 
-/// `codex --version` exited non-zero on a binary that IS on PATH.
-///
-/// `codex::auth::probe_installed` deliberately returns `Ok(None)` here
-/// rather than an error because some builds behave this way and still
-/// run sessions fine. Reporting it as `Error` painted a red "cannot
-/// run" banner over a working install, so it is a `Warning`: say what
-/// the probe could not determine, and don't claim the CLI is broken.
-/// Pure; unit-tested.
 fn codex_version_unavailable_report() -> ProviderHealthReport {
     ProviderHealthReport::warning(
         ProviderKind::Codex,
@@ -310,7 +247,6 @@ fn codex_version_unavailable_report() -> ProviderHealthReport {
     )
 }
 
-/// Map a Codex auth probe outcome onto a report. Pure; unit-tested.
 fn codex_report_from_auth(
     auth: Result<codex::auth::AuthStatus, ProviderError>,
     version: Option<String>,
@@ -331,11 +267,6 @@ fn codex_report_from_auth(
     }
 }
 
-// ── Cursor ──────────────────────────────────────────────────────────
-
-/// Run a probe to completion or `limit`. The child is killed if the deadline
-/// passes: `timeout` only drops the `output()` future, which would otherwise
-/// leave a hung CLI running after the probe has given up on it.
 async fn probe_output(
     mut command: tokio::process::Command,
     limit: Duration,
@@ -379,8 +310,6 @@ async fn check_cursor_health() -> ProviderHealthReport {
         }
     };
 
-    // `models` is an official, read-only command and exercises both the
-    // installation and current login without opening an interactive flow.
     let mut models_probe = tokio::process::Command::new(&binary);
     models_probe.arg("models");
     match probe_output(models_probe, Duration::from_secs(10)).await {
@@ -420,8 +349,6 @@ async fn check_cursor_health() -> ProviderHealthReport {
         ),
     }
 }
-
-// ── Grok ────────────────────────────────────────────────────────────
 
 async fn check_grok_health() -> ProviderHealthReport {
     let binary = match which::which("grok") {
@@ -472,8 +399,6 @@ fn grok_report_from_probe(
     }
 }
 
-// ── Antigravity ─────────────────────────────────────────────────────
-
 async fn check_antigravity_health() -> ProviderHealthReport {
     let binary = match which::which("agy") {
         Ok(path) => path,
@@ -520,14 +445,11 @@ fn antigravity_report_from_probe(
     }
 }
 
-// ── OpenCode ────────────────────────────────────────────────────────
-
 async fn check_opencode_health() -> ProviderHealthReport {
     let availability = opencode::check_opencode_availability(None).await;
     opencode_report_from_availability(&availability)
 }
 
-/// Map an OpenCode availability probe onto a report. Pure; unit-tested.
 fn opencode_report_from_availability(
     availability: &opencode::OpenCodeAvailability,
 ) -> ProviderHealthReport {
@@ -538,8 +460,6 @@ fn opencode_report_from_availability(
             "OpenCode CLI (`opencode`) is not installed or not on PATH.".into(),
         );
     }
-    // Installed but `--version` failed: the server spawn will very
-    // likely fail the same way, so surface it now.
     match &availability.version {
         None => ProviderHealthReport::error(
             ProviderKind::OpenCode,
@@ -554,7 +474,6 @@ fn opencode_report_from_availability(
 
 #[cfg(test)]
 mod tests {
-    /// A probe that outlives its deadline is killed, not left running.
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn timed_out_probe_is_killed() {
@@ -565,7 +484,6 @@ mod tests {
         let result = super::probe_output(probe, Duration::from_millis(500)).await;
         assert!(result.is_err(), "the probe should time out");
         let pid = std::fs::read_to_string(&pid_file).unwrap().trim().to_string();
-        // Killed means gone or a zombie awaiting tokio's reaper.
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {
             let state = std::fs::read_to_string(format!("/proc/{pid}/stat"))
@@ -733,7 +651,6 @@ for line in sys.stdin:
         assert!(report.login_command.is_none());
     }
 
-    /// Read-only smoke probe; no model requests and no credential refresh.
     #[cfg(unix)]
     #[tokio::test]
     #[ignore = "requires the installed Codex CLI and user's configured homes"]
@@ -823,7 +740,6 @@ env_key = "CODEMUX_PROXY_READINESS_TEST_KEY"
         assert_eq!(report.status, ProviderHealthStatus::Error);
         assert!(!report.installed);
         assert!(report.message.as_deref().unwrap().contains("unavailable"));
-        // Only signed-out reports carry a login command.
         assert!(report.login_command.is_none());
     }
 
@@ -866,7 +782,6 @@ env_key = "CODEMUX_PROXY_READINESS_TEST_KEY"
             }),
             None,
         );
-        // An auth probe failure alone is only a warning.
         assert_eq!(auth.status, ProviderHealthStatus::Warning);
         assert!(auth.installed);
         let report = claude_unresponsive_report(auth);
@@ -925,8 +840,6 @@ env_key = "CODEMUX_PROXY_READINESS_TEST_KEY"
 
     #[test]
     fn codex_unreadable_version_is_only_a_warning() {
-        // `--version` exiting non-zero is documented-benign for some
-        // Codex builds; it must not paint a red "cannot run" banner.
         let report = codex_version_unavailable_report();
         assert_eq!(report.status, ProviderHealthStatus::Warning);
         assert!(report.installed);

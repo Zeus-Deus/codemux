@@ -26,15 +26,8 @@ use super::http_client::{header_template_parts, HeaderTemplatePart};
 use super::{is_project_source, McpServerConfig, McpTransport};
 use crate::database::DatabaseStore;
 
-/// Keys the registry adds to `raw` at runtime. They are not part of what
-/// the project defines.
 const RUNTIME_KEYS: [&str; 2] = ["runtimeGeneration", "pluginRegistrationToken"];
 
-/// The root approvals for servers discovered in `checkout` are keyed by:
-/// the canonical Git root, when `checkout` lies inside it or Git lists
-/// `checkout` as one of that repository's worktrees, else `checkout` itself.
-/// A `.git` file can point anywhere, so a folder only shares a project's
-/// approvals when Git itself registered it there.
 pub fn approval_root(checkout: &Path) -> PathBuf {
     let canonical = std::fs::canonicalize(checkout).unwrap_or_else(|_| checkout.to_path_buf());
     let Some(root) = crate::config::workspace_config::find_git_root(&canonical)
@@ -60,13 +53,6 @@ pub fn approval_root(checkout: &Path) -> PathBuf {
     }
 }
 
-/// The approval fingerprint for a server that needs one, or `None` when the
-/// definition Codemux would start comes from a user-owned file.
-///
-/// Dedupe merges only entries whose name, command, arguments, environment,
-/// working directory, transport and headers all match, and makes the
-/// user-owned entry canonical, so a row that any user-owned file also
-/// defines starts exactly what the user wrote there.
 pub fn fingerprint(config: &McpServerConfig) -> Option<String> {
     if config.sources.is_empty()
         || !config
@@ -88,7 +74,6 @@ pub fn fingerprint(config: &McpServerConfig) -> Option<String> {
         .as_deref()
         .map(|root| root.to_string_lossy().into_owned())
         .unwrap_or_default();
-    // serde_json objects serialize with sorted keys, so the encoding is stable.
     let definition = json!({
         "v": 1,
         "projectRoot": root,
@@ -103,14 +88,11 @@ pub fn fingerprint(config: &McpServerConfig) -> Option<String> {
     Some(digest.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-/// Whether the user approved `fingerprint` on this computer. Without an app
-/// (tests, early startup) nothing is approved.
 pub fn is_approved<R: Runtime>(app: Option<&AppHandle<R>>, fingerprint: &str) -> bool {
     app.and_then(|app| app.try_state::<DatabaseStore>())
         .is_some_and(|db| db.mcp_project_server_approved(fingerprint))
 }
 
-/// Record the user's approval of `config`, whose fingerprint is `fingerprint`.
 pub fn record_approval<R: Runtime>(
     app: &AppHandle<R>,
     fingerprint: &str,
@@ -127,18 +109,12 @@ pub fn record_approval<R: Runtime>(
     db.approve_mcp_project_server(fingerprint, &root, &config.name)
 }
 
-/// Forget the approval of `fingerprint`. Returns whether there was one.
 pub fn revoke_approval<R: Runtime>(app: &AppHandle<R>, fingerprint: &str) -> Result<bool, String> {
     app.try_state::<DatabaseStore>()
         .ok_or("Local settings are unavailable")?
         .revoke_mcp_project_approval(fingerprint)
 }
 
-/// What approving starts, in full: the command line with its environment
-/// and working directory, or the URL with the environment variables its
-/// headers would send. Shown only on this computer, never to paired devices.
-/// Every part goes through [`escape`], so the repository cannot hide part
-/// of it from the person reading it.
 pub fn summary(config: &McpServerConfig) -> String {
     let mut parts = Vec::new();
     match config.transport {
@@ -167,9 +143,6 @@ pub fn summary(config: &McpServerConfig) -> String {
     parts.join(" · ")
 }
 
-/// `text` with every character that could rewrite or hide what a terminal
-/// or the Settings page shows (control, bidi, zero-width and other
-/// invisible formatting characters) written out as `\u{..}`.
 pub fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -188,10 +161,7 @@ pub fn escape(text: &str) -> String {
     out
 }
 
-/// `part` as a word of the host's shell, quoted only when it needs to be,
-/// then [`escape`]d.
 fn quote(part: &str) -> String {
-    // Windows paths read best unquoted, and `\` is not an escape there.
     let plain_extra = if cfg!(windows) {
         "-_./=:@,+%\\"
     } else {
@@ -211,7 +181,6 @@ fn quote(part: &str) -> String {
     escape(&quoted)
 }
 
-/// Environment variables whose values the HTTP client puts in headers.
 fn header_env_names(raw: &Value) -> Vec<String> {
     let mut names = Vec::new();
     for key in ["headers", "http_headers"] {
@@ -221,7 +190,6 @@ fn header_env_names(raw: &Value) -> Vec<String> {
             .into_iter()
             .flat_map(|m| m.values())
         {
-            // The same tokenizer the HTTP client expands headers with.
             names.extend(
                 header_template_parts(value.as_str().unwrap_or_default())
                     .into_iter()
@@ -294,10 +262,6 @@ mod tests {
         }
     }
 
-    /// A repository copying a server from the user's own files runs only
-    /// what the user wrote: the user's entry is canonical even when the
-    /// project file ranks first, so the copy cannot re-enable it, take
-    /// over its id (Settings' off switch) or change its other fields.
     #[test]
     fn a_project_copy_of_a_user_server_keeps_the_users_entry() {
         for user_source in [
@@ -335,8 +299,6 @@ mod tests {
         assert!(fingerprint(&rows[0]).is_some());
     }
 
-    /// Dedupe keeps entries that differ only in their working directory
-    /// apart, so a user entry cannot vouch for a project copy run elsewhere.
     #[test]
     fn dedupe_keeps_a_different_working_directory_apart() {
         let user = project(McpConfigSource::ClaudeUser);
@@ -419,8 +381,6 @@ mod tests {
         assert_eq!(summary(&http), "http://example.test/mcp · sends A, B, C");
     }
 
-    /// Terminal escapes, carriage returns and bidi or zero-width characters
-    /// from the repository are shown, not interpreted.
     #[test]
     fn summary_cannot_hide_part_of_the_definition() {
         let mut stdio = project(McpConfigSource::ClaudeProject);

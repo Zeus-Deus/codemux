@@ -24,24 +24,16 @@ use tokio::sync::Mutex;
 
 use crate::json_rpc_child::{JsonRpcChild, SpawnConfig};
 
-/// One provider slash command, shaped for the frontend popup.
-/// Serialised camelCase to match the TS `ProviderSlashCommand` type.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderSlashCommand {
-    /// Command name without the leading slash (e.g. `compact`).
     pub name: String,
-    /// One-line description from the SDK. May be empty.
     #[serde(default)]
     pub description: String,
-    /// Argument hint (e.g. `<pr-url>`). May be empty.
     #[serde(default)]
     pub argument_hint: String,
 }
 
-/// Wire shape of the sidecar's `list-commands` response. The SDK's
-/// `SlashCommand` fields arrive camelCase; unknown extras are ignored
-/// so a future SDK addition doesn't break decode.
 #[derive(Debug, Deserialize)]
 struct SdkSlashCommand {
     name: String,
@@ -70,10 +62,6 @@ impl ClaudeSlashCommandCache {
         Self::default()
     }
 
-    /// Return the cached list for `cwd` if present; otherwise run a
-    /// live harvest, cache it, and return. Failures are NOT cached so
-    /// a transient error (CLI not installed yet, spawn timeout)
-    /// retries on the next popup open.
     pub async fn get_or_harvest(&self, cwd: &str) -> Result<Vec<ProviderSlashCommand>, String> {
         self.get_or_harvest_with_refresh(cwd, false).await
     }
@@ -113,30 +101,16 @@ impl ClaudeSlashCommandCache {
 /// This is deliberately a small, evidence-backed denylist rather than
 /// a broad heuristic: a custom user command is never dropped by it.
 const HIDDEN_COMMAND_NAMES: &[&str] = &[
-    // Debug-only: writes a heap snapshot to the user's Desktop.
     "heapdump",
-    // Gated on server-launched / workflow-handoff sessions.
     "workflow-launch-exec",
-    // Consent flows that require the CLI's interactive UI.
     "design-consent",
     "design-revoke",
     // Renamed upstream to `usage-credits`, kept only as a hidden alias.
     "extra-usage",
-    // Transient upsell states, surfaced by the CLI on its own terms.
     "pro-trial-expired",
     "rate-limit-options",
 ];
 
-/// Whether a discovered command should be withheld from the menu.
-///
-/// Two rules, both evidence-backed:
-/// 1. A `__` prefix is the CLI's internal-command convention
-///    (e.g. `__remote-workflow`).
-/// 2. An explicit denylist for hidden commands the SDK leaks anyway.
-///
-/// Note this filters only the *menu*. A user who types the name by
-/// hand still has it forwarded verbatim — Codemux does not block
-/// commands, it just declines to advertise unusable ones.
 fn is_internal_command(name: &str) -> bool {
     if name.starts_with("__") {
         return true;
@@ -145,13 +119,6 @@ fn is_internal_command(name: &str) -> bool {
     HIDDEN_COMMAND_NAMES.contains(&lower.as_str())
 }
 
-/// Case-insensitive dedupe by name, first occurrence wins. The SDK
-/// can report a user-level and a project-level custom command with
-/// the same name; the CLI resolves to one of them, so the menu should
-/// list it once.
-///
-/// Internal / CLI-hidden commands are dropped here too, so every
-/// consumer of the cache sees the same filtered vocabulary.
 fn dedupe_commands(commands: Vec<SdkSlashCommand>) -> Vec<ProviderSlashCommand> {
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut out = Vec::with_capacity(commands.len());
@@ -175,9 +142,6 @@ fn dedupe_commands(commands: Vec<SdkSlashCommand>) -> Vec<ProviderSlashCommand> 
     out
 }
 
-/// Live-harvest the slash-command list by sending a `list-commands`
-/// JSON-RPC request to a transient claude-agent sidecar. Same spawn /
-/// timeout / shutdown lifecycle as `capabilities::harvest_via_sidecar`.
 async fn harvest_via_sidecar(cwd: &str) -> Result<Vec<ProviderSlashCommand>, String> {
     let sidecar = super::sidecar_path::resolve_sidecar_path()
         .map_err(|e| format!("resolve sidecar: {e:?}"))?;
@@ -256,18 +220,12 @@ mod tests {
 
     #[test]
     fn drops_internal_and_cli_hidden_commands_the_sdk_still_reports() {
-        // Every plain name here is `isHidden` in the deployed CLI registry
-        // but comes back from the SDK's command list regardless; `__`
-        // names are internal. The filter is case-insensitive and
-        // slash-tolerant.
         let out = dedupe_commands(vec![
             sdk(
                 "__remote-workflow",
                 "Run the workflow script delivered in this session environment",
                 "",
             ),
-            // Not a duplicate of any other row, so only the hidden filter
-            // can drop it.
             sdk("/HeapDump", "Dump the JS heap to ~/Desktop", ""),
             sdk("workflow-launch-exec", "Execute a handoff", ""),
             sdk("design-consent", "Grant access", ""),
@@ -281,8 +239,6 @@ mod tests {
 
     #[test]
     fn keeps_user_commands_that_merely_resemble_hidden_ones() {
-        // The denylist is exact-match: a custom command must never be
-        // swallowed by a prefix/substring heuristic.
         let out = dedupe_commands(vec![
             sdk("design", "Real user command", ""),
             sdk("heapdump-report", "Custom command", ""),

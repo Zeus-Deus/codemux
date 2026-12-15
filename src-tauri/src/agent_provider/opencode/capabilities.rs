@@ -1,10 +1,3 @@
-//! Capability metadata for the OpenCode provider.
-//!
-//! The server manager supplies a running server. The client fetches its
-//! catalogue, and the adapter maps models from connected upstreams into
-//! chat capabilities. Missing binaries or failed harvests have an empty
-//! capabilities fallback.
-
 use super::client::{
     OpenCodeClient, OpenCodeClientConfig, OpenCodeModel, OpenCodeProviderEntry,
 };
@@ -13,14 +6,6 @@ use crate::agent_provider::types::{
     ChatModelInfo, EffortGranularity, ProviderChatCapabilities,
 };
 
-/// Empty capabilities bundle returned for `ProviderKind::OpenCode` when
-/// the live harvest cannot complete (binary missing, server failed to
-/// start, network error, etc.).
-///
-/// Effort granularity is `PerTurn` because OpenCode's per-call `variant`
-/// field applies on every `session.promptAsync`, never restarting the
-/// session — the choice here only affects whether the picker shows a
-/// "restart on change" hint, and `PerTurn` is the friendlier default.
 pub fn opencode_stage1_placeholder() -> ProviderChatCapabilities {
     ProviderChatCapabilities {
         supports_steering: false,
@@ -33,17 +18,6 @@ pub fn opencode_stage1_placeholder() -> ProviderChatCapabilities {
     }
 }
 
-/// Reuse or start the server, fetch its catalogue, and build the
-/// chat-side model list. Returns `Err` (with a stable error string)
-/// on every failure path so the frontend store can route them into
-/// `opencodeError`.
-///
-/// Caching strategy: `manager.ensure_running()` is the spawn-once
-/// boundary, so subsequent calls reuse the same child. Each
-/// `harvest_opencode_capabilities()` call still issues a fresh
-/// `GET /provider` round-trip — ~30 ms on the dev box. A cold catalog
-/// that exceeds the client's five-second request deadline is retried
-/// twice; other errors surface immediately.
 pub async fn harvest_opencode_capabilities(
     manager: &OpenCodeServerManager,
 ) -> Result<ProviderChatCapabilities, String> {
@@ -58,9 +32,6 @@ pub async fn harvest_opencode_capabilities(
     Ok(capabilities)
 }
 
-/// The ready banner means the HTTP server is listening, but its first
-/// provider catalog can still be loading. Retry only this idempotent GET
-/// after a timeout; each attempt keeps the normal five-second limit.
 async fn list_models_with_cold_retries(
     client: &OpenCodeClient,
 ) -> Result<Vec<OpenCodeProviderEntry>, String> {
@@ -75,22 +46,12 @@ async fn list_models_with_cold_retries(
     }
 }
 
-/// Pure constructor exposed for tests — wraps
-/// [`flatten_into_chat_models`] in the surrounding bundle so the
-/// chat capability defaults stay in one place.
 pub fn build_capabilities(providers: Vec<OpenCodeProviderEntry>) -> ProviderChatCapabilities {
     ProviderChatCapabilities {
         supports_steering: false,
         models: flatten_into_chat_models(&providers),
         effort_granularity: EffortGranularity::PerTurn,
-        // No canonical effort vocabulary — variant slugs come straight
-        // from each model's `variants` map and have no shared label
-        // across providers (`low`/`medium`/`high` for OpenAI, but
-        // `concise`/`balanced`/`thorough` for some others). Stage 4's
-        // descriptor renderer falls back to title-casing the slug.
         effort_label_map: Default::default(),
-        // The composer uses its mode pills to select built-in policies;
-        // the general permission picker has no provider entries.
         permission_modes: Vec::new(),
         default_permission_mode: None,
         permission_granularity: EffortGranularity::PerTurn,
@@ -150,9 +111,6 @@ fn flatten_model(
     model: &OpenCodeModel,
 ) -> ChatModelInfo {
     ChatModelInfo {
-        // Slug shape `${providerId}/${modelId}` — locked by the
-        // research summary §3 so Stage 4's picker can deterministically
-        // route a chosen model back to the right upstream.
         id: format!("{}/{}", provider.id, slug_tail),
         // Surface only the human-readable model name; the upstream
         // provider label rides in `sub_provider` so the picker can
@@ -170,21 +128,10 @@ fn flatten_model(
         context_window_options: Vec::new(),
         supports_adaptive_thinking: false,
         supports_thinking_toggle: false,
-        // Fast mode isn't an OpenCode concept; vision is harvested live
-        // from each model's `capabilities.input.image` (decoded in
-        // `client.rs`) rather than hardcoded — roughly half of
-        // OpenCode's models are vision-capable and the set shifts as
-        // upstreams add models.
         supports_fast_mode: false,
         service_tiers: vec![],
         supports_images: model.supports_images,
         sub_provider: Some(provider.id.clone()),
-        // Only OpenCode Zen's own free-tier signal makes it onto the
-        // chat-side `is_free` flag. Every other provider's
-        // cost-zero data is too noisy to act on (see
-        // `FREE_BADGE_PROVIDER_ID` for the full list of false
-        // positives — user creds, subscriptions, OpenRouter's
-        // already-named `(free)` variants).
         is_free: model.is_free && provider.id == FREE_BADGE_PROVIDER_ID,
         // Harvested live from the upstream's `limit.context` (decoded
         // in `client.rs`). OpenCode federates hundreds of models with
@@ -373,15 +320,9 @@ mod tests {
         let models = flatten_into_chat_models(&[openai]);
         assert_eq!(models.len(), 1);
         let m = &models[0];
-        // Pinned: slug shape is `${providerId}/${modelId}`. Changing
-        // it silently breaks any downstream that compares slugs to
-        // round-trip a model selection.
         assert_eq!(m.id, "openai/gpt-5");
         assert_eq!(m.label, "GPT-5");
         assert_eq!(m.sub_provider.as_deref(), Some("openai"));
-        // `variants` is a `Vec<String>` so order is preserved from
-        // the upstream wire payload (NOT alphabetical). Stage 4's
-        // descriptor renderer iterates in this order.
         assert_eq!(m.effort_levels, vec!["low", "medium", "high"]);
         assert_eq!(m.default_effort.as_deref(), Some("low"));
         assert_eq!(m.description.as_deref(), Some("test-family"));
@@ -393,10 +334,6 @@ mod tests {
 
     #[test]
     fn flatten_skips_disconnected_providers() {
-        // Connected provider's models surface; disconnected
-        // provider's models do not. Pinned at the data layer so a
-        // future picker rewrite that forgets the filter doesn't
-        // suddenly dump 4k entries into the dropdown.
         let openai = make_provider(
             "openai",
             "OpenAI",
@@ -417,9 +354,6 @@ mod tests {
 
     #[test]
     fn flatten_carries_live_vision_flag_per_model() {
-        // Vision rides on `capabilities.input.image` from the harvest —
-        // a model that reports it gets `supports_images: true`, one that
-        // doesn't stays `false` (no blanket hardcoding either way).
         let p = make_provider(
             "anthropic",
             "Anthropic",
@@ -444,9 +378,6 @@ mod tests {
 
     #[test]
     fn flatten_handles_models_with_no_variants() {
-        // Some providers report empty `variants` maps. Default effort
-        // should fall through to None so the picker can suppress the
-        // effort chip entirely (matches Claude's Haiku behaviour).
         let p = make_provider(
             "ollama",
             "Ollama",
@@ -457,8 +388,6 @@ mod tests {
         assert_eq!(models.len(), 1);
         assert!(models[0].effort_levels.is_empty());
         assert!(models[0].default_effort.is_none());
-        // No guessed denominator — the meter degrades to a bare token
-        // count instead of rendering a wrong percentage.
         assert!(models[0].max_context_tokens.is_none());
     }
 
@@ -483,8 +412,6 @@ mod tests {
             )],
         );
         let models = flatten_into_chat_models(&[p]);
-        // Model-id slug is preserved verbatim as the label fallback;
-        // the outer slug wraps it once.
         assert_eq!(models[0].id, "openrouter/x-ai/grok-2");
         assert_eq!(models[0].label, "x-ai/grok-2");
     }
@@ -504,8 +431,6 @@ mod tests {
         assert!(caps.default_permission_mode.is_none());
     }
 
-    /// A model the wire reports at cost zero (`is_free: true` before the
-    /// provider gate).
     fn cost_zero_model(id: &str, name: &str) -> OpenCodeModel {
         OpenCodeModel {
             is_free: true,
@@ -515,12 +440,6 @@ mod tests {
 
     #[test]
     fn is_free_only_propagates_for_opencode_provider() {
-        // The cost-zero signal is unreliable for every upstream
-        // EXCEPT OpenCode Zen (`provider.id == "opencode"`). Pin
-        // both the positive case (opencode + cost-zero → is_free
-        // true) and three negative cases (other providers with
-        // cost-zero → is_free false), so a future relaxation of
-        // the gate has to delete this test on purpose.
         let opencode_zen = make_provider(
             "opencode",
             "OpenCode",
@@ -591,9 +510,6 @@ mod tests {
 
     #[test]
     fn flatten_preserves_alphabetical_order_within_provider() {
-        // BTreeMap-driven iteration order is alphabetical by slug.
-        // Pinned so a future API change can't quietly alter the
-        // picker's display order.
         let p = make_provider(
             "openai",
             "OpenAI",

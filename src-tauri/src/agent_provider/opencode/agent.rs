@@ -1,14 +1,3 @@
-//! [`AgentProvider`](crate::agent_provider::AgentProvider) implementation
-//! for OpenCode.
-//!
-//! Routes chat runtime operations to the shared server manager and the
-//! session that owns each thread.
-//!
-//! Concurrency model: one [`OpenCodeSession`] per Codemux thread,
-//! held under a `RwLock<HashMap<ThreadId, Arc<OpenCodeSession>>>`.
-//! All per-session HTTP traffic is serialised inside the session
-//! itself; the provider just routes calls.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -27,16 +16,9 @@ use super::manager::OpenCodeServerManager;
 use super::session::OpenCodeSession;
 use super::translate::OpenCodeUsageState;
 
-/// Configuration knobs for the OpenCode provider. Defaults are
-/// fine for production; tests may override `event_channel_capacity`
-/// to keep memory tight.
 #[derive(Debug, Clone)]
 pub struct OpenCodeProviderConfig {
-    /// Capacity of the broadcast channel that fans canonical events
-    /// out to subscribers. Mirrors the Claude provider's default.
     pub event_channel_capacity: usize,
-    /// Process-wide MCP registry exposed to OpenCode through Codemux's
-    /// authenticated loopback gateway.
     pub mcp_registry: Option<crate::mcp::registry::McpRegistry>,
 }
 
@@ -49,21 +31,12 @@ impl Default for OpenCodeProviderConfig {
     }
 }
 
-/// The resume cursor for an OpenCode session. The server-side session id IS
-/// the resume handle (OpenCode persists sessions on disk and readopts them by
-/// id), so the cursor is simply `{"resume": <session_id>}` — the same shape
-/// `ensure_live_session` threads back into `StartSessionInput.resume_cursor`
-/// and, crucially, the shape `extract_sdk_session_id` in
-/// `commands::agent_chat` knows how to persist. Keep those three in lockstep:
-/// a key rename here silently breaks the start-time cursor persist.
 pub fn resume_cursor_for(
     session_id: &crate::agent_provider::ProviderSessionId,
 ) -> serde_json::Value {
     serde_json::json!({ "resume": session_id.0 })
 }
 
-/// `AgentProvider` for OpenCode, backed by the singleton
-/// [`OpenCodeServerManager`] and a per-thread [`OpenCodeSession`] map.
 pub struct OpenCodeAgentProvider {
     manager: Arc<OpenCodeServerManager>,
     sessions: Arc<RwLock<HashMap<ThreadId, Arc<OpenCodeSession>>>>,
@@ -91,10 +64,6 @@ pub struct OpenCodeAgentProvider {
     /// re-broadcast — which is why this in-memory map is sufficient and
     /// no durable per-message baseline is needed.
     usage_states: Arc<RwLock<HashMap<String, Arc<Mutex<OpenCodeUsageState>>>>>,
-    /// Primary agent chosen per thread by `set_permission_mode`. Kept here,
-    /// not only on the session, so a session rebuilt after its listener died
-    /// stays in Plan mode. An explicit stop (restart, provider switch)
-    /// forgets it, as the frontend drops the pill then too.
     agents: RwLock<HashMap<ThreadId, &'static str>>,
 }
 
@@ -124,11 +93,6 @@ impl OpenCodeAgentProvider {
     }
 }
 
-/// Reaps every live session on drop. Mirrors the Claude/Codex
-/// pattern — sessions own their SSE listener tasks and an HTTP
-/// client; both wind down cleanly when their `Arc` count hits zero,
-/// but we additionally interrupt/detach each live attachment. Durable native
-/// sessions remain addressable for resume.
 impl Drop for OpenCodeAgentProvider {
     fn drop(&mut self) {
         let sessions = Arc::clone(&self.sessions);
@@ -158,26 +122,11 @@ impl AgentProvider for OpenCodeAgentProvider {
 
     fn capabilities(&self) -> ProviderCapabilities {
         ProviderCapabilities {
-            // OpenCode reads the per-turn `model` field on every
-            // `prompt_async` call, so the model swap is effectively
-            // zero-cost.
             supports_mid_session_model_change: true,
-            // `set_permission_mode` switches the session between OpenCode's
-            // `plan` and `build` agents.
             supports_mid_session_permission_change: true,
-            // `permission.asked` events do block the turn waiting for
-            // the user — a `POST /permissions/{id}` resumes it.
             supports_synchronous_tool_approval: true,
-            // `POST /session/{id}/abort` interrupts a running turn.
             supports_interrupt: true,
-            // OpenCode persists sessions on disk. On a live rebuild after a
-            // dead SSE listener, `start_session` readopts the saved server-side
-            // session id (validated via `GET /session/{id}/message`) so the
-            // resumed session keeps its conversation context, falling back to a
-            // fresh session when the id is stale/unknown. Best-effort but wired.
             supports_session_resume: true,
-            // The adapter does not retain the native message ids required by
-            // OpenCode's revert API yet.
             supports_conversation_rollback: false,
         }
     }
@@ -216,8 +165,6 @@ impl AgentProvider for OpenCodeAgentProvider {
                 message: "OpenCode thread already has a managed session".into(),
             });
         }
-        // Keep unknown native admission registered until its fence completes,
-        // without holding the registry lock during network teardown.
         let existing = self.sessions.read().await.get(&thread_id).cloned();
         if let Some(existing) = existing {
             if !existing.is_dead() {
@@ -244,18 +191,10 @@ impl AgentProvider for OpenCodeAgentProvider {
                 });
             }
         }
-        // Best-effort resume: `ensure_live_session` passes
-        // `{"resume": <opencode_session_id>}` when the persisted row carries the
-        // server-side session id. OpenCode keeps sessions on disk, so a rebuilt
-        // session can readopt that id and keep its conversation context instead
-        // of starting blank. `OpenCodeSession::start` validates the id and falls
-        // back to a fresh session when it is stale/unknown.
         let resume_session_id = input
             .resume_cursor
             .as_ref()
             .and_then(super::session::resume_session_id_from_cursor);
-        // Hand the rebuilt session the usage state its OpenCode session id
-        // already had, when resuming a known id. See `usage_states`.
         let carried_usage = match resume_session_id.as_ref() {
             Some(id) => self.usage_states.read().await.get(id).cloned(),
             None => None,
@@ -273,16 +212,10 @@ impl AgentProvider for OpenCodeAgentProvider {
             input.workspace_id.clone(),
         )
         .await?;
-        // Seed before registering: no turn can reach the session until then.
-        // The launch permission mode is not consulted: it is the thread's
-        // durable mode, and the Plan pill is deliberately never durable.
         if let Some(agent) = self.agents.read().await.get(&thread_id).copied() {
             *session.agent.lock().await = Some(agent);
         }
         let provider_session_id = session.provider_session_id.clone();
-        // Register under the id the session actually adopted — which is the
-        // resumed id when readoption succeeded, and a fresh one when it
-        // did not.
         {
             let mut usage_states = self.usage_states.write().await;
             usage_states.insert(provider_session_id.0.clone(), session.usage_state());
@@ -296,14 +229,6 @@ impl AgentProvider for OpenCodeAgentProvider {
             provider: ProviderKind::OpenCode,
             session_id: provider_session_id.clone(),
             status: SessionStatus::Ready,
-            // The OpenCode session id IS the resume cursor (the server keeps
-            // sessions on disk and readopts them by id). Returning it here —
-            // not only via the async `ResumeCursorUpdated` event — lets
-            // `agent_chat_start_session` persist it synchronously after the
-            // session row is upserted, so the FIRST dead-run rebuild already
-            // finds a cursor. (The event alone races the row upsert: its
-            // persist is a plain UPDATE that silently hits 0 rows when the
-            // bridge task wins.) Mirrors the Codex adapter's shape.
             resume_cursor: Some(resume_cursor_for(&provider_session_id)),
         })
     }
@@ -390,8 +315,6 @@ impl AgentProvider for OpenCodeAgentProvider {
             return session.interrupt().await;
         }
         let session = self.lookup(&thread_id).await?;
-        // A blanket Stop is the user's Stop button: hold the queue rather
-        // than dispatch the next message the moment this turn settles.
         if turn_id.is_none() {
             session.hold_queue();
         }
@@ -409,10 +332,6 @@ impl AgentProvider for OpenCodeAgentProvider {
     }
 
     fn pending_requests_survive_session_restart(&self) -> bool {
-        // OpenCode stores permission requests in its HTTP server and accepts
-        // replies by session/request id. Re-adopting the server-side session
-        // can therefore preserve an outstanding request across a Codemux
-        // process restart, unlike Claude/Codex's in-process callbacks.
         true
     }
 
@@ -426,10 +345,6 @@ impl AgentProvider for OpenCodeAgentProvider {
         thread_id: ThreadId,
         mode: String,
     ) -> Result<(), ProviderError> {
-        // Plan mode is OpenCode's read-only `plan` agent. OpenCode has no
-        // other chat permission modes, so any other value (the Plan pill
-        // restores the thread's prior mode, often another provider's token)
-        // means its default `build` agent.
         if self.managed_sessions.read().await.contains_key(&thread_id) {
             return Err(ProviderError::ValidationError {
                 message: "OpenCode workflow sessions keep their configured agent".into(),
@@ -440,7 +355,6 @@ impl AgentProvider for OpenCodeAgentProvider {
         if let Ok(session) = &session {
             session.select_agent(agent).await?;
         }
-        // A cold thread still records it for the session it starts next.
         self.agents.write().await.insert(thread_id, agent);
         session.map(|_| ())
     }
@@ -449,8 +363,6 @@ impl AgentProvider for OpenCodeAgentProvider {
         if self.managed_sessions.read().await.contains_key(&thread_id) {
             return self.stop_managed_session(thread_id).await;
         }
-        // The Plan pill does not outlive the session (e.g. a provider switch
-        // away and back), including for a thread with no live session.
         self.agents.write().await.remove(&thread_id);
         let session = self
             .sessions
@@ -461,7 +373,6 @@ impl AgentProvider for OpenCodeAgentProvider {
             .ok_or_else(|| ProviderError::SessionNotFound {
                 thread_id: thread_id.clone(),
             })?;
-        // Failed teardown keeps the ACK owner available for a later retry.
         session.shutdown().await?;
         let mut sessions = self.sessions.write().await;
         let removed = if sessions
@@ -494,10 +405,6 @@ impl AgentProvider for OpenCodeAgentProvider {
         {
             return true;
         }
-        // A session whose SSE listener gave up on an unreachable server is
-        // treated as absent, so `ensure_live_session` rebuilds a fresh one
-        // (with the resume cursor) on the next send instead of routing to a
-        // dead server.
         self.sessions
             .read()
             .await
@@ -509,10 +416,6 @@ impl AgentProvider for OpenCodeAgentProvider {
         if let Some(session) = self.managed_sessions.read().await.get(thread_id).cloned() {
             return session.turn_active().await;
         }
-        // Cheap in-memory check for the frontend hydrate path: a live
-        // (non-dead) session bound to the thread whose SSE routing context has
-        // `turn_active` armed. Does not touch the server. A dead session
-        // (SSE listener gave up) reports false.
         let session = {
             let sessions = self.sessions.read().await;
             sessions.get(thread_id).cloned()
@@ -535,8 +438,6 @@ impl AgentProvider for OpenCodeAgentProvider {
                 provider: ProviderKind::OpenCode,
                 session_id: session.provider_session_id.clone(),
                 status: SessionStatus::Ready,
-                // Same cursor `start_session` returns — the session id is
-                // the resume handle.
                 resume_cursor: Some(resume_cursor_for(&session.provider_session_id)),
             });
         }
@@ -678,31 +579,22 @@ mod tests {
             OpenCodeProviderConfig::default(),
         );
         let thread = ThreadId("t1".into());
-        // A cold thread still records the choice for the session it starts.
         let err = provider
             .set_permission_mode(thread.clone(), "plan".into())
             .await
             .expect_err("no live session");
         assert!(matches!(err, ProviderError::SessionNotFound { .. }));
         assert_eq!(provider.agents.read().await.get(&thread), Some(&"plan"));
-        // The Plan pill restores the prior mode, often a foreign token.
         let _ = provider
             .set_permission_mode(thread.clone(), "bypassPermissions".into())
             .await;
         assert_eq!(provider.agents.read().await.get(&thread), Some(&"build"));
-        // Stopping forgets it even without a live session (provider switch).
         let _ = provider.stop_session(thread.clone()).await;
         assert_eq!(provider.agents.read().await.get(&thread), None);
     }
 
     #[test]
     fn resume_cursor_round_trips_through_the_command_layer_extractor() {
-        // `agent_chat_start_session` persists the start-time cursor via
-        // `extract_sdk_session_id`, and `ensure_live_session` rebuilds with
-        // `{"resume": <id>}` — this pins the three shapes in lockstep. A key
-        // rename in `resume_cursor_for` would silently break the synchronous
-        // start-time persist (the fallback event path races the row upsert),
-        // losing the FIRST dead-run rebuild's conversation context.
         use crate::agent_provider::ProviderSessionId;
         let cursor = resume_cursor_for(&ProviderSessionId("ses_abc".into()));
         assert_eq!(

@@ -1,21 +1,3 @@
-//! Steering: guidance pushed into a running Claude turn.
-//!
-//! The sidecar pushes the message into the live SDK prompt stream with
-//! `priority: "next"`, so the CLI reads it when it builds its next API
-//! request (usually once the current tool returns) without cancelling
-//! anything. If the turn ends first, the CLI runs the message as a turn of
-//! its own. Every `result` echoes the prompt uuids its turn consumed
-//! (`user_message_uuids`), which tells the two cases apart: guidance still
-//! pending after a result gets a continuation turn, so its output is
-//! attributed and the follow-up queue cannot dispatch into the gap.
-//!
-//! A newer Stop always wins: guidance is refused into a turn being stopped,
-//! and guidance the stopped turn never read dies with it (the sidecar ends
-//! the CLI process rather than leave it queued there).
-//!
-//! Without the echo nothing can tell the two cases apart, so steering waits
-//! until this CLI has been seen echoing prompt uuids.
-
 use std::sync::Arc;
 
 use base64::Engine as _;
@@ -34,28 +16,20 @@ const AWAITING_USER: &str =
 const SLASH_COMMAND: &str =
     "Slash commands can't steer a running turn. Choose Queue or Interrupt and send.";
 
-/// Per-session steering state, kept under the session's state lock.
 #[derive(Debug, Default)]
 pub(crate) struct SteerState {
-    /// Prompt uuids pushed into the running turn and not yet seen consumed.
     pending: Vec<String>,
-    /// The turn an `interrupt` is ending.
     stopping: Option<TurnId>,
-    /// The turn started for guidance its predecessor's result did not consume.
     continuation: Option<TurnId>,
-    /// A continuation whose `Running` state has not been announced yet.
     unannounced: Option<TurnId>,
-    /// The CLI reports consumed prompts (`user_message_uuids`).
     echoes: bool,
 }
 
 impl SteerState {
-    /// An interrupt is ending `turn`; it takes no more guidance.
     pub fn stop(&mut self, turn: Option<TurnId>) {
         self.stopping = turn;
     }
 
-    /// The interrupt was confirmed: guidance the turn never read died with it.
     pub fn stopped(&mut self) {
         self.drop_pending();
     }
@@ -64,9 +38,6 @@ impl SteerState {
         self.echoes = true;
     }
 
-    /// The interrupt RPC failed, so the stopped work runs on. Returns whether
-    /// guidance is still pending, which needs a continuation if the stopped
-    /// turn already ended.
     pub fn stop_failed(&mut self, turn: &Option<TurnId>) -> bool {
         if &self.stopping == turn {
             self.stopping = None;
@@ -74,15 +45,12 @@ impl SteerState {
         !self.pending.is_empty()
     }
 
-    /// The SDK query ended or was rebuilt, losing any guidance it held.
     pub fn drop_pending(&mut self) {
         self.pending.clear();
         self.continuation = None;
         self.unannounced = None;
     }
 
-    /// A top-level `result` ending `ended`. Returns whether guidance is still
-    /// pending, which the CLI runs next as a turn of its own.
     fn settle_result(&mut self, result: &Value, ended: Option<&TurnId>) -> bool {
         let consumed = result.get("user_message_uuids").and_then(Value::as_array);
         if let Some(consumed) = consumed {
@@ -92,20 +60,14 @@ impl SteerState {
         self.continuation = None;
         self.unannounced = None;
         if ended.is_some() && ended == self.stopping.as_ref() {
-            // The stopped turn's result. Its unread guidance dies with it once
-            // the interrupt is confirmed; if that fails, `stop_failed` says so.
             return false;
         }
         if consumed.is_none() {
-            // A CLI that does not echo cannot say. Assume consumed, which is
-            // how such a CLI behaved before steering existed.
             self.pending.clear();
         }
         !self.pending.is_empty()
     }
 
-    /// Guidance that never reached the CLI. Returns the continuation turn
-    /// that was waiting only on it.
     fn forget(&mut self, uuid: &str) -> Option<TurnId> {
         self.pending.retain(|pending| pending != uuid);
         if self.pending.is_empty() {
@@ -118,15 +80,10 @@ impl SteerState {
 }
 
 enum Plan {
-    /// Deliver into `turn` as guidance tagged `uuid`.
     Steer { turn: TurnId, uuid: String },
-    /// No turn to steer, or one a Stop is ending: send through the normal
-    /// path, which starts it, or queues it ahead of a held queue.
     Send,
 }
 
-/// Decide under the state lock, recording the guidance as pending before
-/// any result can race its delivery.
 fn plan(state: &mut ClaudeSessionState, input: &SendTurnInput) -> Result<Plan, ProviderError> {
     let Some(turn) = state.active_turn.clone() else {
         if state.turn_busy() {
@@ -168,8 +125,6 @@ fn encode_images(images: &[ImageInput]) -> Vec<SendTurnImage> {
 }
 
 impl ClaudeSession {
-    /// Non-interrupting guidance for the running turn. Idle sessions, and
-    /// turns a Stop is ending, take the normal send path instead.
     pub async fn steer_turn(
         self: &Arc<Self>,
         input: SendTurnInput,
@@ -199,9 +154,6 @@ impl ClaudeSession {
         }
     }
 
-    /// Steer with a queued message. It leaves the queue only once delivered;
-    /// a failed delivery puts it back where it was. When it cannot steer, it
-    /// is sent next instead, through a held queue too, without interrupting.
     pub async fn steer_queued(self: &Arc<Self>, queued_id: &str) -> Result<(), ProviderError> {
         let (turn, uuid, queued, index) = {
             let mut state = self.state.lock().await;
@@ -237,7 +189,6 @@ impl ClaudeSession {
         let delivered = self
             .deliver_steer(&uuid, &input, |state| {
                 if matches!(state.status, SessionStatus::Closed | SessionStatus::Error { .. }) {
-                    // The session cancelled its queue while this was out of it.
                     cancelled = Some(queued.queued_id);
                 } else {
                     let index = index.min(state.queued_turns.len());
@@ -263,9 +214,6 @@ impl ClaudeSession {
         Ok(())
     }
 
-    /// On failure `restore` runs under the same lock that settles the
-    /// guidance, before the queue drains, so nothing overtakes what it puts
-    /// back.
     async fn deliver_steer(
         self: &Arc<Self>,
         uuid: &str,
@@ -292,7 +240,6 @@ impl ClaudeSession {
             }
             restore(&mut state);
         }
-        // The turn may have ended while this was in flight.
         self.drain_queue().await;
         Err(match error {
             RpcChildError::RpcError(error) if error.code == -32601 => {
@@ -313,8 +260,6 @@ impl ClaudeSession {
         })
     }
 
-    /// A continuation started for guidance that then failed to deliver will
-    /// never see a result. Return the session to idle.
     fn settle_orphaned_continuation(&self, state: &mut ClaudeSessionState, turn: &TurnId) {
         if state.active_turn.as_ref() != Some(turn) {
             return;
@@ -332,9 +277,6 @@ impl ClaudeSession {
         }
     }
 
-    /// Called with the turn's `result`, after it cleared the active turn.
-    /// Guidance the turn did not consume runs next as the CLI's own turn;
-    /// mark it running now so nothing dispatches into the gap.
     pub(super) fn continue_unconsumed_steers(
         &self,
         state: &mut ClaudeSessionState,
@@ -346,8 +288,6 @@ impl ClaudeSession {
         }
     }
 
-    /// The interrupt failed: guidance the stopped turn left unread will run
-    /// as the CLI's next turn, if that turn already ended.
     pub(super) fn recover_failed_stop(&self, state: &mut ClaudeSessionState, stopped: &Option<TurnId>) {
         if state.steer.stop_failed(stopped) && state.active_turn.is_none() {
             self.begin_continuation(state);
@@ -369,8 +309,6 @@ impl ClaudeSession {
         state.steer.unannounced = Some(turn);
     }
 
-    /// Announce a continuation once the finished turn's events are out, so
-    /// subscribers see the completion before the next turn starts.
     pub(super) async fn announce_steer_continuation(&self) {
         let mut state = self.state.lock().await;
         let Some(turn) = state.steer.unannounced.take() else {
@@ -427,7 +365,6 @@ mod tests {
         let mut steer = steer_with(&["s1"]);
         steer.stop(Some(turn.clone()));
         assert!(!steer.settle_result(&json!({"user_message_uuids": ["p"]}), Some(&turn)));
-        // A failed stop then reports the guidance as still to run.
         assert!(steer.stop_failed(&Some(turn)));
         assert_eq!(steer.pending, ["s1"]);
     }
@@ -448,7 +385,6 @@ mod tests {
         steer.stop(Some(turn.clone()));
         assert!(steer.stop_failed(&Some(turn.clone())));
         assert!(steer.stopping.is_none());
-        // The turn ran on and finished without reading the guidance.
         assert!(steer.settle_result(&json!({"user_message_uuids": ["p"]}), Some(&turn)));
         assert_eq!(steer.pending, ["s1"]);
     }

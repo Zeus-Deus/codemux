@@ -1,4 +1,3 @@
-//! Actual start command and production DB; inert MCP registry prevents sidecars.
 use super::*;
 use crate::{commands::agent_chat::{agent_chat_start_session,ensure_live_session,ProviderRegistry}, database::{DatabaseStore,AgentChatSessionConfig},observability::ObservabilityStore,state::AppStateStore,mcp::{registry::McpRegistry,McpConfigSource}};
 use futures_util::StreamExt;
@@ -21,7 +20,6 @@ async fn review_r1_delayed_configuration_failure_never_confirms_prompt_acceptanc
         }
     }).await.unwrap();
     let db = f.app.state::<DatabaseStore>();
-    // Exercise live confirmation even if the event bridge is still catching up.
     crate::commands::agent_chat::forward_event(f.app.handle(), ProviderRuntimeEvent::TurnCompleted {
         thread_id:f.thread.clone(), turn_id:sent.turn_id.clone(), status:TurnStatus::Error {subtype:"acp_error".into(),message:"pre-prompt configuration failed".into()}, usage:None,
     });
@@ -35,7 +33,6 @@ async fn review_r1_delayed_configuration_failure_never_confirms_prompt_acceptanc
     assert!(!wire.contains("session/prompt"));
     f.provider.stop_session(f.thread.clone()).await.unwrap();
 }
-// Exercise asynchronous worker settlement with the common delivery journal.
 async fn unanswered_controller_prompt(mode: &str, interrupt: bool) {
     let f = Fixture::new(mode).await;
     f.start(None, None).await.unwrap();
@@ -148,7 +145,6 @@ async fn pending_control_cancelled_turn_settles_before_ack() {
             if turn_id == sent.turn_id { break status; }
         }
     }}).await;
-    // Keep ACK withheld until after the decisive completion observation.
     let held_wire = std::fs::read_to_string(f.dir.path().join("wire.jsonl")).unwrap();
     assert!(!held_wire.contains("fixture_model_ack"));
     assert!(!setter.is_finished(), "cancelling admission must not orphan the external setter");
@@ -233,8 +229,6 @@ async fn ownership_pending_control_cancel_already_wired_model_settles_without_ef
     assert_eq!(stored.catalog.current_model.as_deref(), Some("vendor:model [1m]"));
     assert_eq!(row.model.as_deref(), Some("vendor:model [1m]"));
     assert_eq!(row.effort.as_deref(), Some(" B effort "));
-    // Binding reconciliation intentionally projects model ACK's advertised
-    // effort into durable recovery state, even without an effort setter.
     assert_eq!(stored.config_values, HashMap::from([("model selector".into(), json!("vendor:model [1m]")), ("effort B".into(), json!(" B effort "))]), "only actual model ACK state may be reconciled; no canceled override intent");
 }
 
@@ -327,8 +321,6 @@ async fn n3_wholly_unsent_prompt(cancelled: bool) {
     callback.release.notify_one();
     tokio::time::timeout(Duration::from_secs(2), prompt.held.notified()).await.unwrap();
     if cancelled { assert!(tokio::time::timeout(Duration::from_secs(2), &mut interrupted).await.unwrap().unwrap()); }
-    // Interrupt has fully returned, but the actual prompt future still owns
-    // no frame bytes and has not run its writer-time admission closure.
     let held_wire = std::fs::read_to_string(f.dir.path().join("wire.jsonl")).unwrap();
     assert!(!held_wire.contains("session/prompt") && !held_wire.contains("session/cancel"));
     prompt.release.notify_one();
@@ -494,8 +486,6 @@ async fn prompt_excludes_pending_config(cancel: bool, stop: bool) {
     wait_marker(&f.dir.path().join("wire.jsonl.ready")).await;
     let mut events = f.provider.event_stream();
     let sent = f.provider.send_turn(serde_json::from_value(json!({"thread_id":f.thread.0,"text":"pending config prompt"})).unwrap()).await.unwrap();
-    // Give the actual dispatched worker/peer a chance to reveal the race.
-    // The decisive assertion below is recorded ACK/prompt wire ordering.
     tokio::time::sleep(Duration::from_millis(250)).await;
     if cancel { tokio::time::timeout(Duration::from_secs(1), f.provider.interrupt_turn(f.thread.clone(), Some(sent.turn_id.clone()))).await.unwrap().unwrap(); }
     if stop {
@@ -586,8 +576,6 @@ async fn ownership_pending_control_command_queue_invalid_effort_uses_ack_members
 
 #[derive(Clone, Copy, PartialEq)]
 enum HeldSend { IdleSendNow, SettlingSendNow, DirectSend }
-/// A message sent while a Stop holds the queue that fails its turn
-/// configuration never reached `session/prompt`, so the queue stays held.
 async fn held_queue_survives_failed_config(send: HeldSend) {
     let f = Fixture::new("dynamic-review5-queue").await;
     let misconfigured = json!({"thread_id":f.thread.0,"text":"misconfigured","model_override":"vendor:model [1m]","effort_override":" A effort "});
@@ -621,7 +609,6 @@ async fn held_queue_survives_failed_config(send: HeldSend) {
         }
         observed.push(event);
     }}).await.unwrap();
-    // Anything the held queue would dispatch arrives promptly after the failure.
     let _ = tokio::time::timeout(Duration::from_millis(300), async { while let Some(event) = events.next().await { observed.push(event); } }).await;
     f.provider.stop_session(f.thread.clone()).await.unwrap();
     let wire = ownership_evidence(&f, "held-config", json!({"events":format!("{observed:?}")}));
@@ -636,9 +623,6 @@ async fn held_queue_survives_failed_settling_send_now_config() { held_queue_surv
 #[tokio::test]
 async fn held_queue_survives_failed_direct_send_config() { held_queue_survives_failed_config(HeldSend::DirectSend).await; }
 
-/// While manual message M has the hold taken and waits for configuration,
-/// a second manual message N goes first; M then fails before its prompt, and
-/// N runs ahead of the older held Q.
 #[tokio::test]
 async fn second_manual_send_goes_first_when_the_first_fails_config() {
     let f = Fixture::new("dynamic-review5-queue").await;
@@ -671,7 +655,6 @@ async fn second_manual_send_goes_first_when_the_first_fails_config() {
     f.provider.stop_session(f.thread.clone()).await.unwrap();
     let wire = ownership_evidence(&f, "held-second-manual", json!({"events":format!("{observed:?}")}));
     assert!(observed.iter().any(|e| matches!(e, ProviderRuntimeEvent::TurnCompleted { turn_id, status: TurnStatus::Error { .. }, .. } if turn_id == &m.turn_id)), "M's configuration must fail: {observed:?}");
-    // N runs first; once it has started the hold lifts and Q follows it.
     let dispatched = |id: &str| observed.iter().position(|e| matches!(e, ProviderRuntimeEvent::QueuedTurnDispatched { queued_id, .. } if queued_id == id));
     assert!(dispatched(&n).is_some(), "N must dispatch: {observed:?}");
     assert!(dispatched(&held).is_none_or(|q| q > dispatched(&n).unwrap()), "the older held message ran first: {observed:?}");
@@ -956,7 +939,6 @@ async fn final_startup_cold_resume_keeps_wire_latest() { startup_wire_latest("fi
 #[tokio::test]
 async fn final_startup_cold_load_keeps_wire_latest() { startup_wire_latest("final-startup-cold-load", true).await; }
 
-// Failure-safe cleanup is exact-PID and limited to our credential-free peers.
 impl Drop for Fixture {
     fn drop(&mut self) {
         #[cfg(target_os = "linux")]
@@ -1303,7 +1285,6 @@ async fn rereview_notification_replacement_projects_chat_row_and_cold_resume() {
     let row=f.row();
     let stored=f.app.state::<DatabaseStore>().acp_binding(&f.thread.0).unwrap().unwrap();
     f.provider.stop_session(f.thread.clone()).await.unwrap();
-    // Exercise recovery even before row equality assertions (old A is now retired).
     let resumed=tokio::time::timeout(Duration::from_secs(4),ensure_live_session(f.app.handle(),ProviderKind::Acp,&f.thread)).await;
     let _=f.provider.stop_session(f.thread.clone()).await;
     assert!(matches!(completed,Ok(TurnStatus::Success)));
@@ -1318,7 +1299,6 @@ async fn rereview_automatic_resume_ignores_legacy_stale_generic_row() {
     f.start(None,None).await.unwrap();
     f.provider.set_model(f.thread.clone(),"vendor:model [1m]".into()).await.unwrap();
     f.provider.stop_session(f.thread.clone()).await.unwrap();
-    // Reproduce a previously saved, unreplayable generic row, not user intent.
     f.app.state::<DatabaseStore>().update_agent_chat_session_config(&f.thread.0,&AgentChatSessionConfig {model:Some(Some("default".into())),effort:Some(Some(" A effort ".into())),..Default::default()}).unwrap();
     let resumed=tokio::time::timeout(Duration::from_secs(4),ensure_live_session(f.app.handle(),ProviderKind::Acp,&f.thread)).await;
     let catalog=f.provider.catalog(&f.thread).await.unwrap();

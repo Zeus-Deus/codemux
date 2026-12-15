@@ -1,4 +1,3 @@
-//! Persisted message delivery. Native session/queue ownership stays in agent_chat.
 use super::{ControlCaller, NativeControlGuard, NativeControlState};
 use crate::{
     agent_provider::{message::*, ProviderKind, TurnDispatchCheckpoint},
@@ -16,7 +15,6 @@ pub struct SendContext {
     pub control: Option<NativeControlGuard>,
     pub delivery_id: Option<String>,
     pub generation: Option<u64>,
-    /// An already-admitted worker owns this claim, rather than claiming again.
     pub claimed: bool,
     pub release_queue: bool,
     pub(crate) pr_watch: Option<PrWatchDelivery>,
@@ -99,9 +97,6 @@ pub(crate) fn select_delivery(
     }
 }
 
-/// These adapters acknowledge an in-process prompt worker before the native
-/// prompt response. The wire boundary records possible submission; only a
-/// native prompt response supplies acceptance evidence.
 pub(crate) fn deferred_acceptance(provider: ProviderKind) -> bool {
     matches!(
         provider,
@@ -125,8 +120,6 @@ fn wake() -> &'static tokio::sync::Notify {
     WAKE.get_or_init(Default::default)
 }
 
-/// Admission wakes this worker immediately; transitions/startup and a bounded
-/// repair sweep cover lost notifications. Claiming is a SQLite compare-and-set.
 pub(crate) fn spawn<R: Runtime>(app: AppHandle<R>) {
     let epoch = app.state::<NativeControlState>().epoch.clone();
     if let Err(error) = app.state::<DatabaseStore>().recover_message_deliveries(&epoch) {
@@ -177,7 +170,6 @@ pub(crate) async fn dispatch_admitted<R: Runtime>(
     }
 }
 
-/// Explicit delivery callers need the dispatch refusal as well as its durable row.
 pub(crate) async fn dispatch_result<R: Runtime>(
     app: &AppHandle<R>,
     row: crate::database::message_delivery::DeliveryRecord,
@@ -192,8 +184,6 @@ async fn dispatch_with_control<R: Runtime>(
 ) -> Result<(), String> {
     let db = app.state::<DatabaseStore>();
     let admitted_generation = row.generation;
-    // The initial controller dispatch already owns its admission. Publishing
-    // it as pending would let the repair worker discard its native fence.
     if admitted_control.is_none() && !db.claim_message_delivery(&row.id)? {
         return Ok(());
     }
@@ -204,8 +194,6 @@ async fn dispatch_with_control<R: Runtime>(
             let _ = db.fail_message_delivery(&row.id, "Delivery held before initial dispatch");
             return Ok(());
         }
-        // Only a durable human release advances the admitted Stop fence.
-        // Session replacement alone cannot authorize an old operation.
         if let Some((_, generation)) = admitted_control.as_mut().and_then(|control| control.admission.as_mut()) {
             *generation = generation.saturating_add(row.generation.saturating_sub(admitted_generation));
         }
@@ -256,8 +244,6 @@ async fn dispatch_with_control<R: Runtime>(
     }
     if let Some(control) = &control {
         if let Err(error) = control.verify(app) {
-            // A definite refusal or cancellation settles this unqueued operation.
-            // Temporary binding failures still use the bounded retry path.
             let denied = error.starts_with("permission_ceiling:")
                 || error.starts_with("permission_state_unconfirmed:")
                 || error.starts_with("grant_revoked:")

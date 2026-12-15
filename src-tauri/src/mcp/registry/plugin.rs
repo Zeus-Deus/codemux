@@ -1,5 +1,3 @@
-//! Ephemeral plugin registrations. Stable ids belong to the user-facing
-//! server; tokens belong to one incarnation and prevent late cleanup races.
 use super::*;
 use serde_json::{json, Value};
 
@@ -382,7 +380,6 @@ impl McpRegistry {
                     prefix,
                 },
             );
-            // Keep disabled registrations discoverable and restartable too.
             inner.handles.insert(
                 config.id.clone(),
                 McpServerHandle::discovered(config.clone()),
@@ -439,8 +436,6 @@ impl McpRegistry {
         inner.handles.remove(id);
         Ok(())
     }
-    /// Invalidate synchronously at document replacement, before scheduling
-    /// cleanup. The old page's delayed work cannot delete new registrations.
     pub fn invalidate_plugin_page(&self) {
         self.plugin_epoch
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -521,7 +516,6 @@ impl McpRegistry {
             .into_iter()
             .find(|t| t.name == name)
             .ok_or("Unknown plugin tool")?;
-        // The owner's UI may inspect its scoped server without a chat workspace.
         self.dispatch_tool_call_inner(&tool.prefixed_name, arguments, None, None, Some(id))
             .await
     }
@@ -600,8 +594,6 @@ impl Drop for CallGuard {
 pub const LIST_PLUGIN_TOOLS: &str = "codemux_list_plugin_tools";
 pub const CALL_PLUGIN_TOOL: &str = "codemux_call_plugin_tool";
 
-/// A short provider-side reminder, never a transcript message. Descriptions
-/// are flattened and bounded; arguments and results are never included.
 pub const PLUGIN_NOTICE_START: &str = "<codemux_plugin_tools_notice>";
 pub const PLUGIN_NOTICE_END: &str = "</codemux_plugin_tools_notice>";
 
@@ -649,9 +641,6 @@ pub fn plugin_catalog_key(tools: &[McpTool]) -> String {
     )
 }
 
-/// Stable entry points for clients whose per-thread tool schemas are fixed.
-/// They are available before renderer plugins load and always consult the
-/// current, caller-scoped catalog.
 pub fn plugin_bridge_tools() -> Vec<McpTool> {
     vec![
         McpTool { name: LIST_PLUGIN_TOOLS.into(), prefixed_name: LIST_PLUGIN_TOOLS.into(), description: Some("List tools added by Codemux plugins (for example Unity). Tools can appear after this chat starts or DURING a turn (for example after starting an Editor). Use this when a plugin task needs tools you cannot see directly or ToolSearch cannot find them. A connecting integration may temporarily return an empty list; retry when it connects. Returns current names, descriptions, input schemas, and whether each is directly callable. Then use codemux_call_plugin_tool with a returned name.".into()), input_schema: json!({"type":"object","properties":{},"additionalProperties":false}), server_id: "codemux-plugin-bridge".into() },
@@ -1056,8 +1045,6 @@ mod tests {
         let text: Value =
             serde_json::from_str(echo["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(text["env"], "intact");
-        // getcwd normalizes separators (and may resolve symlinks). Compare the
-        // selected directory rather than its platform-specific spelling.
         assert_eq!(
             std::fs::canonicalize(text["cwd"].as_str().unwrap()).unwrap(),
             std::fs::canonicalize(std::env::temp_dir()).unwrap()
@@ -1315,8 +1302,6 @@ mod tests {
             .clone()
             .unwrap();
         let mut events = registry.subscribe_status();
-        // Hold the real reap receipt past shutdown's timeout, then allow the
-        // same retained watchdog to complete before the next unregister.
         let first = registry
             .unregister_plugin_server::<tauri::Wry>(None, "demo", "fixture", "one")
             .await;

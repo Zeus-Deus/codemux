@@ -1,8 +1,3 @@
-//! Native-only administration for inbound external-agent connections.
-//! router() is served on the connector's own loopback listener (listener.rs),
-//! never on the web-remote listener, so web-remote's switch, bind scope and
-//! relay do not reach this door.
-//! NEVER put these commands on the paired-browser invoke allowlist.
 mod http;
 pub(crate) mod listener;
 pub mod oauth;
@@ -23,12 +18,8 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 pub const CHANGED_EVENT: &str = "agent-connector-changed";
 
-/// HTTP requests in progress at once, waits excluded.
 const MAX_REQUESTS: usize = 16;
-/// Calls parked in a wait. They hold one of these instead of a request
-/// permit, so long waits cannot starve token refresh and every other call.
 const MAX_WAITS: usize = 32;
-/// One client cannot take every wait slot.
 const MAX_WAITS_PER_CLIENT: usize = 8;
 
 #[derive(Default, Clone, PartialEq, Serialize, Deserialize)]
@@ -57,8 +48,6 @@ pub struct McpConnectorState {
     pub(crate) waiters: Arc<Semaphore>,
     waits_by_client: Arc<Mutex<HashMap<String, usize>>>,
     pub(crate) listener: Mutex<listener::Listener>,
-    /// Bound port of the own listener, 0 while stopped. Read without locks so
-    /// `live()` can run under `auth` without lock nesting.
     pub(crate) bound_port: AtomicU16,
 }
 impl Default for McpConnectorState {
@@ -75,7 +64,6 @@ impl Default for McpConnectorState {
     }
 }
 
-/// A wait slot for one parked call; dropping it frees the slot.
 pub(crate) struct WaitSlot {
     _permit: OwnedSemaphorePermit,
     principal: String,
@@ -95,8 +83,6 @@ impl Drop for WaitSlot {
     }
 }
 impl McpConnectorState {
-    /// A slot for a call that may park, or `None` when the connector or this
-    /// client already holds as many waits as it may.
     pub(crate) fn admit_wait(&self, principal: &str) -> Option<WaitSlot> {
         let mut counts = self.waits_by_client.lock().ok()?;
         if counts.get(principal).copied().unwrap_or(0) >= MAX_WAITS_PER_CLIENT {
@@ -122,35 +108,26 @@ pub struct ConnectorPending {
     pub expires_at: String,
     pub phase: oauth::AuthorizationPhase,
     pub access: Option<ControlAccess>,
-    /// The owner approved this client before: its sign-in lapsed or was revoked.
     pub reconnecting: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClientKind {
-    /// An assistant that signed in through OAuth.
     Oauth,
-    /// A labelled personal token.
     Token,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectorClient {
     pub id: String,
-    /// The live grant behind this row; not a credential. Reissuing a token
-    /// keeps the client id and changes this.
     pub grant_id: String,
     pub client_name: String,
-    /// `None` for tokens, which have no callback.
     pub callback_origin: Option<String>,
     pub access: ControlAccess,
     pub created_at: String,
-    /// When access lapses if unused: a renewing sign-in's refresh expiry,
-    /// otherwise the token's own expiry.
     pub expires_at: String,
     pub kind: ClientKind,
     pub label: Option<String>,
-    /// The sign-in renews itself with a refresh token.
     pub renews: bool,
 }
 #[derive(Serialize)]
@@ -159,38 +136,29 @@ pub struct ConnectorStatus {
     pub enabled: bool,
     pub public_origin: Option<String>,
     pub listener_running: bool,
-    /// The bound port, else the configured one.
     pub port: u16,
     pub bind_error: Option<String>,
-    /// `http://127.0.0.1:<port>/mcp` while listening: what a proxy points at.
     pub local_url: Option<String>,
     pub mcp_url: Option<String>,
-    /// The `codemux` outside assistants launch for local setup, unquoted.
     pub local_executable: String,
-    /// `<local_executable, shell-quoted> mcp`.
     pub local_command: String,
-    /// Only in `agent_connector_set_config` replies: grants an address change revoked.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revoked_grants: Option<usize>,
     pub pending: Vec<ConnectorPending>,
     pub clients: Vec<ConnectorClient>,
 }
 
-/// A personal token, shown once.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IssuedToken {
     pub token: String,
     pub client_id: String,
-    /// The token's grant: its client row's `grant_id` while the token works.
     pub grant_id: String,
     pub label: String,
     pub access: ControlAccess,
     pub expires_at: String,
-    /// `{issuer}/mcp`: the public origin's when one is saved.
     pub mcp_url: String,
     pub local_url: String,
-    /// A live token for this label stopped working.
     pub replaced: bool,
 }
 
@@ -230,14 +198,8 @@ pub(crate) fn scope(access: &str) -> &'static str {
     }
 }
 pub(crate) fn changed<R: Runtime>(app: &AppHandle<R>) {
-    // The event bus also has paired browser subscribers. Never send a code,
-    // credential, browser binding, or internal pending authorization tuple.
     let _ = app.emit(CHANGED_EVENT, serde_json::Value::Null);
 }
-/// Some caller may have lost its authority (revoked, disabled, address
-/// changed, listener stopped): tell the UI, and wake every parked wait so it
-/// re-checks its grant. A wait whose grant no longer holds ends at once
-/// instead of sleeping out its timeout; a listener stop alone ends none.
 pub(crate) fn authority_changed<R: Runtime>(app: &AppHandle<R>) {
     changed(app);
     crate::agent_control::wait::signal_all();
@@ -258,14 +220,11 @@ pub(crate) fn config(db: &DatabaseStore) -> Result<Config, String> {
     Ok(cfg)
 }
 
-/// What assistants address: the public origin, else this machine's loopback port.
 pub(crate) fn issuer(cfg: &Config, port: u16) -> String {
     cfg.public_origin
         .clone()
         .unwrap_or_else(|| format!("http://127.0.0.1:{port}"))
 }
-/// Bound port while serving, else the configured one: a stopped listener keeps
-/// the issuer stable, so pending requests and grants survive an outage.
 fn issuer_port<R: Runtime>(app: &AppHandle<R>, cfg: &Config) -> u16 {
     match app.state::<McpConnectorState>().bound_port.load(Ordering::SeqCst) {
         0 => cfg.configured_port(),
@@ -286,13 +245,11 @@ pub(crate) fn outside_executable() -> String {
     stable_executable(which::which("codemux").ok(), std::path::Path::new(&running))
 }
 
-/// `running` is an install path (`mcp_server::install_path`).
 fn stable_executable(on_path: Option<std::path::PathBuf>, running: &std::path::Path) -> String {
     let same_binary = || {
         let found = on_path.and_then(|path| std::fs::canonicalize(path).ok());
         found.is_some() && found == std::fs::canonicalize(running).ok()
     };
-    // Clients started from a Windows GUI do not share one PATH reliably.
     if cfg!(not(windows)) && same_binary() {
         return "codemux".into();
     }
@@ -316,8 +273,6 @@ fn quoted_command(executable: &str) -> String {
     }
 }
 
-/// Serving: enabled and the own listener bound. The port is the bound one,
-/// never from Host or Forwarded. Used by HTTP preflight and approval.
 pub(crate) fn live<R: Runtime>(app: &AppHandle<R>) -> Result<(Config, String, u16), String> {
     let cfg = config(&app.state::<DatabaseStore>())?;
     let port = app.state::<McpConnectorState>().bound_port.load(Ordering::SeqCst);
@@ -328,9 +283,6 @@ pub(crate) fn live<R: Runtime>(app: &AppHandle<R>) -> Result<(Config, String, u1
     Ok((cfg, issuer, port))
 }
 
-/// Re-checks an outside caller's grant. Needs the switch and a live grant,
-/// not a bound listener: queued turns and background work admitted under a
-/// grant keep running through a listener outage.
 pub fn validate_caller<R: Runtime>(
     app: &AppHandle<R>,
     caller: &ControlCaller,
@@ -370,7 +322,6 @@ pub fn validate_caller<R: Runtime>(
     Ok(())
 }
 
-/// Bind the persisted connector at startup (GUI and serve).
 pub fn restore_on_boot<R: Runtime>(app: &AppHandle<R>) {
     match config(&app.state::<DatabaseStore>()) {
         Ok(cfg) => {
@@ -386,16 +337,9 @@ pub fn restore_on_boot<R: Runtime>(app: &AppHandle<R>) {
 pub(crate) struct ConfigUpdate {
     pub enabled: bool,
     pub public_origin: Option<String>,
-    /// `None` keeps the configured port.
     pub port: Option<u16>,
 }
 
-/// Save the switch, origin and port, then bring the listener to match.
-/// Disabling pauses: pending sign-ins end, grants stay. A new address (origin,
-/// or port without an origin) also revokes every grant bound to the old one.
-/// All under `auth`, so issuance and every HTTP check never see the new saved
-/// address while the old port is still bound (a token minted there would name
-/// a port that is about to stop).
 pub(crate) fn apply_config<R: Runtime>(
     app: &AppHandle<R>,
     update: ConfigUpdate,
@@ -404,7 +348,6 @@ pub(crate) fn apply_config<R: Runtime>(
         .public_origin
         .map(|o| oauth::public_origin(&o))
         .transpose()?;
-    // Tests bind an ephemeral port with 0.
     if cfg!(not(test)) && update.port == Some(0) {
         return Err("Choose a port between 1 and 65535".into());
     }
@@ -428,7 +371,6 @@ pub(crate) fn apply_config<R: Runtime>(
         }
         let revoked = if moved {
             let now = now_ms();
-            // Count only grants that still had authority.
             db.mcp_prune_clients(now, &auth.protected_clients(now))?;
             db.mcp_revoke_grants_not_bound_to(&format!("{new_issuer}/mcp"))?
         } else {
@@ -445,7 +387,6 @@ pub(crate) fn apply_config<R: Runtime>(
 
 #[tauri::command]
 pub fn agent_connector_status<R: Runtime>(app: AppHandle<R>) -> Result<ConnectorStatus, String> {
-    // Reads PATH and the filesystem; done before taking the lock.
     let local_executable = outside_executable();
     let state = app.state::<McpConnectorState>();
     let mut auth = state.auth.lock().map_err(|_| "Connector unavailable")?;
@@ -528,7 +469,6 @@ pub fn agent_connector_status<R: Runtime>(app: AppHandle<R>) -> Result<Connector
     })
 }
 
-/// `port` is optional: omitted keeps the configured port.
 #[tauri::command]
 pub fn agent_connector_set_config<R: Runtime>(
     app: AppHandle<R>,
@@ -546,8 +486,6 @@ pub fn agent_connector_set_config<R: Runtime>(
     )
 }
 
-/// Issue a personal token for a headless bot, or rotate the label's token.
-/// Needs the switch on, not a bound listener: the issuer comes from config.
 #[tauri::command]
 pub fn agent_connector_issue<R: Runtime>(
     app: AppHandle<R>,
@@ -579,7 +517,6 @@ pub fn agent_connector_issue<R: Runtime>(
             expires_at: now + lifetime,
             protected_clients: auth.protected_clients(now),
         })?;
-        // The store keeps a label's first spelling; show that one.
         let grant = db
             .mcp_list_grants(now)?
             .into_iter()
@@ -625,7 +562,6 @@ pub fn agent_connector_deny<R: Runtime>(
     {
         let state = app.state::<McpConnectorState>();
         let mut auth = state.auth.lock().map_err(|_| "Connector unavailable")?;
-        // Native rejection only reduces authority; it does not need a listener.
         auth.decide(&request_id, None, now_ms())?;
     }
     changed(&app);
@@ -645,8 +581,6 @@ pub fn agent_connector_revoke<R: Runtime>(
     authority_changed(&app);
     Ok(())
 }
-/// The incident switch: every OAuth sign-in and personal token stops working,
-/// and approvals not yet exchanged for a token are withdrawn.
 #[tauri::command]
 pub fn agent_connector_revoke_all<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
     {
@@ -695,7 +629,6 @@ mod tests {
         )
         .is_ok()
     }
-    /// A client with an owner-approved grant bound to `resource`, as `token()` mints it.
     fn approved_client(
         handle: &AppHandle<tauri::test::MockRuntime>,
         client_id: &str,
@@ -766,7 +699,6 @@ mod tests {
         assert_eq!(status.mcp_url.as_deref(), Some(local.as_str()));
         assert!(status.bind_error.is_none());
         assert!(reachable(port), "the connector must listen on 127.0.0.1:{port}");
-        // A public origin names the proxy's address; the listener stays local.
         let status = set(handle, true, Some("https://mcp.example"), None).unwrap();
         assert_eq!(status.mcp_url.as_deref(), Some("https://mcp.example/mcp"));
         assert_eq!(status.local_url.as_deref(), Some(local.as_str()));
@@ -803,7 +735,6 @@ mod tests {
         let json = serde_json::to_value(agent_connector_status(handle.clone()).unwrap()).unwrap();
         assert_eq!(json["bindError"], error.as_str());
         assert!(json["localUrl"].is_null());
-        // Saving the same settings again is the retry.
         drop(occupied);
         let status = set(handle, true, None, None).unwrap();
         assert!(status.listener_running && status.bind_error.is_none());
@@ -822,7 +753,6 @@ mod tests {
             let issuer = format!("http://127.0.0.1:{port}");
             let caller = approved_client(handle, "bound-client", &format!("{issuer}/mcp"));
             begin(handle, "bound-client", &issuer);
-            // Saving the same address keeps everything.
             let same = set(handle, true, None, None).unwrap();
             assert_eq!(same.revoked_grants, Some(0), "{change}");
             assert_eq!(same.pending.len(), 1, "{change}");
@@ -840,7 +770,6 @@ mod tests {
                 ErrorCode::GrantRevoked,
                 "{change}"
             );
-            // A plain status read is not a set_config reply.
             let status = serde_json::to_value(agent_connector_status(handle.clone()).unwrap()).unwrap();
             assert!(status.get("revokedGrants").is_none(), "{change}");
             set(handle, false, None, None).unwrap();
@@ -879,8 +808,6 @@ mod tests {
                 "disable" => assert!(!set(handle, false, None, None).unwrap().listener_running),
                 _ => listener::stop(handle),
             }
-            // Stand in for the old socket axum has not dropped yet: hold the
-            // port, and let go of it a moment after the enable starts.
             let deadline = Instant::now() + Duration::from_secs(1);
             let lingering = loop {
                 match std::net::TcpListener::bind(("127.0.0.1", port)) {
@@ -907,8 +834,6 @@ mod tests {
         let handle = app.handle();
         let (first, second) = (free_port(), free_port());
         set(handle, true, None, Some(first)).unwrap();
-        // A second save lands before the first caller reconciles: the
-        // listener follows the saved config, not the first caller's copy.
         handle
             .state::<DatabaseStore>()
             .mcp_connector_set_config(&serde_json::json!({"enabled": true, "port": second}).to_string())
@@ -927,8 +852,6 @@ mod tests {
         let handle = app.handle();
         let (old, new) = (free_port(), free_port());
         set(handle, true, None, Some(old)).unwrap();
-        // Hold the listener: the port change saves and revokes, then cannot
-        // reconcile, so the old port stays bound under the new saved config.
         let state = handle.state::<McpConnectorState>();
         let held = state.listener.lock().unwrap();
         let mover = {
@@ -950,7 +873,6 @@ mod tests {
                 let _ = sender.send(token);
             })
         };
-        // Give issuance every chance to run inside the window before the listener moves.
         let early = issued.recv_timeout(Duration::from_millis(300));
         drop(held);
         mover.join().unwrap().unwrap();
@@ -959,7 +881,6 @@ mod tests {
             .unwrap()
             .unwrap();
         issuer.join().unwrap();
-        // The resource the live /mcp door checks a bearer against.
         let (_, live_issuer, bound) = live(handle).unwrap();
         assert_eq!(bound, new);
         let resource = format!("{live_issuer}/mcp");
@@ -1069,7 +990,6 @@ mod tests {
             .mcp_grant_by_hash(&oauth::credential_hash(&issued.token), &url, now_ms())
             .unwrap()
             .is_some());
-        // Reissuing a label rotates only its token and keeps its first spelling.
         let again =
             agent_connector_issue(handle.clone(), " CI-bot ".into(), ControlAccess::ReadOnly, None).unwrap();
         assert!(again.replaced);
@@ -1129,8 +1049,6 @@ mod tests {
         assert_eq!(stable_executable(Some(binary.clone()), &on_path), "codemux", "the running path is a link to it");
         assert_eq!(stable_executable(Some(other), &binary), absolute, "PATH names another install");
         assert_eq!(stable_executable(None, &binary), absolute, "codemux is not on PATH");
-        // How Linux reports the running binary once a package upgrade
-        // replaced it, through the install path codemux_mcp_command names.
         let deleted = |path: &std::path::Path| std::path::PathBuf::from(format!("{} (deleted)", path.display()));
         let launched = |on_path: Option<std::path::PathBuf>, running: &std::path::Path| {
             stable_executable(on_path, crate::mcp_server::install_path(&deleted(running)))
@@ -1264,7 +1182,6 @@ mod tests {
     fn native_owner_can_deny_pending_authorization_while_listener_is_offline() {
         let app = app();
         let handle = app.handle();
-        // Offline: another program holds the configured port.
         let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = occupied.local_addr().unwrap().port();
         let status = set(handle, true, Some("https://mcp.example"), Some(port)).unwrap();

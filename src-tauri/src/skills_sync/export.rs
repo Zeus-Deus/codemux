@@ -1,21 +1,3 @@
-// Skills sync — local export / import (Step 10).
-//
-// A user-facing backup/restore for synced skills. Export pulls
-// every synced skill from the server and writes them to a JSON
-// file the user picks via the OS file dialog; import reads such a
-// file back and re-pushes each skill to the server.
-//
-// Format choice: plaintext JSON. The backup lives on the user's own
-// disk, protected "at rest" only by whatever disk-level protection
-// their OS provides. Vexis's `commands/dictionary.rs::export_dictionary`
-// follows the same plaintext-JSON pattern.
-//
-// Import path: push each skill via
-// `crate::skills_sync::api_client::create_skill`. We don't try to
-// restore the original `remote_id`s — the server assigns fresh ones
-// on POST and the local mapping table catches up on the next sync
-// cycle.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -23,8 +5,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::skills_sync::api_client::{self, SkillUpload};
 
-/// Bumped when the on-disk shape changes incompatibly. Readers
-/// below the current value reject the file with a clear error.
 pub const EXPORT_FORMAT_VERSION: u32 = 1;
 
 /// Product tag — used so a Vexis export can't accidentally be
@@ -32,28 +12,18 @@ pub const EXPORT_FORMAT_VERSION: u32 = 1;
 /// gibberish.
 pub const EXPORT_PRODUCT: &str = "codemux";
 
-/// Top-level shape on disk.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkillsExportFile {
     pub version: u32,
     /// ISO-8601 UTC. The exporter's wall clock; informational
     /// only (no security boundary depends on it).
     pub exported_at: String,
-    /// The email of the account that produced this export. The
-    /// importer warns when it doesn't match the current user;
-    /// does not block the import.
     pub user_email: String,
-    /// Always `EXPORT_PRODUCT` for Codemux. Reserved for future
-    /// shared-protocol products.
     pub product: String,
     pub skill_count: usize,
     pub skills: Vec<ExportedSkill>,
 }
 
-/// One skill, decrypted. `origin_path` is informational (the
-/// exporter's last-known local path) — the importer always pushes
-/// to fresh remote ids, and the next pull lands the skills at
-/// `~/.codemux/skills/<name>/SKILL.md` regardless.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExportedSkill {
     pub name: String,
@@ -65,42 +35,28 @@ pub struct ExportedSkill {
     pub updated_at: String,
 }
 
-/// Returned by `export_all_synced_skills`. Logged + surfaced in
-/// the UI toast.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportSummary {
     pub path: PathBuf,
     pub skill_count: usize,
     pub bytes_written: u64,
-    /// Skills that came back from the server but failed to
-    /// decrypt — typically zero, but a stale local key against
-    /// freshly-set server data could produce non-zero.
     pub failed_count: usize,
 }
 
-/// Returned by `import_exported_skills`.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportSummary {
     pub queued_count: usize,
     pub failed_count: usize,
-    /// The current user's email differs from the export's
-    /// `user_email`. Soft warning — the import still proceeds.
     pub mismatched_email: bool,
 }
 
-/// Default filename used when the OS save-dialog opens. Includes
-/// the YYYY-MM-DD so users with multiple exports can tell them
-/// apart at a glance.
 pub fn recommended_export_filename() -> String {
     let today = chrono::Utc::now().format("%Y-%m-%d");
     format!("codemux-skills-export-{today}.json")
 }
 
-/// Pull every synced skill and atomic-write a JSON file. Caller
-/// passes the bearer token; we don't reach into Tauri state from
-/// here so the module stays unit-testable.
 pub async fn export_all_synced_skills(
     token: &str,
     output_path: &Path,
@@ -111,10 +67,6 @@ pub async fn export_all_synced_skills(
     let mut failed_count = 0usize;
 
     for wire in remote {
-        // Skip legacy ciphertext-only rows the server can't give us
-        // a plaintext name for (they predate the server-side
-        // migration). Counted as "failed" so the UI surfaces that
-        // something was left out.
         if wire.name.is_empty() {
             failed_count += 1;
             continue;
@@ -141,9 +93,6 @@ pub async fn export_all_synced_skills(
     })
 }
 
-/// Read a previously-exported file, validate its envelope, and
-/// re-push every skill to the server. Returns a summary the UI
-/// surfaces as a toast.
 pub async fn import_exported_skills(
     token: &str,
     file_path: &Path,
@@ -172,8 +121,6 @@ pub async fn import_exported_skills(
     let mut failed_count = 0usize;
 
     for skill in envelope.skills {
-        // Every device on the account would write this name as a
-        // directory, so a file cannot smuggle in a path.
         if !super::path_detection::is_skill_dir_name(&skill.name) {
             eprintln!("[skills_sync/import] skipping skill with an unusable name {:?}", skill.name);
             failed_count += 1;
@@ -198,9 +145,6 @@ pub async fn import_exported_skills(
     })
 }
 
-// ────────────────────────────────────────────────────────────────
-// Helpers.
-
 fn wire_to_exported(wire: &api_client::SkillWire) -> ExportedSkill {
     ExportedSkill {
         name: wire.name.clone(),
@@ -223,11 +167,6 @@ async fn push_one_skill(token: &str, skill: &ExportedSkill) -> Result<(), String
     Ok(())
 }
 
-/// Email comparison for the "this backup is from a different
-/// account" check. Matches the same normalization used for the
-/// `codemux-api-*` derivation salt so a backup from
-/// `Alice@Example.COM` and a current session as
-/// `alice@example.com` count as the same account.
 fn user_emails_match(a: &str, b: &str) -> bool {
     a.trim().to_lowercase() == b.trim().to_lowercase()
 }
@@ -243,8 +182,6 @@ fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<u64, String
         .map_err(|e| format!("serialize export: {e}"))?;
     let bytes = json.len() as u64;
 
-    // Tmp+rename so a crash mid-write can't corrupt an existing
-    // backup file the user previously saved at the same path.
     let tmp = path.with_extension("tmp");
     fs::write(&tmp, &json).map_err(|e| format!("write tmp export: {e}"))?;
     fs::rename(&tmp, path).map_err(|e| format!("rename export: {e}"))?;
@@ -278,21 +215,16 @@ mod tests {
         }
     }
 
-    // ── Filename helper ────────────────────────────────────────
-
     #[test]
     fn recommended_filename_includes_today() {
         let name = recommended_export_filename();
         assert!(name.starts_with("codemux-skills-export-"));
         assert!(name.ends_with(".json"));
-        // YYYY-MM-DD between prefix and suffix.
         let date = name
             .trim_start_matches("codemux-skills-export-")
             .trim_end_matches(".json");
         assert_eq!(date.len(), 10, "expected YYYY-MM-DD, got '{date}'");
     }
-
-    // ── atomic_write_json ──────────────────────────────────────
 
     #[test]
     fn atomic_write_creates_parent_dirs() {
@@ -329,8 +261,6 @@ mod tests {
         assert_eq!(recovered.skills[0].content, "second");
     }
 
-    // ── wire_to_exported (plaintext mapping) ───────────────────
-
     fn plain_wire(name: &str, content: &str, remote_id: &str) -> api_client::SkillWire {
         api_client::SkillWire {
             remote_id: remote_id.into(),
@@ -353,8 +283,6 @@ mod tests {
         assert_eq!(skill.updated_at, "2026-04-29T20:00:00Z");
     }
 
-    // ── Export envelope structure ──────────────────────────────
-
     #[test]
     fn export_file_serializes_with_expected_top_level_fields() {
         let envelope = sample_export_file(
@@ -370,8 +298,6 @@ mod tests {
         assert!(obj.contains_key("exported_at"));
         assert!(obj.contains_key("skills"));
     }
-
-    // ── Import envelope validation ─────────────────────────────
 
     #[tokio::test]
     async fn import_rejects_unknown_version() {
@@ -433,8 +359,6 @@ mod tests {
         assert!(res.unwrap_err().contains("read"));
     }
 
-    // ── Email-mismatch handling ────────────────────────────────
-
     #[test]
     fn user_emails_match_is_case_and_whitespace_insensitive() {
         assert!(user_emails_match("user@example.com", "user@example.com"));
@@ -442,13 +366,6 @@ mod tests {
         assert!(user_emails_match("  user@example.com ", "user@example.com"));
         assert!(!user_emails_match("user@example.com", "other@example.com"));
     }
-
-    // Note: a true "email mismatch warns but proceeds" test
-    // requires a mock HTTP server because import calls
-    // `create_skill`. The server-side push behavior is already
-    // exercised by the engine's integration with the real API in
-    // Stage 3's smoke. Here we lock the email-comparison
-    // semantics so the warning fires for the right inputs.
 
     #[test]
     fn export_summary_serializes_camelcase() {
@@ -476,8 +393,6 @@ mod tests {
         assert!(json.get("failedCount").is_some());
         assert!(json.get("mismatchedEmail").is_some());
     }
-
-    // ── Roundtrip through the file format ──────────────────────
 
     #[test]
     fn write_and_read_roundtrip_preserves_skills() {

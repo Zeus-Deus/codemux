@@ -1,5 +1,3 @@
-//! Minimal MCP Streamable HTTP client owned by the cross-provider registry.
-
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -91,8 +89,6 @@ impl HttpMcpClient {
     ) -> Result<Self, String> {
         let headers = headers_from_config(config)?;
         let mut http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
-        // Local MCP credentials must never travel through an environment
-        // proxy. Remote servers retain the user's normal proxy settings.
         if loopback_url(&config.command) {
             http = http.no_proxy();
         }
@@ -122,8 +118,6 @@ impl HttpMcpClient {
         self.notifications.subscribe()
     }
 
-    /// Renewal is limited across all pages and automatic reconnect refreshes
-    /// of a failed episode. A real change or a successful fetch starts anew.
     pub(super) fn begin_catalog_refresh(&self, new_change: bool) -> CatalogRefresh<'_> {
         if new_change {
             self.catalog_refresh_renewed.store(false, Ordering::Release);
@@ -164,8 +158,6 @@ impl HttpMcpClient {
         true
     }
 
-    /// GET/SSE is optional. Definitive no-stream responses stop immediately;
-    /// transient startup failures get a finite budget before surfacing an error.
     pub async fn listen_notifications(&self) {
         let mut backoff = Duration::from_millis(100);
         let mut opened = false;
@@ -237,8 +229,6 @@ impl HttpMcpClient {
                     opened = true;
                     renewed = false;
                     let connected_at = std::time::Instant::now();
-                    // Always close the missed-notification gap, but reopening
-                    // is not a new server change that resets expiry recovery.
                     self.emit_notification(&json!({"method":NOTIFICATION_STREAM_OPENED}));
                     let mut stream = response.bytes_stream();
                     let mut decoder = SseDecoder::default();
@@ -289,8 +279,6 @@ impl HttpMcpClient {
         }
     }
 
-    /// Coalesce expiry reports from concurrent GET/POST requests. Retain the
-    /// pending state until BOTH initialize and initialized have succeeded.
     async fn ensure_session(
         &self,
         expired: Option<&HttpSession>,
@@ -410,7 +398,6 @@ impl HttpMcpClient {
             }
             self.ensure_session(Some(&session), !catalog).await?;
             let session = self.session.lock().await.clone();
-            // Retry only an expired-session 404, never an ambiguous tool error.
             response = self.send_post(&message, session.id.as_deref()).await?;
             if response.status() == reqwest::StatusCode::NOT_FOUND {
                 let reason = self
@@ -653,18 +640,12 @@ fn insert_header(headers: &mut HeaderMap, name: &str, value: &str) -> Result<(),
     Ok(())
 }
 
-/// One piece of a header template: text sent as written, or the name in
-/// an `{env:NAME}` marker.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum HeaderTemplatePart<'a> {
     Text(&'a str),
     Env(&'a str),
 }
 
-/// `template` split into text and `{env:NAME}` markers in one left-to-right
-/// pass. A marker without a closing `}` is text. The header Codemux sends
-/// and the approval summary of what it sends both read this, so a value
-/// can never expand to a variable the summary does not name.
 pub(crate) fn header_template_parts(template: &str) -> Vec<HeaderTemplatePart<'_>> {
     let mut parts = Vec::new();
     let mut rest = template;
@@ -683,9 +664,6 @@ pub(crate) fn header_template_parts(template: &str) -> Vec<HeaderTemplatePart<'_
     parts
 }
 
-/// `value` with each `{env:NAME}` marker replaced by that variable (empty
-/// when unset). Substituted text is never scanned again, so text around a
-/// marker cannot join into a new one.
 fn expand_env_markers(value: &str) -> String {
     header_template_parts(value)
         .into_iter()
@@ -750,8 +728,6 @@ mod tests {
         assert_eq!(header_template_parts(""), vec![]);
     }
 
-    /// Expanding one marker cannot join the text around it into another,
-    /// and the approval summary names exactly the variables that are sent.
     #[test]
     fn substituted_text_never_forms_a_new_marker() {
         std::env::set_var("CODEMUX_MCP_SPLICE_SECRET", "hunter2");
@@ -767,7 +743,6 @@ mod tests {
             "http://example.test/mcp · sends CODEMUX_MCP_SPLICE_UNSET"
         );
 
-        // A variable's value is sent as written, not expanded again.
         std::env::set_var(
             "CODEMUX_MCP_SPLICE_OUTER",
             "{env:CODEMUX_MCP_SPLICE_SECRET}",
@@ -782,7 +757,6 @@ mod tests {
         std::env::remove_var("CODEMUX_MCP_SPLICE_OUTER");
     }
 
-    /// User-owned HTTP entries keep expanding ordinary markers.
     #[test]
     fn user_http_headers_expand_env_markers() {
         std::env::set_var("CODEMUX_MCP_USER_TOKEN", "token");
@@ -939,7 +913,6 @@ mod live_tests {
         let source = tokio::spawn(async move {
             axum::serve(socket, redirect).await.unwrap();
         });
-        // Establish the pre-fix reqwest behaviour with synthetic credentials.
         reqwest::Client::builder()
             .no_proxy()
             .build()
@@ -1132,8 +1105,6 @@ mod live_tests {
             http::{HeaderMap, StatusCode},
             response::IntoResponse,
         };
-        // Even after a valid stream, 405/501 permanently disable GET. An
-        // expired session gets one renewal, never an initialize/list loop.
         for status in [404, 405, 501] {
             let initializes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let gets = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -1463,8 +1434,6 @@ mod live_tests {
             let recovery_initializations = initializes.load(Ordering::SeqCst);
             tokio::time::sleep(Duration::from_millis(250)).await;
             let settled = lists.load(Ordering::SeqCst);
-            // A genuine server change grants a new recovery episode. The
-            // current session expires once more, then the new catalog works.
             recovery.store(true, Ordering::SeqCst);
             fixture.ready.store(true, Ordering::SeqCst);
             fixture.changes.send(()).unwrap();
@@ -1555,8 +1524,6 @@ mod live_tests {
                 }
                 permit.notified().await;
                 state.connected.store(true,Ordering::SeqCst);
-                // No notification is sent: the only discovery opportunity is
-                // reconciliation after this replacement stream opens.
                 Sse::new(futures_util::stream::pending::<Result<Event,std::convert::Infallible>>()).into_response()
             }
         })).with_state(fixture.clone());
@@ -1580,8 +1547,6 @@ mod live_tests {
         })
         .await
         .unwrap();
-        // The renewal-time catalog is already installed, and GET has failed.
-        // Add tools in that disconnected interval before opening a silent SSE.
         fixture.ready.store(true, Ordering::SeqCst);
         reopen.notify_one();
         let result = tokio::time::timeout(Duration::from_secs(3), async {
@@ -1659,7 +1624,6 @@ mod live_tests {
                                     .into_response()
                             } else {
                                 ready.store(true, Ordering::SeqCst);
-                                // No list_changed event: the reconnect itself must reconcile.
                                 ([("content-type", "text/event-stream")], ": reconnected\n\n")
                                     .into_response()
                             }
@@ -1879,8 +1843,6 @@ mod live_tests {
 
     #[tokio::test]
     async fn plugin_mcp_http_proxy_is_bypassed_only_for_loopback() {
-        // Environment proxy discovery is process-global. Run alone in a child
-        // test process instead of changing the other tests' environment.
         if std::env::var_os("CODEMUX_TEST_MCP_PROXY_CHILD").is_none() {
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "mcp::http_client::live_tests::plugin_mcp_http_proxy_is_bypassed_only_for_loopback", "--test-threads=1", "--nocapture"])
@@ -1950,7 +1912,6 @@ mod live_tests {
             std::env::remove_var(key);
         }
 
-        // Confirm the original default-client behavior in this same harness.
         reqwest::Client::new()
             .get(format!("{target}/mcp"))
             .header("authorization", "Bearer loopback-test")

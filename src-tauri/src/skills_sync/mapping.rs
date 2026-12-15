@@ -1,64 +1,18 @@
-// Skills sync — local↔remote ID mapping.
-//
-// A SKILL.md on disk has no remote_id by itself. The push pipeline
-// needs to know "is this a new skill (POST) or an update (PUT
-// /api/skills/:id)?", and the pull pipeline needs to know
-// "have I already written a local file for this remote_id, and
-// where?". The mapping table answers both.
-//
-// Format: a single JSON file at `~/.codemux/sync/skills-mapping.json`
-// with a versioned envelope. Single file keeps the inspect/repair
-// story simple — `cat`, `jq`, delete-and-resync if it ever gets
-// corrupted. Per the Stage 3 spec, the alternative SQLite table
-// won every other ergonomic axis but lost on "user can hand-fix
-// without launching a tool."
-//
-// Atomicity: writes go to a sibling `.tmp` file and are renamed
-// over the canonical path. Rename is atomic on POSIX and
-// near-atomic on Windows (the renamer's inode swap can be
-// observed mid-flight only in narrow edge cases, none of which
-// matter for a JSON config file). A crash during the write leaves
-// either the old file intact or the new file intact, never a
-// half-written one.
-//
-// Corruption recovery: a malformed file is logged and treated as
-// "no mappings yet" so the pull pipeline rebuilds the table from
-// the server's authoritative state. The on-disk garbage gets
-// overwritten by the next successful flush. We never delete the
-// corrupted file ourselves — preserving evidence helps debugging.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// Schema version. Bump when the on-disk layout changes in a
-/// non-additive way; readers below this version drop the file and
-/// rebuild.
 pub const MAPPING_SCHEMA_VERSION: u32 = 1;
 
-/// Per-skill mapping row. `local_path` is canonical (we always
-/// resolve symlinks before writing) so duplicate entries can't
-/// sneak in via `~/.codemux/skills/foo` vs `/home/u/.codemux/...`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MappingEntry {
     pub local_path: PathBuf,
-    /// Server-assigned BIGSERIAL id, serialized as a string on the
-    /// wire (Stage 1 contract: bigint > JS Number.MAX_SAFE_INTEGER).
     pub remote_id: String,
-    /// Skill name. Cached locally so the push pipeline can map a
-    /// local file to its server row without re-reading the server.
     pub name: String,
     pub provider: String,
     pub scope: String,
-    /// Last successful sync timestamp as Unix millis. The push
-    /// pipeline compares this against the file's mtime to suppress
-    /// the "we just wrote this during pull" echo from the file
-    /// watcher.
     pub last_synced_at_millis: u128,
-    /// Server-side updated_at at the time of last sync, Unix
-    /// millis. Conflict resolution compares this against the
-    /// server's freshly-read updated_at to detect remote edits.
     pub server_updated_at_millis: u128,
 }
 
@@ -84,28 +38,20 @@ impl Default for SkillMapping {
         Self {
             version: MAPPING_SCHEMA_VERSION,
             skills: Vec::new(),
-            // A brand-new mapping has no legacy ciphertext rows to
-            // migrate, so it starts already-migrated.
             plaintext_migrated: true,
         }
     }
 }
 
 impl SkillMapping {
-    /// Find the entry for a local path, if any.
     pub fn find_by_path(&self, path: &Path) -> Option<&MappingEntry> {
         self.skills.iter().find(|e| e.local_path == path)
     }
 
-    /// Find the entry for a server-assigned remote_id, if any.
     pub fn find_by_remote_id(&self, remote_id: &str) -> Option<&MappingEntry> {
         self.skills.iter().find(|e| e.remote_id == remote_id)
     }
 
-    /// Replace or insert. Equality keyed on `remote_id` —
-    /// `local_path` may legitimately change (the file got moved
-    /// after a pull, the user renamed the directory) but
-    /// `remote_id` is the immutable spine.
     pub fn upsert(&mut self, entry: MappingEntry) {
         if let Some(existing) = self
             .skills
@@ -118,22 +64,11 @@ impl SkillMapping {
         }
     }
 
-    /// Drop the entry for a given remote_id. No-op when absent.
     pub fn remove_by_remote_id(&mut self, remote_id: &str) {
         self.skills.retain(|e| e.remote_id != remote_id);
     }
 }
 
-// ────────────────────────────────────────────────────────────────
-// Disk I/O.
-
-/// Mapping file for one account:
-/// `~/.codemux/sync/skills-mapping-<account>.json` — separate from the
-/// skills payload directory so a "rm -rf ~/.codemux/skills" wipe
-/// doesn't take the mapping with it. Remote ids belong to an account,
-/// so each account gets its own file: a shared file let the dev and
-/// release builds (signed into different accounts) drop each other's
-/// entries on every sync, and each re-created its skills as new rows.
 pub fn account_mapping_path(home: &Path, account_id: &str) -> PathBuf {
     let account: String = account_id
         .chars()
@@ -142,10 +77,6 @@ pub fn account_mapping_path(home: &Path, account_id: &str) -> PathBuf {
     home.join(format!(".codemux/sync/skills-mapping-{account}.json"))
 }
 
-/// Read the mapping file. Missing file → fresh empty mapping.
-/// Malformed file → log + fresh empty mapping (the next flush
-/// will overwrite the garbage; the original is renamed to
-/// `.corrupted-<unix-millis>` for forensics).
 pub fn load_mapping(path: &Path) -> SkillMapping {
     let bytes = match fs::read(path) {
         Ok(b) => b,
@@ -183,10 +114,6 @@ pub fn load_mapping(path: &Path) -> SkillMapping {
     }
 }
 
-/// Write the mapping file atomically. Creates parent dirs as
-/// needed. Returns Err only on genuine I/O failures (filesystem
-/// full, no permission); a serialization failure is unrecoverable
-/// at the caller level and bubbles up as a string.
 pub fn save_mapping(path: &Path, mapping: &SkillMapping) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create mapping dir: {e}"))?;
@@ -195,18 +122,12 @@ pub fn save_mapping(path: &Path, mapping: &SkillMapping) -> Result<(), String> {
     let json = serde_json::to_vec_pretty(mapping)
         .map_err(|e| format!("serialize mapping: {e}"))?;
 
-    // Per-process tmp name: two Codemux processes saving at once must
-    // not interleave their bytes into one file.
     let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
     fs::write(&tmp, &json).map_err(|e| format!("write tmp mapping: {e}"))?;
     fs::rename(&tmp, path).map_err(|e| format!("rename mapping: {e}"))?;
     Ok(())
 }
 
-/// On corruption: rename the bad file aside so a future debugger
-/// can inspect it. Best-effort; rename failures are logged and
-/// swallowed so the caller can still proceed with a fresh
-/// mapping.
 fn preserve_corrupted(path: &Path) {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -242,8 +163,6 @@ mod tests {
         }
     }
 
-    // ── Default + lookup ───────────────────────────────────────
-
     #[test]
     fn lookup_upsert_and_remove_key_on_remote_id() {
         let mut m = SkillMapping::default();
@@ -273,8 +192,6 @@ mod tests {
         assert_eq!(m.skills[0].remote_id, "8");
     }
 
-    // ── Disk I/O ──────────────────────────────────────────────
-
     #[test]
     fn load_missing_file_returns_default() {
         let dir = TempDir::new().unwrap();
@@ -292,7 +209,6 @@ mod tests {
         save_mapping(&p, &original).unwrap();
 
         assert_eq!(load_mapping(&p), original);
-        // A leftover .tmp sibling would mean the rename stopped working.
         let files: Vec<_> = fs::read_dir(p.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).collect();
         assert_eq!(files, vec![std::ffi::OsString::from("m.json")], "tmp should be consumed by rename");
     }
@@ -306,7 +222,6 @@ mod tests {
         let m = load_mapping(&p);
         assert_eq!(m, SkillMapping::default());
 
-        // Corruption preserved aside.
         let preserved: Vec<_> = fs::read_dir(dir.path())
             .unwrap()
             .flatten()
@@ -317,7 +232,6 @@ mod tests {
             })
             .collect();
         assert_eq!(preserved.len(), 1);
-        // Original path is now empty (renamed away).
         assert!(!p.exists());
     }
 

@@ -1,11 +1,3 @@
-// Cross-provider MCP server discovery + registry.
-//
-// Stage 1 (with Issue 1/2 follow-up): enumerate every place a user might
-// keep MCP server configs, parse each into a unified `McpServerConfig`,
-// dedupe identical configs that appear in multiple sources, and surface
-// the results in the read-only Settings UI. No spawn or runtime here —
-// Stage 2 will wire `JsonRpcChild` against the discovered specs.
-
 pub mod bridge;
 pub mod codemux_self;
 pub mod gateway;
@@ -22,43 +14,22 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
-/// `_meta` key under which a `tools/call` carries the calling session's
-/// workspace id to the built-in `codemux mcp` server. Every agent-chat
-/// session shares ONE spawned child, so the child's env cannot identify
-/// the caller; the registry tags each dispatch with this key instead and
-/// the server prefers it over `CODEMUX_WORKSPACE_ID` (see
-/// `mcp_server::resolve_workspace_id`).
 pub const WORKSPACE_META_KEY: &str = "codemux/workspace_id";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum McpConfigSource {
-    /// Codemux's own hardcoded MCP server (always-on, not user-toggleable).
     Codemux,
-    /// A server contributed by a live desktop plugin.
     Plugin,
-    /// `~/.codemux/mcp.json` — the canonical Codemux-managed MCPs.
     CodemuxUser,
-    /// `<project>/.codemux/mcp.json`
     CodemuxProject,
-    /// `~/.claude.json` top-level `mcpServers` — the file Claude Code
-    /// updates when the user runs `claude mcp add --scope user`.
     ClaudeUser,
-    /// `~/.claude.json` `projects.<absolute-path>.mcpServers` — per-user
-    /// per-project local scope ("local" in Claude Code's terminology).
     ClaudeLocal,
-    /// `<project>/.mcp.json` — the project-checked-in scope shared with
-    /// the team. Older Codemux builds wrote a `codemux` entry here.
     ClaudeProject,
-    /// `~/.cursor/mcp.json`
     CursorUser,
-    /// `<project>/.cursor/mcp.json`
     CursorProject,
-    /// `~/.codex/config.toml`
     CodexUser,
-    /// `~/.config/opencode/opencode.json{,c}`
     OpenCodeUser,
-    /// `<project>/opencode.json{,c}` or `<project>/.opencode/opencode.json{,c}`
     OpenCodeProject,
 }
 
@@ -66,48 +37,27 @@ pub enum McpConfigSource {
 #[serde(rename_all = "lowercase")]
 pub enum McpTransport {
     Stdio,
-    /// Streamable HTTP (and legacy `sse` entries where the endpoint also
-    /// accepts POST requests).
     Http,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpServerConfig {
-    /// Stable id derived from `(canonical config path | server name)`.
-    /// After dedupe, the canonical source's id wins. A global user entry
-    /// takes priority over an identical checkout-local or project entry.
     pub id: String,
-    /// User-facing alias (the key inside `mcpServers`).
     pub name: String,
-    /// All locations this exact config (same `command`+`args`+`env`) was
-    /// found in. Length 1 for un-deduped entries; length > 1 when the
-    /// same MCP is configured in multiple files. Codemux's hardcoded
-    /// entry never merges into other sources — it stays its own row.
     pub sources: Vec<McpConfigSource>,
     pub command: String,
     pub args: Vec<String>,
     pub env: HashMap<String, String>,
-    /// Reflective of UI state — Stage 4 will persist this in zustand on
-    /// the frontend. Always `false` from the backend until then.
     pub disabled: bool,
     pub transport: McpTransport,
-    /// Pass-through for unknown fields so we don't lose forward-compat info
-    /// when round-tripping configs.
     pub raw: serde_json::Value,
-    /// Canonical root used for project-file approval and Claude-local scope.
-    /// Set by discovery, never read from a config file or sent over IPC.
     #[serde(skip)]
     pub project_root: Option<std::path::PathBuf>,
-    /// Exact checkout where a project or Claude-local server was discovered.
-    /// Approval may be shared across Git worktrees, but tool access is not.
     #[serde(skip)]
     pub checkout_root: Option<std::path::PathBuf>,
 }
 
-/// The checkout a local chat was started in, fixed before it receives any
-/// registry tools. Project-file approvals follow registered Git worktrees;
-/// Claude's user-owned local entries are keyed to the exact checkout path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpProjectScope {
     pub checkout: std::path::PathBuf,
@@ -122,9 +72,6 @@ impl McpProjectScope {
     }
 }
 
-/// Sources read from files inside the project, which whoever wrote the
-/// repository controls. Servers from these need the user's approval before
-/// Codemux starts them (see [`project_trust`]).
 pub fn is_project_source(source: McpConfigSource) -> bool {
     matches!(
         source,
@@ -136,20 +83,12 @@ pub fn is_project_source(source: McpConfigSource) -> bool {
 }
 
 impl McpServerConfig {
-    /// A provider config's own entry for Codemux: one named `codemux` (the
-    /// name provider CLIs and the outside-assistant guide use), or one that
-    /// runs `codemux mcp` under any other name. Codemux's built-in row already
-    /// serves those tools to every chat, under that chat's permission ceiling.
-    /// Started from the registry, a copy would reach the socket as an
-    /// agent process at full access, so it is never listed or started.
-    /// `own` is this app's executable ([`crate::mcp_server::codemux_mcp_command`]).
     pub(crate) fn is_codemux_entry(&self, own: &std::path::Path) -> bool {
         let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
         self.name == "codemux"
             || (self.transport == McpTransport::Stdio && crate::mcp_server::runs_codemux_mcp(&self.command, &args, own))
     }
 
-    /// Listing is informational. Runtime credentials remain native-only.
     pub fn redacted(mut self) -> Self {
         if !self.args.is_empty() {
             self.args = vec!["…".into()];
@@ -206,16 +145,11 @@ impl McpServerConfig {
         self
     }
 
-    /// Canonical source for this entry. After dedupe `sources[0]` is the
-    /// selected source, which may outrank a lower-ranked scoped copy.
     pub fn primary_source(&self) -> McpConfigSource {
         self.sources.first().copied().unwrap_or(McpConfigSource::Codemux)
     }
 }
 
-/// Stable id for an MCP server entry. Truncated SHA-256 hex (16 chars) over
-/// `<config-path>|<server-name>` — same shape as `skill_id_for_path` so
-/// the frontend can treat ids opaquely.
 pub fn mcp_server_id(config_path: &str, server_name: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(config_path.as_bytes());
@@ -245,28 +179,9 @@ pub fn source_rank(s: McpConfigSource) -> u8 {
     }
 }
 
-/// Merge identical configs across sources into single rows.
-///
-/// **Dedupe key:** `(name, command, args, env, transport, headers, cwd)`.
-/// Merged entries start exactly the same thing. When a user-owned file
-/// defines the row too, that entry is canonical, so the row needs no
-/// approval (see [`project_trust::fingerprint`]) and a project's copy
-/// cannot re-enable or reconfigure it. Two entries with the
-/// same name but different command/args stay as two separate rows so the
-/// UI can show a source disambiguator (e.g. two different versions of
-/// the same MCP).
-///
-/// **Codemux exception:** rows whose source is `McpConfigSource::Codemux`
-/// (the hardcoded always-on entry) never merge with anything — they
-/// always stay as their own row. This preserves the "always on" badge
-/// even when a project file references Codemux's own command.
-///
-/// The input is expected to be sorted by `(source_rank, name)` already.
-/// A later global user entry can replace an earlier scoped entry.
 pub fn dedupe_servers(servers: Vec<McpServerConfig>) -> Vec<McpServerConfig> {
     use std::collections::HashMap as Map;
 
-    // (name, command, args, env-as-sorted-pairs) → index in `out`.
     type Key = (
         String,
         String,
@@ -281,7 +196,6 @@ pub fn dedupe_servers(servers: Vec<McpServerConfig>) -> Vec<McpServerConfig> {
 
     for srv in servers {
         let primary = srv.primary_source();
-        // Hardcoded Codemux row: always its own row.
         if primary == McpConfigSource::Codemux {
             out.push(srv);
             continue;
@@ -327,12 +241,6 @@ pub fn dedupe_servers(servers: Vec<McpServerConfig>) -> Vec<McpServerConfig> {
         );
 
         if let Some(&idx) = by_key.get(&key) {
-            // A user-owned entry outranks a project file's copy of it, so
-            // the merged row keeps the user's id (Settings' off switch),
-            // `disabled` flag and remaining fields, whichever ranks first.
-            // A Claude-local entry is owned by the user but remains bound to
-            // one checkout. A global user entry must stay canonical when the
-            // same definition appears in both places.
             let global_user_owned = |sources: &[McpConfigSource]| {
                 sources.iter().any(|source| {
                     !is_project_source(*source) && *source != McpConfigSource::ClaudeLocal
@@ -347,9 +255,6 @@ pub fn dedupe_servers(servers: Vec<McpServerConfig>) -> Vec<McpServerConfig> {
             {
                 std::mem::swap(&mut out[idx], &mut srv);
             }
-            // Merge: append the additional source(s) onto the canonical
-            // row, deduplicating in case the input already had a merged
-            // entry for some reason.
             for s in &srv.sources {
                 if !out[idx].sources.contains(s) {
                     out[idx].sources.push(*s);
@@ -481,9 +386,6 @@ mod tests {
 
     #[test]
     fn codemux_source_never_dedupes() {
-        // Even if a project file references the exact same command, the
-        // Codemux hardcoded row stays distinct so the always-on badge
-        // never disappears.
         let cdmx = make("codemux", McpConfigSource::Codemux, "/usr/bin/codemux", &["mcp"]);
         let proj = make("codemux", McpConfigSource::ClaudeProject, "/usr/bin/codemux", &["mcp"]);
         let result = dedupe_servers(vec![cdmx, proj]);
@@ -494,11 +396,8 @@ mod tests {
 
     #[test]
     fn dedupe_preserves_canonical_order() {
-        // Canonical (lower rank) source goes first in the merged sources
-        // list — this is what the UI uses to pick the "primary" group.
         let claude = make("k", McpConfigSource::ClaudeUser, "x", &[]);
         let cursor = make("k", McpConfigSource::CursorUser, "x", &[]);
-        // Caller must sort by source_rank first.
         let mut input = vec![cursor, claude];
         input.sort_by_key(|s| source_rank(s.primary_source()));
         let result = dedupe_servers(input);

@@ -1,6 +1,3 @@
-//! Provider-neutral workflow tools. Caller identity is captured from the
-//! admitted dispatch, never accepted from model arguments or MCP metadata.
-
 use super::{Dispatch, TaskSpec, TaskStatus, WorkflowService};
 use crate::agent_provider::managed::{ManagedTool, ManagedToolHandler};
 use async_trait::async_trait;
@@ -155,8 +152,6 @@ fn scoped_key(dispatch: &Dispatch, name: &str, key: &str) -> Result<String, Stri
         return Err("Idempotency key must contain 1–128 bytes".into());
     }
     use sha2::{Digest, Sha256};
-    // Parent generation remains stable across yield/continuation attempts.
-    // Distinct parents can independently use ordinary keys such as `spawn`.
     Ok(format!(
         "tool-{:x}",
         Sha256::digest(

@@ -67,48 +67,23 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, Command};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
-/// Maximum number of stderr bytes the helper retains as diagnostic context
-/// for [`RpcChildError::ChildExited`].
 const STDERR_TAIL_CAPACITY: usize = 8 * 1024;
-/// How long `shutdown()` waits for a cooperative exit after closing stdin
-/// before resorting to `kill()`.
 const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
-/// Time allowed to drain a pipe after the child exits, including when a
-/// descendant inherited the pipe and keeps it open.
 const PIPE_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
-/// How long pending requests wait after stdout EOF for the process exit to
-/// be observed before they fail anyway. A child that closes stdout but keeps
-/// running would otherwise strand them until their own timeout.
 const STDOUT_EOF_EXIT_GRACE: Duration = Duration::from_secs(1);
-/// Depth of the incoming-request mpsc queue. Higher values absorb bursty
-/// providers at the cost of more memory; the value is a conservative ceiling
-/// well above what any current CLI uses.
 const INCOMING_REQUEST_CHANNEL_CAPACITY: usize = 256;
-/// Depth of the notifications broadcast channel. Lagging subscribers
-/// observe a `Lagged` error rather than blocking the reader task.
 const NOTIFICATION_CHANNEL_CAPACITY: usize = 512;
-/// Bound the time stdout can wait for an ordered consumer to make progress.
 const ORDERED_MESSAGE_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn stdout_drain_timeout(ordered: bool) -> Duration {
     if ordered {
-        // Give a blocked enqueue its own full deadline, plus time to
-        // read the response and EOF once the consumer makes room.
         ORDERED_MESSAGE_TIMEOUT + PIPE_DRAIN_TIMEOUT
     } else {
         PIPE_DRAIN_TIMEOUT
     }
 }
-/// Shared by the managed sidecar readers. Includes JSON escaping, envelope and LF.
 const MANAGED_MAX_FRAME_BYTES: usize = 2 * 1024 * 1024;
-/// Largest stdout line, counting its trailing newline, accepted from a strict
-/// (custom ACP) child; one longer cannot be framed safely.
 const STRICT_MAX_FRAME_BYTES: u64 = 32 * 1024 * 1024;
-/// Largest stdout line, counting its trailing newline, accepted from a
-/// tolerant child (Claude, Codex). Codex
-/// `thread/resume` and `thread/read` return a whole thread history in one
-/// line, so this cap only stops runaway output; it must not cut off a long
-/// but healthy thread. Tests use a smaller value to keep the fixture cheap.
 const TOLERANT_MAX_FRAME_BYTES: u64 =
     if cfg!(test) { 40 * 1024 * 1024 } else { 256 * 1024 * 1024 };
 
@@ -142,20 +117,12 @@ impl TransportFailure {
     }
 }
 
-/// Parameters for spawning a JSON-RPC child process.
 #[derive(Clone)]
 pub struct SpawnConfig {
-    /// Executable path to spawn.
     pub program: PathBuf,
-    /// Arguments passed to the executable.
     pub args: Vec<String>,
-    /// Environment variables overlaid onto the inherited env.
     pub env: HashMap<String, String>,
-    /// Working directory, or inherit when `None`.
     pub cwd: Option<PathBuf>,
-    /// Default per-request timeout used by
-    /// [`JsonRpcChild::request`]. Individual callers can override via
-    /// [`JsonRpcChild::request_with_timeout`].
     pub default_timeout: Duration,
 }
 impl std::fmt::Debug for SpawnConfig {
@@ -164,23 +131,18 @@ impl std::fmt::Debug for SpawnConfig {
     }
 }
 
-/// JSON-RPC notification (a message with a `method` but no `id`) received
-/// from the child.
 #[derive(Debug, Clone)]
 pub struct Notification {
     pub method: String,
     pub params: Value,
 }
 
-/// Reader-assigned wire position; protocol values remain unchanged.
 #[derive(Debug, Clone)]
 pub struct SequencedNotification {
     pub sequence: u64,
     pub notification: Notification,
 }
 
-/// A server-initiated JSON-RPC request (has both `method` and `id`). The
-/// consumer answers by calling [`JsonRpcChild::respond`] with the same `id`.
 #[derive(Debug, Clone)]
 pub struct IncomingRequest {
     pub id: Value,
@@ -193,7 +155,6 @@ pub(crate) enum ChildMessage {
     Request(IncomingRequest),
 }
 
-/// JSON-RPC error payload as sent over the wire.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RpcError {
     pub code: i64,
@@ -210,36 +171,24 @@ impl std::fmt::Display for RpcError {
 
 impl std::error::Error for RpcError {}
 
-/// Every way [`JsonRpcChild`] operations can fail.
 #[derive(Debug)]
 pub enum RpcChildError {
-    /// Command::spawn failed: no executable started. Post-spawn setup failures
-    /// use a different variant and must not be classified as known-zero.
     SpawnFailed(std::io::Error),
-    /// The subprocess exited before a pending operation could complete.
     ChildExited {
-        /// Exit code when available.
         code: Option<i32>,
-        /// Last ~8KB of stderr captured for diagnostics.
         stderr_tail: String,
     },
-    /// Generic I/O failure on stdin/stdout.
     IoError(std::io::Error),
-    /// The child emitted a line that failed to parse as JSON.
     JsonParseError {
         line: String,
         source: serde_json::Error,
     },
-    /// An awaited request exceeded its timeout budget.
     Timeout { method: String, elapsed: Duration },
     /// The child violated the JSON-RPC framing we expect (e.g. a response to
     /// an id we never issued, missing required field, ...).
     ProtocolError(String),
-    /// The remote responded with a structured JSON-RPC error payload.
     RpcError(RpcError),
-    /// The handle has already been shut down.
     AlreadyShutdown,
-    /// The opt-in caller withdrew authority before any request byte was written.
     CancelledBeforeWrite,
 }
 
@@ -288,7 +237,6 @@ impl std::error::Error for RpcChildError {
 
 type PendingResult = Result<(Value, u64), RpcChildError>;
 
-/// Internal pending-request bookkeeping.
 #[derive(Default)]
 struct PendingMap {
     inner: HashMap<u64, oneshot::Sender<PendingResult>>,
@@ -303,8 +251,6 @@ impl PendingMap {
         self.inner.remove(&id)
     }
 
-    /// Drain all outstanding senders so the reader can notify everyone that
-    /// the child died.
     fn drain(&mut self) -> Vec<oneshot::Sender<PendingResult>> {
         self.inner.drain().map(|(_, tx)| tx).collect()
     }
@@ -328,7 +274,6 @@ impl Drop for PendingRequestGuard {
     }
 }
 
-/// Bounded FIFO buffer of the last-N stderr bytes.
 #[derive(Default)]
 struct StderrTail {
     buf: VecDeque<u8>,
@@ -349,8 +294,6 @@ impl StderrTail {
     }
 }
 
-/// Reasons the reader task may signal that the child has gone away. Used to
-/// route a uniform `ChildExited` into every outstanding caller.
 #[derive(Debug, Clone)]
 struct ExitInfo {
     code: Option<i32>,
@@ -366,8 +309,6 @@ pub(crate) struct CallbackWriteGate {
     pub cancel_waiting: tokio::sync::Notify,
 }
 
-/// Scheduling only: park one actual prompt after the writer owner releases,
-/// but before admission. No turn flags or transport results are synthesized.
 #[cfg(test)]
 #[derive(Default)]
 pub(crate) struct PromptWriteGate {
@@ -379,7 +320,6 @@ pub(crate) struct PromptWriteGate {
     pub finish_frame: tokio::sync::Notify,
 }
 
-/// Quarantine an owned stream when cancellation leaves a partial frame.
 struct PartialFrame {
     started: bool,
     complete: bool,
@@ -390,9 +330,6 @@ struct PartialFrame {
 impl Drop for PartialFrame {
     fn drop(&mut self) {
         if self.started && !self.complete {
-            // Cancellation/error cannot put another RPC behind a truncated
-            // frame. Quarantine synchronously before releasing the writer;
-            // the existing R5 watchdog owns actual kill/wait/reap.
             self.alive.store(false, Ordering::SeqCst);
             signal_shutdown(&self.shutdown_started, &self.shutdown_tx);
         }
@@ -407,7 +344,6 @@ fn signal_shutdown(started: &AtomicBool, sender: &Mutex<Option<oneshot::Sender<(
     }
 }
 
-/// Return whether the watchdog had to abort a pipe task at its deadline.
 async fn drain_pipe(mut task: tokio::task::JoinHandle<()>, timeout: Duration) -> bool {
     if tokio::time::timeout(timeout, &mut task).await.is_ok() {
         return false;
@@ -416,10 +352,6 @@ async fn drain_pipe(mut task: tokio::task::JoinHandle<()>, timeout: Duration) ->
     task.await.is_err_and(|error| error.is_cancelled())
 }
 
-/// Handle to a running JSON-RPC child.
-///
-/// Cheaply shareable — all internal state is `Arc`-guarded — so adapters can
-/// wrap the handle in an `Arc` and hand it to background tasks freely.
 pub struct JsonRpcChild {
     writer: Arc<tokio::sync::Mutex<Option<ChildStdin>>>,
     #[cfg(test)]
@@ -439,22 +371,13 @@ pub struct JsonRpcChild {
     alive: Arc<AtomicBool>,
     exit_info: Arc<Mutex<Option<ExitInfo>>>,
     shutdown_tx: Arc<Mutex<Option<oneshot::Sender<()>>>>,
-    /// The first shutdown poll synchronously signals the retained watchdog.
-    /// All callers then join its actual process-reap and pipe-drain boundary.
     shutdown_started: Arc<AtomicBool>,
-    /// Only workflow-owned children get their own process group. Regular
-    /// chat sessions retain their existing lifecycle.
     managed_group: Option<u32>,
-    /// The process id at spawn, when the OS reported one.
     pid: Option<u32>,
-    // Closed on stdout EOF, even if the child has not yet exited.
     reader_done: watch::Receiver<()>,
-    // Published only after actual child wait and all owned pipe joins.
     reaped_rx: tokio::sync::watch::Receiver<Option<Result<(), String>>>,
 }
 
-/// Created before spawning the watchdog, so even an unpolled task owns group
-/// cleanup. Drop runs before the inner Child can reap/release its leader PID.
 struct OwnedRpcProcess {
     inner: tokio::process::Child,
     managed_group: Option<u32>,
@@ -471,8 +394,6 @@ impl Drop for OwnedRpcProcess {
     }
 }
 
-/// Cancelling startup must stop its owned child even if a callback/task still
-/// holds an Arc. Successful insertion explicitly transfers lifecycle ownership.
 pub(crate) struct ManagedStartupGuard {
     child: Arc<JsonRpcChild>,
     task_shutdown: Option<broadcast::Sender<()>>,
@@ -509,10 +430,6 @@ impl JsonRpcChild {
             }
         }
     }
-    /// Spawn a child process and return a handle attached to its stdio.
-    ///
-    /// Fails with [`RpcChildError::SpawnFailed`] if the executable cannot start.
-    /// An unexpected pipe-capture failure after spawn is a protocol error.
     pub async fn spawn(config: SpawnConfig) -> Result<Self, RpcChildError> {
         Self::spawn_mode(config, false, false, false, None, false).await
     }
@@ -527,14 +444,10 @@ impl JsonRpcChild {
         Self::spawn_mode(config, false, true, false, None, false).await
     }
 
-    /// Skip EOF grace on stop. Linux and macOS contain the peer in an owned
-    /// process group; other platforms immediately terminate the owned child.
     pub async fn spawn_immediate(config: SpawnConfig) -> Result<Self, RpcChildError> {
         Self::spawn_mode(config, false, cfg!(target_os = "linux"), false, None, true).await
     }
 
-    /// App-owned bearer credentials require a minimal inherited environment.
-    /// Existing adapters retain their ordinary overlay semantics.
     pub async fn spawn_isolated(config: SpawnConfig) -> Result<Self, RpcChildError> {
         Self::spawn_mode(config, false, false, true, None, false).await
     }
@@ -592,7 +505,6 @@ impl JsonRpcChild {
             cmd.env_clear();
             for key in ["HOME","USER","LOGNAME","PATH","SHELL","LANG","LC_ALL","LC_CTYPE","TERM","COLORTERM","TMPDIR","TMP","TEMP","XDG_RUNTIME_DIR","WAYLAND_DISPLAY","DISPLAY","DBUS_SESSION_BUS_ADDRESS"] {
                 if let Some(value) = std::env::var_os(key) {
-                    // Clearing the environment also cleared the AppImage fixups above.
                     if key == "PATH" {
                         cmd.env(key, crate::execution::sanitized_child_path());
                     } else {
@@ -601,10 +513,6 @@ impl JsonRpcChild {
                 }
             }
         }
-        // Every child here runs for an agent (provider CLIs, sidecars, probes,
-        // MCP servers Codemux launches), so it and everything it starts carry
-        // the marker. Set after the isolated clear and before the overlay, so
-        // a provider's own value wins.
         cmd.env(crate::control_identity::AGENT_PROCESS_ENV, "1");
         // A runtime started from a Codemux terminal (a `codemux-remote task`
         // worker, say) inherits that terminal's Claude Code plugin; its
@@ -620,12 +528,6 @@ impl JsonRpcChild {
         for (k, v) in &config.env {
             cmd.env(k, v);
         }
-        // Every Claude sidecar starts here (desktop and codemux-remote) and
-        // relies on the bundled binary's default role, so a role selector
-        // must not reach it from the process or from a chat's env overlay;
-        // hence after the overlay. The plugin host, the only role selected
-        // through the environment, is started elsewhere
-        // (`plugins::platform_runtime`).
         cmd.env_remove(crate::bundled_sidecar::ROLE_ENV);
         if let Some(cwd) = &config.cwd {
             cmd.current_dir(cwd);
@@ -666,7 +568,6 @@ impl JsonRpcChild {
         let shutdown_started = Arc::new(AtomicBool::new(false));
         let (reaped_tx, reaped_rx) = tokio::sync::watch::channel(None);
 
-        // Stderr drain task: accumulates the tail buffer and finishes on EOF.
         let stderr_handle = {
             let stderr_tail = Arc::clone(&stderr_tail);
             tokio::spawn(async move {
@@ -689,9 +590,6 @@ impl JsonRpcChild {
         #[cfg(test)]
         let test_exit_cwd = config.cwd.clone();
 
-        // Reader task: parses stdout lines and routes them. The JoinHandle
-        // is handed to the watchdog so it can await EOF before failing
-        // pending requests (the module-level "Exit-drain guarantee").
         let (reader_lifetime, reader_done) = watch::channel(());
         let reader_handle = {
             let pending_reader = Arc::clone(&pending);
@@ -716,13 +614,11 @@ impl JsonRpcChild {
                     line.clear();
                     let read = (&mut reader).take(frame_limit + 1).read_line(&mut line).await;
                     match read {
-                        Ok(0) => break, // EOF
+                        Ok(0) => break,
                         Ok(_) => {
                             #[cfg(test)]
                             let _schedule = reader_gate_reader.lock().await;
                             if line.len() as u64 > frame_limit {
-                                // The rest of the line would be misread as new
-                                // frames. Fail outstanding work and stop the child.
                                 eprintln!("[json_rpc_child] stdout frame exceeds {frame_limit} bytes; stopping child");
                                 failure_tx_reader.send_replace(Some(TransportFailure::FrameTooLarge));
                                 alive_reader.store(false, Ordering::SeqCst);
@@ -752,8 +648,6 @@ impl JsonRpcChild {
                             )
                             .await {
                                 if let Some(message) = failure.ordered_message_error() {
-                                    // A later response cannot certify a turn whose
-                                    // earlier state updates could not be delivered.
                                     failure_tx_reader.send_replace(Some(failure));
                                     alive_reader.store(false, Ordering::SeqCst);
                                     let pending = pending_reader.lock().map(|mut map| map.drain()).unwrap_or_default();
@@ -780,11 +674,6 @@ impl JsonRpcChild {
                     }
                 }
                 alive_reader.store(false, Ordering::SeqCst);
-                // Nothing can answer a pending request once stdout is gone,
-                // but the process may outlive its stdout indefinitely and the
-                // watchdog only fails requests after the exit. Fail them here
-                // unless the exit lands within a short grace; the watchdog
-                // then owns the drain and its more informative error.
                 tokio::spawn(async move {
                     tokio::time::sleep(STDOUT_EOF_EXIT_GRACE).await;
                     let stranded = {
@@ -801,15 +690,9 @@ impl JsonRpcChild {
                         ))));
                     }
                 });
-                // Dropping `incoming_tx_reader` (the only remaining sender
-                // besides the watchdog-held clone) will eventually close the
-                // channel once watchdog drops its clone too.
             })
         };
 
-        // Watchdog task: owns the Child, waits for either a voluntary exit or
-        // a shutdown request, then populates exit_info and wakes pending
-        // waiters.
         {
             let pending_watchdog = Arc::clone(&pending);
             let alive_watchdog = Arc::clone(&alive);
@@ -817,9 +700,6 @@ impl JsonRpcChild {
             let stderr_tail_watchdog = Arc::clone(&stderr_tail);
             let writer_watchdog = Arc::clone(&writer);
             let ordered_messages_tx_watchdog = Arc::clone(&ordered_messages_tx);
-            // We intentionally keep the incoming sender inside the watchdog
-            // so that the incoming-request channel does not close until the
-            // child has truly gone away.
             let _incoming_keepalive = incoming_tx;
             tokio::spawn(async move {
                 let exit_status = {
@@ -830,9 +710,6 @@ impl JsonRpcChild {
                         tokio::select! {
                             status = child.inner.wait() => status,
                             _ = shutdown_rx => {
-                                // The total grace budget includes acquiring stdin: a
-                                // blocked write must not delay the owned kill timer.
-                                // This cleanup outlives cancellation of any caller.
                                 match tokio::time::timeout(GRACEFUL_SHUTDOWN_TIMEOUT, async {
                                     *writer_watchdog.lock().await = None;
                                     child.inner.wait().await
@@ -855,9 +732,6 @@ impl JsonRpcChild {
                                     let _ = child.inner.start_kill();
                                     child.inner.wait().await
                                 } else {
-                                // The total grace budget includes acquiring stdin: a
-                                // blocked write must not delay the owned kill timer.
-                                // This cleanup outlives cancellation of any caller.
                                 match tokio::time::timeout(GRACEFUL_SHUTDOWN_TIMEOUT, async {
                                     *writer_watchdog.lock().await = None;
                                     child.inner.wait().await
@@ -883,9 +757,6 @@ impl JsonRpcChild {
                     .map(|_| ())
                     .map_err(|e| format!("owned child wait failed: {e}"));
                 let code = exit_status.ok().and_then(|s| s.code());
-                // Publish exit info immediately so requests arriving from
-                // here on fail with the informative `ChildExited` rather
-                // than `AlreadyShutdown` while the drain below runs.
                 {
                     let tail_snapshot = stderr_tail_watchdog
                         .lock()
@@ -899,15 +770,6 @@ impl JsonRpcChild {
                     }
                 }
 
-                // Exit-drain guarantee (see module docs): a response the
-                // child wrote just before exiting can still be sitting in
-                // the kernel pipe buffer. Failing pending requests NOW would
-                // drop it — the caller would see "child process exited" for
-                // a request the child actually answered (and the reader
-                // would later log the orphaned response as an unknown id).
-                // Wait for the reader to reach EOF so every buffered message
-                // is routed first; bounded because a grandchild inheriting
-                // the stdout fd can hold the pipe open indefinitely.
                 let ordered = ordered_messages_tx_watchdog.lock().is_ok_and(|route| route.is_some());
                 let (stdout_aborted, _) = tokio::join!(
                     drain_pipe(reader_handle, stdout_drain_timeout(ordered)),
@@ -923,8 +785,6 @@ impl JsonRpcChild {
                     });
                 }
 
-                // Refresh the stderr tail: the drain window may have let the
-                // stderr task capture the child's final diagnostics too.
                 let tail_snapshot = stderr_tail_watchdog
                     .lock()
                     .map(|t| t.snapshot())
@@ -942,9 +802,6 @@ impl JsonRpcChild {
                     barrier.release.acquire().await.unwrap().forget();
                 }
 
-                // Fail every request that is GENUINELY still outstanding —
-                // anything the child answered has already been resolved and
-                // removed from the map by the reader during the drain.
                 let pending_list = pending_watchdog
                     .lock()
                     .map(|mut m| m.drain())
@@ -957,8 +814,6 @@ impl JsonRpcChild {
                     };
                     let _ = tx.send(Err(error));
                 }
-                // Reference the sender in this closure so it is actually
-                // retained until the owned child and pending requests settle.
                 drop(_incoming_keepalive);
                 drop(failure_tx);
                 let _ = reaped_tx.send(Some(reap_result));
@@ -992,14 +847,11 @@ impl JsonRpcChild {
         })
     }
 
-    /// Send a request, awaiting a response bounded by the handle's default
-    /// timeout.
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, RpcChildError> {
         self.request_with_timeout(method, params, self.default_timeout)
             .await
     }
 
-    /// Send a request with an explicit timeout override.
     pub async fn request_with_timeout(
         &self,
         method: &str,
@@ -1009,8 +861,6 @@ impl JsonRpcChild {
         self.request_with_sequence(method, params, timeout).await.map(|(value, _)| value)
     }
 
-    /// Await a response together with its actual stdout wire position.
-    /// Ordered consumers can reject an older snapshot applied after a drain.
     pub async fn request_with_sequence(
         &self,
         method: &str,
@@ -1106,7 +956,6 @@ impl JsonRpcChild {
             Err(_) => Err(RpcChildError::Timeout { method: format!("guarded write: {method}"), elapsed: timeout }),
         };
         if let Err(err) = written {
-            // Roll back the pending entry so it does not leak.
             if let Ok(mut map) = self.pending.lock() {
                 map.remove(id);
             }
@@ -1129,7 +978,6 @@ impl JsonRpcChild {
         }
     }
 
-    /// Send an outgoing notification (no response expected).
     pub async fn notify(&self, method: &str, params: Value) -> Result<(), RpcChildError> {
         if !self.alive.load(Ordering::SeqCst) {
             return Err(self.exit_or_shutdown());
@@ -1142,9 +990,6 @@ impl JsonRpcChild {
         self.write_line(&notification).await
     }
 
-    /// Take ownership of the single receiver that yields server-initiated
-    /// requests. Only the first call returns `Some`; later calls get `None`
-    /// so the receiver is not aliased.
     pub fn incoming_requests(&self) -> Option<mpsc::Receiver<IncomingRequest>> {
         self.incoming_rx
             .lock()
@@ -1152,9 +997,6 @@ impl JsonRpcChild {
             .and_then(|mut slot| slot.take())
     }
 
-    /// Route requests and notifications to one consumer in stdout order.
-    /// Once selected, the previous receivers contain only messages already
-    /// routed before the switch.
     pub(crate) fn ordered_messages(&self) -> Option<mpsc::Receiver<ChildMessage>> {
         let (tx, rx) =
             mpsc::channel(NOTIFICATION_CHANNEL_CAPACITY + INCOMING_REQUEST_CHANNEL_CAPACITY);
@@ -1166,9 +1008,6 @@ impl JsonRpcChild {
         Some(rx)
     }
 
-    /// Answer a server-initiated request, mirroring JSON-RPC 2.0's response
-    /// shape: either `result` or `error` is populated. The caller provides
-    /// the original request id verbatim.
     pub async fn respond(
         &self,
         incoming_id: Value,
@@ -1197,7 +1036,6 @@ impl JsonRpcChild {
         self.write_line(&response).await
     }
 
-    /// Subscribe to the broadcast stream of incoming notifications.
     pub fn notifications(&self) -> broadcast::Receiver<Notification> {
         self.notifications_tx.subscribe()
     }
@@ -1206,18 +1044,11 @@ impl JsonRpcChild {
         self.sequenced_notifications_tx.subscribe()
     }
 
-    /// A late subscriber still sees a retained transport failure.
     pub fn transport_failures(&self) -> watch::Receiver<Option<TransportFailure>> {
         self.failure_rx.clone()
     }
 
-    /// Close stdin, wait up to 2s for the child to exit on its own, and
-    /// then kill it if it has not.
-    ///
-    /// Idempotent: exactly one caller starts shutdown; concurrent callers
-    /// wait for the same actual process-reap and pipe-drain boundary.
     pub async fn shutdown(&self) -> Result<(), RpcChildError> {
-        // The watchdog, not this cancellable caller, closes/kills/reaps.
         signal_shutdown(&self.shutdown_started, &self.shutdown_tx);
         let mut receipt = self.reaped_rx.clone();
         let ordered = self.ordered_messages_tx.lock().is_ok_and(|route| route.is_some());
@@ -1237,29 +1068,21 @@ impl JsonRpcChild {
         })?
     }
 
-    /// Owned credential processes join the same reap and pipe-drain boundary.
-    /// Shutdown initiation is retained by the watchdog if the caller cancels.
     pub(crate) async fn shutdown_owned(&self) -> Result<(), RpcChildError> {
         self.shutdown().await
     }
-    /// The child's process id at spawn, when the OS reported one.
     pub(crate) fn pid(&self) -> Option<u32> {
         self.pid
     }
 
-    /// Closes after the last stdout frame is routed, even for late subscribers.
-    /// A receiver does not keep the child alive.
     pub(crate) fn disconnect_signal(&self) -> watch::Receiver<()> {
         self.reader_done.clone()
     }
 
-    /// Whether the child process is still running (best-effort).
     pub fn is_alive(&self) -> bool {
         self.alive.load(Ordering::SeqCst)
     }
 
-    /// Verify the owned process group is gone. A stop RPC or a closed
-    /// session map is insufficient evidence for releasing workflow leases.
     pub async fn shutdown_managed(&self) -> Result<(), RpcChildError> {
         let Some(group) = self.managed_group else {
             return Err(RpcChildError::ProtocolError(
@@ -1268,11 +1091,6 @@ impl JsonRpcChild {
         };
         #[cfg(unix)]
         {
-            // The watchdog signals the group before reaping its owned leader,
-            // on both voluntary exit and shutdown. Never signal a numeric PGID
-            // here: the leader may already be reaped and its PID reused.
-            // Request stop before waiting for the writer lock: a sidecar that
-            // stopped reading can leave a write blocked on pipe backpressure.
             self.request_managed_shutdown();
             self.shutdown().await?;
             let deadline = std::time::Instant::now() + Duration::from_secs(3);
@@ -1339,8 +1157,6 @@ impl JsonRpcChild {
         self.write_line_guarded_timed(value, admit, None).await.map(|_| ())
     }
 
-    /// Return the transport start so requests retain one budget through the ACK.
-    /// Notifications keep their existing unbounded write policy.
     async fn write_line_guarded_timed<G, F>(
         &self, value: &Value, admit: G, timeout: Option<Duration>,
     ) -> Result<tokio::time::Instant, RpcChildError>
@@ -1376,13 +1192,9 @@ impl JsonRpcChild {
         let writer = guard.as_mut().ok_or(RpcChildError::AlreadyShutdown)?;
         let line = encode_frame(value, self.managed_group.is_some())?;
         if !admit().await { return Err(RpcChildError::CancelledBeforeWrite); }
-        // A guarded writer can quarantine a partial frame while this caller
-        // waits for stdin. Never append another frame to that broken stream.
         if !self.alive.load(Ordering::SeqCst) { return Err(self.exit_or_shutdown()); }
         let started = tokio::time::Instant::now();
         let write = async {
-            // Count successful writes: cancellation before any byte is harmless,
-            // but a real prefix must quarantine before the writer is released.
             let mut frame = PartialFrame {
                 started: false,
                 complete: false,
@@ -1452,8 +1264,6 @@ impl JsonRpcChild {
             shutdown_started: self.shutdown_started.clone(),
         };
         let mut offset = 0;
-        // Once bytes cross stdin, finish the frame under the writer lock.
-        // Never leave a partial frame in the shared ordinary RPC stream.
         while offset < line.len() {
             let n = std::future::poll_fn(|cx| {
                 if offset == 0 {
@@ -1495,9 +1305,6 @@ impl JsonRpcChild {
         writer.flush().await.map_err(RpcChildError::IoError)
     }
 
-    /// Pick the most informative error given that [`alive`] has flipped
-    /// false: either a real `ChildExited` with diagnostics, or the generic
-    /// `AlreadyShutdown` if exit info is not yet populated.
     fn exit_or_shutdown(&self) -> RpcChildError {
         if let Some(message) = self.failure_rx.borrow().and_then(TransportFailure::ordered_message_error) {
             return RpcChildError::ProtocolError(message.into());
@@ -1514,9 +1321,6 @@ impl JsonRpcChild {
     }
 }
 
-// Scheduling-only, keyed by the disposable child CWD. Hold the actual
-// watchdog between alive=false and pending-RPC cleanup; never fabricate EOF
-// or a cancellation result. Production compilation contains no hook.
 #[cfg(test)]
 pub(crate) struct ExitDrainTestBarrier {
     pub entered: tokio::sync::Notify,
@@ -1557,8 +1361,6 @@ fn bound_managed_response(response: Value) -> Result<Value, RpcChildError> {
     }
     let error = serde_json::json!({"jsonrpc":"2.0","id":response.get("id"),
         "error":{"code":-32000,"message":"Managed tool response exceeds 2 MiB wire limit; reduce response size or split requests"}});
-    // A hostile oversized request ID must not turn the bounded error into
-    // another oversized frame.
     encode_frame(&error, true)?;
     Ok(error)
 }
@@ -1601,9 +1403,6 @@ async fn wait_managed_child(
         result = exited => result?,
         _ = shutdown => { managed_leader_exited(group)?; }
     }
-    // WNOWAIT keeps the owned leader (including a zombie) unreaped. Its PID
-    // cannot be reused until this sole owner calls child.wait() below, so the
-    // negative-PGID signal cannot target a recycled, unrelated process group.
     signal_owned_managed_group(group)?;
     let status = child.inner.wait().await;
     if status.is_ok() { child.managed_group = None; }
@@ -1786,8 +1585,6 @@ for line in sys.stdin:
         assert!(matches!(denied, Err(RpcChildError::CancelledBeforeWrite)));
         assert!(child.pending.lock().unwrap().inner.is_empty(), "denied request must release exact correlation ID");
         assert!(child.transport_failures().borrow().is_none(), "local admission denial is not transport health");
-        // Ordinary built-ins ignore the unrelated revoked authority and still
-        // write/settle with their original numeric correlation, on either mode.
         let default = child.request("default", json!({"text":"ok"})).await.unwrap();
         assert_eq!(default["bytes"], json!(2));
         let accepted = child.request_with_sequence_guarded("accepted", json!({"text":"yes"}), Duration::from_secs(4), || async { true }).await.unwrap();
@@ -1856,7 +1653,6 @@ sys.stdin.read()
         let retired = !child.is_alive();
         let pending_empty = child.pending.lock().unwrap().inner.is_empty();
         let writer_released = child.writer.try_lock().is_ok();
-        // Clean up even on the unfixed implementation's outer timeout.
         child.shutdown().await.unwrap();
         reaped(pid);
         assert!(matches!(result, Ok(Err(RpcChildError::Timeout { method, elapsed }))
@@ -1930,7 +1726,6 @@ sys.stdin.read()
         let result = request.await;
         assert!(child.pending.lock().unwrap().inner.is_empty());
         assert!(child.is_alive(), "a complete frame awaiting its response must not retire the child");
-        // The late response has its old ID and must not satisfy this request.
         let next = child.request("next", json!({"text": "next"})).await;
         child.shutdown().await.unwrap();
         reaped(pid);
@@ -1957,7 +1752,7 @@ sys.stdin.read()
             assert!(child.writer.try_lock().is_err());
             assert!(futures_util::poll!(&mut queued).is_pending());
             assert_eq!(child.pending.lock().unwrap().inner.len(), 2);
-        } // Drop the actual request after a real prefix crossed ChildStdin.
+        }
         let retired = !child.is_alive();
         assert_eq!(child.pending.lock().unwrap().inner.len(), 1, "cancelled request must release only its own correlation ID");
         let result = tokio::time::timeout(Duration::from_millis(200), queued.as_mut()).await;
@@ -1970,7 +1765,6 @@ sys.stdin.read()
     }
 }
 
-/// Parse and dispatch a single line of stdout.
 async fn route_incoming_line(
     line: &str,
     pending: &Arc<Mutex<PendingMap>>,
@@ -2016,7 +1810,6 @@ async fn route_incoming_line(
     }
 
     let message = match (id, method) {
-        // Response: has id + (result | error), no method.
         (Some(id_val), None) => {
             let id_u64 = match id_val.as_u64() {
                 Some(n) => n,
@@ -2048,7 +1841,6 @@ async fn route_incoming_line(
             let _ = tx.send(outcome);
             return Ok(());
         }
-        // Server-initiated request: has both id and method.
         (Some(id_val), Some(method_name)) => {
             let params = obj.get("params").cloned().unwrap_or(Value::Null);
             ChildMessage::Request(IncomingRequest {
@@ -2057,7 +1849,6 @@ async fn route_incoming_line(
                 params,
             })
         }
-        // Notification: has method but no id.
         (None, Some(method_name)) => {
             let params = obj.get("params").cloned().unwrap_or(Value::Null);
             ChildMessage::Notification(Notification {
@@ -2065,15 +1856,12 @@ async fn route_incoming_line(
                 params,
             })
         }
-        // No method and no id — unusable.
         (None, None) => {
             eprintln!("[json_rpc_child] dropping message with neither id nor method");
             return Err(TransportFailure::InvalidEnvelope);
         }
     };
     let ordered_tx = {
-        // Route startup messages while holding this lock so that switching
-        // to the ordered receiver leaves the old queues ready to drain.
         let route = ordered_messages_tx.lock().map_err(|_| TransportFailure::OrderedMessageReceiverClosed)?;
         match route.as_ref() {
             Some(tx) => tx.clone(),
@@ -2100,8 +1888,6 @@ async fn route_incoming_line(
             }
         }
     };
-    // The stdout reader must enqueue this frame before reading any later
-    // frame, including a prompt response.
     match ordered_tx.try_send(message) {
         Ok(()) => Ok(()),
         Err(mpsc::error::TrySendError::Full(message)) => {
@@ -2114,7 +1900,6 @@ async fn route_incoming_line(
     }
 }
 
-// This fixture probes owned Unix process liveness with kill(pid, 0).
 #[cfg(all(test, unix))]
 mod safety_tests {
     use super::*;
@@ -2178,8 +1963,6 @@ mod safety_tests {
             writing.request_guarded("partial", serde_json::json!({"key":request_key}), &Allow).await
         });
         tokio::time::timeout(Duration::from_secs(2), gate.entered.notified()).await.unwrap();
-        // The gate parks after real prefix bytes cross ChildStdin, retaining
-        // the native writer lock. Poll the ordinary writer into that queue.
         let ordinary_frame = serde_json::json!({"method":"ordinary"});
         let ordinary = child.write_line_guarded(&ordinary_frame, || async { true });
         tokio::pin!(ordinary);
@@ -2194,7 +1977,6 @@ mod safety_tests {
 
     #[tokio::test]
     async fn pending_request_fails_when_stdout_closes_before_exit() {
-        // Reads the request, closes stdout, and keeps running.
         let child = JsonRpcChild::spawn(SpawnConfig {
             program: "/bin/sh".into(),
             args: vec!["-c".into(), "read line; exec 1>&-; sleep 30".into()],
@@ -2383,8 +2165,6 @@ for line in sys.stdin:
 
     async fn run_under_isolated_subreaper(name: &str) -> bool {
         if std::env::var("CODEMUX_MANAGED_ORPHAN_TEST_CHILD").ok().as_deref() != Some(name) {
-            // An isolated subreaper owns fixture orphans. Never change the
-            // application's/global test process reaping policy or leave zombies.
             let script = r#"
 import ctypes,os,signal,subprocess,sys,time
 assert ctypes.CDLL(None,use_errno=True).prctl(36,1,0,0,0)==0
@@ -2436,8 +2216,6 @@ sys.stdin.readline()
         let descendant: u32 = line.trim().parse().unwrap();
         let (_shutdown, shutdown_rx) = oneshot::channel();
         let unpolled = async move { wait_managed_child(&mut child, group, shutdown_rx).await };
-        // The async body never runs. Its captured ownership wrapper must stop
-        // the group before Child's drop can release the original PID.
         drop(unpolled);
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         loop {

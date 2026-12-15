@@ -1,5 +1,3 @@
-//! HTTP MCP and OAuth on the connector's own loopback listener (listener.rs).
-//! No paired-browser credentials.
 use super::{
     authority_changed, callback_origin, changed, live, now_ms, parse_access, scope,
     validate_caller, McpConnectorState,
@@ -27,16 +25,10 @@ use tauri::{AppHandle, Manager, Runtime};
 use tokio::sync::OwnedSemaphorePermit;
 
 const TOKEN_TTL_MS: i64 = 3_600_000;
-/// Each refresh issues a new 30-day token, so the window slides with use.
 pub(crate) const REFRESH_TTL_MS: i64 = 30 * 86_400_000;
-/// A spent refresh token presented again within this window fails without
-/// revoking: two processes sharing one stored token may refresh together.
 pub(crate) const REFRESH_REUSE_GRACE_MS: i64 = 30_000;
 const GRANT_TYPES: [&str; 2] = ["authorization_code", "refresh_token"];
 
-/// Access-token lifetime. Debug builds alone honour
-/// `CODEMUX_E2E_CONNECTOR_ACCESS_TTL_SECS` (5..=3600), so live tests can
-/// prove that real clients refresh.
 pub(crate) fn access_ttl_ms() -> i64 {
     #[cfg(debug_assertions)]
     if let Some(secs) = std::env::var("CODEMUX_E2E_CONNECTOR_ACCESS_TTL_SECS")
@@ -98,8 +90,6 @@ fn consent_page(status: StatusCode, html: String, callback: &str) -> Response {
     response
         .headers_mut()
         .insert("content-security-policy", policy);
-    // Preserve the issuer Origin on the browser's same-origin navigation POST.
-    // Callback redirects still use secure()'s no-referrer policy.
     response
         .headers_mut()
         .insert("referrer-policy", HeaderValue::from_static("same-origin"));
@@ -168,7 +158,6 @@ fn preflight<R: Runtime>(
             .map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE, "connector_unavailable"))?
             .ok_or_else(|| unauthorized(&issuer))?;
         let access = parse_access(&grant.access).map_err(|_| unauthorized(&issuer))?;
-        // A token's label, else the client's self-asserted name: attribution only.
         let label = grant.label.unwrap_or(grant.client_name);
         Some(ControlCaller::outside(grant.client_id, grant.id, access).labelled(Some(label)))
     } else {
@@ -311,7 +300,6 @@ async fn entry<R: Runtime>(
         }
         _ => failure(StatusCode::NOT_FOUND, "not_found"),
     };
-    // The request permit (unless a wait gave it up) is released here.
     response
 }
 
@@ -322,15 +310,9 @@ fn rpc_error(id: Value, code: i64, message: &str, status: StatusCode) -> Respons
     )
 }
 
-/// How the connector names itself to both eras: `initialize` and the
-/// stateless-era (2026-07-28) `server/discover` and results.
 const SERVER_INFO: mcp_protocol::ServerInfo =
     mcp_protocol::ServerInfo { name: "CodeMux", version: env!("CARGO_PKG_VERSION") };
 
-/// A stateless-era rejection, `data` included (an unsupported revision lists
-/// the supported ones). A method the revision lacks is 404; header, revision
-/// and envelope errors are 400, which is how a dual-era client tells a
-/// stateless server from an initialize-era one.
 fn modern_failure(id: &Value, error: RpcError) -> Response {
     let status = if error.code == mcp_protocol::code::METHOD_NOT_FOUND {
         StatusCode::NOT_FOUND
@@ -340,9 +322,6 @@ fn modern_failure(id: &Value, error: RpcError) -> Response {
     json_response(status, json!({"jsonrpc":"2.0","id":id,"error":error}))
 }
 
-/// Which era serves this POST. Requests name it per request; notifications
-/// carry no `_meta` revision, so a stateless client's ones are known by
-/// their header alone. Both eras share one endpoint.
 fn request_era(rpc: &protocol::Rpc, headers: &HeaderMap, id: &Value) -> Result<Era, Response> {
     let version = protocol::header_value(headers, mcp_protocol::PROTOCOL_VERSION_HEADER)
         .map_err(|_| failure(StatusCode::BAD_REQUEST, "invalid_mcp_headers"))?;
@@ -353,7 +332,6 @@ fn request_era(rpc: &protocol::Rpc, headers: &HeaderMap, id: &Value) -> Result<E
     };
     match era {
         Era::Modern(_) => {
-            // Duplicated or non-ASCII mirror headers are malformed.
             let mirror = |name| {
                 protocol::header_value(headers, name).map_err(|_| {
                     modern_failure(id, RpcError::header_mismatch(format_args!("malformed {name} header")))
@@ -427,7 +405,6 @@ async fn mcp<R: Runtime>(
         }
         .to_value(),
         "initialize" => mcp_protocol::InitializeResult {
-            // Echo the offer when Codemux speaks it, else the latest revision.
             protocol_version: mcp_protocol::negotiate(rpc.params["protocolVersion"].as_str()),
             tools_list_changed: Some(false),
             server_info: SERVER_INFO,
@@ -438,19 +415,14 @@ async fn mcp<R: Runtime>(
         "tools/list" => {
             let tools = json!({"tools":agent_control::registry::tools_for(caller)});
             if modern {
-                // The list depends on the grant's access level.
                 mcp_protocol::cacheable(tools, mcp_protocol::TOOLS_LIST_TTL_MS, mcp_protocol::CacheScope::Private)
             } else {
                 tools
             }
         }
         "tools/call" => {
-            // validate_method guarantees a name.
             let name = rpc.params["name"].as_str().unwrap_or_default();
-            // `null` arguments mean none, as on stdio and the socket.
             let arguments = rpc.params.get("arguments").filter(|a| !a.is_null()).cloned().unwrap_or(json!({}));
-            // A call that may park trades its request permit for a wait slot,
-            // so parked waits never starve token refresh or other calls.
             let parks = agent_control::registry::lookup(name).is_some_and(|(_, spec)| spec.may_wait());
             let slot = if parks {
                 let slot = app.state::<McpConnectorState>().admit_wait(&caller.principal);
@@ -466,10 +438,6 @@ async fn mcp<R: Runtime>(
                     ErrorCode::WaitBudgetExhausted,
                     "Too many waits in progress; retry shortly",
                 )),
-                // The registry gates access, validates the arguments (a bad
-                // one is a tool error naming the field) and presents the
-                // result. Handlers repeat grant checks before each mutation
-                // and after any await. The wait slot is held until it returns.
                 Some(_slot) => match agent_control::registry::call(app, caller, name, arguments).await {
                     Ok(result) => result,
                     Err(_) => return rpc_error(id, -32602, "Unknown tool", StatusCode::OK),
@@ -714,15 +682,12 @@ fn exchange_code<R: Runtime>(app: &AppHandle<R>, ingress: &Ingress, fields: Valu
     })();
     match result {
         Ok(value) => {
-            // The mint revoked this client's previous grant.
             authority_changed(app);
             json_response(StatusCode::OK, value)
         }
         Err(_) => failure(StatusCode::BAD_REQUEST, "invalid_grant"),
     }
 }
-/// `grant_type=refresh_token`: rotate the presented token. The grant id and
-/// principal stay, so receipts, queued turns and in-flight work survive it.
 fn refresh<R: Runtime>(app: &AppHandle<R>, ingress: &Ingress, fields: Value) -> Response {
     let Ok(input) = serde_json::from_value::<oauth::RefreshInput>(fields) else {
         return failure(StatusCode::BAD_REQUEST, "invalid_request");
@@ -739,7 +704,6 @@ fn refresh<R: Runtime>(app: &AppHandle<R>, ingress: &Ingress, fields: Value) -> 
         let Ok(mut auth) = state.auth.lock() else {
             return failure(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
         };
-        // A grant is bound to the address it was issued for.
         if recheck(app, ingress, &mut auth).is_err() {
             return failure(StatusCode::BAD_REQUEST, "invalid_grant");
         }
@@ -774,7 +738,6 @@ fn refresh<R: Runtime>(app: &AppHandle<R>, ingress: &Ingress, fields: Value) -> 
             failure(StatusCode::BAD_REQUEST, "invalid_grant")
         }
         Ok(RefreshOutcome::Invalid) => failure(StatusCode::BAD_REQUEST, "invalid_grant"),
-        // Nothing rotated, so the client may retry with the same token.
         Err(_) => failure(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable"),
     }
 }
@@ -820,7 +783,6 @@ mod tests {
             },
         )
     }
-    /// The connector on its own listener, on a free loopback port.
     fn listen<R: Runtime>(app: &AppHandle<R>) -> u16 {
         let port = free_port();
         let status = configure(app, true, None, Some(port)).unwrap();
@@ -828,8 +790,6 @@ mod tests {
         port
     }
     async fn fixture() -> Fixture {
-        // Parent-owned native qualification only: synthetic in-memory app and
-        // its explicitly loopback-only listener, never the user's instance.
         let app = tauri::test::mock_app();
         app.manage(crate::database::DatabaseStore::new_in_memory());
         app.manage(crate::state::AppStateStore::default());
@@ -860,7 +820,6 @@ mod tests {
     fn grant(f: &Fixture) -> String {
         grant_with(f, "read_only")
     }
-    /// A token for the fixture client at `access`, minted without consent.
     fn grant_with(f: &Fixture, access: &str) -> String {
         let now = now_ms();
         let token = format!("cmcp_{}", oauth::opaque());
@@ -1088,7 +1047,6 @@ mod tests {
             invoke(&f, make(verifier)).await.status(),
             StatusCode::BAD_REQUEST
         );
-        // Strict Origin rejection is unchanged, including opaque/missing origins.
         for bad in [None, Some("null"), Some("https://evil.example")] {
             let mut r = form_request(
                 &f,
@@ -1110,7 +1068,6 @@ mod tests {
             .unwrap()
             .to_string()
     }
-    /// The whole token response of a fresh owner-approved sign-in.
     async fn consent_tokens(f: &Fixture, client_id: &str, access: ControlAccess) -> Value {
         let origin = format!("http://127.0.0.1:{}", f.port);
         let resource = format!("{origin}/mcp");
@@ -1157,7 +1114,6 @@ mod tests {
             .split('"')
             .next()
             .unwrap();
-        // Retaining registration never grants authority or autoapproves consent.
         assert_eq!(
             invoke(
                 f,
@@ -1667,16 +1623,12 @@ mod tests {
                     .1
                     .into_owned();
             }
-            // Move the address without apply_config, which would clear the
-            // pending sign-ins and codes itself: each boundary must refuse
-            // the obsolete resource on its own.
             let port = free_port();
             f.app
                 .state::<DatabaseStore>()
                 .mcp_connector_set_config(&json!({"enabled": true, "port": port}).to_string())
                 .unwrap();
             super::super::listener::reconcile(f.app.handle());
-            // Not through status: it would prune the obsolete requests first.
             assert_eq!(
                 f.app
                     .state::<McpConnectorState>()
@@ -1792,7 +1744,6 @@ mod tests {
                 )
                 .unwrap();
             if public {
-                // A new proxy target: the issuer is still the public origin.
                 configure(f.app.handle(), true, Some("https://mcp.example"), Some(free_port()))
                     .unwrap();
             } else {
@@ -1817,8 +1768,6 @@ mod tests {
     #[tokio::test]
     async fn classic_cli_mode_keeps_read_grants_visible_and_natively_revocable() {
         let f = fixture().await;
-        // Default state creates a CWD workspace; this read-only fixture owns
-        // an explicitly empty synthetic inventory, not the checkout workspace.
         f.app.state::<crate::state::AppStateStore>().clear_workspaces();
         let observability = crate::observability::ObservabilityStore::default();
         let mut flags = observability.feature_flags();
@@ -2010,7 +1959,6 @@ mod tests {
         assert_eq!(redirect.status(), StatusCode::SEE_OTHER);
         let continued = super::super::agent_connector_status(f.app.handle().clone()).unwrap();
         assert!(continued.pending.is_empty() && continued.clients.is_empty());
-        // A completed authorization cannot be cancelled through native Deny.
         assert!(super::super::agent_connector_deny(f.app.handle().clone(), id.into()).is_err());
         let location =
             url::Url::parse(redirect.headers()[header::LOCATION].to_str().unwrap()).unwrap();
@@ -2172,8 +2120,6 @@ mod tests {
             }})
             .to_string()
         };
-        // A supported offer is echoed; any other version string negotiates
-        // the latest revision instead of failing.
         for (offer, answer) in [
             ("2024-11-05", "2024-11-05"),
             ("2025-03-26", "2025-03-26"),
@@ -2332,7 +2278,6 @@ mod tests {
     async fn unknown_tools_stay_json_rpc_errors() {
         let f = fixture().await;
         let token = grant(&f);
-        // A legacy stdio tool and an in-app tool are both unknown here.
         for name in ["terminal_write", "create_threads", "nope"] {
             let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":{}}});
             let response = invoke(&f, request(&f, "/mcp", "POST", &body.to_string(), Some(&token))).await;
@@ -2399,8 +2344,6 @@ mod tests {
         }
     }
 
-    // ── Refresh tokens, personal tokens, the own listener ────────────────
-
     fn refresh_request(f: &Fixture, client_id: &str, refresh: &str) -> axum::http::Request<Body> {
         form_request(
             f,
@@ -2423,9 +2366,6 @@ mod tests {
             .await
             .status()
     }
-    /// The connector plus a chat (`thread`) that thread tools can target. Wait
-    /// signals are process-wide and tagged by thread id, so each test names its
-    /// own worker and never wakes another test's waits.
     async fn worker_fixture(thread: &str) -> (
         Fixture,
         std::sync::Arc<receipt_mock::MockAgentProvider>,
@@ -2456,7 +2396,6 @@ mod tests {
         super::super::agent_connector_issue(f.app.handle().clone(), label.into(), access, None)
             .unwrap()
     }
-    /// A `thread_wait` on the busy worker, sent from its own task.
     fn spawn_wait(f: &Fixture, token: &str, workspace: &str, thread: &str) -> tokio::task::JoinHandle<Value> {
         let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"thread_wait","arguments":{
             "workspace_id":workspace,"thread_id":thread,"timeout_ms":30_000
@@ -2472,7 +2411,6 @@ mod tests {
     fn free_wait_slots(f: &Fixture) -> usize {
         f.app.state::<McpConnectorState>().waiters.available_permits()
     }
-    /// Waits until `parked` waits hold slots, and checks they stay parked.
     async fn parked(f: &Fixture, parked: usize, waits: &[tokio::task::JoinHandle<Value>]) {
         tokio::time::timeout(Duration::from_secs(5), async {
             while free_wait_slots(f) != super::super::MAX_WAITS - parked {
@@ -2487,7 +2425,6 @@ mod tests {
     fn error_code(result: &Value) -> &str {
         result["structuredContent"]["error"]["code"].as_str().unwrap_or_default()
     }
-    /// Every wait slot comes back within a second.
     async fn slots_return(f: &Fixture, after: &str) {
         tokio::time::timeout(Duration::from_secs(1), async {
             while free_wait_slots(f) != super::super::MAX_WAITS {
@@ -2530,7 +2467,6 @@ mod tests {
         assert!(validate_caller(f.app.handle(), &caller).is_ok(), "work admitted before the refresh keeps its authority");
         let visible = call_tool(&f, a2, "operation_status", json!({"operation_id":id})).await;
         assert_eq!(visible["structuredContent"], frozen);
-        // A retry after the refresh replays the receipt instead of acting twice.
         let retry = call_tool(&f, a2, "thread_interrupt", args).await;
         assert_eq!(retry["structuredContent"]["operation_id"], id.as_str(), "{retry}");
         let interrupts = provider
@@ -2556,14 +2492,12 @@ mod tests {
         let (status, second) = refreshed(&f, "fixture-client", r1).await;
         assert_eq!(status, StatusCode::OK);
         let r2 = second["refresh_token"].as_str().unwrap();
-        // Inside the grace window a spent token fails without harm.
         let (status, reuse) = refreshed(&f, "fixture-client", r1).await;
         assert_eq!((status, reuse), (StatusCode::BAD_REQUEST, json!({"error":"invalid_grant"})));
         let (status, third) = refreshed(&f, "fixture-client", r2).await;
         assert_eq!(status, StatusCode::OK, "the latest token still rotates");
         let (a3, r3) = (third["access_token"].as_str().unwrap(), third["refresh_token"].as_str().unwrap());
         assert_eq!(ping(&f, a3).await, StatusCode::OK);
-        // After the grace window, a spent token revokes the whole family.
         let resource = format!("http://127.0.0.1:{}/mcp", f.port);
         let now = now_ms();
         let outcome = f
@@ -2622,9 +2556,7 @@ mod tests {
             .insert(header::AUTHORIZATION, "Basic Zm9vOmJhcg==".parse().unwrap());
         let response = invoke(&f, header).await;
         assert_eq!(value(response).await, json!({"error":"invalid_client"}));
-        // A refresh token is never a bearer.
         assert_eq!(ping(&f, refresh).await, StatusCode::UNAUTHORIZED);
-        // None of the refused requests spent the token.
         let (status, ok) = refreshed(&f, "fixture-client", refresh).await;
         assert_eq!(status, StatusCode::OK, "{ok}");
         let explicit = [
@@ -2730,8 +2662,6 @@ mod tests {
         let (f, _provider, _root, workspace) = worker_fixture(worker).await;
         let _seed = grant(&f);
         let oauth_tokens = consent_tokens(&f, "fixture-client", ControlAccess::ReadOnly).await;
-        // With every wait slot taken a wait is refused at once, as a
-        // retryable tool error, and other calls are unaffected.
         let held = f.app.state::<McpConnectorState>().waiters.clone().try_acquire_many_owned(super::super::MAX_WAITS as u32).unwrap();
         let bot = issue(&f, "wait-bot-a", ControlAccess::ReadOnly);
         let refused = spawn_wait(&f, &bot.token, &workspace, worker).await.unwrap();
@@ -2739,8 +2669,6 @@ mod tests {
         assert_eq!(refused["structuredContent"]["error"], json!({"code":"wait_budget_exhausted","message":"Too many waits in progress; retry shortly","retryable":true}));
         assert_eq!(ping(&f, &bot.token).await, StatusCode::OK);
         drop(held);
-        // As many parked waits as there are request permits leave room for
-        // everything else, token refresh included.
         worker_runs(&f, worker);
         let other = issue(&f, "wait-bot-b", ControlAccess::ReadOnly);
         let waits: Vec<_> = (0..super::super::MAX_WAITS_PER_CLIENT * 2)
@@ -2794,7 +2722,6 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
         assert_eq!(error_code(&ended), "grant_revoked", "{ended}");
         assert_eq!(free_wait_slots(&f), super::super::MAX_WAITS);
-        // Disabling the connector ends waits too.
         let bot = issue(&f, "paused-bot", ControlAccess::ReadOnly);
         let wait = spawn_wait(&f, &bot.token, &workspace, worker);
         parked(&f, 1, std::slice::from_ref(&wait)).await;
@@ -2809,12 +2736,10 @@ mod tests {
         let (f, _provider, _root, workspace) = worker_fixture(worker).await;
         worker_runs(&f, worker);
         let bot = issue(&f, "impatient-bot", ControlAccess::ReadOnly);
-        // The request future is dropped part-way.
         let wait = spawn_wait(&f, &bot.token, &workspace, worker);
         parked(&f, 1, std::slice::from_ref(&wait)).await;
         wait.abort();
         slots_return(&f, "an aborted request").await;
-        // A client whose HTTP timeout fires hangs up on the real listener.
         let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"thread_wait","arguments":{
             "workspace_id":workspace,"thread_id":worker,"timeout_ms":30_000
         }}})
@@ -2832,7 +2757,6 @@ mod tests {
         parked(&f, 1, &[]).await;
         drop(client);
         slots_return(&f, "a client that hung up").await;
-        // The same client is not locked out: it gets its whole share again.
         let waits: Vec<_> = (0..super::super::MAX_WAITS_PER_CLIENT)
             .map(|_| spawn_wait(&f, &bot.token, &workspace, worker))
             .collect();
@@ -2842,8 +2766,6 @@ mod tests {
             assert_eq!(error_code(&wait.await.unwrap()), "grant_revoked");
         }
     }
-
-    // ── Protocol versions and envelopes ──────────────────────────────────
 
     #[tokio::test]
     async fn connector_accepts_initialize_with_a_protocol_header() {
@@ -2859,8 +2781,6 @@ mod tests {
         }
     }
 
-    /// The two eras describe one server: `initialize` names the connector
-    /// and its capabilities exactly as `server/discover` does.
     #[tokio::test]
     async fn initialize_describes_the_connector_as_discover_does() {
         let f = fixture().await;
@@ -2895,9 +2815,6 @@ mod tests {
         assert_eq!(response["result"]["serverInfo"]["name"], "CodeMux");
     }
 
-    /// A stateless-era (2026-07-28) POST the way dual-era SDKs send it: the
-    /// `_meta` envelope in the body, mirrored by the version, method and
-    /// name headers.
     fn modern_request(f: &Fixture, id: u64, method: &str, mut params: Value, token: Option<&str>) -> axum::http::Request<Body> {
         params["_meta"] = json!({
             "io.modelcontextprotocol/protocolVersion": "2026-07-28",
@@ -2920,8 +2837,6 @@ mod tests {
         json!({"name": "CodeMux", "version": env!("CARGO_PKG_VERSION")})
     }
 
-    /// The `stateless_*` tests check stateless serving. With the kill switch
-    /// off every request is initialize-era, which the other tests cover.
     fn stateless_era_off() -> bool {
         if !mcp_protocol::MODERN_ERA_ENABLED {
             eprintln!("skipped: the stateless era is switched off (mcp::protocol::MODERN_ERA_ENABLED)");
@@ -2961,22 +2876,18 @@ mod tests {
         assert_eq!(call["result"]["isError"], false, "{call}");
         assert_eq!(call["result"]["resultType"], "complete");
         assert!(call["result"]["structuredContent"]["workspaces"].is_array(), "{call}");
-        // Tool failures stay tool results; a read grant is refused writes.
         let refused = value(invoke(&f, modern_request(&f, 5, "tools/call", json!({"name": "thread_stop", "arguments": {
             "workspace_id": "missing", "thread_id": "missing", "client_request_id": "request"
         }}), Some(&token))).await).await;
         assert_eq!(refused["result"]["structuredContent"]["error"]["code"], "access_denied", "{refused}");
         assert_eq!(refused["result"]["resultType"], "complete");
 
-        // Credentials are still checked first-class on the stateless path.
         assert_eq!(invoke(&f, modern_request(&f, 6, "tools/list", json!({}), None)).await.status(), StatusCode::UNAUTHORIZED);
-        // A stateless client's notification carries its revision only in the header.
         let mut cancelled = request(&f, "/mcp", "POST", r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":4}}"#, Some(&token));
         cancelled.headers_mut().insert("mcp-protocol-version", "2026-07-28".parse().unwrap());
         assert_eq!(invoke(&f, cancelled).await.status(), StatusCode::ACCEPTED);
     }
 
-    /// The status and JSON-RPC error of one rejected POST.
     async fn rejected(f: &Fixture, r: axum::http::Request<Body>) -> (StatusCode, Value) {
         let response = invoke(f, r).await;
         let status = response.status();
@@ -3004,7 +2915,6 @@ mod tests {
             let (status, error) = rejected(&f, r).await;
             assert_eq!((status, error["code"].clone()), (StatusCode::BAD_REQUEST, json!(-32020)), "{case}: {error}");
         }
-        // A Base64-encoded name is decoded before it is compared.
         let mut encoded = call();
         encoded.headers_mut().insert("mcp-name", "=?base64?dGhyZWFkX2xpc3Q=?=".parse().unwrap());
         assert_eq!(invoke(&f, encoded).await.status(), StatusCode::OK);
@@ -3017,8 +2927,6 @@ mod tests {
         }
         let f = fixture().await;
         let token = grant(&f);
-        // A revision Codemux does not speak lists the ones it does, so a
-        // dual-era client retries instead of falling back.
         let body = json!({"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{
             "io.modelcontextprotocol/protocolVersion": "2099-01-01",
             "io.modelcontextprotocol/clientCapabilities": {}
@@ -3030,15 +2938,12 @@ mod tests {
         assert_eq!((status, error["code"].clone()), (StatusCode::BAD_REQUEST, json!(-32022)), "{error}");
         assert_eq!(error["data"]["supported"][0], "2026-07-28");
         assert_eq!(error["data"]["requested"], "2099-01-01");
-        // A stateless header on a body that lost its envelope is malformed.
         let mut bare = request(&f, "/mcp", "POST", r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#, Some(&token));
         bare.headers_mut().insert("mcp-protocol-version", "2026-07-28".parse().unwrap());
         let (status, error) = rejected(&f, bare).await;
         assert_eq!((status, error["code"].clone()), (StatusCode::BAD_REQUEST, json!(-32602)), "{error}");
-        // `ping` is not part of the stateless revision.
         let (status, error) = rejected(&f, modern_request(&f, 2, "ping", json!({}), Some(&token))).await;
         assert_eq!((status, error["code"].clone()), (StatusCode::NOT_FOUND, json!(-32601)), "{error}");
-        // Without an envelope, discover is method-not-found: the fallback signal.
         let legacy = r#"{"jsonrpc":"2.0","id":3,"method":"server/discover","params":{}}"#;
         let response = value(invoke(&f, request(&f, "/mcp", "POST", legacy, Some(&token))).await).await;
         assert_eq!((response["id"].clone(), response["error"]["code"].clone()), (json!(3), json!(-32601)));
@@ -3066,7 +2971,6 @@ mod tests {
             assert_eq!(response.status(), StatusCode::ACCEPTED, "{body}");
             assert!(axum::body::to_bytes(response.into_body(), 100).await.unwrap().is_empty());
         }
-        // A request method without an id is still not a notification.
         let response = invoke(&f, request(&f, "/mcp", "POST", r#"{"jsonrpc":"2.0","method":"tools/list"}"#, Some(&token))).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }

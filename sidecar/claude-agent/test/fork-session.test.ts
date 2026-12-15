@@ -1,6 +1,3 @@
-// Tests for `fork-session`: finding the cut in the SDK transcript and
-// moving a fork into the project directory of the folder it will run in.
-
 import { afterEach, describe, expect, test } from "bun:test";
 import { forkSession, getSessionMessages, type SessionMessage } from "@anthropic-ai/claude-agent-sdk";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -63,7 +60,6 @@ describe("findCut", () => {
       user("r3", "continue"),
       assistant("ra3"),
     ];
-    // Cutting before the first "continue" must not keep it.
     expect(findCut(repeated, { prompts: ["handed off", "one", "continue", "continue"], cutIndex: 2 })).toBe(
       "ra1",
     );
@@ -88,22 +84,18 @@ describe("findCut", () => {
       user("c2", "continue"),
       assistant("ca2"),
     ];
-    // The chat still lists the prompt the summary replaced.
     const prompts = ["fix the parser", "now add tests", "continue"];
     expect(findCut(compacted, { prompts, cutIndex: 2 }, new Set(["c0"]))).toBe("ca1");
     expect(() => findCut(compacted, { prompts, cutIndex: 2 })).toThrow("fork_point_not_found");
   });
 
   test("refuses a cut it can't place with certainty", () => {
-    // The lists don't line up: a checkable prompt differs.
     expect(() => findCut(TRANSCRIPT, { prompts: ["fix the parser", "something else", "continue"], cutIndex: 2 })).toThrow(
       "fork_point_not_found",
     );
-    // Claude holds prompts the chat never sent.
     expect(() => findCut(TRANSCRIPT, { prompts: ["now add tests", "continue"], cutIndex: 1 })).toThrow(
       "fork_point_not_found",
     );
-    // The turn predates this Claude session.
     expect(() => findCut(TRANSCRIPT, { prompts: ["old", "fix the parser", "now add tests", "continue"], cutIndex: 0 })).toThrow(
       "fork_point_not_found",
     );
@@ -183,8 +175,6 @@ describe("forkClaudeSession", () => {
       d,
     );
     expect(options).toEqual({ dir: "/src", upToMessageId: "a2" });
-    // The fork lands under the resolved path, as the code resolves it
-    // (on Windows that expands 8.3 short names like RUNNER~1).
     const moved = join(root!, "projects", projectDirName((await realpath(target)).normalize("NFC")));
     expect(readdirSync(moved)).toEqual(["fork-1.jsonl"]);
     expect(readdirSync(join(root!, "projects", "-src"))).toEqual([]);

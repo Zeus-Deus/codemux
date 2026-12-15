@@ -1,14 +1,6 @@
-//! The JSON Schema subset the control plane advertises, and the one validator
-//! every route runs before a handler.
-//!
-//! Only the keywords in [`KEYWORDS`] carry meaning; a schema that uses any other
-//! keyword fails a test (`vocabulary_errors`) rather than being ignored at
-//! runtime. The validator never rewrites arguments, so receipt fingerprints are
-//! unaffected; the handlers' typed deserialization stays a second gate.
 use serde_json::Value;
 use std::fmt;
 
-/// Keywords the validator understands.
 #[cfg(test)]
 pub const KEYWORDS: &[&str] = &[
     "type", "properties", "required", "additionalProperties", "enum", "minLength", "maxLength",
@@ -18,7 +10,6 @@ pub const KEYWORDS: &[&str] = &[
 #[cfg(test)]
 const TYPES: &[&str] = &["object", "array", "string", "integer", "number", "boolean", "null"];
 
-/// The first problem found, at a JSON-pointer-like path ("" is the arguments object).
 #[derive(Debug, PartialEq)]
 pub struct Violation {
     pub path: String,
@@ -29,9 +20,7 @@ pub struct Violation {
 pub enum Problem {
     UnknownField(String),
     MissingField(String),
-    /// The accepted types, as "string or null".
     WrongType(String),
-    /// The allowed values, as "auto, queue, steer".
     NotInEnum(String),
     TooShort(u64),
     TooLong(u64),
@@ -41,8 +30,6 @@ pub enum Problem {
     TooManyItems(u64),
 }
 
-/// Messages read like serde's, so a model can correct the named field and
-/// existing "unknown field" expectations keep holding.
 impl fmt::Display for Violation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let at = if self.path.is_empty() { String::new() } else { format!(" at {}", self.path) };
@@ -162,9 +149,6 @@ fn type_matches(name: &str, value: &Value) -> bool {
     }
 }
 
-/// Test helper: what in `schema` the validator would not understand. Unknown
-/// keywords or type names, `required` names missing from `properties`, and a
-/// non-boolean `additionalProperties`.
 #[cfg(test)]
 pub fn vocabulary_errors(schema: &Value) -> Vec<String> {
     let mut errors = vec![];

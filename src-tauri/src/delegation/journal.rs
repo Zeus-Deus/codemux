@@ -47,8 +47,6 @@ impl Journal {
             THEN RAISE(ABORT,'Delegation global event retention limit reached; saved cursor/history retained') END; END;
             CREATE TRIGGER IF NOT EXISTS count_delegation_event_storage AFTER INSERT ON events
             BEGIN UPDATE event_storage SET bytes=bytes+length(CAST(NEW.data AS BLOB)) WHERE singleton=1; END;").map_err(|e| e.to_string())?;
-        // Existing rows deliberately remain NULL: current metadata is not
-        // evidence of the request the user originally consented to.
         let bound:bool=conn.prepare("PRAGMA table_info(response_outcomes)").map_err(|e|e.to_string())?.query_map([],|r|r.get::<_,String>(1)).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?.iter().any(|name|name=="original_request");
         if !bound {conn.execute_batch("ALTER TABLE response_outcomes ADD COLUMN original_request TEXT").map_err(|e|e.to_string())?;}
         Ok(Self {
@@ -98,7 +96,6 @@ pub(super) fn reserve(
         }
         return Ok(id);
     }
-    // Exact retries above remain valid even after retention reaches its bound.
     let retained: i64 = conn.query_row("SELECT COUNT(*) FROM identities", [], |r| r.get(0)).map_err(|e| e.to_string())?;
     if retained >= 2048 || input.len() > 65536 || parent.len() > 512 {
         return Err("Delegation intent retention/admission limit reached; existing identities and history are preserved (no automatic pruning)".into());
@@ -152,9 +149,6 @@ impl Journal {
         if !matches!(state.as_deref(), Some("in_flight" | "before_send")) {
             return Err("Result delivery attempt is not admissible".into());
         }
-        // Commit Unknown BEFORE a syscall can accept any bytes. A crash in
-        // this interval cannot safely prove non-submission. Pending proves
-        // no bytes, so restore in_flight while retaining the same mutex.
         conn.execute(
             "UPDATE delivery_outcomes SET state='unknown' WHERE task=?1 AND attempt=?2",
             params![id, attempt],
@@ -260,8 +254,6 @@ impl Journal {
         tx.execute("INSERT INTO launch_outcomes(task,state) VALUES(?1,'fenced') ON CONFLICT(task) DO UPDATE SET state='fenced'",[id]).map_err(|e|e.to_string())?;
         tx.commit().map_err(|e| e.to_string())
     }
-    /// Persist an immutable decision before transport. Only a known before-
-    /// send failure can dispatch it again; in-flight/unknown attempts reconcile.
     pub fn claim_response(
         &self,
         id: &str,
@@ -384,8 +376,6 @@ impl Journal {
         self.wake_dispatches();
         Ok(())
     }
-    /// Disable only the retained row in its original scope. No caller-supplied
-    /// metadata is accepted and enabled-grant write quotas are unchanged.
     pub fn disable_grant(&self, scope: &str, id: &str) -> Result<(),String> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
@@ -420,8 +410,6 @@ impl Journal {
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
-        // Consent lookup and intent insertion share this transaction. A
-        // cloned enabled grant cannot cross a concurrent revoke/scope change.
         let durable: String = tx
             .query_row(
                 "SELECT data FROM grants WHERE id=?1 AND scope=?2",
@@ -466,10 +454,6 @@ impl Journal {
             params![task.id, parent.permission_mode],
         )
         .map_err(|e| e.to_string())?;
-        // Prospective provenance, committed with first admission before any
-        // effect. Never backfill legacy identities from current presentation.
-        // The empty attempt denotes no dispatch claim; claim_delivery replaces
-        // it atomically with the actual attempt and in_flight outcome.
         tx.execute(
             "INSERT INTO delivery_outcomes(task,attempt,state) VALUES(?1,'','not_attempted')",
             [&task.id],
@@ -516,11 +500,9 @@ impl Journal {
             .map_err(|e| e.to_string())?;
         Ok((decode(&request)?, cursor, launched))
     }
-    /// Launch/Cancel/Respond receipts always contain the page from zero.
     pub fn apply_remote(&self, id: &str, read: &RemoteRead) -> Result<(), String> {
         self.apply_remote_after(id, read, 0)
     }
-    /// Read pages are bound to the literal cursor sent, not a inferred first ID.
     pub fn apply_remote_after(&self, id: &str, read: &RemoteRead, after: i64) -> Result<(), String> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn
@@ -590,8 +572,6 @@ impl Journal {
                 if prior != encode(&receipt.decision)? {
                     return Err("Receiver approval receipt conflicts with durable decision".into());
                 }
-                // A legacy receipt cannot prove new consent, or upgrade an
-                // unknown attempt using metadata sampled after consent.
                 if binding.is_none() || receipt.original_request.as_ref().map(encode).transpose()?!=binding {continue;}
                 tx.execute(
                     "UPDATE response_outcomes SET state='accepted' WHERE task=?1 AND request=?2",
@@ -737,8 +717,6 @@ impl Journal {
         let state:Option<String>=conn.query_row("SELECT state FROM delivery_outcomes WHERE task=?1",[id],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
         state.map(|s|serde_json::from_value(serde_json::Value::String(s)).map_err(|e|e.to_string())).unwrap_or(Ok(DeliveryOutcome::NotAttempted))
     }
-    /// Only the common outbox's stable attempt can refine its delivery
-    /// disposition. Legacy/random attempts cannot prove this row's outcome.
     pub(crate) fn outbox_delivery_outcome(
         &self,
         id: &str,
@@ -795,8 +773,6 @@ impl Journal {
         tx.commit().map_err(|e| e.to_string())?;
         Ok(Some(attempt))
     }
-    /// Common outbox owns retries. Keep the original SSH byte witness and
-    /// immutable grant checks, while using one stable attempt per result.
     pub(crate) fn claim_outbox_delivery(&self,id:&str)->Result<String,String> {
         let mut conn=self.conn.lock().unwrap();let tx=conn.transaction().map_err(|e|e.to_string())?;
         let mut task=read_task(&tx,id)?;
@@ -833,8 +809,6 @@ impl Journal {
         Ok(())
     }
     pub(crate) fn finish_delivery(&self, id: &str, attempt: &str) -> Result<(), String> {
-        // Only an attempt that never crossed a possible-byte poll can become
-        // before_send. Unknown/Accepted evidence survives every presentation.
         self.conn.lock().unwrap().execute("UPDATE delivery_outcomes SET state='before_send' WHERE task=?1 AND attempt=?2 AND state='in_flight'",params![id,attempt]).map_err(|e|e.to_string())?;
         Ok(())
     }
@@ -905,9 +879,6 @@ impl Journal {
                 continue;
             }
             if task.wake_state == WakeState::Suppressed {
-                // Historical suppression is user intent to retain the report,
-                // never permission to wake after upgrade. Preserve byte/ack
-                // evidence so only a provably unsent result can be released.
                 self.conn.lock().unwrap().execute("INSERT OR IGNORE INTO delivery_outcomes(task,attempt,state) VALUES(?1,?2,'not_attempted')", params![task.id,uuid::Uuid::new_v4().to_string()]).map_err(|e|e.to_string())?;
                 self.update(&task.id, |t| { t.wake_state = WakeState::Held; t.wake_error = Some("Legacy result retained; deliver explicitly to continue".into()); })?;
                 continue;

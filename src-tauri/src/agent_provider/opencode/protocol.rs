@@ -15,17 +15,10 @@
 
 use serde::{Deserialize, Serialize};
 
-// ── Request bodies (Codemux → OpenCode) ─────────────────────────────
-
-/// Body of `POST /session`. Every field is optional — OpenCode picks
-/// defaults for any that are omitted.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct SessionCreateRequest {
-    /// Optional parent session id when forking. Codemux always passes
-    /// `None` from chat; the field exists for completeness.
     #[serde(rename = "parentID", skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<String>,
-    /// Human-readable title. OpenCode auto-generates one when absent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
 }
@@ -44,7 +37,6 @@ pub struct ModelRef {
     pub model_id: String,
 }
 
-/// Native command inventory returned by GET /command.
 #[derive(Debug, Clone, Deserialize)]
 pub struct OpenCodeCommand {
     pub name: String,
@@ -56,12 +48,6 @@ pub struct OpenCodeCommand {
     pub source: Option<String>,
 }
 
-/// One element of the `parts` array on a prompt body.
-///
-/// Codemux today only emits text parts (the chat composer is plain
-/// text + image attachments, and image attachments map to `file`
-/// parts). The variants below mirror `TextPartInput` and
-/// `FilePartInput` from the SDK.
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum PartInput {
@@ -76,47 +62,19 @@ pub enum PartInput {
     },
 }
 
-/// Body of `POST /session/{sessionID}/prompt_async`.
-///
-/// `prompt_async` returns 204 immediately and emits the assistant
-/// response as `message.part.delta` / `message.part.updated` events on
-/// the global `/event` SSE stream. Codemux uses this rather than the
-/// streaming `POST /session/{id}/message` endpoint because the
-/// adapter's event stream is the SSE channel anyway — we'd be parsing
-/// the same events twice.
 #[derive(Debug, Clone, Serialize)]
 pub struct PromptAsyncRequest {
-    /// Optional client-supplied user-message id. OpenCode mints one
-    /// when absent. Codemux passes `None` — we track turns by the
-    /// minted assistant-message id observed via SSE.
     #[serde(rename = "messageID", skip_serializing_if = "Option::is_none")]
     pub message_id: Option<String>,
-    /// Federated model selector. Required for the chat use-case so
-    /// the user's picker choice is honoured.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<ModelRef>,
-    /// Optional agent name (e.g. `"build"`, `"plan"`). When `None`
-    /// OpenCode picks its default agent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
-    /// Optional model variant — OpenCode's per-prompt reasoning-effort
-    /// selector (`POST /session/{id}/prompt_async` accepts `variant`).
-    /// The keys come from each model's `variants` map
-    /// (`low`/`medium`/`high`/`max`/`xhigh`/…), surfaced to the picker
-    /// as the model's `effort_levels`. `None` lets OpenCode use the
-    /// model's default reasoning behaviour.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
-    /// Conversation parts. Always at least one text part for the
-    /// user's message; image attachments append `File` parts.
     pub parts: Vec<PartInput>,
 }
 
-/// Body of `POST /session/{sessionID}/permissions/{permissionID}`.
-///
-/// The three reply tokens map onto Codemux's
-/// [`crate::agent_provider::ApprovalDecision`] in
-/// [`super::translate::approval_decision_to_permission_reply`].
 #[derive(Debug, Clone, Serialize)]
 pub struct PermissionRespondRequest {
     pub response: PermissionReply,
@@ -130,8 +88,6 @@ pub enum PermissionReply {
     Reject,
 }
 
-// ── Response shapes (OpenCode → Codemux) ────────────────────────────
-
 /// Response from `POST /session`. Codemux only consumes `id`; other
 /// fields are accepted to keep the decoder tolerant of upstream
 /// additions.
@@ -142,22 +98,6 @@ pub struct SessionResponse {
     pub title: Option<String>,
 }
 
-// ── Event payloads (OpenCode `/event` SSE → Codemux) ────────────────
-//
-// The SSE stream emits events as `{ "type": "...", "properties":
-// {...} }`. Each variant below carries the `properties` shape for the
-// types Codemux acts on; everything else falls through to
-// `OpenCodeEvent::Other` and the translate layer surfaces it as a
-// `RuntimeWarning` so adapter drift is observable.
-
-/// Top-level decode for a single SSE event payload.
-///
-/// Two layers: [`KnownEvent`] enumerates every event variant Codemux
-/// understands; the outer `untagged` `OpenCodeEvent` falls through to
-/// `Other(serde_json::Value)` for anything new in a future SDK release
-/// (or for events the chat path simply does not act on, like
-/// `vcs.branch.updated`). The translate layer surfaces `Other` as a
-/// `RuntimeWarning` so adapter drift stays observable.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
 pub enum OpenCodeEvent {
@@ -166,9 +106,6 @@ pub enum OpenCodeEvent {
     Other(serde_json::Value),
 }
 
-/// Closed enumeration of the events Codemux acts on. Variant names
-/// rendered as the SDK's dotted strings (`"message.part.delta"` etc.)
-/// via `#[serde(tag = "type", content = "properties")]`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", content = "properties")]
 pub enum KnownEvent {
@@ -202,7 +139,6 @@ pub enum KnownEvent {
     TodoUpdated(TodoUpdatedEvent),
 }
 
-/// OpenCode's complete session todo-list replacement event.
 #[derive(Debug, Clone, Deserialize)]
 pub struct TodoUpdatedEvent {
     #[serde(rename = "sessionID")]
@@ -221,8 +157,6 @@ pub struct OpenCodeTodo {
     pub status: String,
 }
 
-/// Wraps a session payload — emitted by `session.created/updated/deleted`.
-/// We only need the id from these.
 #[derive(Debug, Clone, Deserialize)]
 pub struct SessionEnvelope {
     pub info: SessionInfo,
@@ -233,12 +167,6 @@ pub struct SessionInfo {
     pub id: String,
     #[serde(default)]
     pub title: Option<String>,
-    /// Parent session id when this session is a subagent's child
-    /// session. Present on `session.created` for every subagent the
-    /// runtime spawns (`properties.info.parentID`). The SSE listener
-    /// grows its watched-session set when this points at a session it
-    /// already tracks. `None` for the top-level (user-initiated)
-    /// session.
     #[serde(default, rename = "parentID")]
     pub parent_id: Option<String>,
 }
@@ -256,7 +184,6 @@ pub struct SessionStatusEvent {
     pub status: SessionStatusValue,
 }
 
-/// Mirrors the SDK's `SessionStatus` discriminated union.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum SessionStatusValue {
@@ -277,10 +204,6 @@ pub struct SessionErrorEvent {
     pub error: Option<OpenCodeApiError>,
 }
 
-/// Discriminated union of the error shapes OpenCode tags into
-/// `session.error.properties.error` and `assistant.error`. Codemux
-/// projects all of them to a single `(name, message)` pair via
-/// [`OpenCodeApiError::display_pair`].
 #[derive(Debug, Clone, Deserialize)]
 pub struct OpenCodeApiError {
     pub name: String,
@@ -289,10 +212,6 @@ pub struct OpenCodeApiError {
 }
 
 impl OpenCodeApiError {
-    /// Pull a human-friendly `(subtype, message)` pair out of the
-    /// upstream payload. The SDK's error variants all carry a
-    /// `data.message` string except `MessageOutputLengthError`, which
-    /// has no message at all.
     pub fn display_pair(&self) -> (String, String) {
         let message = self
             .data
@@ -320,11 +239,6 @@ pub struct MessageEnvelope {
     pub info: MessageInfo,
 }
 
-/// One element of `GET /session/{id}/message` — a stored message plus
-/// its parts. Used by [`super::client::OpenCodeClient::get_session_messages`]
-/// to cold-backfill a subagent transcript on mid-session attach (the
-/// live SSE stream is the primary path). Reuses the same [`MessageInfo`]
-/// / [`PartPayload`] decoders the streaming path uses.
 #[derive(Debug, Clone, Deserialize)]
 pub struct SessionMessage {
     pub info: MessageInfo,
@@ -332,49 +246,29 @@ pub struct SessionMessage {
     pub parts: Vec<PartPayload>,
 }
 
-/// Trimmed projection of `Message` — Codemux needs the routing
-/// fields (`sessionID`, `id`, `role`), the optional `error` to detect
-/// mid-turn assistant failures, and the assistant `tokens` block that
-/// drives the context meter.
 #[derive(Debug, Clone, Deserialize)]
 pub struct MessageInfo {
     pub id: String,
     #[serde(rename = "sessionID")]
     pub session_id: String,
     pub role: String,
-    /// Assistant compaction messages carry true; user summaries can be objects.
     #[serde(default)]
     pub summary: serde_json::Value,
     #[serde(default)]
     pub error: Option<OpenCodeApiError>,
     #[serde(default)]
     pub time: Option<MessageTime>,
-    /// Token accounting, present on assistant messages only. Absent on
-    /// user messages and on early partial assistant envelopes.
     #[serde(default)]
     pub tokens: Option<MessageTokens>,
     /// The upstream provider that served this message (`"anthropic"`,
     /// `"openrouter"`, …). Assistant messages only.
     #[serde(default, rename = "providerID")]
     pub provider_id: Option<String>,
-    /// The model that served this message. Assistant messages only.
-    ///
-    /// Decoded alongside `tokens` on purpose: the usage ledger needs the
-    /// model that produced *these* tokens, and OpenCode lets the model
-    /// change mid-thread and lets a subagent run a different one than
-    /// its parent. Reading it off the same envelope as the token counts
-    /// is the only source that stays correct through both.
     #[serde(default, rename = "modelID")]
     pub model_id: Option<String>,
 }
 
 impl MessageInfo {
-    /// The `"providerID/modelID"` join Codemux uses as a model id
-    /// everywhere else (see [`TaskModelRef::as_model_id`]).
-    ///
-    /// `None` unless both halves are present — a bare model id with no
-    /// provider would collide across upstreams that serve the same
-    /// model under the same name.
     pub fn qualified_model_id(&self) -> Option<String> {
         match (self.provider_id.as_deref(), self.model_id.as_deref()) {
             (Some(provider), Some(model)) if !provider.is_empty() && !model.is_empty() => {
@@ -385,12 +279,6 @@ impl MessageInfo {
     }
 }
 
-/// The assistant `tokens` block: `{ input, output, reasoning, cache: {
-/// read, write } }`.
-///
-/// Every field defaults to 0 so a partial envelope (OpenCode updates a
-/// message incrementally, and the early updates carry a zeroed or
-/// half-filled block) still decodes instead of failing the whole event.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct MessageTokens {
     #[serde(default)]
@@ -403,7 +291,6 @@ pub struct MessageTokens {
     pub cache: MessageCacheTokens,
 }
 
-/// The `cache` sub-block of [`MessageTokens`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct MessageCacheTokens {
     #[serde(default)]
@@ -413,14 +300,6 @@ pub struct MessageCacheTokens {
 }
 
 impl MessageTokens {
-    /// Total tokens this message put into the context window.
-    ///
-    /// Every bucket is summed. OpenCode reports the two cache tiers
-    /// separately from `input` (they are the cached / newly-cached
-    /// halves of the prompt, not a subset of it) and surfaces
-    /// `reasoning` as its own line beside `output`. Cache reads count:
-    /// they are prompt content the model sees on this request, so they
-    /// occupy the window exactly like fresh input does.
     pub fn total(&self) -> u64 {
         [
             self.input,
@@ -455,10 +334,6 @@ pub struct MessagePartUpdated {
     pub part: PartPayload,
 }
 
-/// One Part as it appears on `message.part.updated`. The SDK
-/// distinguishes ~12 part types — Codemux acts on `text`, `reasoning`,
-/// and `tool`; everything else falls through to `Other` and emits a
-/// diagnostic warning.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type")]
 pub enum PartPayload {
@@ -468,21 +343,10 @@ pub enum PartPayload {
     Reasoning(ReasoningPart),
     #[serde(rename = "tool")]
     Tool(ToolPart),
-    /// An `@agent` mention chip inside a message (the runtime records
-    /// which subagent the turn addressed). Decoded so it does not fall
-    /// to `Other`; the chat backend treats it as inert — no runtime
-    /// event — while the frontend can render it as a chip.
     #[serde(rename = "agent")]
     Agent(AgentPart),
-    /// A `subtask` marker part. The runtime always also materializes a
-    /// `task` tool part (which drives the subagent card), so this part
-    /// needs no special handling; decoding it just keeps it off the
-    /// `Other` warning path.
     #[serde(rename = "subtask")]
     Subtask(SubtaskPart),
-    /// Catch-all for `step-start`, `step-finish`, `snapshot`, `patch`,
-    /// `retry`, `compaction`, `file` — none of which the chat UI
-    /// renders.
     #[serde(other)]
     Other,
 }
@@ -524,17 +388,6 @@ pub struct ToolPart {
     pub state: ToolStateValue,
 }
 
-/// Mirrors `ToolState` from the SDK. For ordinary tools Codemux acts on
-/// `completed` and `error` (the terminal states) at item-level; the
-/// `task` tool is special-cased in [`super::translate`] and reads
-/// `metadata` / `time` off every non-`pending` state to drive the
-/// subagent card (`pending` carries no metadata — verified live).
-///
-/// `metadata` is decoded as a raw [`serde_json::Value`] because its
-/// shape is per-tool (`read` reports `{ preview, truncated, … }`, the
-/// `task` tool reports `{ parentSessionId, sessionId, model }` — see
-/// [`TaskMetadata`]). Keeping it untyped here means one weird-shaped
-/// tool cannot break the decode of the whole event.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "status", rename_all = "lowercase")]
 pub enum ToolStateValue {
@@ -576,9 +429,6 @@ pub enum ToolStateValue {
     },
 }
 
-/// Wall-clock window a tool state carries (`state.time.{start,end}`,
-/// epoch milliseconds). The `task` tool populates both on completion so
-/// the subagent card can show an elapsed duration.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct ToolTime {
     #[serde(default)]
@@ -587,13 +437,6 @@ pub struct ToolTime {
     pub end: Option<u64>,
 }
 
-/// Typed projection of the `task` tool's `state.metadata`.
-///
-/// The keys are camelCase with a **lowercase `d`** (`sessionId`, not
-/// `sessionID`) — a deliberate quirk of the task runtime that differs
-/// from the `sessionID` casing used everywhere else on the wire, so the
-/// rename annotations here are load-bearing. `sessionId` is the child
-/// (subagent) session id and doubles as the subagent demux key.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct TaskMetadata {
     #[serde(default, rename = "parentSessionId")]
@@ -605,23 +448,15 @@ pub struct TaskMetadata {
 }
 
 impl TaskMetadata {
-    /// Parse the raw `state.metadata` value into the typed task shape.
-    /// Non-object / non-task metadata (e.g. the `read` tool's
-    /// `{ preview, … }`) decodes to an all-`None` [`TaskMetadata`]
-    /// because every field defaults — the caller treats that as "no
-    /// subagent identity yet".
     pub fn from_value(value: &serde_json::Value) -> Self {
         serde_json::from_value(value.clone()).unwrap_or_default()
     }
 
-    /// Render the `{ providerID, modelID }` pair as a Codemux model id
-    /// (`providerID/modelID`, matching [`super::translate::split_model_id`]).
     pub fn model_id(&self) -> Option<String> {
         self.model.as_ref().map(|m| m.as_model_id())
     }
 }
 
-/// The `{ providerID, modelID }` object nested inside task metadata.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct TaskModelRef {
     #[serde(default, rename = "providerID")]
@@ -631,15 +466,11 @@ pub struct TaskModelRef {
 }
 
 impl TaskModelRef {
-    /// `providerID/modelID` — the id form the rest of Codemux uses.
     pub fn as_model_id(&self) -> String {
         format!("{}/{}", self.provider_id, self.model_id)
     }
 }
 
-/// An `@agent` mention part (`type: "agent"`). Verified live —
-/// `{ type, name, messageID, sessionID, id }` with an optional
-/// `source` span the mention was typed at.
 #[derive(Debug, Clone, Deserialize)]
 pub struct AgentPart {
     pub id: String,
@@ -647,15 +478,10 @@ pub struct AgentPart {
     pub session_id: String,
     #[serde(rename = "messageID")]
     pub message_id: String,
-    /// The mentioned agent slug, e.g. `"explore"`.
     #[serde(default)]
     pub name: Option<String>,
 }
 
-/// A `subtask` marker part (`type: "subtask"`). Mirrors the SDK's
-/// `SubtaskPart` — carries the delegated prompt/description plus the
-/// target agent + model. Decoded for completeness; the paired `task`
-/// tool part is what actually drives the subagent card.
 #[derive(Debug, Clone, Deserialize)]
 pub struct SubtaskPart {
     pub id: String,
@@ -681,7 +507,6 @@ pub struct MessagePartDelta {
     pub message_id: String,
     #[serde(rename = "partID")]
     pub part_id: String,
-    /// Which field of the underlying part the delta applies to (`"text"`).
     pub field: String,
     pub delta: String,
 }
@@ -767,7 +592,6 @@ mod tests {
             parts: vec![PartInput::Text { text: "hi".into() }],
         };
         let json = serde_json::to_value(&req).unwrap();
-        // `variant: None` is omitted from the body.
         assert_eq!(
             json,
             serde_json::json!({
@@ -958,8 +782,6 @@ mod tests {
 
     #[test]
     fn session_info_decodes_parent_id_for_child_session() {
-        // Real `session.created` child payload from the live capture —
-        // the child carries `parentID` pointing at the root session.
         let raw = serde_json::json!({
             "type": "session.created",
             "properties": {
@@ -998,10 +820,6 @@ mod tests {
 
     #[test]
     fn task_tool_running_decodes_metadata_and_input() {
-        // The exact `running` state.metadata shape from the live SSE
-        // capture — note the camelCase-with-lowercase-`d` keys
-        // (`sessionId`, `parentSessionId`) that differ from the
-        // `sessionID` casing used elsewhere.
         let raw = serde_json::json!({
             "type": "message.part.updated",
             "properties": {
@@ -1059,8 +877,6 @@ mod tests {
 
     #[test]
     fn task_metadata_from_non_task_tool_metadata_is_all_none() {
-        // The `read` tool's metadata (`{ preview, truncated, loaded }`)
-        // must decode to an empty TaskMetadata rather than erroring.
         let md = TaskMetadata::from_value(&serde_json::json!({
             "preview": "a\nb\nc",
             "truncated": false,
@@ -1073,8 +889,6 @@ mod tests {
 
     #[test]
     fn agent_part_decodes_as_agent_variant() {
-        // Real `agent` part payload from the capture — must decode to
-        // the Agent variant, not fall through to Other.
         let raw = serde_json::json!({
             "type": "message.part.updated",
             "properties": {
@@ -1130,8 +944,6 @@ mod tests {
 
     #[test]
     fn session_message_decodes_info_and_parts_for_backfill() {
-        // Shape returned by `GET /session/{id}/message` — a list of
-        // `{ info, parts }`; used for cold backfill.
         let raw = serde_json::json!([
             {
                 "info": {

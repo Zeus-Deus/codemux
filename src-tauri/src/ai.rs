@@ -10,26 +10,8 @@ pub fn claude_available() -> bool {
         .unwrap_or(false)
 }
 
-/// Upper bound on how long a headless run will wait for the agent CLI to
-/// finish. Large diffs can take a while, but if the agent
-/// deadlocks (e.g. blocking on an interactive permission prompt despite our
-/// skip-permissions flags, or stuck on a network call), we must bail so the
-/// UI can surface an error instead of spinning forever.
-pub(crate) const RESOLVER_TIMEOUT: Duration = Duration::from_secs(600); // 10 min
+pub(crate) const RESOLVER_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// Builds the argv (program + args) for spawning the given agent CLI in a
-/// fully non-interactive, pre-approved mode suitable for headless runs.
-/// Extracted as a pure function so tests can assert the exact
-/// flags without spawning a real process.
-///
-/// Returns `(program, args)`. The caller is responsible for setting
-/// `current_dir` and running with a timeout.
-///
-/// CRITICAL: every branch MUST include the CLI's "skip all permission
-/// prompts" flag. Without it the agent blocks on the first Edit/Bash call,
-/// the process never exits, and the user sees the resolver hang (or, worse,
-/// stdout saying "please grant me permissions" with no file changes — the
-/// exact failure mode this function exists to prevent).
 pub(crate) fn build_resolver_argv(
     cli: &str,
     model: Option<&str>,
@@ -38,10 +20,6 @@ pub(crate) fn build_resolver_argv(
 ) -> (&'static str, Vec<String>) {
     match cli {
         "codex" => {
-            // `codex exec` is the non-interactive form; bare `codex` starts
-            // the TUI. `--full-auto` enables workspace-write sandbox + no
-            // approval prompts, matching the `codex --full-auto` pattern
-            // used in src-tauri/src/presets.rs for regular sessions.
             let mut args = vec!["exec".to_string(), "--full-auto".to_string()];
             if let Some(m) = model {
                 args.push("--model".to_string());
@@ -51,10 +29,6 @@ pub(crate) fn build_resolver_argv(
             ("codex", args)
         }
         "opencode" => {
-            // `opencode run` is the non-interactive form.
-            // `--dangerously-skip-permissions` is documented in
-            // `opencode run --help` as "auto-approve permissions that are
-            // not explicitly denied".
             let prompt = format!("{}\n\n{}", system_prompt, user_prompt);
             let mut args = vec![
                 "run".to_string(),
@@ -68,10 +42,6 @@ pub(crate) fn build_resolver_argv(
             ("opencode", args)
         }
         _ => {
-            // Default: claude. `--print` is non-interactive.
-            // `--dangerously-skip-permissions` is the same flag used across
-            // the rest of Codemux (presets.rs, branch_name.rs,
-            // agent_context.rs) for headless claude invocations.
             let mut args = vec![
                 "--print".to_string(),
                 "--dangerously-skip-permissions".to_string(),
@@ -88,19 +58,10 @@ pub(crate) fn build_resolver_argv(
     }
 }
 
-/// Outcome of attempting to run a headless agent CLI. Split from
-/// `String`-typed errors so the caller can surface the timeout message
-/// using the real CLI name, whether the helper is called for
-/// `generate_commit_message` or `generate_pr_description`.
 #[derive(Debug)]
 pub(crate) enum ResolverRunError {
-    /// Spawn itself failed (binary missing, permission denied, etc.).
     Spawn(String),
-    /// Spawn succeeded but collecting output failed mid-run.
     Io(String),
-    /// The command exceeded the supplied timeout. The child was SIGKILLed via
-    /// `kill_on_drop(true)` when the future was dropped, so no process is left
-    /// behind — callers can safely retry.
     Timeout,
 }
 
@@ -134,8 +95,6 @@ pub(crate) async fn run_resolver_cli(
     repo_path: &Path,
     timeout: Duration,
 ) -> Result<Output, ResolverRunError> {
-    // The resolver runs an agent CLI with permissions skipped, so it and its
-    // tools are agent processes to the control socket.
     let mut command = crate::execution::host_command_tokio(program);
     if program == "claude" {
         crate::claude_env::apply_claude_cli_env(&mut command, repo_path);
@@ -189,22 +148,12 @@ pub async fn generate_commit_message(
         return Err("No staged changes to describe".into());
     }
 
-    // Split the prompt into a system part (instructions) and a user
-    // part (the diff) so `build_resolver_argv` can emit the
-    // provider-correct argv for whichever CLI was selected. The same
-    // builder is used by the PR description, so all three CLIs
-    // (claude / codex / opencode) get tested against the same flag
-    // matrix in one place.
     let system_prompt = "Write a concise git commit message for this diff. \
         Use conventional commit format (feat:, fix:, refactor:, etc.). \
         One line, max 72 chars. Return ONLY the message, no quotes, no explanation.";
 
     let (program, args) = build_resolver_argv(cli, model, system_prompt, &diff);
 
-    // Goes through the same hardened spawn helper as the PR description:
-    // stdin = /dev/null, kill_on_drop, fixed timeout. Prior to this
-    // path, `generate_commit_message` had NO timeout at all — a hung
-    // CLI would leave the commit-message UI spinning indefinitely.
     let output = match run_resolver_cli(program, &args, repo_path, RESOLVER_TIMEOUT).await {
         Ok(out) => out,
         Err(ResolverRunError::Spawn(e)) | Err(ResolverRunError::Io(e)) => {
@@ -228,17 +177,12 @@ pub async fn generate_commit_message(
         .to_string())
 }
 
-/// A pull request title and description an agent drafted.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct PrDescriptionDraft {
     pub title: String,
     pub body: String,
 }
 
-/// Budgets for what goes into the prompt. The prompt travels as one argv
-/// entry, which Linux caps at 128 KiB, and past a few thousand lines the
-/// patch stops helping the description anyway: the stat and the commit
-/// messages still name every file and every intent.
 const PR_PROMPT_DIFF_BUDGET: usize = 60_000;
 const PR_PROMPT_STAT_BUDGET: usize = 8_000;
 const PR_PROMPT_LOG_BUDGET: usize = 12_000;
@@ -256,7 +200,6 @@ your own structure.\n\
 Return ONLY the title and the description: no preamble, no closing remarks, no code fence \
 around the whole answer.";
 
-/// Cut `text` to at most `max` bytes on a character boundary.
 fn clip(text: &str, max: usize) -> (&str, bool) {
     if text.len() <= max {
         return (text, false);
@@ -268,8 +211,6 @@ fn clip(text: &str, max: usize) -> (&str, bool) {
     (&text[..end], true)
 }
 
-/// The user half of the prompt: commits, stat, patch and template, each
-/// within its budget and labelled when it was cut.
 pub(crate) fn build_pr_description_prompt(
     change: &crate::git::BranchChangeText,
     template: Option<&str>,
@@ -293,11 +234,6 @@ pub(crate) fn build_pr_description_prompt(
     prompt
 }
 
-/// Read the agent's answer back into a title and a body.
-///
-/// Forgiving about the ways an agent drifts from the format (a wrapping
-/// fence, a `Title:` label, a Markdown heading on the title) and strict
-/// about the one thing that matters: there has to be a title.
 pub(crate) fn parse_pr_description(output: &str) -> Result<PrDescriptionDraft, String> {
     let mut text = output.trim();
     if text.starts_with("```") && text.ends_with("```") && text.len() > 6 {
@@ -341,7 +277,6 @@ pub(crate) fn parse_pr_description(output: &str) -> Result<PrDescriptionDraft, S
     })
 }
 
-/// Draft a pull request title and description for HEAD against `base`.
 pub async fn generate_pr_description(
     repo_path: &Path,
     base: &str,
@@ -364,8 +299,6 @@ pub async fn generate_pr_description(
     let (program, args) =
         build_resolver_argv(cli, model, PR_DESCRIPTION_SYSTEM_PROMPT, &user_prompt);
 
-    // The same hardened spawn as the commit message: stdin is /dev/null,
-    // the child dies with the future, and a hung CLI times out.
     let output = match run_resolver_cli(program, &args, repo_path, RESOLVER_TIMEOUT).await {
         Ok(out) => out,
         Err(ResolverRunError::Spawn(e)) | Err(ResolverRunError::Io(e)) => {
@@ -391,8 +324,6 @@ pub async fn generate_pr_description(
 mod tests {
     use super::*;
     use tempfile::TempDir;
-
-    // ---- PR description ----
 
     #[test]
     fn pr_description_reads_title_then_body() {
@@ -436,7 +367,6 @@ mod tests {
         assert!(prompt.starts_with("## Repository PR template\n## Summary"));
         assert!(prompt.contains("## Commits\n- feat: one"));
         assert!(prompt.contains("## Files changed\na.rs | 2 +-"));
-        // Cut on a character boundary, and said so.
         assert!(prompt.contains("[truncated]"));
         assert!(prompt.len() < PR_PROMPT_DIFF_BUDGET + 1_000);
 
@@ -494,15 +424,11 @@ mod tests {
             "user prompt",
         );
         assert_eq!(program, "codex");
-        // Bare `codex` starts the TUI; `codex exec` is the non-interactive
-        // form. `--full-auto` disables approval prompts (workspace-write
-        // sandbox). Without these flags codex hangs waiting for confirmation.
         assert_eq!(args.first().map(String::as_str), Some("exec"), "argv: {args:?}");
         assert!(
             args.iter().any(|a| a == "--full-auto"),
             "codex argv MUST include --full-auto, got: {args:?}"
         );
-        // Prompt is concatenated system+user and appended last.
         assert!(
             args.last().map(String::as_str).unwrap_or_default().contains("user prompt"),
             "prompt missing from argv: {args:?}"
@@ -522,7 +448,6 @@ mod tests {
             "user prompt",
         );
         assert_eq!(program, "opencode");
-        // Bare `opencode` starts the TUI; `opencode run` is non-interactive.
         assert_eq!(args.first().map(String::as_str), Some("run"), "argv: {args:?}");
         assert!(
             args.iter().any(|a| a == "--dangerously-skip-permissions"),
@@ -532,9 +457,6 @@ mod tests {
 
     #[test]
     fn build_argv_unknown_cli_falls_back_to_claude() {
-        // Defensive: an unexpected `cli` string from a stale settings file
-        // should still produce a safe argv (with skip-permissions), not a
-        // bare `--print` that would hang on prompts.
         let (program, args) = build_resolver_argv(
             "some-future-cli",
             None,
@@ -550,17 +472,9 @@ mod tests {
 
     #[test]
     fn resolver_timeout_is_reasonable() {
-        // Guardrail: not so short that a real agent run gets killed, not so
-        // long that a stuck agent blocks the UI for the rest of the day.
         let s = RESOLVER_TIMEOUT.as_secs();
         assert!((60..=1800).contains(&s), "timeout {s}s outside [60, 1800]");
     }
-
-    // ---- run_resolver_cli regression tests ----
-    //
-    // These three tests encode the contract of the spawn helper that the
-    // 600s-hang bug depended on. If any of them ever starts failing, the
-    // bug is back.
 
     #[tokio::test]
     #[cfg(unix)]
@@ -598,14 +512,6 @@ mod tests {
     #[tokio::test]
     #[cfg(unix)]
     async fn run_resolver_cli_kills_child_on_timeout() {
-        // Spawns a shell that sleeps far longer than the supplied timeout.
-        // If `kill_on_drop(true)` were missing, the child would keep running
-        // detached after the timeout — the 600s hang's silent side effect.
-        // We assert the helper returns Timeout quickly; the Child is dropped
-        // when `wait_with_output`'s future is dropped, which SIGKILLs the
-        // shell. (We don't assert on the OS process table because that's
-        // racy across platforms, but the helper returning fast is what
-        // matters for the UX.)
         let dir = TempDir::new().unwrap();
         let start = std::time::Instant::now();
         let res = run_resolver_cli(
@@ -621,8 +527,6 @@ mod tests {
             matches!(res, Err(ResolverRunError::Timeout)),
             "expected Timeout, got: {res:?}"
         );
-        // Timeout was 200ms; if kill_on_drop didn't fire we'd hang for 30s.
-        // Allow generous slack for slow CI but catch a real regression.
         assert!(
             elapsed < Duration::from_secs(5),
             "helper should return promptly after timeout, took {elapsed:?}"
@@ -632,8 +536,6 @@ mod tests {
     #[tokio::test]
     #[cfg(unix)]
     async fn run_resolver_cli_happy_path_captures_stdout() {
-        // Sanity: a fast-exiting command reports its stdout so the
-        // verification layer can scan agent output.
         let dir = TempDir::new().unwrap();
         let out = run_resolver_cli(
             "sh",
@@ -658,8 +560,6 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let pid_file = dir.path().join("pid.txt");
 
-        // `echo $$ > pid; exec sleep 60` — after exec, the sleep process
-        // keeps the same PID as the shell, so the file holds the right PID.
         let script = format!(
             "echo $$ > {pid_path}; exec sleep 60",
             pid_path = pid_file.display(),
@@ -684,9 +584,6 @@ mod tests {
             "helper should return promptly after timeout, took {elapsed:?}"
         );
 
-        // The shell writes its PID synchronously before exec; the file must
-        // exist. If it doesn't, the shell never got far enough — not the
-        // scenario we want to test.
         let pid_str = std::fs::read_to_string(&pid_file)
             .expect("shell should have written its pid before exec'ing sleep");
         let pid: i32 = pid_str.trim().parse().expect("pid file should contain an integer");
@@ -706,11 +603,9 @@ mod tests {
         let final_state: Option<String> = loop {
             match std::fs::read_to_string(&stat_path) {
                 Err(_) => {
-                    // /proc/<pid> gone entirely — reaped. Best outcome.
                     break None;
                 }
                 Ok(contents) => {
-                    // Format: "<pid> (<comm>) <state> ..."
                     let state = contents
                         .rsplit(')')
                         .next()
@@ -721,7 +616,6 @@ mod tests {
                         // zombie = SIGKILL delivered, process no longer running
                         break Some(state);
                     }
-                    // Still R/S/D/T — not dead yet, keep polling.
                     if std::time::Instant::now() >= deadline {
                         break Some(state);
                     }
@@ -739,9 +633,6 @@ mod tests {
             ),
         }
 
-        // Also do the user-friendly check: was the 'SHOULD_NOT_PRINT'-style
-        // side effect avoided? The script doesn't have one, but we can
-        // verify the helper's elapsed time is nowhere near the sleep's 60s.
         assert!(
             elapsed < Duration::from_secs(2),
             "sleep 60 ran to completion — kill_on_drop regressed"
@@ -759,7 +650,6 @@ mod tests {
         );
         let args = ["-c".to_string(), script];
         let run = run_resolver_cli("/bin/sh", &args, dir.path(), Duration::from_secs(10));
-        // While the run is live, the control socket sees it as an agent.
         let probe = async {
             let pid = loop {
                 if let Some(pid) = std::fs::read_to_string(&pid_file).ok().and_then(|t| t.trim().parse::<u32>().ok()) {
@@ -778,9 +668,6 @@ mod tests {
     #[tokio::test]
     #[cfg(unix)]
     async fn run_resolver_cli_surfaces_spawn_error_for_missing_binary() {
-        // If the user configured a CLI that isn't installed, we must
-        // return a Spawn error (which the caller maps to "Failed to run
-        // {cli}") — not hang, not silently succeed.
         let dir = TempDir::new().unwrap();
         let res = run_resolver_cli(
             "codemux-no-such-binary-xyz",

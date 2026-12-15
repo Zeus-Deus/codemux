@@ -1,4 +1,3 @@
-//! A dedicated native server per workflow attempt, separate from ordinary chat.
 use crate::agent_provider::{
     managed::ManagedSession,
     managed_bridge::{self, ManagedBridgeSession},

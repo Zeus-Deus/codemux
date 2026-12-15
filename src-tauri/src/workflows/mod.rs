@@ -1,7 +1,3 @@
-//! Durable orchestration owned by CodeMux, independent of model-provider sessions.
-//! Scheduling intent is committed before dispatch. Ambiguous executions retain
-//! admission/write ownership until an executor establishes quiescence.
-
 pub mod artifacts;
 pub mod capabilities;
 pub mod config;
@@ -41,9 +37,6 @@ struct Inner {
 }
 
 impl WorkflowService {
-    /// Persistent recovery requires exclusive runtime ownership before opening
-    /// the database, after the prior owner's execution has ended. The app's
-    /// WorkflowState acquires its runtime lock before calling this method.
     pub fn open(path: impl AsRef<Path>, global_concurrency: usize) -> Result<Self, String> {
         if !(1..=256).contains(&global_concurrency) {
             return Err("Global concurrency must be 1–256".into());
@@ -112,16 +105,11 @@ impl WorkflowService {
     pub fn subscribe(&self) -> broadcast::Receiver<WorkflowEvent> {
         self.inner.events.subscribe()
     }
-    /// Application shutdown checkpoints queued work without cancelling the
-    /// whole run. Active attempts lose authority and retain holds until stopped.
     pub fn shutdown_signal(&self) -> Result<(), String> {
         self.latch_shutdown();
         self.pause_all()
     }
-    /// Revoke admission and callbacks without waiting for database access.
     pub fn latch_shutdown(&self) {
-        // Revoke in-memory admission and callbacks even if the durable
-        // checkpoint fails. Existing reservations remain held on that error.
         self.inner
             .shutdown_requested
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -217,8 +205,6 @@ impl WorkflowService {
         self.create_internal(spec, idempotency_key, false)
             .map(|(run, _)| run)
     }
-    /// The host pins an immutable baseline before activating a fresh live run.
-    /// Idempotent replay returns false and never resumes existing user state.
     pub fn create_paused(
         &self,
         spec: RunSpec,
@@ -591,8 +577,6 @@ impl WorkflowService {
                 }
             }
             capture_successful_dependencies(&mut run, &dispatch.task_id, observations)?;
-            // Re-reading a ready child revalidates its authority without
-            // rewriting the whole run or growing the event journal.
             if task_mut(&mut run, &dispatch.task_id)?
                 .accepted_dependencies
                 .len()
@@ -611,8 +595,6 @@ impl WorkflowService {
         }
         Ok(())
     }
-    /// Keep generation/cancellation checks and artifact application under the
-    /// same service lock. The closure must not re-enter service methods.
     pub fn with_accepted_attempt<T>(
         &self,
         run_id: &str,
@@ -809,10 +791,6 @@ impl WorkflowService {
                                 | AttemptStatus::Stopping
                         ) {
                             if attempt.external_execution_fenced && attempt.external_ref.is_none() {
-                                // Production acquires exclusive runtime ownership before
-                                // opening this store. A fenced driver cannot launch until
-                                // its durable external intent exists; no predecessor can
-                                // continue and create that intent after this handoff.
                                 attempt.status = if run.cancel_requested || attempt.cancel_requested {
                                     AttemptStatus::Cancelled
                                 } else {
@@ -1343,7 +1321,6 @@ fn cancel_task(task: &mut TaskSnapshot) {
 }
 
 fn settle(run: &mut RunSnapshot) {
-    // A topological pass propagates failures and repairs through the entire DAG.
     if let Ok(order) = dag_order(&run.tasks) {
         let positions: HashMap<String, usize> = run
             .tasks

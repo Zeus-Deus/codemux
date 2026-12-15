@@ -1,4 +1,3 @@
-//! Token-bound Codex child rebuilding. All callers hold the session's outbound gate.
 use super::super::chatgpt::{ManagedGrant, Owner};
 use super::*;
 
@@ -66,15 +65,8 @@ pub(super) async fn spawn_child(
         })
 }
 
-/// The MCP server name the guide gives Codemux when setting up an outside agent.
 const USER_CODEMUX_SERVER: &str = "codemux";
 
-/// A regular in-app session reads the user's `config.toml`, so a user-level
-/// Codemux MCP server (set up for outside agents) would run inside the chat
-/// with the owner's reach, around the chat's own ceiling. The chat already
-/// gets Codemux's tools as host tools, so the session switches those entries
-/// off. Only declared entries are overridden, so a session without one starts
-/// exactly as before.
 fn switch_off_user_codemux_server(args: &mut Vec<String>, env: &HashMap<String, String>) {
     let home = env
         .get("CODEX_HOME")
@@ -87,10 +79,6 @@ fn switch_off_user_codemux_server(args: &mut Vec<String>, env: &HashMap<String, 
     }
 }
 
-/// The top-level `[mcp_servers.*]` entries of a Codex `config.toml` that are
-/// Codemux: each one that runs `codemux mcp`, under any name, and the one
-/// named `codemux` (the guide's name, which a `--url` entry for the network
-/// door also uses). `own` is this app's executable, as Settings offers it.
 fn user_codemux_servers(config_toml: &str, own: &std::path::Path) -> Vec<String> {
     let Ok(config) = toml::from_str::<toml::Table>(config_toml) else { return Vec::new() };
     let Some(servers) = config.get("mcp_servers").and_then(toml::Value::as_table) else { return Vec::new() };
@@ -101,8 +89,6 @@ fn user_codemux_servers(config_toml: &str, own: &std::path::Path) -> Vec<String>
         .collect()
 }
 
-/// Whether a `[mcp_servers.*]` entry runs `codemux mcp`
-/// ([`crate::mcp_server::runs_codemux_mcp`]).
 fn runs_codemux_mcp(entry: &toml::Value, own: &std::path::Path) -> bool {
     let Some(command) = entry.get("command").and_then(toml::Value::as_str) else { return false };
     let args: Option<Vec<&str>> = match entry.get("args") {
@@ -112,7 +98,6 @@ fn runs_codemux_mcp(entry: &toml::Value, own: &std::path::Path) -> bool {
     args.is_some_and(|args| crate::mcp_server::runs_codemux_mcp(command, &args, own))
 }
 
-/// Preserve opaque IDs and ordering, including all pages. No bundled/default fallback here.
 pub(crate) async fn read_model_catalog(
     child: &JsonRpcChild,
 ) -> Result<Vec<super::super::protocol::ModelEntry>, String> {
@@ -163,8 +148,6 @@ pub(super) fn selected_model(
 }
 
 impl CodexSession {
-    // The boxed boundary also prevents an opaque-future recursion through the
-    // restarted notification pump -> queue drain -> child renewal.
     pub(super) fn ensure_managed_child(
         self: &Arc<Self>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ProviderError>> + Send + '_>>
@@ -392,11 +375,9 @@ mod user_codemux_server_tests {
         }
     }
 
-    /// By what it runs: a Codemux executable whose command line is `mcp`.
     #[test]
     fn user_codemux_servers_finds_codemux_mcp_under_any_name() {
         let dir = tempfile::tempdir().unwrap();
-        // An AppImage, which Settings offers by its own path.
         let own = dir.path().join("Codemux_1.0.0_amd64.AppImage");
         std::fs::write(&own, "").unwrap();
         let entry = |command: &str, args: &str| format!("[mcp_servers.x]\ncommand = {command:?}\nargs = {args}\n");
@@ -440,13 +421,9 @@ mod user_codemux_server_tests {
         assert_eq!(args[..2], ["app-server", "-c"]);
         assert_eq!(switched_off(&args[2]), ["codemux"]);
         assert_eq!(args.len(), 3);
-        // Codex splits a `-c` key on every `.` and keeps quote characters, so
-        // the key is the bare table name and every server name is in the value.
         assert_eq!(args[2].split_once('=').unwrap().0, "mcp_servers");
     }
 
-    /// The server names an `mcp_servers={…}` override switches off, checking
-    /// that it says only `enabled = false` for each.
     fn switched_off(arg: &str) -> Vec<String> {
         let parsed: toml::Table = toml::from_str(arg).unwrap_or_else(|error| panic!("{arg}: {error}"));
         let servers = parsed["mcp_servers"].as_table().unwrap();
@@ -456,8 +433,6 @@ mod user_codemux_server_tests {
         servers.keys().cloned().collect()
     }
 
-    /// `codex mcp add cmux -- codemux mcp` must not load inside in-app chats
-    /// either: what an entry runs decides, not what it is called.
     #[test]
     fn in_app_codex_switches_off_codemux_mcp_under_any_name() {
         let home = tempfile::tempdir().unwrap();
@@ -473,10 +448,6 @@ mod user_codemux_server_tests {
         assert_eq!(args.len(), 3);
     }
 
-    /// The real Codex must take both switch-off overrides (the in-app one and
-    /// the workflow restart's) and turn off exactly the named entries: argv
-    /// comparisons alone once passed a form Codex refuses to start with.
-    /// Skipped when no `codex` on PATH can list its MCP servers as JSON.
     #[test]
     fn real_codex_accepts_the_mcp_switch_off_overrides() {
         let Ok(codex) = which::which("codex") else {
@@ -488,7 +459,6 @@ mod user_codemux_server_tests {
                       [mcp_servers.\"dotted.name\"]\ncommand = \"codemux\"\nargs = [\"--client\", \"codex\", \"mcp\"]\n\n\
                       [mcp_servers.other]\ncommand = \"echo\"\nargs = [\"x\"]\n";
         std::fs::write(home.path().join("config.toml"), config).unwrap();
-        // A cleared env plus what a launcher needs, with this throwaway home.
         let list = |args: &[String]| {
             std::process::Command::new(&codex)
                 .args(args)

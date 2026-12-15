@@ -45,8 +45,6 @@ impl Store {
             )
             .map_err(|e| e.to_string())?;
         if !has_counters {
-            // Schema and backfill commit together: reopening after a crash
-            // cannot mistake an empty counter table for a completed migration.
             connection.execute_batch("BEGIN IMMEDIATE;
                 CREATE TABLE workflow_operation_counters(run_id TEXT PRIMARY KEY,retained_bytes INTEGER NOT NULL,operation_count INTEGER NOT NULL);
                 INSERT INTO workflow_operation_counters(run_id,retained_bytes,operation_count)
@@ -260,8 +258,6 @@ pub(super) fn record_operation(
             params![scope, key, encoded, run_id],
         )
         .map_err(|e| e.to_string())?;
-    // Both callers own an IMMEDIATE transaction covering graph mutation,
-    // durable result, operation identity, and these counters.
     connection.execute("INSERT INTO workflow_operation_counters(run_id,retained_bytes,operation_count) VALUES(?1,?2,1)
         ON CONFLICT(run_id) DO UPDATE SET retained_bytes=retained_bytes+excluded.retained_bytes,operation_count=operation_count+1",
         params![run_id,bytes as u64]).map_err(|e|e.to_string())?;

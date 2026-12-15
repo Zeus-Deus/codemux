@@ -1,18 +1,3 @@
-// forkSession — copy a Claude session into a new, persistent session for a
-// chat fork (`fork-session`).
-//
-// The agent SDK's own `forkSession` does the copy (fresh message uuids, the
-// source file untouched); `upToMessageId` cuts it at an earlier turn. Codemux
-// addresses that turn by its user prompt, so the cut is found here by lining
-// the chat's prompts up with the session's (see `findCut`); the fork keeps
-// everything before the first prompt it leaves out. A cut that can't be
-// placed with certainty refuses the fork rather than cutting elsewhere.
-//
-// The SDK writes the fork next to the source transcript. Claude only
-// resumes a session from the project directory of the folder it runs in,
-// so a fork that will run in another folder (a new worktree) is moved
-// there.
-
 import {
   forkSession as sdkForkSession,
   getSessionMessages as sdkGetSessionMessages,
@@ -23,9 +8,6 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { logger } from "./logger.ts";
 
-/** Every user prompt the chat holds, as typed (Codemux keeps the text
- *  before skills and attachments expand it), and the position of the first
- *  one the fork leaves out. */
 export interface ForkCut {
   prompts: string[];
   cutIndex: number;
@@ -33,15 +15,11 @@ export interface ForkCut {
 
 export interface ForkSessionInput {
   sessionId: string;
-  /** Folder of the source chat: where its transcript is found. */
   dir: string;
-  /** Folder the fork will run in. */
   targetDir: string;
-  /** Omitted: fork the whole session. */
   cut?: ForkCut;
 }
 
-/** SDK and filesystem seams, swapped in tests. */
 export interface ForkSessionDeps {
   forkSession: typeof sdkForkSession;
   getSessionMessages: typeof sdkGetSessionMessages;
@@ -75,9 +53,6 @@ export async function forkClaudeSession(
   return { sessionId };
 }
 
-/** Rewind uses the UUID that Codemux assigned to the prompt at dispatch.
- * The SDK forks inclusively, so the prompt's parent is the last kept entry,
- * including when it is a transcript-only attachment or tool result. */
 export async function rewindClaudeSession(
   input: { sessionId: string; dir: string; promptId: string },
   deps: ForkSessionDeps = defaultDeps,
@@ -139,15 +114,11 @@ async function transcriptEntries(path: string): Promise<Record<string, unknown>[
       const entry = transcriptObject(JSON.parse(line));
       return entry ? [entry] : [];
     } catch {
-      // The CLI can still be flushing an unrelated trailing entry.
       return [];
     }
   });
 }
 
-/** A user message that is a prompt: typed text or images, not a tool
- *  result, not the CLI's own "[Request interrupted by user]" marker, and not
- *  the output a local slash command echoes back. */
 function promptText(message: SessionMessage): string | null {
   if (message.type !== "user") return null;
   const content = (message.message as { content?: unknown } | null)?.content;
@@ -170,25 +141,10 @@ function promptText(message: SessionMessage): string | null {
 
 const normalize = (text: string) => text.replace(/\s+/g, " ").trim();
 
-/** A typed prompt Claude received verbatim: no skill command or mention
- *  token for Codemux to have expanded. Only these can confirm a match. */
 const checkable = (typed: string) => typed !== "" && !typed.startsWith("/") && !/(^|\s)@\S/.test(typed);
 
 const NOT_FOUND = "fork_point_not_found: that turn isn't in this Claude session";
 
-/**
- * The uuid of the last message the fork keeps: the one just before the
- * first prompt it leaves out.
- *
- * Claude's session holds the chat's most recent prompts; an older prefix
- * can be missing (sent to another provider before a handoff, or before a
- * stale session restarted fresh), so the two lists line up from the end.
- * Every prompt that can be checked must then be contained in the one it
- * lines up with (Codemux may wrap a prompt with attached context); any
- * mismatch means the lists don't line up, and the fork is refused.
- * `synthetic` holds user messages the CLI wrote itself (compaction
- * summaries, meta notes), which are not prompts.
- */
 export function findCut(
   messages: SessionMessage[],
   cut: ForkCut,
@@ -210,9 +166,6 @@ export function findCut(
   return kept.uuid;
 }
 
-/** Claude's project directory name for a folder, as the CLI derives it:
- *  every non-alphanumeric character becomes `-`, and long paths keep a
- *  200-character prefix plus a hash. */
 export function projectDirName(path: string): string {
   const name = path.replace(/[^a-zA-Z0-9]/g, "-");
   if (name.length <= 200) return name;
@@ -221,7 +174,6 @@ export function projectDirName(path: string): string {
   return `${name.slice(0, 200)}-${Math.abs(hash).toString(36)}`;
 }
 
-/** The session's transcript file, in whichever project folder holds it. */
 async function findSessionFile(configDir: string, sessionId: string): Promise<string | undefined> {
   const projects = join(configDir, "projects");
   const file = `${sessionId}.jsonl`;
@@ -233,8 +185,6 @@ async function findSessionFile(configDir: string, sessionId: string): Promise<st
   return undefined;
 }
 
-/** Uuids of the user messages the CLI wrote itself. `getSessionMessages`
- *  drops the flags that mark them, so they are read from the transcript. */
 export async function syntheticUserMessages(configDir: string, sessionId: string): Promise<Set<string>> {
   const synthetic = new Set<string>();
   const path = await findSessionFile(configDir, sessionId).catch(() => undefined);
@@ -246,9 +196,7 @@ export async function syntheticUserMessages(configDir: string, sessionId: string
       if (typeof entry.uuid === "string" && (entry.isCompactSummary === true || entry.isMeta === true)) {
         synthetic.add(entry.uuid);
       }
-    } catch {
-      // A torn last line while the CLI writes; it can't be a prompt we cut at.
-    }
+    } catch {}
   }
   return synthetic;
 }

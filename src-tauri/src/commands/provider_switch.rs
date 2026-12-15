@@ -1,30 +1,3 @@
-//! Switch a chat to another provider in place, keeping its context.
-//!
-//! Provider-native sessions aren't portable, so the new provider starts
-//! fresh on the same Codemux thread and the conversation so far reaches it
-//! as a handoff: the same Utility-agent summary or budgeted transcript a
-//! "conversation" attachment uses ([`session_context`]). The handoff is
-//! saved as a one-shot seed (`database::provider_switch`) and prepended,
-//! provider-side only, to the first turn the new provider receives.
-//!
-//! The thread is held still while the switch is planned, with the same
-//! dispatch and timeline locks a fork takes, and a switch is refused while
-//! a turn runs or messages are queued, so nothing queued is lost. Stopping
-//! and starting a session take the dispatch lock themselves, so the switch
-//! holds neither lock across them; instead the thread is marked as
-//! switching until the switch returns, and sends, turn reverts and forks
-//! are refused meanwhile ([`refuse_stale_send`], [`refuse_while_switching`]):
-//! none can run on the old provider, revive it, or change what was read.
-//!
-//! An account switch (`provider_accounts::switch_thread`) is the
-//! same-provider counterpart. Both serialize on the per-thread dispatch
-//! gate. An account switch cancels the gate only while no provider switch
-//! runs ([`unless_switching`]), and under the dispatch lock it is refused if
-//! a provider switch is running or the chat has moved to another provider
-//! since it looked ([`refuse_stale_send`]). The new provider's start
-//! resolves its own account (the frontend's account pick runs inside
-//! `agentChatStartSession` for both).
-
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 
@@ -45,19 +18,15 @@ use super::agent_chat::{
 };
 use super::chat_fork::source_busy;
 
-/// Prefixes an error returned before anything changed: the old provider
-/// still runs, so the caller must not restart it.
 const REFUSED: &str = "provider_switch_refused: ";
 const SWITCHING: &str =
     "provider_switching: This chat is switching providers. Send your message again once it's done.";
 
-/// Threads with a switch in flight.
 fn switching() -> &'static Mutex<HashSet<String>> {
     static SWITCHING_THREADS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
     SWITCHING_THREADS.get_or_init(Default::default)
 }
 
-/// Marks a thread as switching until dropped.
 pub(crate) struct SwitchMark(String);
 
 impl SwitchMark {
@@ -75,7 +44,6 @@ impl Drop for SwitchMark {
     }
 }
 
-/// The provider's name as `agent_chat_sessions.provider` stores it.
 pub(super) fn slug(provider: ProviderKind) -> String {
     serde_json::to_value(provider)
         .ok()
@@ -83,11 +51,6 @@ pub(super) fn slug(provider: ProviderKind) -> String {
         .unwrap_or_default()
 }
 
-/// Hold `thread_id` still for removing an account: no provider switch can
-/// start or run on it until the mark drops, so the provider it runs on can't
-/// change between removal checking it and stopping that provider's session.
-/// Sends are refused meanwhile, as during a switch. Waits for a switch in
-/// flight to end: it may be landing on the account being removed.
 pub(crate) async fn hold_still(thread_id: &str) -> SwitchMark {
     loop {
         if let Ok(mark) = SwitchMark::claim(thread_id) {
@@ -97,13 +60,6 @@ pub(crate) async fn hold_still(thread_id: &str) -> SwitchMark {
     }
 }
 
-/// Refuse what would change or copy the chat mid-switch: a turn revert
-/// (it would trim the transcript after the handoff was read from it) or a
-/// fork (it would copy a session that is being stopped). Callers check
-/// under the lock they already take: the timeline lock for a revert, the
-/// dispatch lock for a fork. The switch takes both while it plans, and
-/// holds neither across stopping and starting the session, which take
-/// dispatch themselves.
 pub(crate) fn refuse_while_switching(thread_id: &str) -> Result<(), String> {
     if switching().lock().unwrap().contains(thread_id) {
         return Err("This chat is switching providers. Try again once it's done.".into());
@@ -111,9 +67,6 @@ pub(crate) fn refuse_while_switching(thread_id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Run `f` unless `thread_id` is switching providers, atomically with a
-/// switch starting (both hold the same lock), so an account switch can't
-/// cancel the thread's native gate under a provider switch.
 pub(crate) fn unless_switching<T>(thread_id: &str, f: impl FnOnce() -> T) -> Result<T, String> {
     let switching = switching().lock().unwrap();
     if switching.contains(thread_id) {
@@ -122,10 +75,6 @@ pub(crate) fn unless_switching<T>(thread_id: &str, f: impl FnOnce() -> T) -> Res
     Ok(f())
 }
 
-/// Refuse a send that would reach the wrong provider: one arriving while
-/// the thread switches, or one from a client that still thinks the chat
-/// runs on the provider it left (it would rebuild that provider on the new
-/// one's session id). Called by the send path under the dispatch lock.
 pub(crate) fn refuse_stale_send(
     db: &DatabaseStore,
     provider: ProviderKind,
@@ -149,13 +98,6 @@ fn stored_label(provider: &str) -> &str {
         .unwrap_or(provider)
 }
 
-/// The text a turn sends: `text` with the switch seed for `provider` in
-/// front, unless a turn that carried it is still in the transcript after
-/// the switch, answered. Returns the seed to record against `nonce` once the provider
-/// accepts the turn. A turn whose seeded message is still queued gets the
-/// seed too: a queue entry a crash left behind can't be told apart from a
-/// live one, and a repeated handoff costs tokens where a lost one loses the
-/// conversation.
 pub(crate) fn seed_turn(
     db: &DatabaseStore,
     thread_id: &str,
@@ -163,9 +105,6 @@ pub(crate) fn seed_turn(
     nonce: &str,
     text: String,
 ) -> (String, Option<String>) {
-    // A native command (`/review`, `/compact`, a Claude skill command) is
-    // recognised by its leading slash; a prefix would turn it into a prompt.
-    // The seed waits for the next conversational turn instead.
     if crate::agent_provider::slash_commands::leading_command(&text).is_some() {
         return (text, None);
     }
@@ -182,12 +121,6 @@ pub(crate) fn seed_turn(
     (format!("{}\n\n{text}", seed.content), Some(seed.content))
 }
 
-/// A fork continues its source's provider session, so it owes that session
-/// whatever the source still did. When the turn that carried the source's
-/// handoff is answered in the fork's copied transcript, the fork's session
-/// has the handoff, and only its pointer to the full history is stale (it
-/// names the source): the fork's first turn carries a short correction.
-/// Otherwise the fork carries the whole handoff, pointed at the fork.
 pub(crate) fn carry_into_fork(db: &DatabaseStore, source: &str, fork: &str) {
     let Some((provider, seed)) = db.provider_switch_seed_of(source) else {
         return;
@@ -207,7 +140,6 @@ pub(crate) fn carry_into_fork(db: &DatabaseStore, source: &str, fork: &str) {
     }
 }
 
-/// Tells a forked session where its own full history lives.
 fn fork_correction(fork: &str) -> String {
     format!(
         "<codemux-provider-handoff>\nThis chat is a fork. Its complete conversation is now under {}: use that with `conversation_search` and `conversation_read`, not the conversation an earlier handoff named.\n</codemux-provider-handoff>",
@@ -215,7 +147,6 @@ fn fork_correction(fork: &str) -> String {
     )
 }
 
-/// The turn sent with `nonce` carried `seed` and was accepted.
 pub(crate) fn seed_delivered(
     db: &DatabaseStore,
     thread_id: &str,
@@ -230,7 +161,6 @@ pub(crate) fn seed_delivered(
     }
 }
 
-/// The handoff block the new provider reads before the user's next message.
 fn seed_text(
     from: ProviderKind,
     from_model: Option<&str>,
@@ -238,7 +168,6 @@ fn seed_text(
     context: &AgentChatSessionContext,
 ) -> String {
     let source = match from_model {
-        // "default" is an alias, not a model anyone would recognize.
         Some(model) if !model.trim().is_empty() && model != "default" => {
             format!("{} ({model})", provider_label(from))
         }
@@ -272,8 +201,6 @@ fn seed_text(
     lines.join("\n")
 }
 
-/// Build the same deterministic transcript used for an in-place switch,
-/// scoped to the fork point. The destination keeps the full visible copy.
 pub(super) fn copied_history_seed(
     db: &DatabaseStore,
     source: &str,
@@ -318,11 +245,9 @@ pub(super) async fn local_import_handoff(
     ))
 }
 
-/// What the switch carries over, read while the thread is held still.
 struct Plan {
     context: Option<AgentChatSessionContext>,
     from_model: Option<String>,
-    /// The newest transcript row before the switch.
     anchor_id: i64,
 }
 
@@ -345,8 +270,6 @@ async fn plan_switch<R: Runtime>(
     }
     let registry: State<'_, ProviderRegistry> = app.state();
     let live = lookup_provider(&registry, from).await?;
-    // Asked before the timeline lock, as a fork does: a queued turn can
-    // hold the session's outbound lock while it waits for the timeline.
     let session_live = live.has_session(&ThreadId(thread_id.to_string())).await;
     let timeline = fork_timeline_guard(thread_id).await;
     let subagents: State<'_, SubagentTracker> = app.state();
@@ -356,7 +279,6 @@ async fn plan_switch<R: Runtime>(
     let from_model = record.model.clone();
     let context = match session_context(&db, record, utility_selection).await {
         Ok(context) => Some(context),
-        // Nothing said yet, so nothing to carry.
         Err(error) if error == "conversation_has_no_visible_messages" => None,
         Err(error) => return Err(error),
     };
@@ -365,11 +287,6 @@ async fn plan_switch<R: Runtime>(
     Ok(Plan { context, from_model, anchor_id })
 }
 
-/// Revert points are turns of the provider the chat left; the new one
-/// can't roll them back. Dropped only once it has started, so a failed
-/// switch leaves the old provider's history revertible. Reverts are
-/// refused meanwhile ([`refuse_while_switching`]), so these are still the
-/// points the handoff was read against.
 pub(super) async fn invalidate_checkpoints<R: Runtime>(app: &AppHandle<R>, thread_id: &str) -> Result<(), String> {
     let _timeline = fork_timeline_guard(thread_id).await;
     let db: State<'_, DatabaseStore> = app.state();
@@ -390,12 +307,6 @@ pub(super) async fn invalidate_checkpoints<R: Runtime>(app: &AppHandle<R>, threa
     Ok(())
 }
 
-/// Move the chat bound to `pane_id` from `from_provider` to `provider`,
-/// keeping its transcript and carrying its context. `input` is the new
-/// provider's launch selection for `input.thread_id`, the thread on the
-/// pane now. Returns the thread the new session runs on. An error starting
-/// with `provider_switch_refused:` changed nothing; after any other the old
-/// provider may be stopped, and the caller restarts it.
 #[tauri::command]
 pub async fn agent_chat_switch_provider<R: Runtime>(
     app: AppHandle<R>,
@@ -416,18 +327,11 @@ pub async fn agent_chat_switch_provider<R: Runtime>(
         .await
         .map_err(|error| format!("{REFUSED}{error}"))?;
 
-    // Stop first, so a late `closed` from the old provider can't land after
-    // the new one is ready and make it look dead.
-    // The start below stops it again as part of rebinding the pane, and
-    // fails if it still can't.
     if let Err(error) =
         agent_chat_stop_session(app.clone(), from_provider, ThreadId(thread_id.clone())).await
     {
         eprintln!("[codemux::provider_switch] stopping {from_provider:?}: {error}");
     }
-    // Native ids don't cross providers: start clean, never from a cursor.
-    // Hermes keeps its own binding per thread and resumes that conversation
-    // on a return trip; it refuses a fresh start over it.
     input.resume_cursor = None;
     input.fresh_session = !(provider == ProviderKind::Hermes
         && app.state::<DatabaseStore>().hermes_binding(&thread_id)?.is_some());
@@ -436,8 +340,6 @@ pub async fn agent_chat_switch_provider<R: Runtime>(
         agent_chat_start_session(app.clone(), pane_id, provider, input, Some(thread_id.clone()))
             .await?;
 
-    // Sends are still refused (the mark), so no new-provider turn can have
-    // taken a checkpoint yet.
     if let Err(error) = invalidate_checkpoints(&app, &thread_id).await {
         eprintln!("[codemux::provider_switch] {error}");
     }
@@ -451,8 +353,6 @@ pub async fn agent_chat_switch_provider<R: Runtime>(
         if let Err(error) =
             db.put_provider_switch_seed(&started.0, &slug(provider), &seed, plan.anchor_id)
         {
-            // The switch itself happened; the provider just starts without
-            // the earlier context, and the divider says so.
             eprintln!("[codemux::provider_switch] {error}");
             handoff_kind = "failed".into();
         }
@@ -625,12 +525,10 @@ mod tests {
         let (text, seed) = seed_turn(&db, "t", ProviderKind::Codex, "n1", "go".into());
         assert_eq!(text, "SEED\n\ngo");
         seed_delivered(&db, "t", ProviderKind::Codex, "n1", seed);
-        // Accepted but not in the transcript yet (queued): still carried.
         let (queued, seed) = seed_turn(&db, "t", ProviderKind::Codex, "n2", "again".into());
         assert_eq!(queued, "SEED\n\nagain");
         seed_delivered(&db, "t", ProviderKind::Codex, "n2", seed);
         user_message(&db, "n2");
-        // Dispatched, but stopped before the provider answered: still carried.
         let (stopped, seed) = seed_turn(&db, "t", ProviderKind::Codex, "n3", "stop".into());
         assert_eq!(stopped, "SEED\n\nstop");
         seed_delivered(&db, "t", ProviderKind::Codex, "n3", seed);
@@ -648,12 +546,10 @@ mod tests {
             let (text, seed) = seed_turn(&db, "t", ProviderKind::Codex, "n0", command.into());
             assert_eq!((text.as_str(), seed), (command, None));
         }
-        // Codex still dispatches them natively.
         let review = crate::agent_provider::codex::slash_commands::request("/review branch main", "t");
         assert_eq!(review.unwrap().unwrap().0, "review/start");
         let compact = crate::agent_provider::codex::slash_commands::request("/compact", "t");
         assert_eq!(compact.unwrap().unwrap().0, "thread/compact/start");
-        // A path is prose and still carries the seed, as does the next prompt.
         let (path, seed) = seed_turn(&db, "t", ProviderKind::Codex, "n1", "/tmp/x is broken".into());
         assert_eq!(path, "SEED\n\n/tmp/x is broken");
         assert!(seed.is_some());
@@ -661,9 +557,6 @@ mod tests {
 
     #[test]
     fn a_reopened_chat_tells_its_provider_where_the_history_went() {
-        // The handoff was answered under "t"; reopening the chat from history
-        // merges it into "t2" and deletes "t", which the provider's handoff
-        // still names. The next turn carries a short correction, once.
         let db = store();
         db.put_provider_switch_seed("t", "codex", "SEED conversation_id `t`", 0).unwrap();
         let (_, seed) = seed_turn(&db, "t", ProviderKind::Codex, "n1", "go".into());
@@ -721,7 +614,6 @@ mod tests {
         db.upsert_agent_chat_session("fork", "ws", Some("/repo"), "codex").unwrap();
         db.put_provider_switch_seed("t", "codex", "SEED", 0).unwrap();
         db.mark_provider_switch_seed_sent("t", "codex", "SEED", "n1").unwrap();
-        // The fork's copy of the carrying turn, answered.
         db.append_agent_chat_message(
             "fork",
             &serde_json::json!({"type": "user_message", "text": "go", "client_nonce": "n1"}).to_string(),
@@ -744,7 +636,6 @@ mod tests {
         assert!(refuse_stale_send(&db, ProviderKind::Codex, "t").is_ok());
         let stale = refuse_stale_send(&db, ProviderKind::Claude, "t").unwrap_err();
         assert!(stale.starts_with("provider_switched: This chat now runs on Codex."));
-        // A thread with no saved row yet is left to the send path.
         assert!(refuse_stale_send(&db, ProviderKind::Claude, "unsaved").is_ok());
         let mark = SwitchMark::claim("t").unwrap();
         assert!(SwitchMark::claim("t").is_err(), "one switch at a time");

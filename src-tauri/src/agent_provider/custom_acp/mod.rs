@@ -1,4 +1,3 @@
-//! User-defined, standard ACP v1 subprocesses. Native adapters remain separate.
 pub mod catalog;
 pub mod config;
 mod runtime;

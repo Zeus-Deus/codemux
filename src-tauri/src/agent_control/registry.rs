@@ -1,11 +1,3 @@
-//! The control plane's tool registry: one declaration per tool and one
-//! authorized dispatch path that every route uses.
-//!
-//! Transports authenticate a caller and pick a [`Route`]. Visibility, the access
-//! gate, argument validation and handler selection all happen here, once.
-//! Adding a tool is a [`ToolId`] variant plus two exhaustive matches: its
-//! declaration in `ToolId::spec` (`catalog.rs`) and its handler arm in [`run`].
-//! Neither compiles without the other.
 use super::{
     native, service, wait, workspace_tools, Access, Audience, CallerKind, CallerView, ControlAccess,
     ControlCaller, ControlError, ErrorCode,
@@ -17,12 +9,10 @@ use tauri::{AppHandle, Runtime};
 
 macro_rules! tool_ids {
     ($($id:ident),* $(,)?) => {
-        /// Every tool the registry serves.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum ToolId { $($id),* }
 
         impl ToolId {
-            /// Listing order on every route.
             pub const ALL: &'static [ToolId] = &[$(ToolId::$id),*];
         }
     };
@@ -37,8 +27,6 @@ tool_ids! {
     OrchestratorCapabilities, CreateThreads, ThreadSearch, PluginList, PluginInvoke,
 }
 
-/// What a call targets, read from its arguments. Declared so project-scoped
-/// grants can become one check in [`dispatch`]; nothing enforces it yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Scope {
@@ -49,33 +37,23 @@ pub enum Scope {
     Plugin,
 }
 
-/// MCP behaviour hints for a tool that is not read-only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Effect {
-    /// It may end or release work in a way that cannot be undone.
     pub destructive: bool,
-    /// Repeating the identical call changes nothing more (receipts and keys).
     pub idempotent: bool,
 }
 
-/// How a successful result becomes MCP content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Presentation {
-    /// `structuredContent` is the value; the text is its compact JSON.
     Json,
-    /// Plugin results: `images` become image content blocks.
     PluginResult,
 }
 
-/// A tool's advertised shape for one caller. The registry adds the name and
-/// the annotations.
 pub struct Definition {
     pub description: Cow<'static, str>,
     pub input_schema: Value,
 }
 
-/// One tool's declaration. Its fields are private: a constructor named after
-/// the access class is the only way to build one, so no tool skips the gate.
 #[derive(Clone, Copy)]
 pub struct ToolSpec {
     name: &'static str,
@@ -121,16 +99,11 @@ impl ToolSpec {
         Self::new(name, Access::Admin, audience, scope, effect, def)
     }
 
-    /// The call may park for a time the client chooses. Transports budget such
-    /// calls apart and end them when the client goes away.
     pub const fn waits(mut self) -> Self {
         self.waits = true;
         self
     }
 
-    /// Not an Agent collaboration tool (plugin tools): the plugin host serves
-    /// it, and dispatch leaves the collaboration setting to the plugin layer,
-    /// which authorizes every call itself.
     pub const fn without_collaboration(mut self) -> Self {
         self.collaboration = false;
         self
@@ -165,8 +138,6 @@ impl ToolSpec {
         self.waits
     }
 
-    /// An Agent collaboration tool: the orchestration host serves it, and
-    /// dispatch refuses it to agents while collaboration is off.
     pub fn collaboration(&self) -> bool {
         self.collaboration
     }
@@ -176,14 +147,9 @@ impl ToolSpec {
     }
 }
 
-/// The route a call arrived on. The transport chooses it, never the arguments.
 #[derive(Clone, Copy)]
 pub(crate) enum Route<'a> {
-    /// The explicit-argument contract: socket, stdio, HTTP, in-process callers.
     Outside,
-    /// An in-app chat's tool call. Arguments may omit `workspace_id`, which
-    /// then comes from the calling chat or the target thread. Plugin host calls
-    /// have no actor.
     InApp { actor: Option<&'a crate::delegation::app::NativeActor> },
 }
 
@@ -196,7 +162,6 @@ impl Route<'_> {
     }
 }
 
-/// A validated call on its way to a handler.
 pub(crate) struct Call<'a, R: Runtime> {
     pub app: &'a AppHandle<R>,
     pub caller: &'a ControlCaller,
@@ -204,7 +169,6 @@ pub(crate) struct Call<'a, R: Runtime> {
     pub args: Value,
 }
 
-/// What `tools/list` serves.
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolDefinition {
@@ -219,9 +183,6 @@ pub struct Listed {
     pub definition: ToolDefinition,
 }
 
-/// Bare socket commands that predate `tool_call`. Frozen: new tools are
-/// reachable only through `tool_call`, so a tool name never collides with a
-/// socket command such as `automation_list`.
 const SOCKET_ALIASES: [&str; 13] = [
     "agent_capabilities", "thread_list", "thread_launch", "thread_send", "thread_read", "thread_status",
     "thread_wait", "thread_interrupt", "thread_stop", "thread_respond", "operation_status", "plugin_list",
@@ -232,7 +193,6 @@ pub fn lookup(name: &str) -> Option<(ToolId, ToolSpec)> {
     ToolId::ALL.iter().map(|id| (*id, id.spec())).find(|(_, spec)| spec.name == name)
 }
 
-/// The tool, if `audience`'s route serves it.
 pub fn served(name: &str, audience: Audience) -> Option<(ToolId, ToolSpec)> {
     lookup(name).filter(|(_, spec)| reaches(spec.audience, audience))
 }
@@ -241,12 +201,7 @@ fn reaches(declared: Audience, route: Audience) -> bool {
     declared == Audience::Both || declared == route
 }
 
-/// The tools `view` may run, in [`ToolId::ALL`] order. Callers are offered only
-/// what they can run; a hidden tool's call still fails with the gate's code.
 pub fn list(view: &CallerView) -> Vec<Listed> {
-    // With Agent collaboration off a chat can run none of these: dispatch
-    // refuses collaboration tools, and the plugin layer refuses plugin calls
-    // from chats on its own.
     let offered = view.collaboration || !matches!(view.kind, CallerKind::Agent { .. });
     ToolId::ALL
         .iter()
@@ -275,13 +230,10 @@ fn annotations(spec: &ToolSpec) -> Value {
     }
 }
 
-/// The outside catalog for `caller`: HTTP `tools/list` and socket `tools_list`.
 pub fn tools_for(caller: &ControlCaller) -> Vec<ToolDefinition> {
     list(&CallerView::of(caller, Audience::Outside)).into_iter().map(|tool| tool.definition).collect()
 }
 
-/// Every outside tool with the least access that runs it and the first
-/// sentence of its description, for generated docs and capabilities.
 pub fn outside_tool_index() -> Vec<(&'static str, ControlAccess, &'static str)> {
     list(&CallerView::outside(ControlAccess::FullAccess))
         .into_iter()
@@ -292,8 +244,6 @@ pub fn outside_tool_index() -> Vec<(&'static str, ControlAccess, &'static str)> 
         .collect()
 }
 
-/// Outside definitions are built from static text (`catalog.rs`), so their
-/// descriptions borrow it; in-app variants own theirs.
 pub(super) fn static_text(text: &Cow<'static, str>) -> Option<&'static str> {
     match text {
         Cow::Borrowed(text) => Some(*text),
@@ -305,8 +255,6 @@ fn first_sentence(text: &'static str) -> &'static str {
     text.find(". ").map_or(text, |end| &text[..=end])
 }
 
-/// The unauthenticated provider relay (`codemux-self`, `.mcp.json` stdio) must
-/// refuse registry tools it has no legacy implementation for.
 pub fn relay_refuses(name: &str) -> bool {
     lookup(name).is_some() && !crate::mcp_server::is_legacy_tool(name)
 }
@@ -322,12 +270,6 @@ pub fn require(caller: &ControlCaller, access: Access) -> Result<(), ControlErro
     access.check(&CallerView::of(caller, Audience::Outside))
 }
 
-/// The one pipeline: lookup, authorize, the caller's definition, the access
-/// gate, argument validation, then the handler.
-///
-/// Authorization comes first, so a revoked or stale caller gets that answer
-/// whatever it calls. Access comes before arguments, so a caller learns
-/// nothing about a tool's arguments it may not run.
 pub(crate) async fn dispatch<R: Runtime>(
     app: &AppHandle<R>,
     caller: &ControlCaller,
@@ -346,8 +288,6 @@ pub(crate) async fn dispatch<R: Runtime>(
     }
     super::schema::check(&definition.input_schema, &args)
         .map_err(|violation| ControlError::new(ErrorCode::InvalidArguments, violation.to_string()))?;
-    // The handler includes workspace and plugin workflows. Keep it off
-    // the caller's stack, including when it runs under the shutdown scope.
     let handler = Box::pin(run(id, Call { app, caller, route, args }));
     if spec.access != Access::Read && !spec.may_wait() {
         service::with_shutdown_admission(app, handler).await?
@@ -416,7 +356,6 @@ async fn run<R: Runtime>(id: ToolId, call: Call<'_, R>) -> Result<Value, Control
     }
 }
 
-/// The one CallToolResult shape for registry tools on every outside door.
 pub fn mcp_result(name: &str, result: Result<Value, ControlError>) -> Value {
     match result {
         Ok(value) if lookup(name).is_some_and(|(_, spec)| spec.presentation == Presentation::PluginResult) => {
@@ -444,7 +383,6 @@ mod tests {
     use crate::agent_provider::ProviderKind;
     use ControlAccess::{FullAccess, ReadOnly, Supervised};
 
-    /// The views every catalog is served to.
     fn views() -> Vec<CallerView> {
         let mut views: Vec<CallerView> = [ReadOnly, Supervised, FullAccess].into_iter().map(CallerView::outside).collect();
         for kind in [CallerKind::Client, CallerKind::Agent { full_access: true }] {
@@ -486,7 +424,6 @@ mod tests {
 
     #[test]
     fn legacy_twins_are_outside_only() {
-        // An in-app chat would otherwise receive two tools under one prefixed name.
         for id in ToolId::ALL {
             let spec = id.spec();
             if crate::mcp_server::is_legacy_tool(spec.name) {
@@ -500,7 +437,6 @@ mod tests {
         for name in ["thread_launch", "thread_status", "thread_answer", "create_threads"] {
             assert!(relay_refuses(name), "{name}");
         }
-        // The legacy twins keep their legacy arms on provider-origin stdio.
         for name in ["workspace_list", "workspace_info", "workspace_create", "worktree_create", "workspace_close", "browser_click", "nope"] {
             assert!(!relay_refuses(name), "{name}");
         }
@@ -508,8 +444,6 @@ mod tests {
 
     #[test]
     fn relay_allowlist_names_only_legacy_tools() {
-        // The allowlist governs legacy self tools; a registry-only tool is never
-        // reachable through it.
         for name in crate::mcp::registry::RELAY_READ_TOOLS {
             assert!(crate::mcp_server::is_legacy_tool(name), "{name}");
             assert!(!relay_refuses(name), "{name}");
@@ -522,7 +456,6 @@ mod tests {
         for name in SOCKET_ALIASES {
             assert!(served(name, Audience::Outside).is_some(), "{name}");
         }
-        // New tools are reachable only through tool_call.
         for name in ["workspace_list", "workspace_create", "thread_answer", "create_threads", "tool_call", "automation_list"] {
             assert!(!is_socket_alias(name), "{name}");
         }
@@ -610,9 +543,6 @@ mod tests {
         assert_eq!(mcp_error(&ControlError::new(ErrorCode::AppUnavailable, "down"))["structuredContent"]["error"]["retryable"], true);
     }
 
-    /// An argument object that fills every property (`required_only`: only the
-    /// required ones), with the first enum value, the shortest allowed string,
-    /// the minimum number and one array item.
     fn example(schema: &Value, required_only: bool) -> Value {
         if let Some(first) = schema["enum"].get(0) {
             return first.clone();
@@ -644,7 +574,6 @@ mod tests {
         }
     }
 
-    /// Each outside tool's typed arguments, as its handler parses them.
     fn typed_parser(name: &str) -> Option<fn(Value) -> Result<(), ControlError>> {
         use serde::de::DeserializeOwned;
         fn typed<T: DeserializeOwned>(args: Value) -> Result<(), ControlError> {
@@ -682,7 +611,6 @@ mod tests {
 
     #[test]
     fn outside_schema_examples_parse_into_typed_args() {
-        // The plugin layer checks its own fields by hand.
         const UNTYPED: &[&str] = &["plugin_list", "plugin_invoke"];
         for tool in list(&CallerView::outside(FullAccess)) {
             let name = tool.spec.name;
@@ -701,9 +629,6 @@ mod tests {
         }
     }
 
-    /// These tools' schemas and typed arguments agree on what is accepted:
-    /// an unknown property is refused by both, and every required property
-    /// is one the typed arguments cannot do without.
     #[test]
     fn workspace_tool_schemas_match_typed_args() {
         for name in [

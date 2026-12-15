@@ -1,6 +1,3 @@
-//! Settings and chat commands for extra provider accounts
-//! (`crate::provider_accounts`).
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -17,33 +14,25 @@ use crate::terminal::PtyState;
 
 const MAX_LABEL_CHARS: usize = 40;
 
-/// One account as Settings and the composer show it.
 #[derive(Debug, Clone, Serialize)]
 pub struct ProviderAccountView {
     pub id: String,
     pub provider: String,
-    /// `None` for the CLI's own sign-in.
     pub label: Option<String>,
     pub home: String,
     pub identity: AccountIdentity,
-    /// Signs this account in when run in a terminal.
     pub login_command: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ProviderAccountsState {
-    /// The CLI's own sign-in, then extra accounts oldest first, per provider.
     pub accounts: Vec<ProviderAccountView>,
-    /// App-wide default per provider; absent means the CLI's own sign-in.
     pub defaults: HashMap<String, String>,
 }
 
-/// Which account a chat runs on.
 #[derive(Debug, Clone, Serialize)]
 pub struct ThreadAccount {
     pub account_id: String,
-    /// The chat has started and is pinned to the account; changing it is a
-    /// switch rather than a pick for the next start.
     pub bound: bool,
 }
 
@@ -59,7 +48,6 @@ fn quote_powershell(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
-/// The CLI's login command, pointed at `home` for an extra account.
 fn login_command(provider: ProviderKind, home: Option<&Path>) -> String {
     let base = crate::agent_provider::health::provider_login_command(provider).unwrap_or_default();
     let (Some(home), Some(key)) = (home, homes::home_env_key(provider)) else {
@@ -89,8 +77,6 @@ fn view(provider: ProviderKind, account: Option<&ProviderAccountRow>) -> Provide
         }
         None => {
             let home = homes::default_home(provider).unwrap_or_default();
-            // With Codex's ChatGPT plan connected in Codemux, that route is
-            // what the CLI-login account runs on, not the CLI's own login.
             let identity = if provider == ProviderKind::Codex
                 && crate::agent_provider::codex::chatgpt::owner().managed_selected_now()
             {
@@ -129,13 +115,11 @@ fn snapshot(db: &DatabaseStore) -> Result<ProviderAccountsState, String> {
     })
 }
 
-/// Every account, without spawning anything.
 #[tauri::command]
 pub async fn provider_accounts_list(db: State<'_, DatabaseStore>) -> Result<ProviderAccountsState, String> {
     snapshot(&db)
 }
 
-/// Every account, after asking Codex who each of its homes is signed in as.
 #[tauri::command]
 pub async fn provider_accounts_refresh(db: State<'_, DatabaseStore>) -> Result<ProviderAccountsState, String> {
     let rows = db.provider_accounts()?;
@@ -193,7 +177,6 @@ fn slug_of(label: &str) -> String {
     slug.trim_end_matches('-').to_string()
 }
 
-/// Add an account and prepare its home. Signing in is a separate step.
 #[tauri::command]
 pub async fn provider_account_add(
     db: State<'_, DatabaseStore>,
@@ -237,8 +220,6 @@ pub async fn provider_account_rename(
     snapshot(&db)
 }
 
-/// Remove an account and delete its folder, which holds its sign-in and
-/// the chat history made on it. Usage already counted stays counted.
 #[tauri::command]
 pub async fn provider_account_remove<R: Runtime>(
     app: AppHandle<R>,
@@ -247,12 +228,8 @@ pub async fn provider_account_remove<R: Runtime>(
 ) -> Result<ProviderAccountsState, String> {
     let _account_change = accounts::account_change_lock().await;
     let account = db.provider_account(&account_id)?.ok_or("That account no longer exists.")?;
-    // Forget it first so nothing new resolves to it, then stop what still
-    // runs signed in as it. Its chats restart on the next default.
     accounts::delete_account(&db, &account_id)?;
     for (provider, thread) in accounts::threads_on_account(&account_id) {
-        // Stopping is thread-wide: check the chat still runs there, and stop
-        // it, with no provider switch able to move it in between.
         let _still = crate::commands::provider_switch::hold_still(&thread).await;
         if !accounts::still_on_account(&db, provider, &thread, &account_id) {
             continue;
@@ -271,7 +248,6 @@ pub async fn provider_account_remove<R: Runtime>(
         let _ = crate::commands::side_chat::agent_chat_side_chat_close(app.clone(), side_id).await;
     }
     let home = PathBuf::from(&account.home);
-    // Only ever delete a folder Codemux made.
     let owned = homes::accounts_root().is_some_and(|root| home.starts_with(&root) && home != root);
     if owned && home.is_dir() {
         if let Err(error) = std::fs::remove_dir_all(&home) {
@@ -281,8 +257,6 @@ pub async fn provider_account_remove<R: Runtime>(
     snapshot(&db)
 }
 
-/// Set the app-wide default for new chats. `account_id: None` clears it,
-/// leaving the CLI's own sign-in.
 #[tauri::command]
 pub async fn provider_account_set_default(
     db: State<'_, DatabaseStore>,
@@ -296,13 +270,11 @@ pub async fn provider_account_set_default(
             return Err("That account belongs to another provider.".into());
         }
     }
-    // The CLI's own sign-in is what an empty default means.
     let stored = account_id.as_deref().filter(|id| *id != DEFAULT_ACCOUNT_ID);
     db.set_provider_account_default("", &provider, stored)?;
     snapshot(&db)
 }
 
-/// Open a terminal tab in `workspace_id` that signs `account_id` in.
 #[tauri::command]
 pub fn provider_account_open_sign_in<R: Runtime>(
     app: AppHandle<R>,
@@ -312,7 +284,6 @@ pub fn provider_account_open_sign_in<R: Runtime>(
     workspace_id: String,
     account_id: String,
 ) -> Result<(), String> {
-    // The CLI's own sign-in goes through `open_provider_login_terminal`.
     let account = db.provider_account(&account_id)?.ok_or("That account no longer exists.")?;
     let kind = provider_kind(&account.provider)?;
     let home = PathBuf::from(&account.home);
@@ -330,7 +301,6 @@ pub fn provider_account_open_sign_in<R: Runtime>(
     Ok(())
 }
 
-/// Which account `thread_id` runs (or would start) on for `provider`.
 #[tauri::command]
 pub async fn provider_account_thread(
     db: State<'_, DatabaseStore>,
@@ -348,13 +318,10 @@ pub async fn provider_account_thread(
     )?;
     Ok(ThreadAccount {
         account_id: resolution.account_id().to_string(),
-        // Any chat that has started runs somewhere: changing it is a switch,
-        // even for a chat from before accounts existed (it has no binding).
         bound: record.is_some(),
     })
 }
 
-/// Move a started chat to another account.
 #[tauri::command]
 pub async fn provider_account_switch_thread<R: Runtime>(
     app: AppHandle<R>,

@@ -15,9 +15,6 @@ use crate::json_rpc_child::{ChildMessage, IncomingRequest, JsonRpcChild, Notific
 
 use super::{METHOD_STOP_SESSION, STOP_RPC_TIMEOUT};
 
-// Bound the impact of a helper failure. Never recycle a thread id within
-// the same process, even after stop: late SDK callbacks cannot acquire the
-// authority of a new session. This also bounds the retired-id set.
 const MAX_SESSIONS: usize = 6;
 
 #[derive(PartialEq)]
@@ -37,9 +34,6 @@ impl Scope {
             return None;
         }
         let pane = env.remove("CODEMUX_PANE_ID").filter(|id| !id.is_empty())?;
-        // A first turn can auto-name its workspace. Each CLI receives its
-        // own current text. Preserve key presence so a missing value cannot
-        // inherit an override from another query's parent process.
         for key in ["CODEMUX_WORKSPACE_NAME", "CODEMUX_AGENT_CONTEXT"] {
             if let Some(value) = env.get_mut(key) {
                 value.clear();
@@ -55,7 +49,6 @@ impl Scope {
     }
 }
 
-/// Provider-local. Entries do not keep processes, accounts or workspaces alive.
 #[derive(Debug, Default, Clone)]
 pub(in crate::agent_provider::claude) struct Helpers(Arc<Mutex<Vec<Weak<Helper>>>>);
 
@@ -105,8 +98,6 @@ impl Helpers {
         })
     }
 
-    /// The first chat has received a routed-sessions acknowledgement. Install
-    /// the router before publishing the helper or admitting any user turn.
     pub(super) fn publish(
         &self,
         scope: Scope,
@@ -126,8 +117,6 @@ impl Helpers {
         let weak = Arc::downgrade(&helper);
         self.0.lock().unwrap().push(weak.clone());
         tokio::spawn(async move {
-            // EOF can race a result still waiting here. Close admission,
-            // then drain the queue before signaling the individual chats.
             let _lifetime = router_lifetime;
             loop {
                 tokio::select! {
@@ -176,9 +165,6 @@ impl Helper {
     async fn dispatch(&self, message: ChildMessage) {
         match message {
             ChildMessage::Notification(note) => {
-                // The host publishes Ready on the start acknowledgement.
-                // A joined route also sees the CLI's earlier startup notice.
-                // Replaying it could put an already running turn back at Ready.
                 if note.method == "session-configured" {
                     return;
                 }
@@ -187,8 +173,6 @@ impl Helper {
                 }
             }
             ChildMessage::Request(request) => {
-                // Refuse stale, unscoped and overloaded callbacks. Never
-                // block unrelated chats waiting for a full per-chat queue.
                 let rejected = match self.route(&request.params) {
                     Some(route) => match route.incoming.try_send(request) {
                         Ok(()) => return,
@@ -221,8 +205,6 @@ impl Lease {
         self.helper.router_done.clone()
     }
 
-    /// Only the last chat owns process teardown. A concurrent join either
-    /// gets its own route first or sees the retired helper and starts fresh.
     pub(super) fn detach(&self) -> Option<bool> {
         let mut routes = self.helper.routes.lock().unwrap();
         routes.get_mut(&self.thread)?.take()?;
@@ -232,8 +214,6 @@ impl Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        // Cancellation or a failed start-session can leave a newly launched
-        // CLI in an otherwise healthy helper. Normal shutdown already detached.
         let Some(last) = self.detach() else { return };
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
@@ -328,8 +308,6 @@ mod tests {
         assert!(scope() != key);
     }
 
-    // Echo a host request as an SDK callback and the host's reply back as
-    // its result. Exercises the real stdout reader, route and request ids.
     async fn echo_child() -> Arc<JsonRpcChild> {
         Arc::new(
             JsonRpcChild::spawn(SpawnConfig {
@@ -431,7 +409,6 @@ mod tests {
         assert_eq!(b.lease.detach(), Some(true));
         assert!(helpers.join(&scope(), "c").is_none());
         child.shutdown().await.unwrap();
-        // Subscribing after the process was reaped must not hang.
         tokio::time::timeout(Duration::from_secs(1), child.disconnect_signal().changed())
             .await
             .unwrap()

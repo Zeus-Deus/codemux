@@ -1,25 +1,14 @@
-//! Codemux's MCP registry as ACP `mcpServers` entries.
-//!
-//! ACP agents get one server, Codemux's loopback MCP gateway, with a token of
-//! the chat's own (see [`ChatMcp`]). Nothing is written to disk or to the
-//! agent's config files: the entry rides on `session/new` and `session/load`.
-
 use serde_json::{json, Value};
 
 use crate::mcp::gateway::GatewayCaller;
 use crate::mcp::registry::McpRegistry;
 use crate::mcp::McpConfigSource;
 
-/// Server name agents see. Agents prefix tool names with it.
 pub const SERVER_NAME: &str = "codemux";
 
-/// Sources Cursor Agent loads itself (`cursor-agent mcp list`, 2026.10.14).
 pub const CURSOR_NATIVE_SOURCES: &[McpConfigSource] =
     &[McpConfigSource::CursorUser, McpConfigSource::CursorProject];
 
-/// Sources Grok Build loads itself (`grok inspect`, 1.0.52): Claude's user and
-/// local scopes in `~/.claude.json`, the project `.mcp.json`, and both Cursor
-/// files. Its own `~/.grok/config.toml` is not a Codemux source.
 pub const GROK_NATIVE_SOURCES: &[McpConfigSource] = &[
     McpConfigSource::ClaudeUser,
     McpConfigSource::ClaudeLocal,
@@ -28,18 +17,10 @@ pub const GROK_NATIVE_SOURCES: &[McpConfigSource] = &[
     McpConfigSource::CursorProject,
 ];
 
-/// Antigravity reads only its own `~/.gemini` MCP config, which is not a
-/// Codemux registry source, so the gateway delivers every registry server.
 pub const ANTIGRAVITY_NATIVE_SOURCES: &[McpConfigSource] = &[];
 
-/// Hosts an agent must reach directly: the gateway listens on loopback.
 const LOOPBACK_HOSTS: &str = "127.0.0.1,localhost,::1";
 
-/// `env` plus `NO_PROXY`/`no_proxy` that exempt loopback, for a local agent
-/// that gets the gateway. HTTP clients such as Hermes's httpx 0.28.1 send
-/// even loopback requests through an ambient `HTTP_PROXY`, which breaks
-/// every tool call and hands the proxy the chat's token. An existing value,
-/// from `env` or this process, is kept.
 pub fn with_loopback_no_proxy(
     mut env: std::collections::HashMap<String, String>,
 ) -> std::collections::HashMap<String, String> {
@@ -56,18 +37,13 @@ pub fn with_loopback_no_proxy(
     env
 }
 
-/// How the agent reaches the gateway.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Transport {
-    /// ACP `McpServerHttp`.
     Http,
-    /// ACP `McpServerStdio` running `codemux mcp-bridge`, for agents that
-    /// don't advertise `mcpCapabilities.http`.
     StdioBridge,
 }
 
 impl Transport {
-    /// HTTP when `initialize` advertised it, else the stdio bridge.
     pub fn negotiated(initialize: &Value) -> Self {
         if initialize
             .pointer("/agentCapabilities/mcpCapabilities/http")
@@ -107,7 +83,6 @@ mod tests {
         assert_eq!(Transport::negotiated(&advertised), Transport::Http);
         let declined = json!({"agentCapabilities":{"mcpCapabilities":{"http":false}}});
         assert_eq!(Transport::negotiated(&declined), Transport::StdioBridge);
-        // Hermes 0.21.5 advertises no mcpCapabilities at all.
         let silent = json!({"agentCapabilities":{"loadSession":true}});
         assert_eq!(Transport::negotiated(&silent), Transport::StdioBridge);
     }
@@ -139,7 +114,6 @@ mod tests {
 
         let bridge = chat.servers(Transport::StdioBridge).await;
         assert_eq!(bridge[0]["args"], json!(["mcp-bridge"]));
-        // Same session, same token, whichever transport carries it.
         assert_eq!(
             bridge[0]["env"][1]["value"],
             entries[0]["headers"][0]["value"]
@@ -147,7 +121,6 @@ mod tests {
                 .unwrap()
                 .trim_start_matches("Bearer ")
         );
-        // Stop does not rotate the credential; a new session gets its own.
         chat.session.authority.invalidate();
         assert_eq!(chat.servers(Transport::Http).await, http);
         let next = self::chat(&registry, crate::agent_provider::ProviderKind::Cursor);
@@ -185,7 +158,6 @@ mod tests {
         for command in ["/compact", "  /model fast", "/title Release notes"] {
             assert_eq!(cursor.prompt(command), command, "slash commands stay untouched");
         }
-        // Agents that use injected MCP never need the hint.
         cursor.session.mark_contacted();
         assert_eq!(cursor.prompt("Review this"), "Review this");
         for provider in [Hermes, OpenCode] {
@@ -212,8 +184,6 @@ mod tests {
         let first = open("hermes:runtime-a:hermes-thread");
         let before = first.servers(Transport::Http).await;
         drop(first);
-        // Same process, same chat: Hermes reuses its connected server by
-        // name, so the same token must now act for the reopened session.
         let reopened = open("hermes:runtime-a:hermes-thread");
         reopened.session.bind_session("s2");
         reopened.session.begin("turn", None).unwrap();
@@ -230,7 +200,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(reply.status(), 200);
-        // A new Hermes process gets a new key and token.
         let restarted = open("hermes:runtime-b:hermes-thread");
         assert_ne!(restarted.servers(Transport::Http).await, after);
         registry.started_gateway().unwrap().revoke("hermes:runtime-a:");
@@ -262,24 +231,12 @@ mod tests {
     }
 }
 
-/// One chat session's gateway credential and the server entry carrying it.
-///
-/// The credential lives as long as the provider session: Stop leaves it in
-/// place (the authority's turn fence refuses stopped-turn calls), and closing
-/// or replacing the session revokes it. Nothing is written to disk.
-///
-/// Native subagents (OpenCode child sessions, Hermes delegate children, like
-/// Claude Task agents) share their parent's process. Hermes children can use
-/// the parent's credential while its turn runs. OpenCode runs every chat on one
-/// server and names the calling session in each call, so the gateway refuses
-/// an OpenCode call from any session but the chat's own, child sessions included.
 #[derive(Debug)]
 pub(crate) struct ChatMcp {
     registry: McpRegistry,
     pub(crate) session: std::sync::Arc<crate::mcp::thread_gateway::GatewaySession>,
     pub(crate) name: String,
     key: String,
-    /// A caller-chosen key outlives this session (see [`ChatMcp::new`]).
     keep_key: bool,
     sources: Vec<McpConfigSource>,
     flat: bool,
@@ -287,10 +244,6 @@ pub(crate) struct ChatMcp {
     gateway: std::sync::OnceLock<std::sync::Arc<crate::mcp::gateway::McpGatewayRuntime>>,
 }
 impl ChatMcp {
-    /// `key` names a credential the provider keeps across sessions (Hermes
-    /// keeps a connection per server name for its process lifetime); reissuing
-    /// it points the same token at this session. `None` mints a fresh token
-    /// that is revoked when this session ends.
     pub(crate) fn new(
         registry: McpRegistry,
         thread: &str,
@@ -316,20 +269,14 @@ impl ChatMcp {
             gateway: Default::default(),
         }
     }
-    /// Bind project MCP visibility to the directory this session opened.
     pub(crate) fn for_project(mut self, cwd: Option<&std::path::Path>) -> Self {
         self.project = cwd.map(crate::mcp::McpProjectScope::new);
         self
     }
-    /// Cursor, Grok, Antigravity and custom ACP agents run one process per
-    /// chat, so their shell can carry this chat's credential for
-    /// `codemux mcp-call`.
     fn shell_fallback(&self) -> bool {
         use crate::agent_provider::ProviderKind::*;
         matches!(self.session.caller().provider, Cursor | Grok | Antigravity | Acp)
     }
-    /// Agents that never reached the gateway get a one-line hint toward the
-    /// CLI fallback while collaboration is on. Slash commands stay untouched.
     pub(crate) fn prompt(&self, text: &str) -> String {
         if !self.shell_fallback()
             || self.session.contacted()
@@ -359,9 +306,6 @@ impl ChatMcp {
             },
         ))
     }
-    /// The `mcpServers` array for this session's `session/new` or
-    /// `session/load`. Empty when the gateway can't start: the chat then runs
-    /// without Codemux's tools rather than not at all.
     pub(crate) async fn servers(&self, transport: Transport) -> Value {
         match self.connection().await {
             Ok(connection) => json!([match transport {
@@ -375,9 +319,6 @@ impl ChatMcp {
             }
         }
     }
-    /// Agent process environment for the shell fallback. Same-user processes
-    /// can read a process environment, the same exposure the stdio bridge
-    /// already has; the credential acts only during this chat's turns.
     pub(crate) async fn env(&self) -> std::collections::HashMap<String, String> {
         if !self.shell_fallback() {
             return Default::default();

@@ -15,10 +15,6 @@ fn notification(message: Value) -> Notification {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Versions
-// ---------------------------------------------------------------------------
-
 #[test]
 fn negotiate_echoes_each_supported_version() {
     for version in SUPPORTED_PROTOCOL_VERSIONS {
@@ -62,10 +58,6 @@ fn http_version_rejects_unsupported_and_modern_headers() {
         assert!(rpc.message.contains("2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05"), "{}", rpc.message);
     }
 }
-
-// ---------------------------------------------------------------------------
-// Envelope
-// ---------------------------------------------------------------------------
 
 #[test]
 fn parse_rejects_batches() {
@@ -126,7 +118,6 @@ fn lenient_parse_accepts_missing_jsonrpc_and_null_params() {
     assert_eq!(parsed, Request { id: RequestId::Int(1), method: "tools/list".into(), params: json!({}) });
     let parsed = request(json!({ "jsonrpc": "2.0", "id": "a", "method": "ping", "params": null }));
     assert_eq!(parsed.params, json!({}));
-    // A wrong jsonrpc value is tolerated too: local clients are trusted to be sloppy.
     let parsed = request(json!({ "jsonrpc": "1.0", "id": 2, "method": "ping" }));
     assert_eq!(parsed.method, "ping");
 }
@@ -204,10 +195,6 @@ fn response_lines_never_contain_newlines() {
     assert_eq!(back["result"]["text"], "one\ntwo\r\nthree");
 }
 
-// ---------------------------------------------------------------------------
-// Initialize
-// ---------------------------------------------------------------------------
-
 #[test]
 fn lenient_initialize_tolerates_empty_and_odd_params() {
     for params in [json!({}), json!(null), json!([]), json!({ "protocolVersion": 2025, "clientInfo": "me" })] {
@@ -275,10 +262,6 @@ fn initialize_result_shapes_per_server() {
     assert_eq!(listed.to_value()["capabilities"]["tools"]["listChanged"], true);
 }
 
-// ---------------------------------------------------------------------------
-// Tool calls and results
-// ---------------------------------------------------------------------------
-
 #[test]
 fn call_tool_params_default_arguments_and_reject_non_objects() {
     let call = CallToolParams::parse(&json!({ "name": "thread_list" })).unwrap();
@@ -312,17 +295,11 @@ fn tool_result_shapes_match_existing_wire_formats() {
     assert_eq!(error_result("boom"), json!({ "content": [{ "type": "text", "text": "boom" }], "isError": true }));
     assert_eq!(text_with_status("ok", false), json!({ "content": [{ "type": "text", "text": "ok" }], "isError": false }));
     assert_eq!(text_with_status("no", true), error_result("no"));
-    // The stdio server's legacy success shape (no isError) and its failure shape.
     assert_eq!(text_result("done"), json!({ "content": [{ "type": "text", "text": "done" }] }));
 }
 
-// ---------------------------------------------------------------------------
-// Stateless era (2026-07-28)
-// ---------------------------------------------------------------------------
-
 const CODEMUX: ServerInfo = ServerInfo { name: "codemux", version: "9.9.9" };
 
-/// `params` of a stateless-era request at `version`, as dual-era SDKs stamp it.
 fn modern_params(version: &str) -> Value {
     json!({
         "_meta": {
@@ -340,13 +317,10 @@ fn modern(version: &'static str, client: Option<&str>) -> Era {
     })
 }
 
-/// [`Era::of`] with the kill switch on, whatever [`MODERN_ERA_ENABLED`] says,
-/// so the stateless-era rules stay checked while it is off.
 fn switched_on(method: &str, params: &Value) -> Result<Era, RpcError> {
     super::era_of(true, method, params)
 }
 
-/// [`Era::of_http`] with the kill switch on.
 fn switched_on_http(header: Option<&str>, method: &str, params: &Value) -> Result<Era, RpcError> {
     super::era_of_http(true, header, method, params)
 }
@@ -361,7 +335,6 @@ fn both_eras_are_advertised_and_the_kill_switch_gates_the_stateless_one() {
     assert_eq!(stateless(Era::of("tools/list", &modern_params("2026-07-28"))), MODERN_ERA_ENABLED);
     let header = Some("2026-07-28");
     assert_eq!(stateless(Era::of_http(header, "tools/list", &modern_params("2026-07-28"))), MODERN_ERA_ENABLED);
-    // `initialize` still never selects the stateless revision.
     assert_eq!(negotiate(Some("2026-07-28")), LATEST_PROTOCOL_VERSION);
 }
 
@@ -372,7 +345,6 @@ fn requests_name_their_era_in_meta() {
         (json!({ "_meta": {} }), Era::Legacy),
         (json!({ "_meta": "odd" }), Era::Legacy),
         (json!({ "name": "x", "_meta": { "progressToken": 1 } }), Era::Legacy),
-        // An initialize-era revision in `_meta` keeps initialize-era rules.
         (modern_params("2025-11-25"), Era::Legacy),
         (modern_params("2024-11-05"), Era::Legacy),
         (modern_params("2026-07-28"), modern("2026-07-28", Some("Hermes Agent"))),
@@ -431,7 +403,6 @@ fn with_the_kill_switch_off_every_request_is_initialize_era() {
 fn http_requests_mirror_their_revision_in_the_version_header() {
     let body = modern_params("2026-07-28");
     assert_eq!(switched_on_http(Some("2026-07-28"), "tools/list", &body), Ok(modern("2026-07-28", Some("Hermes Agent"))));
-    // Initialize-era requests keep their own header rules.
     for header in [None, Some("2025-11-25"), Some("2025-03-26")] {
         assert_eq!(switched_on_http(header, "tools/list", &json!({})), Ok(Era::Legacy), "{header:?}");
         assert_eq!(switched_on_http(header, "tools/list", &modern_params("2025-06-18")), Ok(Era::Legacy), "{header:?}");
@@ -449,17 +420,14 @@ fn http_requests_mirror_their_revision_in_the_version_header() {
     );
     assert!(mismatch(Some("2026-07-28"), &modern_params("2025-11-25")).contains("body value '2025-11-25'"));
 
-    // A stateless header on a body that lost its envelope is malformed, not legacy.
     let error = switched_on_http(Some("2026-07-28"), "tools/list", &json!({})).unwrap_err();
     assert_eq!((error.code, error.message.as_str()), (-32602, "Missing required _meta field io.modelcontextprotocol/protocolVersion"));
 
-    // A header naming a revision Codemux does not speak lists the ones it does.
     for header in ["2099-01-01", "wrong", "2025-6-18"] {
         let error = switched_on_http(Some(header), "tools/list", &json!({})).unwrap_err();
         assert_eq!(error.code, -32022, "{header}");
         assert_eq!(error.data.unwrap()["requested"], header);
     }
-    // The body's revision is checked before the header.
     assert_eq!(switched_on_http(Some("2026-07-28"), "tools/list", &modern_params("2099-01-01")).unwrap_err().code, -32022);
 }
 
@@ -469,7 +437,6 @@ fn standard_headers_must_mirror_the_body() {
     assert_eq!(check_standard_headers(Some("tools/call"), Some("thread_list"), "tools/call", &call), Ok(()));
     assert_eq!(check_standard_headers(Some("tools/list"), None, "tools/list", &json!({})), Ok(()));
     assert_eq!(check_standard_headers(Some("server/discover"), Some("ignored"), "server/discover", &json!({})), Ok(()));
-    // A name outside plain ASCII travels Base64-encoded.
     let unicode = json!({ "name": "überprüfen" });
     let encoded = format!("=?base64?{}?=", base64::Engine::encode(&base64::engine::general_purpose::STANDARD, "überprüfen"));
     assert_eq!(check_standard_headers(Some("tools/call"), Some(&encoded), "tools/call", &unicode), Ok(()));
@@ -488,7 +455,6 @@ fn standard_headers_must_mirror_the_body() {
     }
     let error = check_standard_headers(Some("tools/call"), Some("x"), "tools/call", &json!({})).unwrap_err();
     assert_eq!(error.code, -32020, "a name header with no body name to match");
-    // With neither, the method's own parameter check reports the missing name.
     assert_eq!(check_standard_headers(Some("tools/call"), None, "tools/call", &json!({})), Ok(()));
 }
 
@@ -503,12 +469,10 @@ fn stateless_results_are_marked_complete_and_name_the_server() {
             "_meta": { "io.modelcontextprotocol/serverInfo": { "name": "codemux", "version": "9.9.9" } }
         })
     );
-    // Existing fields win; other `_meta` keys survive.
     let stamped = complete_result(json!({ "resultType": "complete", "_meta": { "x.y/z": 1 }, "isError": true }), CODEMUX);
     assert_eq!(stamped["_meta"]["x.y/z"], 1);
     assert_eq!(stamped["_meta"]["io.modelcontextprotocol/serverInfo"]["name"], "codemux");
     assert_eq!(stamped["isError"], true);
-    // Only objects are results.
     assert_eq!(complete_result(json!([1]), CODEMUX), json!([1]));
 
     let listed = cacheable(json!({ "tools": [] }), TOOLS_LIST_TTL_MS, CacheScope::Private);

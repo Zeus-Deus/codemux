@@ -1,7 +1,3 @@
-// Tests for `src/permissions.ts`. Drive `makeCanUseTool` directly
-// with a synthesized `callbackOptions` object rather than spinning up
-// a full session.
-
 import { describe, expect, test } from "bun:test";
 import type { PermissionUpdate } from "@anthropic-ai/claude-agent-sdk";
 
@@ -49,14 +45,12 @@ test("canUseTool emits request-opened and waits for respond-to-request", async (
   const options = mkOptions();
   const promise = cb("Bash", { command: "ls" }, options);
 
-  // Give the callback a tick to emit before we respond.
   await new Promise((r) => setTimeout(r, 0));
   const req = events.find((e) => e.method === "request-opened");
   expect(req).toBeDefined();
   const requestId = (req?.params as { requestId: string }).requestId;
   expect(typeof requestId).toBe("string");
 
-  // Resolve it as allow.
   const resolver = pending.get(requestId);
   expect(resolver).toBeDefined();
   resolver?.({ behavior: "allow" });
@@ -105,13 +99,6 @@ test("deny decision returns behavior=deny with the given message", async () => {
 });
 
 test("AskUserQuestion emits a single request-opened tagged kind=user-input", async () => {
-  // Stage 1 dedup: previously AskUserQuestion triggered BOTH the
-  // canUseTool `request-opened` AND a `user-input-requested`
-  // side-channel, producing two separate cards in the UI with
-  // different request ids. The side-channel is gone; the
-  // `classifyToolKind` special case tags the single canUseTool
-  // emission as `user-input` so the frontend picks the structured
-  // form renderer.
   const { emit, events } = recorder();
   const pending: PendingApprovals = new Map();
   const cb = makeCanUseTool("thr", emit, pending);
@@ -166,8 +153,6 @@ test("abort on signal rejects the pending decision, emits request-resolved deny,
     expect(result.message).toBe("Tool request was aborted.");
   }
   expect(pending.size).toBe(0);
-  // The host mirrors this to clear its own pending-approvals map;
-  // without it the dispatch queue wedges after an interrupt.
   const resolved = events.find((e) => e.method === "request-resolved");
   expect(resolved).toBeDefined();
   const params = resolved?.params as {
@@ -180,14 +165,6 @@ test("abort on signal rejects the pending decision, emits request-resolved deny,
     expect(params.decision.message).toBe("Tool request was aborted.");
   }
 });
-
-// ────────────────────────────────────────────────────────────────────
-// Stage 5 — `updatedPermissions` forwarding from the resolver
-// decision through to the SDK's `PermissionResult`. The bridge in
-// `permissions.ts` is a `decision.updatedPermissions !== undefined`
-// guard plus a bare `as PermissionUpdate[]` cast — easy to break
-// without these tests catching it.
-// ────────────────────────────────────────────────────────────────────
 
 test("allow with updatedPermissions surfaces the array on PermissionResult", async () => {
   const { emit, events } = recorder();
@@ -212,18 +189,10 @@ test("allow with updatedPermissions surfaces the array on PermissionResult", asy
   const result = await promise;
   expect(result.behavior).toBe("allow");
   if (result.behavior === "allow") {
-    // The cast at permissions.ts:191-192 is unchecked — the test
-    // locks that the array survives the resolver→PermissionResult
-    // hop without mutation, dropping fields, or null coercion.
     expect(result.updatedPermissions).toEqual(ruleArray);
-    // updatedInput falls back to the original toolInput because
-    // the decision didn't carry one.
     expect(result.updatedInput).toEqual({ command: "ls" });
   }
 
-  // The `request-resolved` notification mirrors the decision back
-  // to the Rust side; it must carry the same `updatedPermissions`
-  // so observers (logs, future "rule saved" UI) see what was sent.
   const resolved = events.find((e) => e.method === "request-resolved");
   expect(resolved).toBeDefined();
   const resolvedDecision = (resolved?.params as { decision: ApprovalDecision })
@@ -250,10 +219,8 @@ test("allow WITHOUT updatedPermissions leaves the field undefined on PermissionR
 
   const result = await promise;
   if (result.behavior === "allow") {
-    // Without an updatedInput the original toolInput goes through.
     expect(result.updatedInput).toEqual(originalInput);
     expect(result.updatedPermissions).toBeUndefined();
-    // Specifically NOT an empty array, NOT null.
     expect(result).not.toHaveProperty("updatedPermissions");
   } else {
     throw new Error("expected allow");
@@ -261,11 +228,6 @@ test("allow WITHOUT updatedPermissions leaves the field undefined on PermissionR
 });
 
 test("allow with empty updatedPermissions array (legacy AllowForSession) preserves the empty array verbatim", async () => {
-  // The Rust side's `AllowForSession` variant emits
-  // `updatedPermissions: []` (per `protocol.rs::decision_allow_for_session_emits_empty_updated_permissions`).
-  // The bridge must forward `[]` distinct from `undefined` — the
-  // SDK uses the empty-array marker to scope an in-memory session
-  // rule.
   const { emit } = recorder();
   const pending: PendingApprovals = new Map();
   const cb = makeCanUseTool("thr", emit, pending);
@@ -311,7 +273,6 @@ test("intended bypass + Bash auto-allows immediately without a prompt", async ()
   if (result.behavior === "allow") {
     expect(result.updatedInput).toEqual(originalInput);
   }
-  // No prompt was surfaced and nothing was parked.
   expect(events.find((e) => e.method === "request-opened")).toBeUndefined();
   expect(pending.size).toBe(0);
   expect(downgrades).toBe(1);

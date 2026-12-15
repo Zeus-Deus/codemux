@@ -1,4 +1,3 @@
-//! Scheduling-only barriers around actual approval/interrupt/close operations.
 use super::*;
 use futures_util::StreamExt;
 #[derive(Default)]

@@ -1,68 +1,36 @@
-//! Access classes for registry tools and control-socket commands, and the one
-//! gate that checks them.
-//!
-//! The gate is coarse: it runs before any handler. Handlers that resolve a
-//! target thread still apply that thread's permission ceiling
-//! (`service::permission_ceiling`).
 use super::{permissions::Ceiling, ControlAccess, ControlCaller, ControlError, ErrorCode};
 use crate::agent_provider::ProviderKind;
 use serde::Serialize;
 
-/// Which route lists and serves a tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Audience {
-    /// The explicit-argument contract: socket, stdio, HTTP, in-process callers.
     Outside,
-    /// In-app chats' own tools.
     InApp,
     Both,
 }
 
-/// What a tool or command may do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Access {
-    /// Reads state. Every caller.
     Read,
-    /// Changes native threads. Not for read-only connections.
     Write,
-    /// Starts native threads. Not for read-only connections; the handler
-    /// limits the requested mode to the caller's ceiling.
     StartsThreads,
-    /// Changes this machine outside any thread's sandbox: opens, creates or
-    /// closes workspaces and worktrees (setup scripts run). Full-access
-    /// connections and chats with a full-access ceiling only.
     Machine,
-    /// Changes who may control Codemux or what runs without the person
-    /// (connector grants, web remote, automations). Only the owner at full
-    /// access; never an agent or a connector client.
     Admin,
 }
 
-/// Who is calling, as far as visibility and the access gate care.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallerKind {
-    /// The person: the local socket (named local clients too; their name is
-    /// attribution, `access` governs them) and the paired web remote.
     Owner,
-    /// An OAuth connector client.
     Client,
-    /// A Codemux-started agent chat, with its effective ceiling.
     Agent { full_access: bool },
 }
 
-/// A sync, app-free view of a caller, used to list tools and to gate calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CallerView {
-    /// `Outside` or `InApp`, never `Both`.
     pub audience: Audience,
     pub access: ControlAccess,
     pub kind: CallerKind,
-    /// Agent collaboration (Settings), for listing only: while it is off,
-    /// `registry::list` offers agents no tools. Only `in_app` views read the
-    /// setting; the others, including the views dispatch builds, carry
-    /// true. Dispatch checks the setting itself for collaboration tools,
-    /// and the plugin layer refuses plugin calls from chats.
     pub collaboration: bool,
 }
 
@@ -83,12 +51,10 @@ impl Access {
         }
     }
 
-    /// Callers are offered only what they can run.
     pub fn listed(self, view: &CallerView) -> bool {
         self.check(view).is_ok()
     }
 
-    /// The least access an owner or connector client needs.
     pub fn minimum(self) -> ControlAccess {
         match self {
             Access::Read => ControlAccess::ReadOnly,
@@ -111,13 +77,10 @@ impl CallerView {
         Self { audience, access: caller.access, kind: caller.kind(), collaboration: true }
     }
 
-    /// An outside caller without an app to ask (stdio lists before it connects).
     pub fn outside(access: ControlAccess) -> Self {
         Self { audience: Audience::Outside, access, kind: CallerKind::Owner, collaboration: true }
     }
 
-    /// An in-app chat. Its ceiling comes from the mode, the same predicate
-    /// that decides which legacy self tools it sees (`native_tool_visible`).
     pub fn in_app(provider: ProviderKind, permission_mode: Option<&str>, collaboration: bool) -> Self {
         let full_access = Ceiling::for_mode(provider, permission_mode).is_some_and(Ceiling::full_access);
         Self {
@@ -145,7 +108,6 @@ mod tests {
         const WRITERS: &[ControlAccess] = &[Supervised, FullAccess];
         const FULL: &[ControlAccess] = &[FullAccess];
         const NONE: &[ControlAccess] = &[];
-        // (class, caller kind, the access levels that pass)
         let table: &[(Access, CallerKind, &[ControlAccess])] = &[
             (Access::Read, OWNER, ANY), (Access::Read, CLIENT, ANY), (Access::Read, FULL_AGENT, ANY), (Access::Read, AGENT, ANY),
             (Access::Write, OWNER, WRITERS), (Access::Write, CLIENT, WRITERS), (Access::Write, FULL_AGENT, WRITERS), (Access::Write, AGENT, WRITERS),

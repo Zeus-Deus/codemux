@@ -6,7 +6,6 @@ import type { Json, Runtime } from "./contract";
 import { Rpc, serve } from "./rpc";
 import { probeCursorNatives } from "./cursor-probe";
 
-// stdout is protocol-only, including during SDK initialization.
 for (const name of ["log", "info", "debug", "warn"] as const) {
   console[name] = (...values: unknown[]) => console.error(...values);
 }
@@ -25,7 +24,6 @@ if (process.argv.includes("--check-native")) {
   async function dispose(): Promise<void> {
     if (closed) return;
     closed = true;
-    // The Rust parent independently kills and verifies the owned process group.
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([runtime?.dispose(), new Promise<void>((resolve) => { timer = setTimeout(resolve, 5_000); })]);

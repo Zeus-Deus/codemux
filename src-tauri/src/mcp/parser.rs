@@ -1,20 +1,3 @@
-// MCP config parser.
-//
-// Two file shapes are supported:
-//
-// 1. **Standard `mcpServers` files** (Claude `.mcp.json`, Cursor
-//    `mcp.json`, Codemux `mcp.json`). Top-level object with one
-//    `mcpServers` key. Handled by `parse_mcp_config_file`.
-//
-// 2. **Claude wrapped config** (`~/.claude.json`). A single
-//    multi-section JSON file holding the user's entire Claude Code
-//    state. Top-level `mcpServers` is the user scope; per-project
-//    overrides live under `projects.<absolute-path>.mcpServers`. Handled
-//    by `parse_claude_wrapped_config`.
-//
-// Unknown fields are preserved on `raw` so the parser stays
-// forward-compatible with whatever upstream conventions add next.
-
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -22,13 +5,6 @@ use serde_json::Value;
 
 use super::{mcp_server_id, McpConfigSource, McpServerConfig, McpTransport};
 
-/// Parse a standard `mcpServers`-shape file. Errors are returned for
-/// unreadable files or malformed JSON; a syntactically valid file with no
-/// `mcpServers` key returns `Ok(vec![])` (we surface "no servers" as
-/// success, not failure, since users routinely have empty config files).
-///
-/// Per-server records that are not JSON objects are silently skipped — a
-/// single bad entry should not nuke the rest of the file.
 pub fn parse_mcp_config_file(
     path: &Path,
     source: McpConfigSource,
@@ -50,9 +26,6 @@ pub fn parse_mcp_config_file(
     Ok(out)
 }
 
-/// Parse Codex's TOML configuration (`[mcp_servers.<name>]`). Both local
-/// `command` entries and remote `url` entries are normalized into the shared
-/// registry representation.
 pub fn parse_codex_config_file(path: &Path) -> Result<Vec<McpServerConfig>, String> {
     let content = std::fs::read_to_string(path)
         .map_err(|e| format!("read {}: {}", path.display(), e))?;
@@ -72,9 +45,6 @@ pub fn parse_codex_config_file(path: &Path) -> Result<Vec<McpServerConfig>, Stri
     Ok(out)
 }
 
-/// Parse OpenCode's JSON/JSONC configuration. Current OpenCode stores server
-/// names directly under `mcp`; the v2 preview nests them under `mcp.servers`,
-/// so the importer accepts both without coupling Codemux to one release line.
 pub fn parse_opencode_config_file(
     path: &Path,
     source: McpConfigSource,
@@ -95,12 +65,6 @@ pub fn parse_opencode_config_file(
     Ok(out)
 }
 
-/// Parse `~/.claude.json` — a multi-section file. Returns the union of
-/// the top-level user-scope `mcpServers` (tagged `ClaudeUser`) and the
-/// per-project local-scope entries under
-/// `projects.<absolute-path>.mcpServers` (tagged `ClaudeLocal`) for the
-/// active project, when one is given. Reading other projects' entries is
-/// suppressed because they belong to other workspaces.
 pub fn parse_claude_wrapped_config(
     path: &Path,
     project_root: Option<&Path>,
@@ -114,14 +78,10 @@ pub fn parse_claude_wrapped_config(
     let path_str = path.display().to_string();
     let mut out: Vec<McpServerConfig> = Vec::new();
 
-    // User scope.
     if let Some(servers) = root.get("mcpServers").and_then(Value::as_object) {
         out.extend(extract_servers(servers, &path_str, McpConfigSource::ClaudeUser));
     }
 
-    // Per-project local scope. Claude keys these by the absolute project
-    // path; we only surface the active project's entries so other
-    // workspaces don't leak in.
     if let Some(root_path) = project_root {
         let key = root_path.display().to_string();
         if let Some(project_obj) = root
@@ -133,8 +93,6 @@ pub fn parse_claude_wrapped_config(
             if let Some(servers) =
                 project_obj.get("mcpServers").and_then(Value::as_object)
             {
-                // Use a synthetic id-path that distinguishes local-scope
-                // entries from the same name in user-scope.
                 let local_id_path = format!("{}#projects.{}", path_str, key);
                 let checkout = std::fs::canonicalize(root_path)
                     .unwrap_or_else(|_| root_path.to_path_buf());
@@ -156,9 +114,6 @@ pub fn parse_claude_wrapped_config(
     Ok(out)
 }
 
-/// Keys only Codemux itself sets on `raw` (plugin registration and the
-/// runtime generation). A config file cannot set them: they would let it
-/// rename or rewrite another server's tools.
 const CODEMUX_ONLY_KEYS: [&str; 6] = [
     "pluginId",
     "pluginToolPrefix",
@@ -178,10 +133,6 @@ fn file_raw(value: &Value) -> Value {
     raw
 }
 
-/// Translate one `mcpServers` JSON object into our typed entries. Shared
-/// between the standard parser and the wrapped-config parser — the only
-/// thing that differs between callers is the source and the path used to
-/// derive the id.
 fn extract_servers(
     servers: &serde_json::Map<String, Value>,
     config_path: &str,
@@ -394,8 +345,6 @@ mod tests {
         assert!(parsed[0].raw.get("future_field").is_some());
     }
 
-    /// Plugin tool renames and description overrides are Codemux's own
-    /// runtime keys; a config file cannot smuggle them in.
     #[test]
     fn codemux_only_keys_are_dropped_from_files() {
         let tmp = TempDir::new().unwrap();
@@ -467,8 +416,6 @@ mod tests {
         assert_ne!(a[0].id, b[0].id);
     }
 
-    // ── parse_claude_wrapped_config ──────────────────────────────────
-
     #[test]
     fn wrapped_config_extracts_user_scope() {
         let tmp = TempDir::new().unwrap();
@@ -525,7 +472,6 @@ mod tests {
         let parsed =
             parse_claude_wrapped_config(&p, Some(&project_root)).unwrap();
 
-        // Both scopes surface; sorted alphabetically by name.
         assert_eq!(parsed.len(), 2);
         let by_name: HashMap<_, _> =
             parsed.iter().map(|s| (s.name.as_str(), s)).collect();
@@ -546,9 +492,6 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let p = tmp.path().join(".claude.json");
         let project_root = tmp.path().join("active");
-        // Same reason as `wrapped_config_extracts_project_local_scope`:
-        // serialize through serde_json so Windows path backslashes
-        // become valid JSON escapes.
         let project_key = serde_json::to_string(&project_root.display().to_string())
             .expect("serialize project key");
         let other_key = serde_json::to_string("/some/other/project").unwrap();

@@ -1,4 +1,3 @@
-//! Launch sequencing belongs here, above the existing native session owner.
 use super::{Access, CallerKind, ControlAccess, ControlCaller, ControlError, ErrorCode, NativeControlGuard, NativeControlState};
 use crate::agent_provider::{ProviderChatCapabilities, ProviderKind, StartSessionInput, ThreadId};
 use crate::commands::agent_chat::{self, ProviderRegistry, SendTurnCommandInput};
@@ -22,8 +21,6 @@ fn current_shutdown_lease() -> Option<ShutdownLease> {
     SHUTDOWN_LEASE.try_with(Clone::clone).ok().flatten()
 }
 
-// Carry the registry's admission into detached work without making another
-// admission decision after shutdown has closed the gate.
 fn admit_shutdown<R: Runtime>(app: &AppHandle<R>) -> Result<Option<ShutdownLease>, ControlError> {
     if let Some(lease) = current_shutdown_lease() {
         return Ok(Some(lease));
@@ -109,17 +106,8 @@ pub(crate) fn authorize_delivery_retry<R: Runtime>(app: &AppHandle<R>, caller: &
     authorize_with_delivery_retry(app, caller, true, true)
 }
 
-/// [`authorize`] for work a call leaves running once it returned: a new
-/// workspace's setup copies its includes and runs its commands after the
-/// create did. What is scoped to the call has normally ended by then (a
-/// paired device's connection, a chat's turn, a launch receipt), so this asks
-/// only what a person withdraws: a connector grant, a paired device's
-/// session or Remote Access as a whole, or a chat's own authority (stopped,
-/// narrowed or deleted).
 pub(crate) fn authorize_background<R: Runtime>(app: &AppHandle<R>, caller: &ControlCaller) -> Result<(), ControlError> {
     match &caller.identity {
-        // Turning Remote Access off withdraws every paired device at once, as
-        // switching the network door off withdraws every grant.
         super::CallerPrincipal::RemoteClient { .. } if !web_remote_enabled(app) => {
             return Err(ControlError::new(ErrorCode::StaleCaller, "Remote Access was turned off"));
         }
@@ -128,8 +116,6 @@ pub(crate) fn authorize_background<R: Runtime>(app: &AppHandle<R>, caller: &Cont
         }
         super::CallerPrincipal::Thread { thread_id, provider, authority, ceiling, .. } => {
             let db = app.state::<DatabaseStore>();
-            // Only a Stop moves the thread's delivery generation on; the end
-            // of a turn leaves it as it was.
             db.verify_delivery_generation(thread_id, authority.stop_generation)
                 .map_err(|_| ControlError::new(ErrorCode::StaleCaller, "The calling chat was stopped"))?;
             let record = db.get_agent_chat_session(thread_id)
@@ -145,8 +131,6 @@ pub(crate) fn authorize_background<R: Runtime>(app: &AppHandle<R>, caller: &Cont
     crate::mcp_connector::validate_caller(app, caller)
 }
 
-/// Remote Access's master switch, read from the persisted setting: before
-/// anything hydrated it, the in-memory config is a default nobody chose.
 fn web_remote_enabled<R: Runtime>(app: &AppHandle<R>) -> bool {
     app.try_state::<crate::web_remote::WebRemoteState>().is_some_and(|state| {
         let shared = state.shared();
@@ -185,8 +169,6 @@ fn authorize_with_delivery_retry<R: Runtime>(app: &AppHandle<R>, caller: &Contro
                 let row=db.message_delivery(delivery_id)?.ok_or_else(||ControlError::new(ErrorCode::StaleDelivery,"Accepted message missing"))?;
                 let retryable = retry_held && !row.attempted && matches!(row.state.as_str(), "held" | "rejected");
                 if row.payload["caller"]["principal"]!=caller.principal || (!retryable && matches!(row.state.as_str(),"cancelled"|"disposed"|"held"|"held_unknown"|"rejected")) {return Err(ControlError::new(ErrorCode::StaleDelivery,"Accepted message authority was revoked"));}
-                // Workspace startup remains authorized if collaboration is
-                // switched off after admission, including its queued prompt.
                 if let Ok(super::AdmittedAuthority::Operation { operation_id }) =
                     serde_json::from_value(row.payload["caller"]["admitted"].clone())
                 {
@@ -251,7 +233,6 @@ pub(crate) async fn capabilities_for_account<R: Runtime>(
     ).await.map_err(ControlError::from)
 }
 
-/// The composer's cached catalog for `provider`, if any. Never spawns.
 pub(crate) async fn cached_capabilities<R: Runtime>(
     app: &AppHandle<R>,
     provider: ProviderKind,
@@ -292,9 +273,6 @@ pub(super) async fn launch<R: Runtime>(app: &AppHandle<R>, caller: &ControlCalle
     launch_placed(app, caller, args, false).await
 }
 
-/// With `child_workspace`, `workspace_id` names the caller's workspace and
-/// the chat gets its own background workspace nested under it, in the same
-/// folder, titled after the chat.
 pub(crate) async fn launch_placed<R: Runtime>(app: &AppHandle<R>, caller: &ControlCaller, args: Value, child_workspace: bool) -> Result<Value, ControlError> {
     if !args.as_object().is_some_and(|args| args.contains_key("permission_mode")) {
         return Err(ControlError::new(ErrorCode::PermissionModeRequired, "Select an advertised worker permission mode explicitly; null is allowed only when the provider has no modes"));
@@ -302,8 +280,6 @@ pub(crate) async fn launch_placed<R: Runtime>(app: &AppHandle<R>, caller: &Contr
     let mut input: Launch = parse(args.clone())?;
     identifier(&input.client_request_id, "client_request_id", 128)?;
     identifier(&input.workspace_id, "workspace_id", 256)?;
-    // The placement is part of the request: a retry must not turn a tab
-    // launch into a child workspace or back.
     let mut keyed = args;
     if child_workspace { keyed["placement"] = json!("child_workspace"); }
     let args = keyed;
@@ -325,7 +301,6 @@ pub(crate) async fn launch_placed<R: Runtime>(app: &AppHandle<R>, caller: &Contr
     let fingerprint = fingerprint(&args)?;
     let thread = uuid::Uuid::new_v4().to_string();
     let shutdown_lease = admit_shutdown(app)?;
-    // Named before admission so the receipt and any retry point at it.
     let target = if child_workspace || worktree.is_some() { AppStateStore::reserve_workspace_id().0 } else { workspace.workspace_id.0.clone() };
     let admitted = caller.admit(||app.state::<DatabaseStore>().admit_control_operation_for_thread(
         &caller.principal, &input.client_request_id, "thread_launch", &fingerprint, &epoch,
@@ -384,13 +359,11 @@ pub(crate) async fn launch_placed<R: Runtime>(app: &AppHandle<R>, caller: &Contr
         if let Err(error) = db.update_control_operation(&caller.principal, &operation, &epoch, state, None, None, result.as_ref(), error.as_ref()) {
             eprintln!("[codemux::agent_control] could not save operation outcome: {error}");
         }
-        // A wait on this operation reads its run from the receipt.
         super::wait::signal(Some(&thread));
     });
     Ok(receipt)
 }
 
-/// A title for a launched chat that named none: its message's first line.
 fn chat_title(provider: ProviderKind, message: Option<&str>) -> String {
     let line = message.and_then(|m| m.lines().map(str::trim).find(|l| !l.is_empty()));
     match line {
@@ -400,8 +373,6 @@ fn chat_title(provider: ProviderKind, message: Option<&str>) -> String {
     }
 }
 
-/// `thread_launch.worktree`: where the new checkout goes, all of it checked
-/// before admission with local git only. The origin fetch, if any, runs after.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WorktreeLaunch {
@@ -415,8 +386,6 @@ struct WorktreePlan {
     branch: String,
     base: String,
     origin: OriginPolicy,
-    /// The source workspace's project, so the new worktree nests under it
-    /// even when the identity recomputed from today's origin would differ.
     project_uid: Option<String>,
 }
 
@@ -430,7 +399,6 @@ async fn plan_worktree(
     if child_workspace || caller.thread_id().is_some() {
         return Err(ControlError::new(ErrorCode::UnsupportedOperation, "In-app chats start worktrees with workspace_launch"));
     }
-    // The new worktree runs the project's setup scripts.
     super::registry::require(caller, Access::Machine)?;
     let launch: WorktreeLaunch = parse(raw).map_err(|error| ControlError::new(error.code, format!("worktree: {}", error.message)))?;
     for (field, value) in [("worktree.branch", &launch.branch), ("worktree.base", &launch.base)] {
@@ -455,15 +423,12 @@ async fn plan_worktree(
         Some(false) => OriginPolicy::Local,
         None => OriginPolicy::PreferFresh,
     };
-    // A local base fails now rather than after the receipt is admitted.
     if origin == OriginPolicy::Local {
         workspaces::resolve_base(&repo, &base, origin).await.map_err(base_error)?;
     }
     Ok(WorktreePlan { repo, branch, base, origin, project_uid: workspace.project_uid.clone() })
 }
 
-/// A new branch named after the chat, unused in the repository; a random
-/// name when the title leaves nothing usable. Runs git synchronously.
 fn branch_for_title(title: &str, repo: &Path) -> String {
     let slug = crate::branch_name::sanitize_branch_name(&title.to_lowercase());
     if slug.is_empty() {
@@ -473,16 +438,10 @@ fn branch_for_title(title: &str, repo: &Path) -> String {
     }
 }
 
-/// Resolving a base fails only for the base: a bad name, or an origin or ref
-/// that cannot be read.
 fn base_error(error: String) -> ControlError {
     super::workspace_tools::git_error(error, ErrorCode::WorktreeBaseUnavailable)
 }
 
-/// The admitted half of a worktree launch: create the checkout under the
-/// reserved id `target`, then start the thread in it. A checkout that exists
-/// when the start fails is kept, since setup scripts may already have written
-/// to it.
 async fn launch_in_worktree<R: Runtime>(
     app: &AppHandle<R>,
     caller: &ControlCaller,
@@ -492,20 +451,15 @@ async fn launch_in_worktree<R: Runtime>(
     target: &str,
 ) -> Result<Value, ControlError> {
     let base = workspaces::resolve_base(&plan.repo, &plan.base, plan.origin).await.map_err(base_error)?;
-    // Another creator may have taken the branch while the base was fetched.
     workspaces::check_new_worktree(&plan.repo, &plan.branch)
         .await
         .map_err(|error| super::workspace_tools::git_error(error, ErrorCode::WorktreeCreateFailed))?;
-    // A grant revoked during the fetch, or while a checkout removal holds the
-    // lifecycle lock, fails the checkpoint the service asks before the
-    // checkout and again before setup scripts start.
     let created = WorkspaceService::new(app)
         .checked(super::workspace_tools::checkpoint(app, caller))
         .create_worktree(WorktreeRequest {
             repo_path: plan.repo.display().to_string(),
             branch: plan.branch.clone(),
             new_branch: true,
-            // A detached default records the commit, not "HEAD".
             base: WorktreeBase::Commit { sha: base.commit.clone(), label: (base.label != "HEAD").then(|| base.label.clone()) },
             layout: crate::state::WorkspacePresetLayout::Empty,
             preset: None,
@@ -538,7 +492,6 @@ async fn launch_in_worktree<R: Runtime>(
     }
 }
 
-/// A failed launch leaves no empty row behind in the sidebar.
 fn close_empty_child_workspace<R: Runtime>(app: &AppHandle<R>, workspace_id: &str) {
     let state = app.state::<AppStateStore>();
     if state.find_workspace(workspace_id).is_some_and(|w| w.surfaces.is_empty()) && state.close_workspace(workspace_id).is_ok() {
@@ -590,9 +543,6 @@ async fn prepare_selection<R: Runtime>(
 }
 
 pub(crate) fn validate_permission_mode(provider: ProviderKind, mode: Option<&str>, caps: &ProviderChatCapabilities) -> Result<(), ControlError> {
-    // Plan is an app-owned collaboration mode, with an explicit read-only
-    // sandbox, for Claude and Codex; Antigravity has a native `plan` session
-    // mode that its adapter holds for as long as the chat stays in Plan.
     let plan = matches!(provider, ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Antigravity)
         && mode == Some("plan");
     if plan || (caps.permission_modes.is_empty() && mode.is_none()) || caps.permission_modes.iter().any(|option| Some(option.value.as_str()) == mode) {
@@ -643,13 +593,9 @@ async fn validate_worker<R: Runtime>(app: &AppHandle<R>, caller: &ControlCaller,
     Ok(())
 }
 
-/// An in-app launch validates the same worker options before creating a
-/// worktree, then uses the native owner to publish and start its chat.
 pub(crate) struct PreparedWorkspaceChat(Launch);
 
 impl PreparedWorkspaceChat {
-    /// `target` selects a configured instance (a Hermes profile, an
-    /// account); `cwd` is where a cold instance catalog is discovered.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn prepare_selected<R: Runtime>(
         app: &AppHandle<R>, caller: &ControlCaller, provider: ProviderKind,
@@ -689,8 +635,6 @@ async fn materialize<R: Runtime>(app: &AppHandle<R>, caller: &ControlCaller, inp
     }
     let provider_name = serde_json::to_value(input.provider).map_err(|e|ControlError::new(ErrorCode::SerializationFailed,e.to_string()))?;
     let db = app.state::<DatabaseStore>();
-    // Save configuration before publishing a bound pane. A mounting renderer
-    // cannot see an unbound draft and start a competing provider session.
     db.upsert_agent_chat_session(thread, &input.workspace_id, Some(&workspace.cwd), provider_name.as_str().unwrap_or_default())?;
     db.update_agent_chat_session_config(thread, &AgentChatSessionConfig {
         model: Some(input.model.clone()), effort: Some(input.effort.clone()),
@@ -813,10 +757,6 @@ pub(crate) fn resolve_thread<R: Runtime>(app: &AppHandle<R>, target: &Target, mu
     Ok((record, provider))
 }
 
-/// The thread `target` names, with its provider. A mutation also needs a
-/// live local workspace and a thread that is not an imported snapshot, but
-/// not a pane: [`resolve_thread`] adds that, and the lifecycle tools that
-/// reopen, close or delete a thread check it themselves.
 fn thread_record<R: Runtime>(app: &AppHandle<R>, target: &Target, mutation: bool) -> Result<(crate::database::AgentChatSessionRecord, ProviderKind), ControlError> {
     workspace(app, &target.workspace_id, mutation)?;
     identifier(&target.thread_id, "thread_id", 256)?;
@@ -831,8 +771,6 @@ fn thread_record<R: Runtime>(app: &AppHandle<R>, target: &Target, mutation: bool
     Ok((record, provider))
 }
 
-/// The pane the thread is bound to, if any. A pane that is bound to it but
-/// sits in another workspace or runs another provider is a stale binding.
 fn bound_pane<R: Runtime>(app: &AppHandle<R>, target: &Target, provider: ProviderKind) -> Result<Option<String>, ControlError> {
     let state = app.state::<AppStateStore>();
     let Some(pane) = state.agent_chat_pane_id_for_thread(&target.thread_id) else { return Ok(None) };
@@ -852,7 +790,6 @@ pub(super) async fn thread_status<R: Runtime>(app: &AppHandle<R>, args: Value) -
         agent_chat::agent_chat_turn_active(app.clone(), provider, ThreadId(target.thread_id.clone())).await?
     } else { false };
     let latest = app.state::<DatabaseStore>().control_last_thread_run_event(&target.thread_id)?;
-    // The database resolves matching completion within the latest logical run.
     let terminal = latest.as_ref().filter(|event| event["type"] == "turn_completed");
     let observed = app.state::<NativeControlState>().thread_runtime(&target.thread_id);
     let pending: Vec<_> = observed.as_ref().map(|view|view.pending_approvals.iter().map(|request| {
@@ -885,7 +822,6 @@ pub(super) async fn thread_status<R: Runtime>(app: &AppHandle<R>, args: Value) -
     let last_turn = observed.as_ref().and_then(|view|view.last_turn.clone()).or_else(||terminal.map(|event|
         json!({"type":"turn_completed","turn_id":event["turn_id"],"status":{"kind":super::state::turn_outcome(event["status"]["kind"].as_str(), event["status"]["subtype"].as_str()).1}})));
     let settled = !busy && matches!(phase,"completed"|"interrupted"|"error"|"closed"|"ready"|"needs_attention");
-    // Historical identity is correlation only, never a restored live owner.
     let turn_id = observed.as_ref().and_then(|view|view.turn_id.clone()).or_else(||latest.as_ref().and_then(|event|event["turn_id"].as_str().filter(|turn| !turn.is_empty()).map(str::to_owned)));
     Ok(json!({
         "workspace_id":target.workspace_id,"thread_id":target.thread_id,"provider":provider,
@@ -903,8 +839,6 @@ pub(super) struct ThreadSendArgs {
     thread_id: String,
     client_request_id: String,
     message: String,
-    /// Stays a plain value, so the re-serialized fingerprint says "auto"
-    /// whether delivery was omitted or null.
     #[serde(default = "auto_delivery", deserialize_with = "null_as_auto")]
     delivery: crate::agent_provider::types::MessageDelivery,
 }
@@ -913,8 +847,6 @@ fn auto_delivery() -> crate::agent_provider::types::MessageDelivery {
     crate::agent_provider::types::MessageDelivery::Auto
 }
 
-/// `MessageDelivery`'s own default is queue, so a null delivery needs the
-/// argument default instead of [`null_as_default`].
 fn null_as_auto<'de, D: serde::Deserializer<'de>>(value: D) -> Result<crate::agent_provider::types::MessageDelivery, D::Error> {
     Option::deserialize(value).map(|delivery| delivery.unwrap_or_else(auto_delivery))
 }
@@ -952,7 +884,6 @@ pub(super) async fn thread_send<R: Runtime>(
     permission_ceiling(caller, provider, record.permission_mode.as_deref())?;
     let id = uuid::Uuid::new_v4().to_string();
     let mut context = super::delivery::SendContext::controller(caller);
-    // A sending chat is titled after itself; outside clients keep their label.
     if let Some(title) = caller.thread_id().and_then(|thread| app.state::<DatabaseStore>().get_agent_chat_title(thread)) {
         context.provenance.sender_title = Some(title);
     }
@@ -1036,7 +967,6 @@ fn retry_receipt<R: Runtime>(app: &AppHandle<R>, caller: &ControlCaller, tool: &
         .map(serde_json::to_value).transpose().map_err(|e| ControlError::new(ErrorCode::SerializationFailed, e.to_string()))
 }
 
-/// A keyed call's arguments, hashed: a retry must send the same ones.
 fn fingerprint(args: &Value) -> Result<String, ControlError> {
     let bytes = serde_json::to_vec(args).map_err(|e| ControlError::new(ErrorCode::InvalidArguments, e.to_string()))?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
@@ -1046,10 +976,6 @@ fn keyed(args: &Value) -> bool {
     args.get("client_request_id").is_some_and(|key| !key.is_null())
 }
 
-/// What a retry of a keyed call that was already admitted returns instead of
-/// running again; `None` for an unkeyed or new call. Handlers whose checks
-/// read state the first call changed (a closed workspace, an answered
-/// question) ask this before checking.
 pub(crate) fn recorded<R: Runtime>(app: &AppHandle<R>, caller: &ControlCaller, tool: &str, args: &Value) -> Result<Option<Value>, ControlError> {
     if !keyed(args) {
         return Ok(None);
@@ -1057,18 +983,6 @@ pub(crate) fn recorded<R: Runtime>(app: &AppHandle<R>, caller: &ControlCaller, t
     retry_receipt(app, caller, tool, args)?.map(replay).transpose()
 }
 
-/// A mutation that finishes within the call, optionally under a durable
-/// receipt. Without client_request_id the work runs with no receipt. With one, a
-/// retry returns the recorded outcome instead of repeating side effects, and
-/// the receipt names its workspace from admission on: `target_workspace`, or
-/// with `reserve_workspace` a new id, reserved before the workspace exists and
-/// handed to `work`. A successful result's `workspace_id` replaces that name
-/// (an open folder reused, a checkout adopted).
-///
-/// The work runs in its own task, which also records a keyed call's outcome.
-/// A caller that goes away (an HTTP client disconnecting, a proxy timing out)
-/// only stops waiting: the work is never cut off halfway, and its receipt
-/// still settles.
 pub(crate) async fn run_receipted<R, F, Fut>(
     app: &AppHandle<R>,
     caller: &ControlCaller,
@@ -1104,7 +1018,6 @@ where
         .map_err(|e| ControlError::from_text(e, ErrorCode::OperationAdmissionFailed))?;
     let operation = admitted.receipt.operation_id.clone();
     if !admitted.newly_admitted {
-        // A concurrent duplicate won the admission.
         return replay(serde_json::to_value(&admitted.receipt).map_err(|e| ControlError::new(ErrorCode::SerializationFailed, e.to_string()))?);
     }
     db.update_control_operation(&caller.principal, &operation, &epoch, "running", None, None, None, None)
@@ -1142,8 +1055,6 @@ where
     Ok(value)
 }
 
-/// Runs `work` in a task of its own: dropping the caller's future leaves it
-/// running to the end.
 async fn detached<Fut>(shutdown_lease: Option<ShutdownLease>, work: Fut) -> Result<Value, ControlError>
 where
     Fut: std::future::Future<Output = Result<Value, ControlError>> + Send + 'static,
@@ -1156,11 +1067,6 @@ where
         .map_err(|error| ControlError::new(ErrorCode::NativeControlFailed, format!("Worker failed: {error}")))?
 }
 
-/// What a retry of a synchronous keyed call returns: the recorded result once
-/// it succeeded, else the receipt itself, as every keyed tool's retry does. A
-/// failed one carries the first call's `error {code, message, retryable}`;
-/// an unfinished one says where it stands, so the client polls
-/// operation_status.
 fn replay(receipt: Value) -> Result<Value, ControlError> {
     if receipt["state"] != "succeeded" {
         return Ok(receipt);
@@ -1268,14 +1174,6 @@ pub(super) async fn agent_capabilities<R: Runtime>(app: &AppHandle<R>, caller: &
         };
         pending.extend(instances.into_iter().map(|instance| (kind, operations.clone(), instance)));
     }
-    // Listing every provider reads cached composer catalogs only, so it
-    // never spawns an agent or opens a provider session, and instances
-    // resolve concurrently. Naming one provider also reads a catalog nothing
-    // has cached yet (`Discovery::Catalog`), which can start the provider's
-    // CLI or a promptless ACP or Hermes session: an outside agent has no
-    // other way to learn an exact model id before its first launch. Only a
-    // caller that may start threads gets that; a read-only one cannot
-    // launch, so it never makes Codemux start provider processes.
     let discovers = args.provider.is_some() && super::registry::require(caller, Access::StartsThreads).is_ok();
     let discovery = if discovers { super::selection::Discovery::Catalog } else { super::selection::Discovery::Cached };
     let resolved = futures_util::future::join_all(pending.iter().map(|(_, _, instance)| {
@@ -1292,8 +1190,6 @@ pub(super) async fn agent_capabilities<R: Runtime>(app: &AppHandle<R>, caller: &
                 providers.push(json!({"provider":kind,"provider_instance_id":instance,"selection":resolved,"configured":true,"capabilities":capabilities,"options":options,"operations":operations,"allowed_permission_modes":allowed_modes,"discovery_error":null,"collaboration_unavailable":collaboration_unavailable(app,kind)}));
             }
             Err(mut error) => {
-                // The cache-miss message says to name the provider, which a
-                // read-only caller already did.
                 if args.provider.is_some() && !discovers && error.code == ErrorCode::CatalogNotDiscovered {
                     error.message = "This instance's catalog has not been discovered yet, and a read-only connection lists only catalogs Codemux has already read".into();
                 }
@@ -1320,8 +1216,6 @@ pub(super) async fn thread_interrupt<R: Runtime>(app: &AppHandle<R>, caller: &Co
     let implementation = app.state::<ProviderRegistry>().get(provider).await
         .ok_or_else(||ControlError::new(ErrorCode::ProviderNotConfigured,"The selected provider is not configured in CodeMux"))?;
     if !implementation.capabilities().supports_interrupt { return Err(ControlError::new(ErrorCode::UnsupportedOperation,"This provider does not support interruption")); }
-    // Capture the selected run at admission. A delayed operation must not
-    // interrupt a newer run that started while its receipt was pending.
     let mut selected = input.turn_id.clone().or_else(|| app.state::<NativeControlState>().thread_runtime(&target.thread_id).and_then(|view| view.turn_id));
     if selected.is_none() {
         selected = implementation.list_sessions().await.map_err(|e|ControlError::from(e.to_string()))?.into_iter()
@@ -1367,8 +1261,6 @@ pub(super) async fn thread_stop<R: Runtime>(app: &AppHandle<R>, caller: &Control
         if provider != current_provider { return Err(ControlError::new(ErrorCode::StaleThreadBinding,"The thread changed provider after admission")); }
         permission_ceiling(&owned_caller,provider,record.permission_mode.as_deref())?;
         let control = NativeControlGuard { caller:owned_caller.clone(),workspace_id:target.workspace_id.clone(),thread_id:target.thread_id.clone(),provider,admission:None };
-        // The controller's explicit Stop is durable. Session restart and
-        // provider replacement use the session owner without this Stop fence.
         owned_app.state::<DatabaseStore>().stop_message_deliveries(&target.thread_id)?;
         agent_chat::agent_chat_stop_session_guarded(owned_app.clone(),provider,ThreadId(target.thread_id.clone()),Some(control)).await?;
         Ok(json!({"workspace_id":target.workspace_id,"thread_id":target.thread_id,"stopped":true}))
@@ -1380,7 +1272,6 @@ pub(super) async fn thread_stop<R: Runtime>(app: &AppHandle<R>, caller: &Control
 #[serde(rename_all = "snake_case")]
 pub(super) enum Decision { AllowOnce, AllowAlways, Deny }
 
-/// One answer to a user-input question: text, or a multi-select's choices.
 #[derive(Deserialize)]
 #[serde(untagged)]
 pub(super) enum Answer { Text(String), Choices(Vec<String>) }
@@ -1392,8 +1283,6 @@ pub(super) struct RespondArgs {
     decision: Option<Decision>, answers: Option<Vec<Answer>>,
 }
 
-/// What `thread_status` shows of a user-input request's questions: what an
-/// outside caller needs to answer them, in the order `answers` follows.
 pub(crate) fn approval_questions(questions: &Value) -> Value {
     let rows: Vec<Value> = questions.as_array().into_iter().flatten().take(20).map(|question| json!({
         "question": question["question"].as_str().unwrap_or_default(),
@@ -1406,12 +1295,6 @@ pub(crate) fn approval_questions(questions: &Value) -> Value {
     json!(rows)
 }
 
-/// The decision that answers a user-input request, as the question card
-/// builds it: the request's own `questions` and `answers` keyed by question
-/// text, a multi-select's choices joined with ", " (OpenCode, Cursor and Grok
-/// take them as a list, each choice whole). Answers are checked against the questions first: one per question,
-/// one choice unless it is multi-select, and only listed options unless it
-/// allows its own text.
 fn user_input_answer(provider: ProviderKind, questions: &Value, answers: Vec<Answer>) -> Result<Value, ControlError> {
     let invalid = |message: String| ControlError::new(ErrorCode::InvalidArguments, message);
     let takes_list = matches!(provider, ProviderKind::OpenCode | ProviderKind::Cursor | ProviderKind::Grok);
@@ -1436,9 +1319,6 @@ fn user_input_answer(provider: ProviderKind, questions: &Value, answers: Vec<Ans
             return Err(invalid(format!("answers/{index}: \"{text}\" takes one choice")));
         }
         let options: Vec<&str> = question["options"].as_array().into_iter().flatten().filter_map(|option| option["label"].as_str()).collect();
-        // The others take a multi-select's choices as one ", "-joined text,
-        // so a choice holding ", ", or choices whose join is itself a label,
-        // would reach the worker as a different selection.
         if choices.len() > 1 && !(takes_list && multi) {
             let joined = choices.join(", ");
             if choices.iter().any(|choice| choice.contains(", ")) || options.iter().any(|label| label.eq_ignore_ascii_case(&joined)) {
@@ -1459,8 +1339,6 @@ fn user_input_answer(provider: ProviderKind, questions: &Value, answers: Vec<Ans
 pub(super) async fn thread_respond<R: Runtime>(app: &AppHandle<R>, caller: &ControlCaller, args: Value) -> Result<Value, ControlError> {
     if caller.thread_id().is_some() { return Err(ControlError::new(ErrorCode::PermissionDenied,"Agents cannot grant permission approvals")); }
     let input: RespondArgs = parse(args.clone())?;
-    // "Always" outlives the run a connector client is watching, so only the
-    // person on this computer grants it.
     if caller.kind() == CallerKind::Client && matches!(input.decision, Some(Decision::AllowAlways)) {
         return Err(ControlError::new(ErrorCode::PermissionDenied, "Connector clients can allow a request once or deny it; allow_always is only available on this computer"));
     }
@@ -1484,8 +1362,6 @@ pub(super) async fn thread_respond<R: Runtime>(app: &AppHandle<R>, caller: &Cont
                 Decision::Deny => crate::agent_provider::ApprovalDecision::Deny { message:"Denied by the outside assistant".into() },
             }
         }
-        // Answering a question grants no tool permission, so supervised
-        // callers may. The answers are checked against the live request.
         (None, answers) => {
             let request = app.state::<NativeControlState>().pending_for_handle(&target.thread_id, &input.request_id)
                 .ok_or_else(|| ControlError::new(ErrorCode::StaleProviderCallback, "No current-process callback matches this outside handle"))?;
@@ -1603,9 +1479,6 @@ pub(crate) async fn task_answer<R: Runtime>(
     }).await
 }
 
-/// Deliver a conversation-owned answer through the question card's path.
-/// The answer carries no permission override. Authority is rechecked through
-/// provider dispatch, including the task's ownership and Stop disposition.
 pub(super) async fn thread_answer<R: Runtime>(app: &AppHandle<R>, caller: &ControlCaller, args: Value) -> Result<Value, ControlError> {
     if caller.thread_id().is_some() {
         return Err(ControlError::new(ErrorCode::PermissionDenied, "Use task_answer to answer a task you delegated"));
@@ -1636,19 +1509,16 @@ async fn answer_question<R: Runtime>(
         .map_err(|_| ControlError::new(ErrorCode::QuestionNotFound, "No question has this ID in the thread"))?;
     match resolution {
         QuestionResolution::Pending | QuestionResolution::Failed { .. } => {}
-        // Still listed in pending.questions, so not "closed".
         QuestionResolution::Submitting { .. } | QuestionResolution::Unknown { .. } => return Err(answer_unsettled()),
         QuestionResolution::Answered { .. } | QuestionResolution::Dismissed => {
             return Err(ControlError::new(ErrorCode::QuestionClosed, "This question was already answered or dismissed"));
         }
     }
     question.answer_text(&input.answers).map_err(|e| ControlError::new(ErrorCode::InvalidArguments, e))?;
-    // The provider dedupes on the submission id, so a key keeps one.
     let submission = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL, json!([format!("codemux:{tool}"), caller.principal, input.client_request_id]).to_string().as_bytes()).to_string();
     let AnswerArgs { workspace_id, thread_id, question_id, answers, .. } = input;
     let receipt_workspace = workspace_id.clone();
     let owned = app.clone();
-    // Without this answer's Stop fence: the authority a new answer would meet.
     let standing = NativeControlGuard { caller: authority, workspace_id: workspace_id.clone(), thread_id: thread_id.clone(), provider, admission: None };
     let control = standing.clone().retain_admission(app);
     run_receipted(app, caller, tool, &args, false, Some(&receipt_workspace), move |_| async move {
@@ -1667,28 +1537,15 @@ async fn answer_question<R: Runtime>(
             QuestionResolution::Failed { submission_id, message, .. } if *submission_id == submission => {
                 Err(failed(ControlError::new(ErrorCode::QuestionAnswerFailed, format!("The worker did not take the answer: {message}"))))
             }
-            // Sent, but the provider never confirmed it: answering again
-            // could deliver it twice, so the person settles it on the card.
             QuestionResolution::Unknown { submission_id, .. } | QuestionResolution::Submitting { submission_id, .. } if *submission_id == submission => {
                 Err(ControlError::new(ErrorCode::QuestionAnswerFailed, "The answer may have reached the worker, but its delivery was not confirmed. Do not answer again; the person can check the question in CodeMux"))
             }
-            // Someone else's answer claimed it first and has not settled.
             QuestionResolution::Submitting { .. } | QuestionResolution::Unknown { .. } => Err(answer_unsettled()),
             _ => Err(ControlError::new(ErrorCode::QuestionClosed, "The question was answered or dismissed meanwhile")),
         }
     }).await
 }
 
-/// Codemux's refusal of `control`'s caller on its thread, when its authority
-/// no longer holds for a reason only the person can change: the network door
-/// is off, the grant was revoked or no longer matches the caller, the web
-/// remote session ended, the thread's mode is above the caller's ceiling, or
-/// a supervised caller's worker runs in a mode Codemux cannot confirm.
-/// These are every authority code the guard gives a caller that may answer
-/// (never a chat, nor a read-only caller). `connector_unavailable` is not
-/// one: the grant could not be read, which says nothing about it. Checked
-/// once an answer has failed: either Codemux refused it for this, or a new
-/// answer would be.
 pub(super) fn authority_refusal<R: Runtime>(app: &AppHandle<R>, control: &NativeControlGuard) -> Option<ControlError> {
     let refusal = ControlError::from(control.verify(app).err()?);
     matches!(
@@ -1704,9 +1561,6 @@ pub(super) fn authority_refusal<R: Runtime>(app: &AppHandle<R>, control: &Native
     .then_some(refusal)
 }
 
-/// A question whose answer is being delivered, or was sent without the
-/// provider confirming it, stays open, but a second answer could reach the
-/// worker twice.
 fn answer_unsettled() -> ControlError {
     ControlError::new(ErrorCode::QuestionAnswerFailed, "An answer to this question is being delivered or awaits confirmation; the person settles it in CodeMux")
 }
@@ -1718,13 +1572,6 @@ pub(super) struct OpenArgs {
     #[serde(default, deserialize_with = "null_as_default")] select: bool,
 }
 
-/// What the thread lifecycle tools check before admission and again under
-/// the thread's dispatch lock, where a guarded tool's
-/// [`NativeControlGuard::verify`] would: the caller's authority, the
-/// thread's workspace and provider, its permission mode against the caller's
-/// ceiling and, for a supervised caller, that a live worker runs in that
-/// mode (a DB-only mode change must not disguise a full-access worker).
-/// Unlike `verify`, the thread needs no pane: this returns it, if any.
 fn lifecycle_check<R: Runtime>(app: &AppHandle<R>, caller: &ControlCaller, target: &Target, provider: ProviderKind) -> Result<Option<String>, ControlError> {
     authorize(app, caller)?;
     let (record, current) = thread_record(app, target, true)?;
@@ -1740,15 +1587,11 @@ fn lifecycle_check<R: Runtime>(app: &AppHandle<R>, caller: &ControlCaller, targe
     bound_pane(app, target, provider)
 }
 
-/// [`lifecycle_check`] in the string form the session owner's checked
-/// operations take; the code survives the round trip.
 fn lifecycle_witness<R: Runtime>(app: &AppHandle<R>, caller: &ControlCaller, target: &Target, provider: ProviderKind) -> impl Fn() -> Result<Option<String>, String> {
     let (app, caller, target) = (app.clone(), caller.clone(), target.clone());
     move || lifecycle_check(&app, &caller, &target, provider).map_err(|error| error.to_string())
 }
 
-/// The thread a lifecycle tool targets and its provider, checked before
-/// admission so a refused call leaves no receipt.
 fn lifecycle_target<R: Runtime>(app: &AppHandle<R>, caller: &ControlCaller, workspace_id: String, thread_id: String) -> Result<(Target, ProviderKind), ControlError> {
     authorize(app, caller)?;
     let target = Target { workspace_id, thread_id };
@@ -1757,9 +1600,6 @@ fn lifecycle_target<R: Runtime>(app: &AppHandle<R>, caller: &ControlCaller, work
     Ok((target, provider))
 }
 
-/// Binds a thread whose pane was closed to a new tab, as reopening it from
-/// search does, so the thread tools can control it again. Opening a thread
-/// is as much control as sending it a message, so it takes the same ceiling.
 pub(super) async fn thread_open<R: Runtime>(app: &AppHandle<R>, caller: &ControlCaller, args: Value) -> Result<Value, ControlError> {
     let input: OpenArgs = parse(args.clone())?;
     identifier(&input.client_request_id, "client_request_id", 128)?;
@@ -1768,8 +1608,6 @@ pub(super) async fn thread_open<R: Runtime>(app: &AppHandle<R>, caller: &Control
     let witness = lifecycle_witness(app, caller, &target, provider);
     let (owned, select) = (app.clone(), input.select);
     run_receipted(app, caller, "thread_open", &args, false, Some(&target.workspace_id.clone()), move |_| async move {
-        // Checked again once the bind holds the thread's dispatch lock: the
-        // grant or the thread's mode may have changed while it waited.
         let opened = agent_chat::open_thread_pane_checked(&owned, &target.thread_id, select, || witness().map(drop)).await?;
         Ok(json!({"workspace_id": opened.workspace_id, "thread_id": target.thread_id, "pane_id": opened.pane_id, "reopened": opened.created}))
     }).await
@@ -1787,7 +1625,6 @@ pub(super) async fn thread_rename<R: Runtime>(app: &AppHandle<R>, caller: &Contr
     let (target, provider) = lifecycle_target(app, caller, input.workspace_id, input.thread_id)?;
     let (owned, owner, title) = (app.clone(), caller.clone(), input.title);
     run_receipted(app, caller, "thread_rename", &args, false, Some(&target.workspace_id.clone()), move |_| async move {
-        // A mode change takes this lock, so the check holds through the rename.
         let gate = owned.state::<NativeControlState>().thread_gate(&target.thread_id);
         let _dispatch = gate.dispatch.clone().lock_owned().await;
         lifecycle_check(&owned, &owner, &target, provider)?;
@@ -1800,9 +1637,6 @@ pub(super) async fn thread_rename<R: Runtime>(app: &AppHandle<R>, caller: &Contr
 #[serde(deny_unknown_fields)]
 pub(super) struct LifecycleArgs { workspace_id: String, thread_id: String, client_request_id: String }
 
-/// Closes the thread's pane as the pane's close button does: the session
-/// stops, the thread and its history stay, and `thread_open` reopens it.
-/// Succeeds once the session stopped, so a reopen right after starts afresh.
 pub(super) async fn thread_close<R: Runtime>(app: &AppHandle<R>, caller: &ControlCaller, args: Value) -> Result<Value, ControlError> {
     let input: LifecycleArgs = parse(args.clone())?;
     identifier(&input.client_request_id, "client_request_id", 128)?;
@@ -1811,7 +1645,6 @@ pub(super) async fn thread_close<R: Runtime>(app: &AppHandle<R>, caller: &Contro
     let witness = lifecycle_witness(app, caller, &target, provider);
     let owned = app.clone();
     run_receipted(app, caller, "thread_close", &args, false, Some(&target.workspace_id.clone()), move |_| async move {
-        // Without select, closing moves no focus.
         let pane = agent_chat::close_thread_pane_checked(&owned, provider, &target.thread_id, witness).await?;
         Ok(json!({"workspace_id": target.workspace_id, "thread_id": target.thread_id, "pane_id": pane, "closed": pane.is_some()}))
     }).await
@@ -1838,7 +1671,6 @@ pub(super) async fn thread_delete<R: Runtime>(app: &AppHandle<R>, caller: &Contr
 #[serde(deny_unknown_fields)]
 pub(super) struct SearchArgs { query: String, workspace_id: Option<String>, limit: Option<u32> }
 
-/// Searches every open workspace's threads, or one workspace's.
 pub(super) fn thread_search<R: Runtime>(app: &AppHandle<R>, args: Value) -> Result<Value, ControlError> {
     let input: SearchArgs = parse(args)?;
     if input.query.trim().is_empty() || input.query.len() > 1000 {
@@ -1863,9 +1695,6 @@ mod answer_tests {
         Answer::Choices(values.iter().map(|value| value.to_string()).collect())
     }
 
-    /// A multi-select whose choices a ", "-join would blur is refused rather
-    /// than delivered as another selection; OpenCode, Cursor and Grok take a
-    /// list, so their choices pass whole.
     #[test]
     fn multi_select_choices_that_blur_once_joined_are_refused() {
         let questions = json!([{"question": "Which?", "multiSelect": true,
@@ -1895,8 +1724,6 @@ mod replay_tests {
     use super::replay;
     use serde_json::json;
 
-    /// A retry of a failed workspace or worktree call reads like a retry of
-    /// any other keyed tool: the receipt, carrying the first call's own code.
     #[test]
     fn a_retry_returns_the_result_once_it_succeeded_and_the_receipt_otherwise() {
         let failed = json!({

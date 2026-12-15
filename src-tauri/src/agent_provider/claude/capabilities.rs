@@ -22,16 +22,6 @@ use crate::agent_provider::{
 };
 use crate::json_rpc_child::{JsonRpcChild, SpawnConfig};
 
-// Highest-is-default rule: when a model exposes multiple context
-// windows, the largest is flagged as the default. Users who want the
-// smaller window still get a visible picker pill they can click to
-// switch. This flipped from "200k is default" in the Stage C
-// Context-Window-visibility pass — previously the picker hid itself
-// on the default, so the 1M option was effectively undiscoverable.
-// `context_window_tokens` is the numeric form of the same window the
-// label spells out. It seeds the chat context meter's denominator at
-// first paint; the live figure the provider reports at turn end wins
-// once it arrives.
 fn ctx_200k() -> ContextWindowOption {
     ContextWindowOption {
         value: "200k".into(),
@@ -57,14 +47,6 @@ fn claude_effort_label_map() -> HashMap<String, String> {
         ("high", "High"),
         ("xhigh", "Extra High"),
         ("max", "Max"),
-        // `ultracode` is xhigh effort plus standing dynamic-workflow
-        // orchestration, so it is offered on every xhigh-capable model
-        // (see `ensure_ultracode_effort`). It is not a valid `--effort`
-        // value — the CLI rejects it with "Valid values: low, medium,
-        // high, xhigh, max" — so the launch boundaries normalize it:
-        // the sidecar sends `--effort xhigh` plus the settings JSON
-        // `{"ultracode":true}`, and the terminal-preset splicer emits
-        // the same pair of flags.
         ("ultracode", "Ultracode"),
         ("ultrathink", "Ultrathink"),
     ];
@@ -74,23 +56,6 @@ fn claude_effort_label_map() -> HashMap<String, String> {
         .collect()
 }
 
-/// Offer `ultracode` on any model that supports `xhigh`.
-///
-/// Ultracode is xhigh effort plus standing dynamic-workflow
-/// orchestration, so it is only meaningful on an xhigh-capable model —
-/// a model whose vocabulary tops out below `xhigh` (Sonnet, the older
-/// Opus rows) never gains it. No capability source reports the level on
-/// its own: the CLI rejects it as an `--effort` value, so neither the
-/// maintained table nor the SDK's `supportedEffortLevels` lists it. It
-/// is appended here instead, at the END of the native list past `max`,
-/// so the picker orders it as the top rung.
-///
-/// Called from all three `ChatModelInfo` producers in this module —
-/// [`models`], [`infer_model_info`], and [`merge_sdk_with_maintained`] —
-/// which between them are the only sources every capabilities bundle
-/// draws from. In particular the merge case must apply it *after* the
-/// SDK-wins effort assignment, or a live-harvested flagship would never
-/// offer the level.
 fn ensure_ultracode_effort(model: &mut ChatModelInfo) {
     let has_xhigh = model.effort_levels.iter().any(|l| l == "xhigh");
     let has_ultracode = model.effort_levels.iter().any(|l| l == "ultracode");
@@ -141,10 +106,6 @@ fn models() -> Vec<ChatModelInfo> {
             effort_descriptions: Default::default(),
             max_context_tokens: None,
         },
-        // Fable 5 — top tier above Opus. The deployed CLI reports it
-        // with the context window pinned into the id itself
-        // (`claude-fable-5[1m]`); the maintained entry is keyed by the
-        // bare id and the merge strips the suffix before lookup.
         ChatModelInfo {
             id: "claude-fable-5".into(),
             label: "Claude Fable 5".into(),
@@ -169,7 +130,6 @@ fn models() -> Vec<ChatModelInfo> {
             effort_descriptions: Default::default(),
             max_context_tokens: None,
         },
-        // Opus 4.7 — previous flagship.
         ChatModelInfo {
             id: "claude-opus-4-7".into(),
             label: "Claude Opus 4.7".into(),
@@ -194,9 +154,6 @@ fn models() -> Vec<ChatModelInfo> {
             effort_descriptions: Default::default(),
             max_context_tokens: None,
         },
-        // Opus 4.6 — default effort is high, supports ultrathink + 1M.
-        // (Fast mode existed on this model but is no longer surfaced —
-        // see the fast-mode note in `merge_sdk_with_maintained`.)
         ChatModelInfo {
             id: "claude-opus-4-6".into(),
             label: "Claude Opus 4.6".into(),
@@ -220,7 +177,6 @@ fn models() -> Vec<ChatModelInfo> {
             effort_descriptions: Default::default(),
             max_context_tokens: None,
         },
-        // Opus 4.5 — no ultrathink, no 1M context.
         ChatModelInfo {
             id: "claude-opus-4-5".into(),
             label: "Claude Opus 4.5".into(),
@@ -244,7 +200,6 @@ fn models() -> Vec<ChatModelInfo> {
             effort_descriptions: Default::default(),
             max_context_tokens: None,
         },
-        // Sonnet 4.6 — narrower effort range, supports ultrathink + 1M.
         ChatModelInfo {
             id: "claude-sonnet-4-6".into(),
             label: "Claude Sonnet 4.6".into(),
@@ -263,8 +218,6 @@ fn models() -> Vec<ChatModelInfo> {
             effort_descriptions: Default::default(),
             max_context_tokens: None,
         },
-        // Haiku 4.5 — no effort, no context-window picker. Has a thinking
-        // toggle we don't render in MVP.
         ChatModelInfo {
             id: "claude-haiku-4-5".into(),
             label: "Claude Haiku 4.5".into(),
@@ -284,10 +237,6 @@ fn models() -> Vec<ChatModelInfo> {
             max_context_tokens: None,
         },
     ];
-    // The table above lists only levels the CLI accepts as `--effort`
-    // values; `ultracode` rides on top of `xhigh` and is appended here
-    // so every consumer of the maintained table (the fallback bundle,
-    // the API-harvest merge, the family backfill) offers it uniformly.
     for m in &mut maintained {
         ensure_ultracode_effort(m);
     }
@@ -317,10 +266,6 @@ fn claude_permission_modes() -> Vec<PermissionModeOption> {
     ]
 }
 
-/// Fallback capabilities snapshot used until — if ever — a live session
-/// reports different model metadata. The `prompt_injected_effort_levels`
-/// and `context_window_options` fields are NOT reported by the SDK and
-/// must be preserved verbatim during any future live-merge pass.
 pub fn claude_fallback_capabilities() -> ProviderChatCapabilities {
     ProviderChatCapabilities {
         supports_steering: false,
@@ -333,11 +278,6 @@ pub fn claude_fallback_capabilities() -> ProviderChatCapabilities {
     }
 }
 
-/// Split a model id into its base id and an optional pinned
-/// context-window bracket suffix: `claude-fable-5[1m]` →
-/// `("claude-fable-5", Some("[1m]"))`. The deployed CLI sometimes
-/// reports ids with the window already baked in; metadata lookups key
-/// on the base id, and a pinned id must never grow a second suffix.
 fn split_context_suffix(id: &str) -> (&str, Option<&str>) {
     if let Some(open) = id.find('[') {
         if id.ends_with(']') {
@@ -347,22 +287,12 @@ fn split_context_suffix(id: &str) -> (&str, Option<&str>) {
     (id, None)
 }
 
-/// The inner window value of a pinned id (`claude-fable-5[1m]` →
-/// `Some("1m")`); `None` for a bare id. This is the value that should
-/// become the default in the model's context-window picker.
 fn pinned_window(id: &str) -> Option<&str> {
     split_context_suffix(id)
         .1
         .map(|s| s.trim_start_matches('[').trim_end_matches(']'))
 }
 
-/// Mark `pinned` as the sole default in a context-window option set,
-/// clearing the other defaults. Lets the CLI's baked-in window choice
-/// (e.g. the `[1m]` the deployed roster pins on Fable) drive the picker
-/// default instead of the generic highest-is-default rule, while still
-/// offering the full set so the window stays user-selectable. When
-/// nothing is pinned (or the pinned value isn't one of the options) the
-/// set is returned with its own defaults intact.
 fn with_pinned_default(
     mut opts: Vec<ContextWindowOption>,
     pinned: Option<&str>,
@@ -394,17 +324,6 @@ pub fn resolve_claude_api_model_id(
     }
 }
 
-// ── Live harvest from the Anthropic /v1/models API ───────────────────
-//
-// Anthropic's SDK / OAuth path exposes no model-list endpoint, so for
-// subscription users we still serve the hand-maintained `models()` list
-// above. API-key and proxy-token users can also get a live harvest:
-// `GET /v1/models` returns the current model id list, which we merge
-// against the maintained per-id metadata. Ids we recognise keep their
-// precise metadata; ids we don't (e.g. a freshly-released model) get
-// family-pattern-inferred defaults so they appear in the picker without
-// a code change.
-
 const ANTHROPIC_API_BASE: &str = "https://api.anthropic.com";
 const ANTHROPIC_API_VERSION: &str = "2023-06-01";
 const HARVEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -423,10 +342,7 @@ struct ApiModelsResponse {
 
 #[derive(Debug, Clone)]
 pub enum HarvestError {
-    /// Neither an API key nor a bearer token is configured; the sidecar
-    /// remains the source of the model catalog.
     NoApiKey,
-    /// Network / HTTP / decode failure — original message preserved.
     HarvestFailed { message: String },
 }
 
@@ -441,10 +357,6 @@ impl HarvestError {
     }
 }
 
-/// Process-wide cache of the harvested capabilities. Mirrors
-/// `CodexCapabilityCache` — populated on the first call and reused for
-/// the rest of the app's lifetime; an eventual settings-panel button
-/// can `invalidate()` to force a refresh.
 #[derive(Default)]
 pub struct ClaudeCapabilityCache {
     inner: Mutex<Option<ProviderChatCapabilities>>,
@@ -507,12 +419,10 @@ impl ClaudeCapabilityCache {
         result
     }
 
-    /// The cached catalog, without harvesting.
     pub async fn cached(&self) -> Option<ProviderChatCapabilities> {
         self.inner.lock().await.clone()
     }
 
-    /// Drop any cached value. The next call re-harvests.
     pub async fn invalidate(&self) {
         let mut guard = self.inner.lock().await;
         *guard = None;
@@ -538,7 +448,6 @@ async fn harvest_via_api() -> Result<ProviderChatCapabilities, HarvestError> {
     let key = configured("ANTHROPIC_API_KEY");
     let token = configured("ANTHROPIC_AUTH_TOKEN");
     let client = reqwest::Client::builder()
-        // A proxy redirect must not forward its x-api-key to another host.
         .redirect(reqwest::redirect::Policy::none())
         .timeout(HARVEST_TIMEOUT)
         .build()
@@ -604,18 +513,12 @@ fn api_models_request(
     let request = client
         .get(endpoint)
         .header("anthropic-version", ANTHROPIC_API_VERSION);
-    // Claude Code prefers ANTHROPIC_AUTH_TOKEN over ANTHROPIC_API_KEY, so a
-    // proxy token wins over an API key inherited from the shell.
     Ok(match token {
         Some(token) => request.bearer_auth(token),
         None => request.header("x-api-key", key.expect("credentials checked above")),
     })
 }
 
-/// Merge a live model list with the hand-maintained per-id metadata.
-/// Pulled out so it's unit-testable against fixture data without a
-/// live API call (`#[cfg(test)]` tests in this module reach it via
-/// `use super::*`).
 fn build_capabilities_from_live(live: Vec<ApiModel>) -> ProviderChatCapabilities {
     let maintained: HashMap<String, ChatModelInfo> = models()
         .into_iter()
@@ -642,20 +545,12 @@ fn build_capabilities_from_live(live: Vec<ApiModel>) -> ProviderChatCapabilities
     }
 }
 
-/// Build a `ChatModelInfo` for a Claude model id Codemux's maintained
-/// list doesn't (yet) know about. Capabilities are inferred from the
-/// family prefix; conservative defaults keep an unknown model usable
-/// without overpromising (an unsupported effort level would error at
-/// launch).
 fn infer_model_info(id: &str, display_name: &str) -> ChatModelInfo {
     let label = if display_name.trim().is_empty() {
         id.to_string()
     } else {
         display_name.to_string()
     };
-    // Normalize a pinned id (`claude-fable-5[1m]`) to its base id and
-    // surface the pinned window as the picker default — so a pinned and
-    // a bare flagship id behave identically (consistent context picker).
     let (base_id, _) = split_context_suffix(id);
     let family = ClaudeFamily::from_id(id);
     let (effort_levels, default_effort, prompt_injected, ctx) = match family {
@@ -667,13 +562,8 @@ fn infer_model_info(id: &str, display_name: &str) -> ChatModelInfo {
                 "xhigh".into(),
                 "max".into(),
             ],
-            // Claude Code's own `/model` slider marks `high` as the
-            // default for every current flagship row.
             Some("high".into()),
             vec!["ultrathink".into()],
-            // The `default` alias has its context window chosen by the
-            // CLI — offering a picker would synthesize `default[1m]`,
-            // which is not a valid model id.
             if family == ClaudeFamily::DefaultAlias {
                 vec![]
             } else {
@@ -713,13 +603,10 @@ fn infer_model_info(id: &str, display_name: &str) -> ChatModelInfo {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum ClaudeFamily {
-    /// Top tier above Opus (e.g. `claude-fable-5`).
     Fable,
     Opus,
     Sonnet,
     Haiku,
-    /// The CLI's `default` alias — the recommended flagship with the
-    /// context window already chosen by the CLI.
     DefaultAlias,
     Other,
 }
@@ -743,47 +630,22 @@ impl ClaudeFamily {
         }
     }
 
-    /// Flagship-tier families share the full effort vocabulary, a
-    /// `high` default (the level the CLI's own `/model` slider marks
-    /// as "(default)"), and prompt-injected `ultrathink`. New top-tier
-    /// families only need a `from_id` arm and a mention here to surface
-    /// fully-configured in the picker.
     fn is_flagship(self) -> bool {
         matches!(self, Self::Fable | Self::Opus | Self::DefaultAlias)
     }
 }
 
-// ── Live harvest via the sidecar / SDK `supportedModels()` ───────────
-//
-// Anthropic's Agent SDK exposes a live `query.supportedModels()` API
-// over whichever auth Claude Code is using (subscription, OAuth, API
-// key — the SDK handles it transparently). The sidecar exposes a
-// `list-models` JSON-RPC method that opens a transient `query()`,
-// awaits `supportedModels()`, and returns the array. The result is
-// the *deployed* CLI's actual supported model + effort vocabulary —
-// so effort levels the bundled SDK type union doesn't enumerate yet
-// (currently `ultracode`) still surface.
-
 #[derive(Debug, Deserialize)]
 struct SdkModelInfo {
-    /// SDK's identifier for the model (e.g. `claude-opus-4-8`).
     value: String,
     #[serde(default, rename = "displayName")]
     display_name: String,
     #[serde(default)]
     description: String,
-    /// Effort levels the SDK reports for this model. Open-ended
-    /// `Vec<String>` so a runtime addition (like `ultracode`) the
-    /// `.d.ts` union doesn't list still flows through verbatim.
     #[serde(default, rename = "supportedEffortLevels")]
     supported_effort_levels: Vec<String>,
     #[serde(default, rename = "supportsAdaptiveThinking")]
     supports_adaptive_thinking: Option<bool>,
-    /// Reported by the SDK but deliberately ignored: fast mode is
-    /// clamped off for Claude in `merge_sdk_with_maintained` (the flag
-    /// is a capability advertisement, not an entitlement check — see
-    /// the note there). Kept so the wire shape stays documented and a
-    /// future re-enable is a one-line change.
     #[allow(dead_code)]
     #[serde(default, rename = "supportsFastMode")]
     supports_fast_mode: Option<bool>,
@@ -886,27 +748,10 @@ fn append_missing_maintained_families(merged: &mut Vec<ChatModelInfo>) {
     }
 }
 
-/// A promoted label without its qualifier — `"Claude Opus 5 (1M
-/// context)"` → `"Claude Opus 5"`. Used to detect when two picker rows
-/// resolve to the same concrete model.
 fn base_model_name(label: &str) -> &str {
     label.split(" (").next().unwrap_or(label).trim()
 }
 
-/// Drop the `default` alias row when the roster already lists the
-/// concrete model it resolves to. The CLI's `default` tracks the user's
-/// configured default, which (after label promotion) renders as the
-/// same concrete name as its twin — two rows both titled
-/// "Claude Opus 5" read as a duplicate, and the picker contract is to
-/// list concrete models only. The twin inherits the "Recommended"
-/// marker and moves to the front of the list (`models[0]` feeds the
-/// frontend's default selection, so new drafts default to the twin —
-/// a real roster id resolving to the same model). When no twin exists
-/// the promoted `default` row is kept so nothing launchable is lost.
-///
-/// Must run AFTER [`append_missing_maintained_families`]: when the CLI
-/// demotes a family into `default` (alias present, no concrete row),
-/// the twin only exists once the maintained entry has been appended.
 fn dedupe_default_alias(merged: &mut Vec<ChatModelInfo>) {
     let Some(default_idx) = merged
         .iter()
@@ -937,12 +782,6 @@ fn dedupe_default_alias(merged: &mut Vec<ChatModelInfo>) {
     merged.insert(0, twin_row);
 }
 
-/// Build a `ProviderChatCapabilities` bundle from the SDK's live model
-/// list, merging with hand-maintained per-id metadata. The `default`
-/// alias row is folded into its concrete twin — see
-/// [`dedupe_default_alias`] — and models the live roster omits but the
-/// CLI still launches are appended afterwards — see
-/// [`append_missing_maintained_families`].
 fn build_capabilities_from_sdk(
     sdk_models: Vec<SdkModelInfo>,
 ) -> ProviderChatCapabilities {
@@ -975,15 +814,6 @@ fn build_capabilities_from_sdk(
     }
 }
 
-/// The deployed CLI's `supportedModels()` reports its curated roster
-/// under short *alias* ids (`default`, `opus`, `fable`, `sonnet`,
-/// `haiku`) rather than the full versioned id, and some deployed CLIs
-/// give those alias rows no `description`. This table maps each alias to
-/// the canonical full id in the maintained [`models`] table so an alias
-/// row can borrow the canonical entry's resolved version + blurb when
-/// the SDK reports no description of its own. `default` is the CLI's
-/// recommended default and resolves like `opus`. Keeping the mapping in
-/// one place means a future model bump is a one-line edit.
 const ALIAS_CANONICAL_IDS: &[(&str, &str)] = &[
     ("default", "claude-opus-4-8"),
     ("opus", "claude-opus-4-8"),
@@ -992,10 +822,6 @@ const ALIAS_CANONICAL_IDS: &[(&str, &str)] = &[
     ("haiku", "claude-haiku-4-5"),
 ];
 
-/// Resolve an alias id (`default` / `opus` / `fable` / `sonnet` /
-/// `haiku`) to its canonical full id. Case-insensitive; returns `None`
-/// for a full id or an unknown id (both fall through to the normal
-/// lookup / inference path).
 fn canonical_id_for_alias(id: &str) -> Option<&'static str> {
     let lower = id.to_ascii_lowercase();
     ALIAS_CANONICAL_IDS
@@ -1004,17 +830,6 @@ fn canonical_id_for_alias(id: &str) -> Option<&'static str> {
         .map(|(_, canonical)| *canonical)
 }
 
-/// Build a version-bearing description for an alias row from its
-/// canonical maintained entry, per the picker contract:
-/// `"<Version>[ with 1M context] · <blurb>"` — e.g.
-/// `"Opus 4.8 with 1M context · Best for everyday, complex tasks"`.
-///
-/// The version is the canonical label with the leading `"Claude "`
-/// stripped (`"Claude Opus 4.8"` → `"Opus 4.8"`); `" with 1M context"`
-/// is appended only when the canonical model *defaults* to a 1M context
-/// window; the blurb is the canonical entry's own description. Returns
-/// `None` when the canonical entry carries no blurb, so nothing empty is
-/// ever synthesized.
 fn alias_description_from_canonical(canonical: &ChatModelInfo) -> Option<String> {
     let blurb = canonical.description.as_deref()?;
     let version = canonical
@@ -1033,15 +848,6 @@ fn alias_description_from_canonical(canonical: &ChatModelInfo) -> Option<String>
     Some(format!("{prefix} · {blurb}"))
 }
 
-/// Derive the concrete `"Claude <Family> <Version>"` name an alias row
-/// resolves to from its version-bearing description — i.e. the leading
-/// segment of `"Opus 4.8 with 1M context · Best for everyday, complex
-/// tasks"` → `"Claude Opus 4.8"`. Parsing the description (live SDK
-/// data) rather than only the hardcoded alias table keeps the promoted
-/// label correct the day a newer CLI re-points an alias at a model the
-/// maintained list hasn't been bumped for. Returns `None` unless the
-/// segment is exactly a capitalized family word plus a numeric version,
-/// so free-form descriptions never get mangled into a fake model name.
 fn concrete_name_from_description(description: &str) -> Option<String> {
     let first = description.split(" · ").next()?.trim();
     let stripped = first.strip_suffix(" with 1M context").unwrap_or(first);
@@ -1061,12 +867,6 @@ fn concrete_name_from_description(description: &str) -> Option<String> {
     (family_ok && version_ok).then(|| format!("Claude {family} {version}"))
 }
 
-/// Split a `"(currently <Family> <Version>)"` clause out of a
-/// description — the shape the CLI uses for its `default` row:
-/// `"Use the default model (currently Opus 5.5)"`. Returns the
-/// description with the clause removed and the concrete name the clause
-/// carries (`"Claude Opus 5.5"`), or `None` when there is no such clause
-/// or it doesn't name a versioned model.
 fn split_currently_clause(description: &str) -> Option<(String, String)> {
     const OPEN: &str = "(currently ";
     let start = description.find(OPEN)?;
@@ -1081,27 +881,6 @@ fn split_currently_clause(description: &str) -> Option<(String, String)> {
     Some((remainder.trim().to_string(), concrete))
 }
 
-/// Promote an alias row's picker presentation from the CLI's bare
-/// nickname to the concrete model name it resolves to. The CLI reports
-/// alias rows as `"Default (recommended)"` / `"Opus (1M context)"` /
-/// `"Fable"` — cryptic next to the concrete versioned names every other
-/// provider surfaces. After promotion:
-///
-///   default → `"Claude Opus 4.8"` + `"Recommended · <blurb>"`
-///   opus    → `"Claude Opus 4.8 (1M context)"` + `"<blurb>"`
-///   fable   → `"Claude Fable 5"` + `"<blurb>"`
-///
-/// The concrete name comes from the row's version-bearing description
-/// (see [`concrete_name_from_description`]), then from a
-/// `"(currently Opus 5.5)"` clause in it, then from a versioned
-/// display name (`"Opus 5.5"`), and only then from the canonical
-/// maintained entry's label. Non-alias rows and alias rows
-/// with no resolvable concrete name pass through untouched. The version
-/// segment promoted into the label is dropped from the description so
-/// the subtitle doesn't repeat it; the `default` alias keeps its
-/// "recommended" signal as a description prefix instead of a label
-/// suffix, while other qualifiers (`(1M context)`) stay on the label so
-/// twin rows resolving to the same concrete model remain telling apart.
 fn promote_alias_row(
     base_id: &str,
     label: String,
@@ -1109,10 +888,6 @@ fn promote_alias_row(
     maintained: &HashMap<String, ChatModelInfo>,
 ) -> (String, Option<String>) {
     let alias_canonical = canonical_id_for_alias(base_id);
-    // The CLI also reports FULL ids with nickname display names (e.g.
-    // id `claude-fable-5`, displayName "Fable"). A label with no digit
-    // carries no version, so it needs the same promotion; a label that
-    // already names a version ("Claude Opus 4.8") passes through.
     let label_is_versionless = !label.chars().any(|c| c.is_ascii_digit());
     if alias_canonical.is_none() && !label_is_versionless {
         return (label, description);
@@ -1121,16 +896,9 @@ fn promote_alias_row(
         .as_deref()
         .and_then(concrete_name_from_description);
     let desc_carries_name = from_desc.is_some();
-    // Only consulted when the leading segment isn't already a name, so
-    // a description never contributes two different concrete names.
     let currently = (!desc_carries_name)
         .then(|| description.as_deref().and_then(split_currently_clause))
         .flatten();
-    // Newer CLIs put the resolved version in the alias row's display
-    // name instead (`opus` → "Opus 5.5", description "Most capable for
-    // ambitious work"). That live answer must beat the maintained
-    // canonical table, which lags behind whatever the CLI re-points
-    // the alias at.
     let from_label = (!label_is_versionless)
         .then(|| base_model_name(&label))
         .map(|name| name.strip_prefix("Claude ").unwrap_or(name))
@@ -1191,20 +959,11 @@ fn merge_sdk_with_maintained(
     sdk: SdkModelInfo,
     maintained: &HashMap<String, ChatModelInfo>,
 ) -> ChatModelInfo {
-    // The deployed CLI may pin the context window into the id itself
-    // (`claude-fable-5[1m]`). Look maintained metadata up by the base
-    // id, normalize the model id to that base, and surface the pinned
-    // window as the picker default — captured as owned values upfront
-    // so later moves out of `sdk` don't fight the borrow checker.
     let base_id = split_context_suffix(&sdk.value).0.to_string();
     let pinned = pinned_window(&sdk.value).map(str::to_string);
     let known = maintained.get(&base_id).cloned();
     let inferred = infer_model_info(&sdk.value, &sdk.display_name);
 
-    // Effort levels — SDK runtime data wins (so a newly-added level
-    // the maintained list hasn't been bumped for still flows in).
-    // Fall back to maintained / inferred only when the SDK doesn't
-    // report any.
     let effort_levels = if !sdk.supported_effort_levels.is_empty() {
         sdk.supported_effort_levels.clone()
     } else {
@@ -1213,12 +972,6 @@ fn merge_sdk_with_maintained(
             .map(|k| k.effort_levels.clone())
             .unwrap_or_else(|| inferred.effort_levels.clone())
     };
-    // Default effort: maintained wins, then the family-inferred
-    // default — each validated against the live vocabulary so we never
-    // default to a level the deployed CLI rejects. Only then fall to
-    // `high` / the first reported level (previously this jumped
-    // straight to `first()`, which made unrecognized flagship ids
-    // default to `low`).
     let supported = |cand: Option<String>| cand.filter(|c| effort_levels.contains(c));
     let default_effort = supported(known.as_ref().and_then(|k| k.default_effort.clone()))
         .or_else(|| supported(inferred.default_effort.clone()))
@@ -1228,12 +981,6 @@ fn merge_sdk_with_maintained(
         .as_ref()
         .map(|k| k.prompt_injected_effort_levels.clone())
         .unwrap_or_else(|| inferred.prompt_injected_effort_levels.clone());
-    // Context-window options. A pinned id (`claude-fable-5[1m]`) is
-    // normalized to the base id, and its pinned window becomes the
-    // picker default — so it offers the same `[200k, 1m]` toggle as a
-    // bare flagship/Sonnet id rather than being silently fixed. The
-    // launch path re-applies the suffix from the chosen window via
-    // `resolve_claude_api_model_id`, so the base id round-trips.
     let context_window_options = with_pinned_default(
         known
             .as_ref()
@@ -1247,17 +994,6 @@ fn merge_sdk_with_maintained(
     } else {
         sdk.display_name
     };
-    // Description precedence:
-    //   1. SDK verbatim — the deployed CLI packs the resolved version +
-    //      blurb into `description` (exactly what the terminal `/model`
-    //      picker renders), so prefer it untouched.
-    //   2. Maintained blurb for a known full id — the row's label already
-    //      carries the version (e.g. "Claude Opus 4.8"), so the blurb
-    //      stands alone with no version duplication.
-    //   3. Alias backfill — an alias row (default/opus/fable/sonnet/haiku)
-    //      the SDK gave no description for gets a version-bearing
-    //      description synthesized from its canonical maintained entry, so
-    //      the picker still shows what the alias actually resolves to.
     let description = if !sdk.description.trim().is_empty() {
         Some(sdk.description)
     } else if let Some(known_desc) = known.as_ref().and_then(|k| k.description.clone()) {
@@ -1267,8 +1003,6 @@ fn merge_sdk_with_maintained(
             .and_then(|cid| maintained.get(cid))
             .and_then(alias_description_from_canonical)
     };
-    // Alias rows render as concrete model names (see `promote_alias_row`);
-    // full-id rows keep the SDK label + description untouched.
     let (label, description) = promote_alias_row(&base_id, label, description, maintained);
 
     let mut merged = ChatModelInfo {
@@ -1289,14 +1023,6 @@ fn merge_sdk_with_maintained(
             .as_ref()
             .map(|k| k.supports_thinking_toggle)
             .unwrap_or(inferred.supports_thinking_toggle),
-        // Fast mode is deliberately NOT surfaced for Claude, even when the
-        // SDK reports `supportsFastMode` (observed on Opus 5, 2026-07).
-        // The SDK flag is a capability advertisement, not an entitlement
-        // check: on accounts without Extra Usage the server silently
-        // serves `usage.speed: "standard"` while the UI claims Fast — a
-        // pill that overpromises. Re-enabling requires closing that loop
-        // first (pick-time `accountInfo` entitlement gate + post-turn
-        // `usage.speed` heal).
         supports_fast_mode: false,
         service_tiers: vec![],
         supports_images: true,
@@ -1305,10 +1031,6 @@ fn merge_sdk_with_maintained(
         effort_descriptions: Default::default(),
         max_context_tokens: None,
     };
-    // Applied last, on the already-resolved vocabulary: the SDK-wins
-    // branch above replaces the maintained list wholesale, so a
-    // live-harvested flagship would otherwise lose the level the
-    // maintained table carries.
     ensure_ultracode_effort(&mut merged);
     merged
 }
@@ -1394,9 +1116,6 @@ mod tests {
             assert!(ids.contains(&id), "{id} should be in the maintained list");
         }
         assert_eq!(caps.effort_granularity, EffortGranularity::PerSession);
-        // The recommended default stays Opus 4.8 — `models()[0]` feeds
-        // `defaultModelId` on the frontend when capabilities are served
-        // from the fallback bundle.
         assert_eq!(caps.models[0].id, "claude-opus-4-8");
         let find = |id: &str| caps.models.iter().find(|m| m.id == id).unwrap();
         for id in ["claude-fable-5", "claude-opus-4-7"] {
@@ -1410,10 +1129,6 @@ mod tests {
 
     #[test]
     fn every_multi_option_model_defaults_to_the_largest_context_window() {
-        // "Largest" here is a lexical shortcut: "1m" > "200k" in our
-        // fixed two-option universe. If a third option lands later
-        // (e.g. "2m"), update this ordering helper to sort by
-        // numeric bytes.
         fn size_rank(value: &str) -> u32 {
             match value {
                 "200k" => 200_000,
@@ -1462,8 +1177,6 @@ mod tests {
         assert!(haiku.effort_levels.is_empty());
         assert!(haiku.prompt_injected_effort_levels.is_empty());
         assert!(haiku.context_window_options.is_empty());
-        // The thinking toggle flag is preserved even though we don't
-        // surface it in MVP.
         assert!(haiku.supports_thinking_toggle);
     }
 
@@ -1482,9 +1195,6 @@ mod tests {
             ("claude-opus-4-7", Some("200k"), "claude-opus-4-7"),
             ("claude-opus-4-7", None, "claude-opus-4-7"),
             ("claude-sonnet-4-6", Some(""), "claude-sonnet-4-6"),
-            // The deployed CLI reports ids with the window already pinned
-            // (`claude-fable-5[1m]`) — resolving `"1m"` against one must be
-            // a no-op, not `claude-fable-5[1m][1m]`.
             ("claude-fable-5[1m]", Some("1m"), "claude-fable-5[1m]"),
         ] {
             assert_eq!(resolve_claude_api_model_id(id, window), expected, "{id} {window:?}");
@@ -1498,15 +1208,11 @@ mod tests {
             ("claude-fable-5", Some("[1m]"))
         );
         assert_eq!(split_context_suffix("claude-opus-4-8"), ("claude-opus-4-8", None));
-        // Unterminated bracket — treated as part of the id, not a suffix.
         assert_eq!(split_context_suffix("weird[id"), ("weird[id", None));
     }
 
     #[test]
     fn every_listed_model_supports_images() {
-        // Stage 6: vision is universal across the Claude 4.x roster
-        // we expose. Lock the contract so a future model addition
-        // forces an explicit decision on whether vision is included.
         let caps = claude_fallback_capabilities();
         for model in &caps.models {
             assert!(
@@ -1527,12 +1233,6 @@ mod tests {
 
     #[test]
     fn maintained_effort_vocab_matches_the_deployed_cli() {
-        // Every level a flagship offers must normalize to a `--effort`
-        // value the headless CLI accepts (low..max). `ultracode` is the
-        // one level that is not itself such a value: it normalizes at
-        // the launch boundaries to `--effort xhigh` plus the settings
-        // JSON `{"ultracode":true}`, and rides last in the list because
-        // it sits a rung above `max`.
         let caps = claude_fallback_capabilities();
         for id in ["claude-fable-5", "claude-opus-4-8", "claude-opus-4-7"] {
             let m = caps
@@ -1550,13 +1250,10 @@ mod tests {
                 Some("high"),
                 "{id} default effort must match the CLI's `(default)` marker"
             );
-            // Highest-is-default rule: flagships offer 1M and default to it.
             let default_ctx = m.context_window_options.iter().find(|o| o.is_default);
             assert_eq!(default_ctx.map(|o| o.value.as_str()), Some("1m"), "{id} default window");
         }
     }
-
-    // ── Live-harvest mapping tests ───────────────────────────────────
 
     #[test]
     fn family_inference_from_id_handles_each_known_prefix() {
@@ -1566,9 +1263,7 @@ mod tests {
         assert_eq!(ClaudeFamily::from_id("claude-haiku-5-0"), ClaudeFamily::Haiku);
         assert_eq!(ClaudeFamily::from_id("default"), ClaudeFamily::DefaultAlias);
         assert_eq!(ClaudeFamily::from_id("xyzzy-thing"), ClaudeFamily::Other);
-        // Case-insensitive — Anthropic ids are lowercase but be defensive.
         assert_eq!(ClaudeFamily::from_id("Claude-OPUS-9"), ClaudeFamily::Opus);
-        // A pinned context suffix doesn't hide the family.
         assert_eq!(
             ClaudeFamily::from_id("claude-fable-5[1m]"),
             ClaudeFamily::Fable
@@ -1606,9 +1301,6 @@ mod tests {
 
     #[test]
     fn infer_default_alias_is_flagship_without_context_picker() {
-        // `default` is the CLI's recommended-flagship alias; its window
-        // is the CLI's choice — `default[1m]` is not a valid id, so no
-        // context-window picker may be offered.
         let info = infer_model_info("default", "Default (recommended)");
         assert_eq!(info.default_effort.as_deref(), Some("high"));
         assert!(info.supports_adaptive_thinking);
@@ -1617,11 +1309,6 @@ mod tests {
 
     #[test]
     fn infer_pinned_suffix_normalizes_id_and_keeps_a_consistent_picker() {
-        // A pinned id (`claude-fable-5[1m]`) is normalized to the base
-        // id and offers the SAME `[200k, 1m]` toggle as a bare flagship
-        // id — with the pinned window (1m) as the default — rather than
-        // being silently fixed. This is what makes Fable consistent with
-        // Sonnet/Opus in the picker.
         let info = infer_model_info("claude-fable-5[1m]", "Fable 5");
         assert_eq!(info.id, "claude-fable-5", "id must be normalized to base");
         let values: Vec<&str> = info
@@ -1641,8 +1328,6 @@ mod tests {
 
     #[test]
     fn infer_pinned_non_default_window_becomes_the_picker_default() {
-        // If the CLI ever pins a non-1m window, that window — not the
-        // generic highest-is-default — drives the picker default.
         let info = infer_model_info("claude-opus-9-9[200k]", "Opus 9.9");
         assert_eq!(info.id, "claude-opus-9-9");
         let default = info
@@ -1659,7 +1344,6 @@ mod tests {
         assert_eq!(info.effort_levels, vec!["low", "medium", "high"]);
         assert_eq!(info.default_effort.as_deref(), Some("high"));
         assert!(info.context_window_options.iter().any(|o| o.value == "1m"));
-        // Empty display_name → label falls back to the id.
         assert_eq!(info.label, "claude-sonnet-5-0");
     }
 
@@ -1681,10 +1365,6 @@ mod tests {
 
     #[test]
     fn merge_uses_maintained_metadata_for_known_ids() {
-        // Discriminate maintained-vs-inferred by the precise label: the
-        // maintained entry is "Claude Opus 4.7", and the api
-        // `display_name` we feed is deliberately different to prove
-        // maintained metadata wins over the live payload.
         let live = vec![ApiModel {
             id: "claude-opus-4-7".into(),
             display_name: "DIFFERENT NAME".into(),
@@ -1692,14 +1372,11 @@ mod tests {
         let caps = build_capabilities_from_live(live);
         let opus47 = &caps.models[0];
         assert_eq!(opus47.id, "claude-opus-4-7");
-        // Maintained label wins, NOT the api display_name.
         assert_eq!(opus47.label, "Claude Opus 4.7");
     }
 
     #[test]
     fn merge_surfaces_unknown_ids_via_inference() {
-        // A model id Codemux has never heard of must still appear in
-        // the picker, with family-inferred metadata.
         let live = vec![ApiModel {
             id: "claude-opus-9-9".into(),
             display_name: "Claude Opus 9.9".into(),
@@ -1729,8 +1406,6 @@ mod tests {
 
     #[test]
     fn merge_carries_the_correct_provider_chrome() {
-        // Both merged bundles (API and SDK harvest) should serve the same
-        // permission modes and granularity as the fallback bundle.
         for caps in [build_capabilities_from_live(vec![]), build_capabilities_from_sdk(vec![])] {
             assert_eq!(caps.effort_granularity, EffortGranularity::PerSession);
             assert_eq!(caps.default_permission_mode.as_deref(), Some("bypassPermissions"));
@@ -1747,8 +1422,6 @@ mod tests {
                 .starts_with("claude_harvest_failed:")
         );
     }
-
-    // ── SDK / sidecar harvest mapping tests ──────────────────────────
 
     fn sdk_model(
         value: &str,
@@ -1783,7 +1456,6 @@ mod tests {
                 .as_deref(),
             Some("Claude Fable 5"),
         );
-        // Free-form descriptions must never be mangled into a model name.
         assert!(concrete_name_from_description("Best for everyday, complex tasks").is_none());
         assert!(concrete_name_from_description("Fast responses").is_none());
         assert!(concrete_name_from_description("").is_none());
@@ -1791,12 +1463,6 @@ mod tests {
 
     #[test]
     fn sdk_merge_promotes_alias_rows_to_concrete_names() {
-        // The deployed CLI reports aliases with nickname display names
-        // and version-bearing descriptions. The picker must render the
-        // concrete model name (parsed from the LIVE description, so a
-        // CLI that re-points an alias at a newer model than the
-        // maintained list knows stays correct), with the alias
-        // qualifier preserved.
         let efforts = &["low", "medium", "high", "xhigh", "max"];
         let mut default_row =
             sdk_model("default", "Default (recommended)", efforts, Some(true), Some(false));
@@ -1810,10 +1476,6 @@ mod tests {
 
         let caps = build_capabilities_from_sdk(vec![default_row, opus_row, fable_row]);
 
-        // The `default` alias resolves to the same concrete model as the
-        // `opus` row, so it folds into that twin: no duplicate row, the
-        // twin leads the list (feeds the frontend default) and inherits
-        // the "Recommended" marker.
         assert!(caps.models.iter().all(|m| m.id != "default"));
         let opus_m = &caps.models[0];
         assert_eq!(opus_m.id, "opus");
@@ -1833,9 +1495,6 @@ mod tests {
 
     #[test]
     fn sdk_merge_promotes_full_id_rows_with_nickname_labels() {
-        // The CLI can report a FULL id with a bare nickname displayName
-        // (id `claude-fable-5`, displayName "Fable"). The versionless
-        // label promotes exactly like an alias row.
         let mut fable = sdk_model(
             "claude-fable-5",
             "Fable",
@@ -1856,9 +1515,6 @@ mod tests {
 
     #[test]
     fn dedupe_keeps_default_row_when_no_twin_exists() {
-        // A roster where the configured default resolves to a model no
-        // other row lists: the promoted `default` row stays so the
-        // launchable selection isn't lost.
         let mut default_row = sdk_model(
             "default",
             "Default (recommended)",
@@ -1880,15 +1536,10 @@ mod tests {
 
     #[test]
     fn sdk_merge_promotes_description_less_alias_from_canonical() {
-        // An alias row the SDK gave no description: the tier-3 backfill
-        // synthesizes a version-bearing description from the canonical
-        // maintained entry, and the promotion then lifts that same
-        // version into the label.
         let sonnet = sdk_model("sonnet", "Sonnet", &["low", "medium", "high"], Some(true), None);
         let caps = build_capabilities_from_sdk(vec![sonnet]);
         let m = caps.models.iter().find(|m| m.id == "sonnet").unwrap();
         assert_eq!(m.label, "Claude Sonnet 4.6");
-        // Blurb only — the version lives in the label now.
         assert_eq!(m.description.as_deref(), Some("Fast and capable"));
     }
 
@@ -1910,12 +1561,6 @@ mod tests {
 
     #[test]
     fn sdk_merge_uses_sdk_effort_levels_for_a_known_id() {
-        // SDK reports an effort vocabulary with a level the maintained
-        // Opus 4.7 entry doesn't list (`newlevel`) — the SDK value wins
-        // verbatim (regression guard for when the deployed CLI ships a
-        // level the maintained list hasn't been bumped for yet). The
-        // SDK list already carries `ultracode` here, so the append must
-        // not duplicate it.
         let live = vec![sdk_model(
             "claude-opus-4-7",
             "Claude Opus 4.7",
@@ -1931,7 +1576,6 @@ mod tests {
             1,
             "an SDK-reported `ultracode` must not be appended a second time"
         );
-        // Maintained metadata still fills in context windows + ultrathink.
         assert!(opus.context_window_options.iter().any(|o| o.value == "1m"));
         assert!(
             opus.prompt_injected_effort_levels
@@ -1941,9 +1585,6 @@ mod tests {
 
     #[test]
     fn sdk_merge_surfaces_unknown_id_with_inferred_metadata() {
-        // SDK reports a brand-new id Codemux's maintained map has
-        // never seen — must surface in the picker with family-pattern
-        // inferred metadata (1M context for opus, ultrathink, etc.).
         let live = vec![sdk_model(
             "claude-opus-5-0",
             "Claude Opus 5.0",
@@ -1955,9 +1596,6 @@ mod tests {
         let new = &caps.models[0];
         assert_eq!(new.id, "claude-opus-5-0");
         assert_eq!(new.label, "Claude Opus 5.0");
-        // The live roster reports no `ultracode` — it is appended after
-        // the SDK-wins assignment because the row supports `xhigh`, and
-        // lands last so the picker orders it above `max`.
         assert_eq!(
             new.effort_levels,
             vec!["low", "medium", "high", "xhigh", "max", "ultracode"]
@@ -1971,8 +1609,6 @@ mod tests {
 
     #[test]
     fn sdk_merge_withholds_ultracode_without_xhigh() {
-        // Ultracode is xhigh effort plus workflow orchestration, so a
-        // row whose vocabulary tops out below `xhigh` must not offer it.
         let live = vec![sdk_model(
             "claude-sonnet-4-6",
             "Claude Sonnet 4.6",
@@ -1991,13 +1627,9 @@ mod tests {
 
     #[test]
     fn sdk_merge_falls_back_to_maintained_when_sdk_reports_no_effort() {
-        // SDK returns the id with an empty effort vocabulary —
-        // maintained metadata fills in.
         let live = vec![sdk_model("claude-opus-4-7", "Claude Opus 4.7", &[], None, None)];
         let caps = build_capabilities_from_sdk(live);
         let opus = &caps.models[0];
-        // Maintained Opus 4.7 mirrors the deployed CLI (low..max), plus
-        // the `ultracode` rung every xhigh-capable model offers.
         assert_eq!(
             opus.effort_levels,
             vec!["low", "medium", "high", "xhigh", "max", "ultracode"]
@@ -2011,8 +1643,6 @@ mod tests {
             sdk_model("claude-opus-4-7", "Claude Opus 4.7", &["low"], None, None),
         ];
         let caps = build_capabilities_from_sdk(live);
-        // The empty record is dropped; the single live entry leads the
-        // list (families the live roster lacks are appended after it).
         assert!(caps.models.iter().all(|m| !m.id.is_empty()));
         assert_eq!(caps.models[0].id, "claude-opus-4-7");
         assert_eq!(
@@ -2026,14 +1656,6 @@ mod tests {
 
     #[test]
     fn sdk_merge_normalizes_pinned_fable_id_to_a_consistent_picker() {
-        // The deployed CLI reports Fable with the window pinned into the
-        // id (`claude-fable-5[1m]`). The merge normalizes it to the base
-        // id `claude-fable-5` (looked up in the maintained map) and
-        // offers the same `[200k, 1m]` context toggle as Sonnet/Opus,
-        // with the pinned window (1m) as default. The launch path
-        // re-applies `[1m]` from the chosen window, so the base id is
-        // correct to store. This is the fix for the Fable-vs-Sonnet
-        // picker inconsistency.
         let live = vec![sdk_model(
             "claude-fable-5[1m]",
             "Fable 5",
@@ -2070,7 +1692,6 @@ mod tests {
                 .contains(&"ultrathink".to_string())
         );
         assert!(fable.supports_adaptive_thinking);
-        // No duplicate Fable row from the family-append pass.
         assert_eq!(
             caps.models.iter().filter(|m| m.id == "claude-fable-5").count(),
             1,
@@ -2079,9 +1700,6 @@ mod tests {
 
     #[test]
     fn sdk_merge_alias_ids_get_family_default_effort_not_first_level() {
-        // Regression: alias ids (`default`, `sonnet`, `haiku`) miss the
-        // full-id maintained map; the default effort used to fall back
-        // to `effort_levels.first()` — i.e. "low" — for every alias.
         let live = vec![
             sdk_model(
                 "default",
@@ -2100,10 +1718,6 @@ mod tests {
             sdk_model("haiku", "Haiku", &[], None, None),
         ];
         let caps = build_capabilities_from_sdk(live);
-        // The `default` alias (no concrete Opus row live) folds into the
-        // appended maintained Opus entry, which leads the list with the
-        // Recommended marker — alias-effort resolution is covered by the
-        // surviving alias rows below.
         assert!(caps.models.iter().all(|m| m.id != "default"));
         assert_eq!(caps.models[0].id, "claude-opus-4-8");
         assert!(
@@ -2112,9 +1726,6 @@ mod tests {
                 .as_deref()
                 .is_some_and(|d| d.starts_with("Recommended")),
         );
-        // Fast mode stays clamped off for Claude — the SDK advertised
-        // `supportsFastMode: Some(true)` on the alias row, but neither
-        // the merge path nor the maintained twin surfaces it.
         assert!(!caps.models[0].supports_fast_mode);
         let sonnet = caps.models.iter().find(|m| m.id == "sonnet").unwrap();
         assert_eq!(sonnet.default_effort.as_deref(), Some("high"));
@@ -2125,9 +1736,6 @@ mod tests {
 
     #[test]
     fn sdk_merge_default_effort_must_be_in_the_live_vocabulary() {
-        // Maintained Opus default is `xhigh`; if the deployed CLI stops
-        // reporting that level, the default must degrade to a level the
-        // CLI actually accepts instead of erroring at launch.
         let live = vec![sdk_model(
             "claude-opus-4-8",
             "Claude Opus 4.8",
@@ -2141,12 +1749,6 @@ mod tests {
 
     #[test]
     fn sdk_merge_appends_opus_when_live_roster_omits_the_family() {
-        // The deployed CLI's curated roster (default / fable / sonnet /
-        // haiku) carries no Opus entry, but `--model claude-opus-4-8`
-        // still launches. The maintained Opus entries must be appended
-        // after the live entries so they stay selectable. The `default`
-        // alias does not count as Opus — it tracks the user's own
-        // configured default.
         let live = vec![
             sdk_model("default", "Default (recommended)", &["low", "medium", "high", "xhigh", "max"], Some(true), Some(true)),
             sdk_model("claude-fable-5[1m]", "Fable 5", &["low", "medium", "high", "xhigh", "max"], Some(true), None),
@@ -2155,18 +1757,9 @@ mod tests {
         ];
         let caps = build_capabilities_from_sdk(live);
         let ids: Vec<&str> = caps.models.iter().map(|m| m.id.as_str()).collect();
-        // Regression for the append/dedupe ordering: the append runs
-        // FIRST, so the `default` alias (which resolves to Opus 4.8 via
-        // its canonical backfill) finds the appended maintained entry as
-        // its concrete twin and folds into it — one Opus 4.8 row, led by
-        // the Recommended marker, instead of a promoted alias row AND an
-        // appended duplicate with the same concrete name.
         assert!(!ids.contains(&"default"));
         assert_eq!(ids[0], "claude-opus-4-8");
-        // Remaining live entries keep the CLI's order. The pinned Fable
-        // id is normalized to its base id (`claude-fable-5`).
         assert_eq!(&ids[1..4], &["claude-fable-5", "sonnet", "haiku"]);
-        // Every maintained Opus version stays selectable.
         for opus in ["claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-opus-4-5"] {
             assert!(ids.contains(&opus), "{opus} should be appended");
         }
@@ -2175,14 +1768,8 @@ mod tests {
             1,
             "the alias fold must not leave a duplicate Opus 4.8 row"
         );
-        // Families already live must NOT be duplicated from the
-        // maintained list (the maintained `claude-sonnet-4-6` /
-        // `claude-haiku-4-5` ids stay out because the alias rows cover
-        // those families).
         assert!(!ids.contains(&"claude-sonnet-4-6"));
         assert!(!ids.contains(&"claude-haiku-4-5"));
-        // The folded twin keeps its precise maintained metadata and
-        // inherits the Recommended marker from the alias it absorbed.
         let opus48 = caps.models.iter().find(|m| m.id == "claude-opus-4-8").unwrap();
         assert_eq!(opus48.label, "Claude Opus 4.8");
         assert_eq!(opus48.default_effort.as_deref(), Some("high"));
@@ -2195,8 +1782,6 @@ mod tests {
 
     #[test]
     fn sdk_merge_does_not_append_a_family_the_live_roster_already_has() {
-        // If a future CLI lists Opus again (alias or full id), the
-        // maintained Opus entries must not duplicate it.
         let live = vec![sdk_model("opus", "Opus", &["low", "medium", "high"], Some(true), None)];
         let caps = build_capabilities_from_sdk(live);
         let opus_rows = caps
@@ -2214,12 +1799,8 @@ mod tests {
         assert_eq!(caps.models[0].label, "claude-opus-9-9");
     }
 
-    // ── Description backfill (resolved-version blurbs) ────────────────
-
     #[test]
     fn every_maintained_model_has_a_description() {
-        // Contract: no current Claude model may serve `description: None`
-        // to the picker — the frontend renders it in the row subtitle.
         for model in models() {
             assert!(
                 model.description.as_deref().is_some_and(|d| !d.trim().is_empty()),
@@ -2231,11 +1812,6 @@ mod tests {
 
     #[test]
     fn sdk_merge_alias_rows_backfill_version_bearing_description() {
-        // The deployed CLI reports its roster under alias ids with short
-        // display names and — on some builds — no `description`. Each
-        // alias row must backfill a resolved-version + blurb description
-        // from its canonical maintained entry so the picker shows what
-        // the alias actually runs. `default` resolves like `opus`.
         let live = vec![
             sdk_model(
                 "default",
@@ -2268,10 +1844,6 @@ mod tests {
                 .find(|m| m.id == id)
                 .unwrap_or_else(|| panic!("{id} row must exist"))
         };
-        // The backfilled version now lives in the promoted LABEL; the
-        // description keeps only the blurb. `default` resolves to the
-        // same concrete model as `opus`, so it folds into that twin,
-        // which leads the list with the Recommended marker.
         assert!(caps.models.iter().all(|m| m.id != "default"));
         assert_eq!(caps.models[0].id, "opus");
         assert_eq!(caps.models[0].label, "Claude Opus 4.8");
@@ -2313,7 +1885,6 @@ mod tests {
         let caps = build_capabilities_from_sdk(live.models);
         let label = |id: &str| caps.models.iter().find(|m| m.id == id).unwrap().label.as_str();
 
-        // `default` resolves to the same model and folds into `opus`.
         assert!(caps.models.iter().all(|m| m.id != "default"));
         assert_eq!(caps.models[0].id, "opus");
         assert_eq!(caps.models[0].label, "Claude Opus 5.5");
@@ -2327,10 +1898,6 @@ mod tests {
 
     #[test]
     fn default_row_resolves_its_currently_clause() {
-        // The CLI describes its `default` row as "Use the default model
-        // (currently Opus 5.5)". That clause is the live answer; the
-        // maintained canonical table (Opus 4.8) must not win over it, or
-        // the label contradicts its own tooltip.
         let live: ListModelsResponse = serde_json::from_value(json!({ "models": [
             { "value": "default", "displayName": "Default (recommended)",
               "description": "Use the default model (currently Opus 5.5)" },
@@ -2341,7 +1908,6 @@ mod tests {
         ]}))
         .unwrap();
         let caps = build_capabilities_from_sdk(live.models);
-        // Resolves to the same model as `opus`, so it folds into that twin.
         assert!(caps.models.iter().all(|m| m.id != "default"));
         assert_eq!(caps.models[0].id, "opus");
         assert_eq!(caps.models[0].label, "Claude Opus 5.5");
@@ -2382,9 +1948,6 @@ mod tests {
 
     #[test]
     fn sdk_merge_full_id_rows_keep_blurb_only_description() {
-        // A full-id row's label already carries the version
-        // ("Claude Opus 4.8"), so its description must stay the bare
-        // blurb — no version duplication.
         let live = vec![
             sdk_model(
                 "claude-opus-4-8",
@@ -2413,12 +1976,6 @@ mod tests {
 
     #[test]
     fn sdk_description_wins_verbatim_over_backfill() {
-        // When the deployed CLI supplies its own description (the common
-        // case — it packs the resolved version + blurb in there), that
-        // string wins over any maintained / alias backfill as the SOURCE:
-        // the promoted label carries the CLI's version ("Opus 4.9" — NOT
-        // the canonical map's stale 4.8), and the description keeps the
-        // CLI's blurb.
         let sdk = SdkModelInfo {
             value: "opus".into(),
             display_name: "Opus".into(),
@@ -2443,13 +2000,9 @@ mod tests {
         assert_eq!(canonical_id_for_alias("fable"), Some("claude-fable-5"));
         assert_eq!(canonical_id_for_alias("sonnet"), Some("claude-sonnet-4-6"));
         assert_eq!(canonical_id_for_alias("haiku"), Some("claude-haiku-4-5"));
-        // Case-insensitive.
         assert_eq!(canonical_id_for_alias("OPUS"), Some("claude-opus-4-8"));
-        // Full ids and unknown ids are not aliases.
         assert_eq!(canonical_id_for_alias("claude-opus-4-8"), None);
         assert_eq!(canonical_id_for_alias("mystery"), None);
-        // Every alias must resolve to an id that exists in the maintained
-        // table, so backfill can never point at a missing entry.
         let maintained: std::collections::HashSet<String> =
             models().into_iter().map(|m| m.id).collect();
         for (alias, canonical) in ALIAS_CANONICAL_IDS {
@@ -2460,21 +2013,14 @@ mod tests {
         }
     }
 
-    // ── Numeric context windows ──
-
     #[test]
     fn context_window_options_carry_their_numeric_size() {
-        // The label is for humans; `context_window_tokens` is what
-        // seeds the context meter's denominator at first paint.
         assert_eq!(ctx_200k().context_window_tokens, Some(200_000));
         assert_eq!(ctx_1m_default().context_window_tokens, Some(1_000_000));
     }
 
     #[test]
     fn every_offered_context_window_states_a_number() {
-        // A picker option with no number would leave the meter unable
-        // to seed a denominator for a window the registry demonstrably
-        // knows the size of.
         let caps = claude_fallback_capabilities();
         for model in &caps.models {
             for option in &model.context_window_options {
@@ -2490,10 +2036,6 @@ mod tests {
 
     #[test]
     fn models_leave_max_context_tokens_unset() {
-        // Claude's window is a property of the *selected option*, not
-        // the model, so the number lives there. Models with no picker
-        // have no window stated anywhere — and a guess is worse than
-        // `None`, which degrades to a bare token count.
         let caps = claude_fallback_capabilities();
         for model in &caps.models {
             assert!(

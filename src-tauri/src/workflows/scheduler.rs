@@ -11,13 +11,6 @@ use tokio::{sync::watch, task::JoinSet};
 
 use super::*;
 
-/// Returning a known disposition certifies execution has stopped. Unknown
-/// keeps its admission/write holds; a successful provider interrupt alone is
-/// insufficient evidence for a known disposition.
-/// Before spawning a process or beginning any external execution, a driver
-/// must durably commit external_ref intent using record_external_ref. Newly
-/// claimed attempts persist this contract; recovery may infer zero execution
-/// from an absent reference only after exclusive prior-owner handoff.
 #[async_trait]
 pub trait WorkflowDriver: Send + Sync {
     async fn execute(
@@ -126,7 +119,6 @@ fn sample(schema: &Value, depth: usize) -> Value {
 }
 
 impl WorkflowService {
-    /// Claiming commits dispatch intent before the driver sees any work.
     pub fn claim_next(&self) -> Result<Option<Dispatch>, String> {
         if self.inner.shutdown_requested.load(Ordering::SeqCst) {
             return Ok(None);
@@ -168,7 +160,6 @@ impl WorkflowService {
                 if let Some(route)=run.spec.routes.iter().find(|r|r.id==attempt.route_id) {*counts.entry(route.provider.to_ascii_lowercase()).or_default()+=1;}
                 counts
             });
-            // Give other runs a turn rather than monopolizing the global pool.
             let mut order:Vec<usize>=(0..runs.len()).collect();
             order.sort_by_key(|i|(active.iter().filter(|(r,_,_)|r.id==runs[*i].id).count(),runs[*i].updated_at_ms));
             let mut selected=None;
@@ -200,7 +191,6 @@ impl WorkflowService {
                 }
                 if selected.is_some(){break;}
             }
-            // Drop borrowed active census before modifying the selected snapshot.
             drop(active);
             if self.inner.shutdown_requested.load(Ordering::SeqCst) {
                 tx.commit().map_err(|e|e.to_string())?;return Ok((None,changes));
@@ -272,8 +262,6 @@ impl WorkflowService {
         self.finish(dispatch, report, false)
     }
 
-    /// Host executors may resolve an ambiguous attempt only using actual
-    /// native-session/process or immutable-artifact evidence, never a retry.
     pub fn reconcile_attempt(
         &self,
         dispatch: &Dispatch,
@@ -486,16 +474,11 @@ impl WorkflowService {
             .is_none_or(|a| a.id != dispatch.attempt_id || a.cancel_requested)
     }
 
-    /// One driver per service. Its handles stay owned until a terminal report;
-    /// process interruption is intentionally not translated into fake success.
     pub async fn run_driver(&self, driver: Arc<dyn WorkflowDriver>) -> Result<(), String> {
         let (_keepalive, shutdown) = watch::channel(false);
         self.run_driver_until(driver, shutdown).await
     }
 
-    /// Stop admission, revoke active authority, and keep execution futures
-    /// owned until they report. A caller may enforce its own shutdown deadline;
-    /// aborted or unknown executions remain durable reconciliation holds.
     pub async fn run_driver_until(
         &self,
         driver: Arc<dyn WorkflowDriver>,
@@ -555,7 +538,6 @@ impl WorkflowService {
                     return Ok(());
                 }
             }
-            // Load each active run once, even when it owns many workers.
             let snapshots: HashMap<String, Option<RunSnapshot>> = running
                 .values()
                 .map(|(dispatch, _)| dispatch.run_id.clone())

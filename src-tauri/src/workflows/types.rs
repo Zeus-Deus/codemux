@@ -206,8 +206,6 @@ pub struct AttemptSnapshot {
     pub finished_at_ms: Option<i64>,
     pub cancel_requested: bool,
     pub reserved_tokens: u64,
-    /// This dispatch requires durable external_ref intent before external work.
-    /// Legacy attempts do not establish that absence of a reference means zero execution.
     #[serde(default)]
     pub external_execution_fenced: bool,
     pub external_ref: Option<Value>,
@@ -231,8 +229,6 @@ pub struct TaskSnapshot {
     pub result: Option<Value>,
     pub error: Option<String>,
     pub waiting_for: Vec<String>,
-    /// Successful child results consumed by a coordinator, retained after a
-    /// yield or completion so replacement revokes downstream acceptance.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub accepted_dependencies: std::collections::BTreeMap<String, u64>,
     pub messages: Vec<String>,

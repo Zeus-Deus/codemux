@@ -130,8 +130,6 @@ async fn ssh_command(target: &str, remote: &str) -> Result<tokio::process::Comma
         .map_err(|error| TransportError::BeforeSend(error.to_string()))
 }
 
-/// Actual production dispatch owner, shared with explicit offline CLI fixtures.
-/// Leases exist only inside synchronous spawn/poll closures, never across await.
 pub(crate) async fn dispatch_command(mut command:tokio::process::Command,bytes:Vec<u8>,guard:Option<std::sync::Arc<dyn crate::json_rpc_child::dispatch::DispatchGuard>>)->Result<Value,TransportError> {
     use std::{pin::Pin,task::Poll};
     use tokio::io::AsyncWrite;
@@ -170,12 +168,10 @@ pub(crate) async fn dispatch_command(mut command:tokio::process::Command,bytes:V
                     write()
                 }).await.map_err(|e|e.to_string())?;
                 if n==0 {return Err("Task stdin accepted zero bytes".into());}
-                // A positive write admits this frame; finish it, never start
-                // a new one under stale authority. This child owns one request.
                 offset+=n;
             }
             stdin.shutdown().await.map_err(|e|e.to_string())?;
-            drop(stdin); // ChildStdin shutdown alone does not close the pipe.
+            drop(stdin);
             Ok::<(),String>(())
         };
         let ((),out,err,status)=tokio::try_join!(writing,bounded(stdout,2*1024*1024),bounded(stderr,16384),async {child.wait().await.map_err(|e|e.to_string())})?;
@@ -184,8 +180,6 @@ pub(crate) async fn dispatch_command(mut command:tokio::process::Command,bytes:V
     };
     let outcome=tokio::time::timeout(Duration::from_secs(50),exchange).await.map_err(|_|"Task request timed out; remote execution may continue".to_string()).and_then(|r|r);
     if outcome.is_err() {let _=child.kill().await;let _=child.wait().await;}
-    // Once spawn succeeded, all failures remain Unknown, even zero-byte guard
-    // refusal: the remote command may already have begun executing.
     outcome.map_err(TransportError::Unknown)
 }
 
