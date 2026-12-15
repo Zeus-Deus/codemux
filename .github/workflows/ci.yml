@@ -201,6 +201,10 @@ jobs:
       - name: Frontend tests
         run: npm run test
 
+      - name: Exercise mock UI journeys
+        if: runner.os == 'Linux'
+        run: npm run verify:feature -- --browser
+
       - name: Build frontend
         # The rust job normally builds `dist/`. When the path filter skips it,
         # build here so a pure frontend change still proves `vite build` works.
