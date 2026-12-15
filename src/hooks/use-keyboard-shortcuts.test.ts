@@ -22,6 +22,7 @@ vi.mock("@/components/overlays/interface-size-hud", () => ({
 }));
 
 import { toast } from "sonner";
+import { mockMobileLayout } from "@/components/mobile/test-layout";
 import { dispatch } from "./use-keyboard-shortcuts";
 import { announceInterfaceSize } from "@/components/overlays/interface-size-hud";
 import { useSyncedSettingsStore } from "@/stores/synced-settings-store";
@@ -35,6 +36,7 @@ import {
   activatePane,
   activateTab,
   activateWorkspace,
+  createTab,
   runProjectDevCommand,
   undockBrowserFromRightPanel,
 } from "@/tauri/commands";
@@ -594,7 +596,7 @@ describe("use-keyboard-shortcuts dispatch — toggleRightPanel", () => {
     useAppStore.setState({
       appState: {
         active_workspace_id: "ws-1",
-        workspaces: [{ workspace_id: "ws-1", surfaces: [] }],
+        workspaces: [{ workspace_id: "ws-1", project_root: "/repo", surfaces: [] }],
         agent_browser_sessions: [
           { workspace_id: "ws-1", right_panel_docked: browserDocked },
         ],
@@ -605,6 +607,38 @@ describe("use-keyboard-shortcuts dispatch — toggleRightPanel", () => {
   beforeEach(() => {
     vi.mocked(undockBrowserFromRightPanel).mockClear();
     useUIStore.setState({ rightPanelTabs: {}, rightPanelPanes: {} });
+  });
+
+  it("uses the phone composer for both new agent shortcuts, including an already active draft", () => {
+    mockMobileLayout();
+    try {
+      seedWorkspace(false);
+      const drafts = useChatDraftStore.getState();
+      drafts.setActiveDraft(drafts.getOrCreateHomeDraft().draftId);
+      dispatch("newAgent");
+      expect(useUIStore.getState().showNewWorkspaceDialog).toBe(true);
+      useUIStore.getState().setShowNewWorkspaceDialog(false);
+      dispatch("newWorkspaceInProject");
+      expect(useUIStore.getState().newWorkspaceProjectDir).toBe("/repo");
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("reveals a new terminal on mobile without dismissing a tool opened while waiting", async () => {
+    mockMobileLayout();
+    try {
+      seedWorkspace(false);
+      const ui = useUIStore.getState();
+      ui.setRightPanelTab("ws-1", "files");
+      dispatch("newTab");
+      expect(createTab).toHaveBeenCalledWith("ws-1", "terminal");
+      await Promise.resolve();
+      expect(ui.getRightPanelTab("ws-1")).toBeNull();
+      ui.setRightPanelTab("ws-1", "files");
+      dispatch("newTab");
+      ui.setRightPanelTab("ws-1", "changes");
+      await Promise.resolve();
+      expect(ui.getRightPanelTab("ws-1")).toBe("changes");
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it("undocks the agent browser when it collapses the panel", () => {

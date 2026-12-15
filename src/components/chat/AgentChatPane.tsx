@@ -4162,7 +4162,7 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
     () =>
       conversationWritable
         ? approvalOccupant(messages, {
-            onRespond: (requestId, decision) => {
+            onRespond: mobile ? undefined : (requestId, decision) => {
               void handleRespond(requestId, decision);
             },
             onJump: (itemId) =>
@@ -4172,7 +4172,7 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
               })),
           })
         : null,
-    [conversationWritable, messages, handleRespond],
+    [conversationWritable, messages, handleRespond, mobile],
   );
   // Composer shortcuts: steer with the first live queued turn, or load the
   // newest queued turn into the composer.
@@ -4230,6 +4230,7 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
       queue={
         showQueue ? (
           <QueuedTurnsList
+            mobile={mobile}
             threadId={threadId}
             provider={provider}
             queued={queued}
@@ -4427,7 +4428,7 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
       belowComposerSlot={mobile ? undefined : contextRow}
       onSteerNextQueued={queued.length ? steerNextQueued : undefined}
       onEditLastQueued={queued.length ? editLastQueued : undefined}
-      submitHint={queueEditor.editingId ? "Enter to save the queued message · Esc to cancel" : null}
+      onCancelQueueEdit={queueEditor.editingId ? queueEditor.cancel : undefined}
       submitWhenEmpty={queueEditor.editingHasImages}
       stripSlot={importResumeNotice || !conversationWritable ? (
         <>{stripEl}{importResumeNotice}{!conversationWritable && conversationCheckNotice}</>
@@ -4577,7 +4578,7 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
               onSendQueuedNow={conversationWritable ? handleSendQueuedNow : () => {}}
               onSteerQueued={conversationWritable && capabilities?.supports_steering ? handleSteerQueued : undefined}
               turnCheckpointByNonce={turnCheckpointByNonce}
-              onRevertTurn={conversationWritable ? handleRequestTurnRevert : undefined}
+              onRevertTurn={conversationWritable && !isRemoteClient() ? handleRequestTurnRevert : undefined}
               revertingTurnIndex={revertingTurnIndex}
               onEnterSubagent={handleEnterSubagent}
               workspaceId={workspaceIdForPane}
@@ -4602,6 +4603,9 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
             data-composer-region=""
             className="pointer-events-none absolute inset-x-0 bottom-0 z-10 pt-3.5"
           >
+            {/* One stack in a bottom-anchored scroller on short screens.
+                The input and Send stay reachable as pending cards grow. */}
+            <div className={mobile ? "shrink-0" : "contents"}>
             {conversationWritable && pendingInputPanelEl}
             {conversationWritable && (
               <SecretRequestPanel requests={secretRequests} />
@@ -4630,6 +4634,7 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
               <MobileComposerChips workspaceId={paneWorkspaceId} />
             )}
             {composerEl}
+            </div>
           </div>}
         </>
       )}

@@ -241,8 +241,7 @@ function PrRowImpl({
         rowTone,
       )}
     >
-      {/* Titles never wrap: a two-line title pushes the row below it off
-          the fold and makes every row a different height. */}
+      {/* Desktop keeps a single line. Narrow touch layouts allow two. */}
       <div
         className={cn(
           "flex min-w-0 items-baseline gap-2",
@@ -297,7 +296,7 @@ function PrRowImpl({
         )}
       </span>
 
-      <div className="flex min-w-0 items-center gap-2 text-label text-subtle-foreground">
+      <div data-pr-row-meta className="flex min-w-0 items-center gap-2 text-label text-subtle-foreground">
         {/* A closed or merged draft reads as closed or merged: where it
             ended up says more than what it was. */}
         {row.is_draft && !label ? (
@@ -326,7 +325,7 @@ function PrRowImpl({
           {ref}
         </span>
         <HostMark kind={row.providerKind} />
-        <span className="min-w-0 flex-1 truncate">
+        <span data-pr-row-repo className="min-w-0 flex-1 truncate">
           {row.repo}
           {row.author && ` · ${row.author}`}
           {existingWorkspaceId && " · checked out"}

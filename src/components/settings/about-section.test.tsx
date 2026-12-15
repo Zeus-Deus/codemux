@@ -115,6 +115,14 @@ describe("AboutSection", () => {
     expect(openUrl).toHaveBeenCalledWith("https://github.com/Zeus-Deus/codemux/releases");
   });
 
+  it("explains where to install an update on a paired phone", () => {
+    remoteClient = true;
+    publish({ isRemote: true, state: "update-available", updateVersion: "0.24.0" });
+    render(<AboutSection />);
+    expect(screen.getByText(/Install it on the paired desktop/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Update desktop" })).toBeNull();
+  });
+
   it("offers the restart once an update is installed", () => {
     const installAndRestart = vi.fn();
     publish({ state: "ready", installAndRestart });

@@ -2,6 +2,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { mockMobileLayout } from "@/components/mobile/test-layout";
+import { useMobileNavigationStore } from "@/stores/mobile-navigation-store";
 
 // ── Mocks ──
 //
@@ -86,6 +88,21 @@ beforeEach(() => {
 });
 
 describe("EmptyWorkspaceState — delete/close affordance", () => {
+  it("offers the session picker and file browser on an empty phone workspace", async () => {
+    mockMobileLayout();
+    try {
+      setActiveWorkspace({ worktree_path: "/projects/demo" });
+      render(<EmptyWorkspaceState />);
+      expect(screen.queryByRole("button", { name: "Open in editor" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Delete workspace" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Browse files" })).toBeVisible();
+      await userEvent.click(screen.getByRole("button", { name: "Start a session" }));
+      expect(useMobileNavigationStore.getState().sheet).toBe("sessions");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   // Primary checkout / plain folder / Home: worktree_path is null. A
   // destructive close would be refused by the backend guard, so the UI must
   // issue a plain non-destructive close instead. A protected root has a

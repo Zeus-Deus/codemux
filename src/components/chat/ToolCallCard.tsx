@@ -2,6 +2,7 @@ import { codemuxToolName, launchedChatId } from "@/lib/agent-chat/codemux-tool-p
 import { openDelegatedChat } from "./delegation-actions";
 import { isWorkspaceLaunchCall, workspaceLaunchFailed } from "@/lib/agent-chat/workspace-launch";
 import { Kbd } from "@/components/ui/kbd";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { HermesPermissionOptions, isExactOptionPermission, hermesPermissionAllowed } from "./HermesPermissionOptions";
 import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, X } from "lucide-react";
@@ -369,6 +370,7 @@ function ApprovalFooter({
   const [reason, setReason] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
   const allowRef = useRef<HTMLButtonElement | null>(null);
+  const mobile = useMobileLayout();
   // Synchronous in-flight guard. The parent flips
   // `approval.resolution` to `responding` after the IPC round-trips,
   // but rapid double-clicks can fire `handleAllow` (or `confirmDeny`)
@@ -396,7 +398,7 @@ function ApprovalFooter({
   // composer, even an empty one, is where the user is about to type, and
   // an Enter landing on Allow there would approve by accident.
   useEffect(() => {
-    if (autoFocusedRequests.has(requestId)) return;
+    if (mobile || autoFocusedRequests.has(requestId)) return;
     autoFocusedRequests.add(requestId);
     // Only recent requests can remount; keep the set bounded.
     if (autoFocusedRequests.size > 64) {
@@ -406,7 +408,7 @@ function ApprovalFooter({
     const active = document.activeElement;
     if (active && active !== document.body) return;
     allowRef.current?.focus({ preventScroll: true });
-  }, [requestId]);
+  }, [requestId, mobile]);
 
   const handleAllow = (
     scope: PermissionScope,
@@ -528,6 +530,7 @@ function ApprovalFooter({
             </DropdownMenuTrigger>
             <DropdownMenuContent
               align="start"
+              data-approval-menu
               className={cn("text-label", claudeRules ? "w-80" : "w-48")}
             >
               {!claudeRules && (

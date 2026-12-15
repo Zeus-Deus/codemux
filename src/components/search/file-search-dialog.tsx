@@ -6,6 +6,7 @@ import {
   DialogDescription,
   DIALOG_CRISP_POSITION,
 } from "@/components/ui/dialog";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { cn } from "@/lib/utils";
 import { Eyebrow } from "@/components/ui/eyebrow";
 import { FileTypeIcon } from "@/components/icons/file-type-icon";
@@ -18,6 +19,7 @@ import { openEditorTab } from "@/lib/open-editor-tab";
 import { basename } from "@/lib/path";
 import {
   MatchHighlight,
+  openMobileSearchResult,
   ResultCapNotice,
   SearchFooter,
   SearchQueryInput,
@@ -62,6 +64,7 @@ function openEditorPaths(cwd: string): string[] {
 }
 
 export function FileSearchDialog() {
+  const mobile = useMobileLayout();
   const open = useUIStore((s) => s.showFileSearch);
   const setOpen = useUIStore((s) => s.setShowFileSearch);
   // Subscribe only to cwd (a primitive string) instead of the whole
@@ -172,7 +175,9 @@ export function FileSearchDialog() {
         // "Open file…" from the right panel's `+` menu targets the deck:
         // the pick becomes a closable doc pane there instead of yanking
         // the user to a main-area editor tab.
-        if (useUIStore.getState().fileSearchTarget === "right-panel") {
+        if (mobile) {
+          openMobileSearchResult(ws.workspace_id, fullPath);
+        } else if (useUIStore.getState().fileSearchTarget === "right-panel") {
           openRightPanelDoc(ws.workspace_id, fullPath);
         } else {
           await openEditorTab(ws.workspace_id, ws.tabs, fullPath);
@@ -182,10 +187,11 @@ export function FileSearchDialog() {
       }
       setOpen(false);
     },
-    [cwd, setOpen],
+    [cwd, setOpen, mobile],
   );
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing || (mobile && e.target !== inputRef.current)) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
       setSelectedIndex((i) => Math.min(i + 1, items.length - 1));
@@ -221,7 +227,7 @@ export function FileSearchDialog() {
        *  which landed on the search input's top-right corner because the
        *  content here is `p-0` rather than the `p-4` that button assumes. */}
       <DialogContent
-        className={cn(DIALOG_CRISP_POSITION, "gap-0 overflow-hidden p-0")}
+        className={cn(DIALOG_CRISP_POSITION, "mobile-search-dialog gap-0 overflow-hidden p-0")}
         showCloseButton={false}
         motion="quick"
         onKeyDown={handleKeyDown}
@@ -238,6 +244,7 @@ export function FileSearchDialog() {
           />
         </div>
         <div
+          data-search-results
           ref={listRef}
           className={cn("max-h-[50vh] overflow-y-auto p-1.5", staleListClass(loading))}
         >

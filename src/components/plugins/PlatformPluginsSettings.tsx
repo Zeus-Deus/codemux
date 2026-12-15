@@ -130,7 +130,7 @@ export function PlatformPluginsSection() {
         description="Each runs in its own background process and reaches Codemux only through the permissions you grant. It is still trusted code running as your user, with your access to files and the network."
         className="mb-3 [&_h3]:whitespace-nowrap"
         action={
-          <div className="flex items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1">
             <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={() => void refreshPlatformCatalogue()}>
               <RefreshCw />
               Refresh

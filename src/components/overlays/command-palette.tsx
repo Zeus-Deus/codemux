@@ -1,4 +1,7 @@
 import { Kbd } from "@/components/ui/kbd";
+import { useMobileNavigationStore } from "@/stores/mobile-navigation-store";
+import { useChatDraftStore } from "@/stores/chat-draft-store";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { ScrollEdgeFade, useScrollEdges } from "@/components/ui/scroll-edge-fade";
 import { useContributions } from "@/contrib/react/use-contributions";
 import { PALETTE_AREA } from "@/sdk/areas";
@@ -229,6 +232,7 @@ interface PaletteCommand {
 }
 
 interface CommandContext {
+  mobile: boolean;
   inboxLoaded: boolean;
   workspace: WorkspaceSnapshot | null;
   activePaneId: string | undefined;
@@ -351,6 +355,17 @@ const WORKSPACE_COMMANDS: PaletteCommand[] = ([
   },
 ] satisfies PaletteCommand[]).map((command) => ({ ...command, requiresWorkspace: true, workspaceScoped: true }));
 
+// The phone presents a single pane. Sessions handles tab and split selection
+// and confirms closing the specific editor or running job the user chose.
+const DESKTOP_CHROME_COMMANDS = new Set([
+  "toggle-sidebar", "toggle-sidebar-view", "toggle-workspace-details",
+  "toggle-preset-bar", "open-launcher", "toggle-right-panel",
+  "split-right", "split-down", "close-pane", "zoom-pane",
+  "focus-pane-left", "focus-pane-right", "focus-pane-up", "focus-pane-down",
+  "focus-next-pane", "focus-prev-pane", "close-tab", "next-tab", "prev-tab",
+  "new-agent",
+]);
+
 /** Exported so a test can hold the catalogue to the keybind registry. */
 export const PALETTE_COMMANDS: PaletteCommand[] = [
   { id: "open-launcher", label: "Launch an agent…", icon: Bot, actionId: "openLauncher", keywords: "agent chat new start" },
@@ -368,7 +383,7 @@ export const PALETTE_COMMANDS: PaletteCommand[] = [
     id: "new-workspace",
     label: "Create new workspace",
     icon: Plus,
-    keywords: "add",
+    keywords: "add new agent chat",
     run: () => useUIStore.getState().setShowNewWorkspaceDialog(true),
   },
   { id: "open-project", label: "Open project…", icon: FolderOpen, actionId: "openProject", keywords: "folder directory" },
@@ -393,6 +408,7 @@ export const PALETTE_COMMANDS: PaletteCommand[] = [
     actionId: "runDevCommand",
     keywords: "server start npm",
     requiresWorkspace: true,
+    available: () => !isRemoteClient(),
   },
   { id: "next-workspace", label: "Next workspace", icon: ArrowRight, actionId: "nextWorkspace" },
   { id: "prev-workspace", label: "Previous workspace", icon: ArrowLeft, actionId: "prevWorkspace" },
@@ -405,10 +421,28 @@ export const PALETTE_COMMANDS: PaletteCommand[] = [
   },
 
   // Search
-  { id: "file-search", label: "Find file by name", icon: Search, actionId: "fileSearch", keywords: "goto open" },
-  { id: "content-search", label: "Search in files", icon: Search, actionId: "contentSearch", keywords: "grep ripgrep find text" },
+  { id: "file-search", label: "Find file by name", icon: Search, actionId: "fileSearch", keywords: "goto open", requiresWorkspace: true },
+  { id: "content-search", label: "Search in files", icon: Search, actionId: "contentSearch", keywords: "grep ripgrep find text", requiresWorkspace: true },
 
   // Panes & tabs
+  {
+    id: "sessions",
+    label: "Switch or close a session",
+    icon: MessageSquareText,
+    keywords: "tabs panes split new chat terminal",
+    requiresWorkspace: true,
+    available: ({ mobile }) => mobile,
+    run: () => useMobileNavigationStore.getState().setSheet("sessions"),
+  },
+  {
+    id: "workspace-tools",
+    label: "Workspace tools",
+    icon: LayoutGrid,
+    keywords: "panel files changes tasks history subagents",
+    requiresWorkspace: true,
+    available: ({ mobile }) => mobile,
+    run: () => useMobileNavigationStore.getState().setSheet("tools"),
+  },
   { id: "split-right", label: "Split pane right", icon: SplitSquareHorizontal, actionId: "splitPaneRight", requiresWorkspace: true },
   { id: "split-down", label: "Split pane down", icon: SplitSquareVertical, actionId: "splitPaneDown", requiresWorkspace: true },
   { id: "close-pane", label: "Close pane", icon: X, actionId: "closePane", requiresWorkspace: true },
@@ -434,6 +468,7 @@ export const PALETTE_COMMANDS: PaletteCommand[] = [
     label: "Focus next pane",
     icon: LayoutGrid,
     requiresWorkspace: true,
+    available: () => !isRemoteClient(),
     run: () => void cyclePane(1).catch(reportFailure("Couldn't focus the next pane")),
   },
   {
@@ -441,6 +476,7 @@ export const PALETTE_COMMANDS: PaletteCommand[] = [
     label: "Focus previous pane",
     icon: LayoutGrid,
     requiresWorkspace: true,
+    available: () => !isRemoteClient(),
     run: () => void cyclePane(-1).catch(reportFailure("Couldn't focus the previous pane")),
   },
   {
@@ -449,8 +485,9 @@ export const PALETTE_COMMANDS: PaletteCommand[] = [
     icon: Globe,
     keywords: "web preview localhost",
     requiresWorkspace: true,
-    run: ({ activePaneId }) => {
-      if (activePaneId) void createBrowserPane(activePaneId).catch(reportFailure("Couldn't open a browser pane"));
+    run: ({ mobile, workspace, activePaneId }) => {
+      if (mobile && workspace) useUIStore.getState().setRightPanelTab(workspace.workspace_id, "browser");
+      else if (activePaneId) void createBrowserPane(activePaneId).catch(reportFailure("Couldn't open a browser pane"));
     },
   },
 
@@ -599,9 +636,7 @@ export function CommandPalette({ open, onOpenChange }: Props) {
       // Summoned from the keyboard many times a day, so it fades in at once
       // rather than dropping in.
       motion="quick"
-      // Mobile's generic dialog rule centers at mid-screen; this top-anchored
-      // palette must instead leave room for its reserved results and keyboard.
-      className="top-24 w-full gap-0 rounded-xl! p-0 sm:max-w-[640px] in-[[data-mobile]]:top-[calc(var(--mobile-top,0px)+12px)]! in-[[data-mobile]]:p-0!"
+      className="mobile-search-dialog top-24 w-full gap-0 rounded-xl! p-0 sm:max-w-[640px]"
     >
       {/* Radix unmounts dialog content while closed, so the body's stores,
           clock, and avatar loads cost nothing until the palette opens. */}
@@ -611,6 +646,10 @@ export function CommandPalette({ open, onOpenChange }: Props) {
 }
 
 function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }) {
+  const mobile = useMobileLayout();
+  const home = useMobileNavigationStore((s) => s.home);
+  const draft = useChatDraftStore((s) => s.activeDraftId);
+  const showWorkspaceCommands = !mobile || (!home && !draft);
   // Surfaces that mean "change the theme" hand the palette its own entry
   // query rather than reimplementing the list. Read-and-cleared on mount, so
   // the next plain ⌘K opens empty.
@@ -618,6 +657,10 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
     () => useUIStore.getState().takeCommandPaletteQuery() ?? "",
   );
   const query = useMemo(() => parsePaletteQuery(rawQuery), [rawQuery]);
+  // Touch has visible scope buttons. Keep prefixes in the shared query for
+  // ranking and keyboard shortcuts, but leave the editable field clean.
+  const prefix = mobile && query.mode === "commands" ? COMMAND_MODE_PREFIX
+    : mobile && query.mode === "prs" ? PR_MODE_PREFIX : "";
   // Shares its key with the sidebar badge's fetch, so `pr ` is answered
   // from rows that are already loaded rather than a fresh round trip.
   const prOverview = usePrOverview(query.mode === "prs");
@@ -777,6 +820,7 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
   );
   const commandContext = useMemo<CommandContext>(
     () => ({
+      mobile,
       inboxLoaded,
       workspace: activeWorkspace,
       activePaneId,
@@ -789,13 +833,14 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
         workspaceRows.find((r) => !r.parked && r.workspace.workspace_id !== activeWorkspaceId)
           ?.workspace.workspace_id ?? null,
     }),
-    [inboxLoaded, activeWorkspace, activePaneId, activeStatus, activeWorkspaceId, parkedIds, paneStatuses, workspaceRows],
+    [mobile, inboxLoaded, activeWorkspace, activePaneId, activeStatus, activeWorkspaceId, parkedIds, paneStatuses, workspaceRows],
   );
   const commandRows = useMemo<CommandRow[]>(
     () =>
       [...PALETTE_COMMANDS, ...pluginCommands]
-        .filter((c) => !c.requiresWorkspace || activeWorkspace !== null)
-        .filter((c) => !c.requiresChatImport || canImportChats)
+        .filter((c) => !c.requiresWorkspace || (showWorkspaceCommands && activeWorkspace !== null))
+        .filter((c) => !mobile || !DESKTOP_CHROME_COMMANDS.has(c.id))
+        .filter((c) => !c.requiresChatImport || (!mobile && canImportChats))
         .filter((c) => !c.available || c.available(commandContext))
         .map((command) => ({
           kind: "command" as const,
@@ -803,7 +848,7 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
           command,
           keys: command.actionId ? getKeysForAction(command.actionId) : "",
         })),
-    [activeWorkspace, getKeysForAction, pluginCommands, commandContext, canImportChats],
+    [activeWorkspace, getKeysForAction, pluginCommands, commandContext, canImportChats, mobile, showWorkspaceCommands],
   );
 
   // Per-viewer convenience: what this person ran lately, offered first in the
@@ -1357,20 +1402,26 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
       {/* Header */}
       <div className="flex h-12.5 flex-none items-center gap-2.5 px-3.5">
         <Search className="size-4 shrink-0 text-subtle-foreground" />
-        {commandsOnly && <ModeChip>Commands</ModeChip>}
-        {prsOnly && <ModeChip>Pull requests</ModeChip>}
-        {previewTheme && <ModeChip>Themes</ModeChip>}
+        {!mobile && commandsOnly && <ModeChip>Commands</ModeChip>}
+        {!mobile && prsOnly && <ModeChip>Pull requests</ModeChip>}
+        {!mobile && previewTheme && <ModeChip>Themes</ModeChip>}
         <CommandPrimitive.Input
           autoFocus
-          value={rawQuery}
+          autoCapitalize="off"
+          autoCorrect="off"
+          spellCheck={false}
+          enterKeyHint="go"
+          value={prefix ? rawQuery.trimStart().slice(prefix.length) : rawQuery}
           onValueChange={(value) => {
             selectionIntentRef.current = false;
-            setRawQuery(value);
+            setRawQuery(prefix + value);
           }}
-          placeholder={`Search workspaces, conversations, commands… (${COMMAND_MODE_PREFIX} for commands)`}
+          placeholder={mobile
+            ? commandsOnly ? "Find a command" : prsOnly ? "Find a pull request" : "Search Codemux"
+            : `Search workspaces, conversations, commands… (${COMMAND_MODE_PREFIX} for commands)`}
           className="h-8.5 min-w-0 flex-1 bg-transparent text-body-lg text-foreground outline-none placeholder:text-subtle-foreground"
         />
-        <Kbd>esc</Kbd>
+        {mobile ? <button type="button" className="mobile-cancel" onClick={close}>Cancel</button> : <Kbd>esc</Kbd>}
       </div>
 
       {/* Results */}
@@ -1504,28 +1555,51 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
           of the palette, because that is the only moment Esc does something
           other than close. Narrow screens wrap whole hints onto a second
           row instead of squeezing a label or pushing the count out. */}
-      <div className="flex min-h-9.5 flex-none flex-wrap items-center gap-x-4 gap-y-1 border-t border-line bg-background px-3.5 py-2">
-        {previewTheme ? (
-          <>
-            <KeyHint keys="↑↓" label="preview" />
-            <KeyHint keys="↵" label="keep it" />
-            <KeyHint keys="esc" label={`back to ${appliedTheme.label}`} />
-            <span className="ml-auto text-label text-subtle-foreground">
-              {previewTheme.id === OMARCHY_THEME_ID ? "follows this desktop" : "syncs to your account"}
-            </span>
-          </>
-        ) : (
-          <>
-            <KeyHint keys="↑↓" label="navigate" />
-            <KeyHint keys="↵" label="open" />
-            <KeyHint keys={COMMAND_MODE_PREFIX} label="commands" />
-            <KeyHint keys={PR_MODE_PREFIX.trim()} label="pull requests" />
-            <span className="ml-auto text-label tabular-nums text-subtle-foreground">
-              {resultCountLabel(totalShown)}
-            </span>
-          </>
-        )}
-      </div>
+      {mobile ? (
+        <div role="group" aria-label="Search scope" className="mobile-search-scopes">
+          {([
+            ["all", "All", ""],
+            ["commands", "Commands", COMMAND_MODE_PREFIX],
+            ["prs", "Pull requests", PR_MODE_PREFIX],
+          ] as const).map(([mode, label, prefix]) => (
+            <button
+              type="button"
+              key={mode}
+              aria-pressed={query.mode === mode}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                selectionIntentRef.current = false;
+                setRawQuery(prefix + query.needle);
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      ) : (
+        <div className="flex min-h-9.5 flex-none flex-wrap items-center gap-x-4 gap-y-1 border-t border-line bg-background px-3.5 py-2">
+          {previewTheme ? (
+            <>
+              <KeyHint keys="↑↓" label="preview" />
+              <KeyHint keys="↵" label="keep it" />
+              <KeyHint keys="esc" label={`back to ${appliedTheme.label}`} />
+              <span className="ml-auto text-label text-subtle-foreground">
+                {previewTheme.id === OMARCHY_THEME_ID ? "follows this desktop" : "syncs to your account"}
+              </span>
+            </>
+          ) : (
+            <>
+              <KeyHint keys="↑↓" label="navigate" />
+              <KeyHint keys="↵" label="open" />
+              <KeyHint keys={COMMAND_MODE_PREFIX} label="commands" />
+              <KeyHint keys={PR_MODE_PREFIX.trim()} label="pull requests" />
+              <span className="ml-auto text-label tabular-nums text-subtle-foreground">
+                {resultCountLabel(totalShown)}
+              </span>
+            </>
+          )}
+        </div>
+      )}
     </CommandPrimitive>
   );
 }
@@ -1655,7 +1729,7 @@ function WorkspaceItem({
       : formatElapsed(Math.max(0, now - row.activityAt));
   const branch = workspaceRowBranch(row.workspace);
   return (
-    <PaletteItem value={row.key} onSelect={onSelect}>
+    <PaletteItem className="palette-project-result" value={row.key} onSelect={onSelect}>
       <RowProjectTag name={row.projectName} path={row.projectPath} />
       <span
         className={cn(
@@ -1666,11 +1740,9 @@ function WorkspaceItem({
       >
         {row.workspace.title}
       </span>
-      {branch && (
-        <span className="min-w-0 shrink-[10] truncate font-mono text-caption text-subtle-foreground">
-          {branch}
-        </span>
-      )}
+      <span className={cn("palette-path min-w-0 shrink-[10] truncate font-mono text-caption text-subtle-foreground", !branch && "hidden")}>
+        {branch || row.projectName}
+      </span>
       <span className="flex-1" />
       {current && <span className="flex-none text-caption text-subtle-foreground">Current</span>}
       {row.status ? (
@@ -1704,12 +1776,12 @@ function ProjectItem({
   onSelect: () => void;
 }) {
   return (
-    <PaletteItem value={row.key} onSelect={onSelect}>
+    <PaletteItem className="palette-project-result" value={row.key} onSelect={onSelect}>
       <RowProjectTag name={row.group.projectName} path={row.group.projectPath} />
       <span className={cn("min-w-0 shrink text-foreground", TITLE_CLASS)}>
         {row.group.projectName}
       </span>
-      <span className="min-w-0 shrink-[10] truncate font-mono text-caption text-subtle-foreground">
+      <span className="palette-path min-w-0 shrink-[10] truncate font-mono text-caption text-subtle-foreground">
         {shortenPath(row.group.projectPath, homeDir)}
       </span>
       <span className="flex-1" />
@@ -1872,7 +1944,7 @@ const PR_CHECKS_STATUS = {
 function PrPaletteItem({ row, onSelect }: { row: PrRow; onSelect: () => void }) {
   const checks = row.checks ? PR_CHECKS_STATUS[row.checks as keyof typeof PR_CHECKS_STATUS] : undefined;
   return (
-    <PaletteItem value={`pr:${rowKey(row)}`} onSelect={onSelect}>
+    <PaletteItem className="palette-pr-result" value={`pr:${rowKey(row)}`} onSelect={onSelect}>
       <span className="w-9.5 flex-none font-mono text-caption tabular-nums text-muted-foreground">
         {providerRef(resolveProvider(row.providerKind), row.number)}
       </span>

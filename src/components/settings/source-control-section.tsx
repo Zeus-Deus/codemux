@@ -162,7 +162,7 @@ function ProviderRow({
       data-status={tone}
       className="py-2"
     >
-      <div className="flex min-w-0 items-center gap-2.5">
+      <div data-source-control-provider className="flex min-w-0 items-center gap-2.5">
         <Icon
           className={cn("size-3.5 shrink-0", tone === "inert" ? "text-subtle-foreground" : "text-muted-foreground")}
           aria-hidden

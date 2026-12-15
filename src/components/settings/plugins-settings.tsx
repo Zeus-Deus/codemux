@@ -1,3 +1,4 @@
+import { isRemoteClient } from "@/components/remote/is-remote-client";
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { FolderOpen, Github, MoreHorizontal, RefreshCw, Settings2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -233,6 +234,20 @@ function PluginRow({ record, actions }: { record: PluginRecord; actions: RowActi
 }
 
 export function PluginsSettings({ onOpenSettings }: { onOpenSettings?: (pluginId: string) => void } = {}) {
+  // The paired transport supports the platform catalogue. Legacy renderer
+  // plugins and their installer only run inside the desktop app.
+  if (isRemoteClient()) {
+    return (
+      <div>
+        <SectionHeader title="Plugins" description="Manage desktop plugins and local folders on your computer." />
+        <PlatformPluginsSection />
+      </div>
+    );
+  }
+  return <DesktopPluginsSettings onOpenSettings={onOpenSettings} />;
+}
+
+function DesktopPluginsSettings({ onOpenSettings }: { onOpenSettings?: (pluginId: string) => void }) {
   const records = usePluginsStore((s) => s.records);
   const installer = usePluginInstaller();
   const { confirm, dialog: confirmDialog } = useConfirm();

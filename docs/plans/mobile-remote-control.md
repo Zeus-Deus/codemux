@@ -1,20 +1,27 @@
 # Mobile remote control
 
-Implemented on `mobile-responsive-remote-control`, based on PR #391's independent-client work (8bcdbc11). This branch does not modify or merge any other open PR. The original PassPage prototype under `design/` remains separate from the production implementation.
+The first mobile release grew out of PR #391's independent-client work (8bcdbc11). The original PassPage prototype under `design/` remains separate from the production implementation.
 
 ## Using it
 
-Deploy the web bundle and an updated desktop together. On a phone, open the normal remote-control URL, including `https://app.codemux.org` for hosted access, authenticate and choose the desktop. Browsers below 1024 CSS pixels use the mobile shell. Native Tauri windows retain their desktop layout even when narrow.
+Open the remote-control URL in a browser. For hosted access, visit `https://app.codemux.org`, sign in and choose a desktop. For a direct connection, use the pairing link or code from your desktop. Installation is optional. The mobile layout applies below 1024 CSS pixels and up to 1376 pixels on touch-first devices without hover, so tablets can rotate without switching layouts. Native Tauri windows retain the desktop layout.
 
-- **Workspaces:** search, attention/working/settled filters, create, settle/unsettle, and open a workspace. Working or blocked agents resurface automatically. The Actions/Tools sheet includes rename, pin, mute, archive, projects, cloning, settings, automations and pull requests.
-- **New workspaces:** New opens the GUI chat composer directly: choose project, provider/model and checkout/worktree, then send the first prompt. Shared create-workspace commands route into the same mobile flow. The mobile add menu offers New chat, Terminal and Browser, without CLI presets or Shift-click behavior. Existing CLI sessions remain accessible. Desktop creation behavior is unchanged.
-- **Development:** existing providers, models, prompt composer, approvals, images, agent tasks, subagents, file explorer/editor, changes and review remain the shared production components. Phone navigation shows one tool or split pane at a time. A single compact header replaces the persistent tabs and bottom navigation: tap the title for Sessions, or Tools for files, changes and workspace details. Tool panels overlay the mounted conversation without changing its width, preserving drafts and virtualized row measurements. Workspace, tab and pane selection belong to the browser; files, running agents and other mutations remain shared with the desktop.
-- **Terminals:** touch keys and an explicit keyboard button. By default the phone follows the desktop terminal dimensions with scrolling. “Fit to phone” explicitly resizes the shared PTY; another viewer can also resize it. Remote browser previews follow the host viewport instead of resizing the agent browser on mount.
-- **Connection loss:** the composer retains editable drafts and blocks submission until reconnected. The application needs a live desktop connection for work; installing it does not turn the phone into an agent host.
+- **Workspaces** opens with search and the All, Needs you, Working and Settled filters. Search by workspace, project or branch. The list remembers your place when you return. Unsent new chats appear under All. Tap a draft to continue it or use its discard action to remove it after confirmation.
+- **New workspace** opens a chat. Choose a project, model and checkout or worktree, then send the first prompt. Use Actions to create a project, clone a repository, or open Settings, Automations, Devices, Usage and pull requests.
+- **Sessions** opens when you tap the workspace title. Switch or close a session, start a chat, or open a terminal or browser. Existing CLI sessions are available here too.
+- **Workspace tools** opens from the ellipsis. Use History to find a prompt, Files to edit and save a file, or Changes to review a diff. The browser Back action follows the same path as the header arrow, from a file to Files, then back to the chat and the workspace list. Drag a sheet down by its header to dismiss it.
+- **Typing** keeps the composer above the keyboard. On short screens, dismiss the keyboard with the header button to see the full set of project and composer controls. Pinch zoom stays available.
+- **Attachments** lets you review multiple images together. Tap the thumbnail stack to open the list, tap an image to preview it or use its remove button. If a transfer fails, tap the error icon and choose Retry upload after reconnecting. Retrying an upload leaves the prompt unsent.
+- **Terminal** follows the desktop size by default. Tap Keyboard to type, Fit to resize the shared terminal to your phone, or Follow to resume following the desktop. Other viewers can also resize the terminal. Browser previews likewise use the desktop browser's viewport.
+- **Connection loss** leaves your prompt editable and disables Send until the connection returns. If the app starts offline, the reconnect page retries when the browser comes online. Agents run on the connected desktop.
+
+The browser has its own workspace, session and pane selection. Files, terminal processes, agent actions and shared settings affect the desktop. The remote interface hides controls that require desktop-only permissions.
+
+With browser storage available, new-workspace drafts persist locally. Existing conversations keep unsent text across reloads in the same tab. Hosted drafts are separated by desktop. When upgrading from a version that shared drafts across desktops, the first desktop you connect to keeps the previous drafts. Check the target before sending. Save file edits before reloading. Staged attachments and review replies are held in memory.
 
 ## Installation and notifications
 
-The bell menu and Settings → Notifications explain installation and offer an explicit notification opt-in. No permission prompt is triggered by incoming agent events.
+Open the bell on Workspaces or go to Settings → Notifications. Choose the alerts you want, tap **Enable notifications**, approve the browser prompt and tap **Send test notification**. Keep Codemux running on your desktop for background alerts. Incoming events never request permission.
 
 **iOS/iPadOS:** Share → Add to Home Screen, then open the installed icon and enable notifications. Web Push requires iOS/iPadOS 16.4 or later and a supported Home Screen web app. No Apple Developer account or native app build is involved. [WebKit platform announcement](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/).
 
@@ -32,7 +39,7 @@ Tapping an alert opens the correct origin/device/workspace/pane through normal a
 
 This work has **not** been deployed to app.codemux.org. It also does not grant remote clients native OS/account administration or destructive worktree removal; the explicit remote command policy is retained. Normal development actions needed by review, presets and automations are included in that policy.
 
-## Verification
+## Verification from the original mobile release
 
 Completed locally:
 
@@ -45,15 +52,20 @@ Completed locally:
 
 The browser uses mock development data for visual work; the WebSocket test uses an isolated backend and sends no real push notification. Physical iPhone/Android keyboard, OS permission sheets and closed-app push delivery are **not yet device-verified**.
 
-Before release, on physical iPhone and Android:
+## Physical device checks before release
+
+Run these checks in both the browser and the installed app on iPhone and Android where supported.
 
 1. Install from HTTPS and opt in using the bell/settings screen. Send the test notification, then background/close the app and trigger approval, success and failure on the desktop.
 2. Tap each alert, including after login expires and while connected to another desktop. Confirm it opens the intended workspace and pane.
 3. Type a multiline prompt, rotate, show/hide the keyboard, open model selection, attach an image, switch workspaces and return. Check draft/caret, safe areas and accessible pinch zoom.
 4. Drop connectivity, verify the retained draft and disabled Send, then reconnect. Revoke the remote session on the desktop and verify push stops. Test notification denial and re-enabling.
 5. Keep desktop and phone open simultaneously: verify browsing is independent and shared edits, prompts and explicit terminal resizing behave consistently.
+6. Use the system Back gesture to close a picker, return from a file to Files and leave a workspace. Confirm an unsaved form can cancel navigation. Check that the list keeps its search and scroll position.
+7. Leave a new chat unsent and background the app immediately after typing. Reopen it and check the draft under All. When using two hosted desktops, verify each one shows only its own drafts.
+8. Select several photos, including one that needs to download from the photo library. Check that the attachment count and previews match the selection. Interrupt an upload, reconnect, retry and confirm the draft stays unsent.
 
-## Visual evidence
+## Visual evidence from the original mobile release
 
 | Screen | Capture |
 | --- | --- |

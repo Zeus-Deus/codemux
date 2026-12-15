@@ -11,6 +11,7 @@ import { formatElapsed } from "@/lib/agent-chat/subagents";
 import { chatWorkflowPhase, type ChatWorkflowPhase } from "@/lib/workflows/chat-workflow";
 import { WORKFLOW_PROVIDER_LABELS, isWorkflowProvider } from "@/lib/workflows/workflow-settings";
 import { toast } from "@/lib/toast";
+import { copyToClipboard } from "@/lib/clipboard";
 import { cn } from "@/lib/utils";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
 import { useUIStore } from "@/stores/ui-store";
@@ -143,9 +144,10 @@ export function ChatWorkflowCard({ runId, workspaceId, threadId }: { runId: stri
     if (!report) return;
     useAgentChatStore.getState().setInputDraft(threadId, `Here is the report from the workflow "${run.spec.title}":\n\n${report}\n\n`);
   };
-  const copyReport = () => {
+  const copyReport = async () => {
     if (!report) return;
-    void navigator.clipboard.writeText(report).then(() => toast.success("Report copied"), (err: unknown) => toast.failure("Couldn't copy the report", err));
+    if (await copyToClipboard(report)) toast.success("Report copied");
+    else toast.error("Couldn't copy the report");
   };
 
   return <section data-testid="chat-workflow-card" aria-label={`Workflow: ${run.spec.title}`} className="overflow-hidden rounded-lg bg-popover shadow-[inset_0_0_0_1px_var(--color-line-strong)]">

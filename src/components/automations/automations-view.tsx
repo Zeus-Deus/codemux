@@ -20,11 +20,11 @@ export function AutomationsView() {
   return (
     <AutomationsSection
       onClose={close}
-      frame={(actions, body) => (
+      frame={(actions, body, backToDetail) => (
         <UtilityPage
           title="Automations"
-          backLabel="Close automations"
-          onBack={close}
+          backLabel={backToDetail ? "Back to automations" : "Close automations"}
+          onBack={backToDetail ?? close}
           actions={actions}
         >
           <div className="flex min-h-0 flex-1 flex-col pt-1">{body}</div>

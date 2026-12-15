@@ -1,6 +1,8 @@
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import {
+  ChevronRight,
   ChevronsUpDown,
+  CircleAlert,
   CircleDot,
   File as FileIcon,
   FolderOpen,
@@ -13,6 +15,10 @@ import {
 } from "lucide-react";
 
 import { Spinner } from "@/components/ui/spinner";
+import { Sheet, SheetTrigger } from "@/components/ui/sheet";
+import { MobilePickerContent } from "@/components/mobile/mobile-sheet";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
+import { useRemoteConnectionStore } from "@/remote/remote-connection-store";
 import {
   Tooltip,
   TooltipContent,
@@ -207,13 +213,98 @@ function useImagePreviewUrl(attachment: Attachment): string | null {
   return url;
 }
 
+function AttachmentPreview({ attachment }: { attachment: Attachment }) {
+  const preview = useImagePreviewUrl(attachment);
+  const [failed, setFailed] = useState(false);
+  const Icon = KIND_CONFIG[attachment.kind].icon;
+  return preview && !failed
+    ? <img src={preview} alt="" onError={() => setFailed(true)} />
+    : <span><Icon size={17} /></span>;
+}
+
+/** Multiple photos need a visible count even when a single filename would
+ * fill the row. Keep the list open while removing individual attachments. */
+export function AttachmentGroup({ attachments, children }: {
+  attachments: Attachment[];
+  children: ReactNode;
+}) {
+  const mobile = useMobileLayout();
+  const [open, setOpen] = useState(false);
+  if (!mobile || (attachments.length === 1 && !open)) return children;
+
+  const count = attachments.length;
+  const failed = attachments.filter((a) => a.metadata.error).length;
+  const kind = attachments.every((a) => a.kind === "image") ? "image" : "attachment";
+  const label = `${count} ${kind}${count === 1 ? "" : "s"}`;
+  return (
+    <Sheet open={open} onOpenChange={setOpen}>
+      <SheetTrigger asChild>
+        <button
+          type="button"
+          className="mobile-attachment-summary"
+          aria-label={`Review ${label}${failed ? `, ${failed} failed` : ""}`}
+        >
+          <span className="mobile-attachment-stack" aria-hidden>
+            {attachments.slice(0, failed ? 2 : 3).map((a) => <AttachmentPreview key={a.id} attachment={a} />)}
+          </span>
+          <span className="mr-auto">{label}</span>
+          {failed > 0 && <span className="text-bad">{failed} failed</span>}
+          <ChevronRight size={17} aria-hidden />
+        </button>
+      </SheetTrigger>
+      <MobilePickerContent title="Attachments" onDismiss={() => setOpen(false)}>
+        <div className="mobile-attachment-list">{children}</div>
+      </MobilePickerContent>
+    </Sheet>
+  );
+}
+
 interface AttachmentChipProps {
   attachment: Attachment;
   onRemove: (id: string) => void;
+  onRetryUpload?: () => void;
   /** Step 8 Stage 7 — PR-only: toggle the full-diff flag on the
    *  attachment. Wired by AgentChatPane.tsx; the chip just renders
    *  the affordance. Optional so non-PR call sites stay terse. */
   onToggleExpand?: (id: string) => void;
+}
+
+function MobileAttachmentError({ label, error, onRetry }: {
+  label: string;
+  error: string;
+  onRetry?: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const status = useRemoteConnectionStore((s) => s.status);
+  const disconnected = status === "reconnecting" || status === "offline";
+  return (
+    <Sheet open={open} onOpenChange={setOpen}>
+      <SheetTrigger asChild>
+        <button type="button" className="text-bad" aria-label={`Attachment error for ${label}`}>
+          <CircleAlert aria-hidden />
+        </button>
+      </SheetTrigger>
+      <MobilePickerContent title={onRetry ? "Upload failed" : "Attachment error"} onDismiss={() => setOpen(false)}>
+        <div className="mobile-attachment-problem">
+          <p className="font-medium">{label}</p>
+          <p className="text-muted-foreground">{error.replace(/^Failed to stage image: /, "")}</p>
+          {onRetry ? (
+            <button
+              type="button"
+              className="mobile-primary"
+              disabled={disconnected}
+              onClick={() => {
+                setOpen(false);
+                onRetry();
+              }}
+            >
+              {disconnected ? "Reconnect to retry" : "Retry upload"}
+            </button>
+          ) : <p>Remove this attachment and choose it again.</p>}
+        </div>
+      </MobilePickerContent>
+    </Sheet>
+  );
 }
 
 /** Compact chip rendered in the strip above the composer textarea
@@ -225,8 +316,10 @@ interface AttachmentChipProps {
 export function AttachmentChip({
   attachment,
   onRemove,
+  onRetryUpload,
   onToggleExpand,
 }: AttachmentChipProps) {
+  const mobile = useMobileLayout();
   const Icon =
     attachment.kind === "session" &&
     attachment.metadata.handoffKind === "summary"
@@ -304,7 +397,7 @@ export function AttachmentChip({
             setLightboxOpen(true);
           }}
           aria-label={`Expand ${metadata.label}`}
-          title="Click to expand"
+          title={mobile ? undefined : "Click to expand"}
           data-testid="attachment-chip-preview-trigger"
           className="flex min-w-0 cursor-zoom-in items-center gap-2 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-current"
         >
@@ -345,7 +438,9 @@ export function AttachmentChip({
           {truncationLabel}
         </span>
       )}
-      {metadata.error && (
+      {metadata.error && (mobile ? (
+        <MobileAttachmentError label={metadata.label} error={metadata.error} onRetry={onRetryUpload} />
+      ) : (
         <span
           className="text-caption font-semibold text-bad"
           aria-label={`error: ${metadata.error}`}
@@ -353,7 +448,7 @@ export function AttachmentChip({
         >
           !
         </span>
-      )}
+      ))}
       {showExpand && (
         <button
           type="button"
@@ -402,6 +497,7 @@ export function AttachmentChip({
     </div>
   );
 
+  if (mobile) return chip;
   return (
     <Tooltip
       open={tooltipOpen && !lightboxOpen}

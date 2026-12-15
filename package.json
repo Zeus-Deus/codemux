@@ -8,6 +8,7 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "check": "tsc --noEmit",
+    "check:comments": "node scripts/check-comments.mjs",
     "test": "vitest run",
     "verify": "cargo check --manifest-path src-tauri/Cargo.toml && cargo test --manifest-path src-tauri/Cargo.toml && npm run check && npm run test",
     "verify:feature": "node scripts/verify-feature.mjs",
@@ -86,6 +87,7 @@
     "zustand": "^5.0.0"
   },
   "devDependencies": {
+    "@babel/parser": "^7.29.7",
     "@tailwindcss/typography": "^0.5.19",
     "@tailwindcss/vite": "^4.2.2",
     "@tauri-apps/cli": "^2.11.4",

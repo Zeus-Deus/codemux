@@ -1,4 +1,5 @@
 /// <reference types="@testing-library/jest-dom/vitest" />
+import { mockMobileLayout } from "@/components/mobile/test-layout";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, act, cleanup, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -225,6 +226,50 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+});
+
+describe("phone reviews", () => {
+  beforeEach(mockMobileLayout);
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("honors the remote command policy as well as the forge capabilities", async () => {
+    vi.stubGlobal("__CODEMUX_REMOTE__", true);
+    const { rerender } = renderDetail({
+      pr: makePr({ is_draft: true }), gitBehind: 2, gitDirtyFiles: 1, onOpenChanges: vi.fn(),
+    });
+    await flush();
+    expect(screen.getByText("Review changes")).toBeVisible();
+    expect(screen.queryByText("Stash and pull")).toBeNull();
+    expect(screen.queryByText("Ready for review")).toBeNull();
+    rerender({ pr: makePr({ state: "CLOSED" }) });
+    await flush();
+    expect(screen.queryByText("Reopen")).toBeNull();
+    expect(screen.queryByText(/^Switch to /)).toBeNull();
+  });
+
+  it("starts a newly selected tab at the top and keeps the selected tab's position", async () => {
+    renderDetail();
+    await flush();
+    const viewport = screen.getByTestId("review-scroll").querySelector('[data-slot="scroll-area-viewport"]')!;
+    viewport.scrollTop = 500;
+    await userEvent.click(screen.getByTestId("review-tab-summary"));
+    expect(viewport.scrollTop).toBe(500);
+    await userEvent.click(screen.getByTestId("review-tab-timeline"));
+    expect(viewport.scrollTop).toBe(0);
+  });
+
+  it("reviews a verdict in a separate sheet before submitting", async () => {
+    renderDetail({ pr: makePr({ author: "someone-else" }) });
+    await flush();
+    expect(screen.queryByTestId("review-action-bar")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Review pull request" }));
+    expect(screen.getByTestId("submit-review-confirm")).toBeDisabled();
+    await userEvent.type(screen.getByTestId("submit-sheet-body"), "review draft");
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await userEvent.click(screen.getByRole("button", { name: "Continue review" }));
+    expect(screen.getByTestId("submit-sheet-body")).toHaveValue("review draft");
+    expect(mockSubmitPrReview).not.toHaveBeenCalled();
+  });
 });
 
 // ── 1. Action bar state machine ──

@@ -11,22 +11,6 @@ use std::path::PathBuf;
 use tauri::{AppHandle, Manager, Runtime, State};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 
-// ---------------------------------------------------------------------------
-// Transport abstraction
-//
-// The control channel is a line-oriented JSON protocol that needs one of two
-// underlying transports:
-//   * Unix domain sockets at `$XDG_RUNTIME_DIR/codemux.sock` (or a /tmp
-//     fallback) on Linux/macOS.
-//   * Windows named pipes at `\\.\pipe\codemux-{username}` on Windows.
-//
-// Both transports expose the same tiny API (bind, accept, connect, sync
-// liveness probe). The rest of `control.rs` is generic over the concrete
-// stream type using `tokio::io::AsyncRead + AsyncWrite + Unpin`, so command
-// handlers and the dispatch loop never have to know which platform they are
-// running on.
-// ---------------------------------------------------------------------------
-
 #[cfg(unix)]
 mod unix_transport {
     use std::fs;
@@ -51,8 +35,6 @@ mod unix_transport {
         let (parent, private) = trusted_runtime(parent, uid)?;
         let filename = path.file_name().ok_or_else(untrusted_runtime)?;
         let path = parent.join(filename);
-        // Serialize bind and crash recovery across Codemux instances without
-        // creating another filesystem entry in the runtime directory.
         let directory = fs::File::open(&parent)?;
         directory.try_lock()?;
         match UnixListener::bind(&path) {
@@ -93,8 +75,6 @@ mod unix_transport {
             if meta.uid() != 0 && meta.uid() != uid {
                 return Err(untrusted_runtime());
             }
-            // The system's /tmp can be an alias, but the runtime dir itself
-            // must be a real directory. Its canonical ancestors are checked too.
             if meta.is_symlink() && ancestor != dir {
                 continue;
             }
@@ -180,8 +160,6 @@ mod unix_transport {
     }
 
     impl Listener {
-        /// The stream and the peer's pid (`SO_PEERCRED`), when the kernel
-        /// reports one. A peer in another pid namespace reads as 0.
         pub async fn accept(&self) -> std::io::Result<(ServerStream, Option<u32>)> {
             loop {
                 let (stream, _) = self.0.accept().await?;
@@ -344,9 +322,6 @@ mod windows_transport {
 
     pub fn bind(path: &Path) -> std::io::Result<Listener> {
         let pipe_name = path.to_string_lossy().into_owned();
-        // `first_pipe_instance(true)` ensures no other process has already
-        // created a pipe with this name — this is the Windows equivalent of
-        // the sync liveness probe done by the caller on Unix.
         let first = ServerOptions::new()
             .first_pipe_instance(true)
             .create(&pipe_name)?;
@@ -357,9 +332,6 @@ mod windows_transport {
     }
 
     impl Listener {
-        /// The stream and the connecting process's kernel-reported pid. A
-        /// foreign account cannot acquire the owner's control authority even
-        /// if the process default pipe ACL is wider than expected.
         pub async fn accept(&self) -> std::io::Result<(ServerStream, Option<u32>)> {
             let mut guard = self.pending.lock().await;
             loop {
@@ -368,8 +340,6 @@ mod windows_transport {
                 })?;
                 let connected = pending.connect().await;
                 let server = guard.take().expect("pending server exists");
-                // Re-arm before examining the connected process. Rejected
-                // clients and aborted connects must not disable the listener.
                 *guard = Some(ServerOptions::new().create(&self.pipe_name)?);
                 if connected.is_err() {
                     continue;
@@ -429,8 +399,6 @@ mod windows_transport {
         }))
     }
 
-    /// Blocking probe: an owned server must be listening, not merely any
-    /// process that claimed the predictable name before the app started.
     pub fn sync_liveness_probe(path: &Path) -> bool {
         let pipe_name = path.to_string_lossy().into_owned();
         let Ok(stream) = std::fs::OpenOptions::new()
@@ -467,8 +435,6 @@ use unix_transport as transport;
 #[cfg(windows)]
 use windows_transport as transport;
 
-/// 2: requests may carry `client` (who is calling), and the server enforces
-/// the access a client asks for. Do not reuse 2 for another change.
 const CONTROL_PROTOCOL_VERSION: u32 = 2;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -478,18 +444,12 @@ pub struct ControlRequest {
     pub params: Value,
 }
 
-/// One line on the control socket: the command plus who is asking.
-///
-/// With `client: None` the bytes are exactly a bare `ControlRequest`, and an
-/// older server (no `deny_unknown_fields`) reads a newer line as one.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ControlEnvelope {
     #[serde(flatten)]
     pub request: ControlRequest,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client: Option<ControlClient>,
-    /// The owner passphrase for this one request, when the owner lock is on.
-    /// The CLI sends it only after a hidden terminal prompt; nothing stores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_proof: Option<crate::owner_auth::OwnerProof>,
 }
@@ -502,9 +462,6 @@ pub struct ControlResponse {
     pub error: Option<String>,
 }
 
-/// Basename for the control socket / named pipe. Debug builds use a
-/// distinct name so a locally-running dev build doesn't collide with the
-/// installed release build (and vice versa).
 #[cfg(debug_assertions)]
 const SOCKET_BASENAME: &str = "codemux-dev";
 #[cfg(not(debug_assertions))]
@@ -524,8 +481,6 @@ pub fn control_socket_path() -> Option<PathBuf> {
         ));
     }
 
-    // Create the fallback privately in one operation. An existing entry
-    // must already be a private directory owned by this account.
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     let fallback_dir = fallback_runtime_dir(uid);
     if let Err(error) = fs::DirBuilder::new().mode(0o700).create(&fallback_dir) {
@@ -558,11 +513,7 @@ fn private_runtime_dir(path: &std::path::Path, uid: u32) -> bool {
 /// The runtime dir the server falls back to without `XDG_RUNTIME_DIR`.
 #[cfg(unix)]
 fn fallback_runtime_dir(uid: u32) -> PathBuf {
-    // `#[cfg(unix)]` — the hardcoded /tmp path is reachable only on Unix and
-    // matches the XDG fallback convention for systems that don't set
-    // XDG_RUNTIME_DIR. The tmp-literal-ok marker tells the meta-test in
-    // agent_context.rs that this is intentional and not a Windows regression.
-    PathBuf::from(format!("/tmp/codemux-{uid}")) // tmp-literal-ok
+    PathBuf::from("/tmp").join(format!("codemux-{uid}"))
 }
 
 /// Where a client looks for the app's socket, in the order it tries them
@@ -578,11 +529,6 @@ pub(crate) fn control_socket_candidates() -> Vec<PathBuf> {
     )
 }
 
-/// The `/tmp` fallback socket as a client sees it. Creating the dir and
-/// logging the fallback belong to the server ([`control_socket_path`]); a
-/// client runs this on every request. Like the server, it never uses a dir
-/// another uid owns. A dir that is not there yet still names the socket, so
-/// the connection error says where the server would listen.
 #[cfg(unix)]
 fn client_fallback_socket(dir: PathBuf, uid: u32) -> Option<PathBuf> {
     use std::os::unix::fs::MetadataExt;
@@ -688,7 +634,6 @@ fn any_answers(candidates: &[PathBuf]) -> bool {
     candidates.iter().any(|path| transport::sync_liveness_probe(path))
 }
 
-/// Resolve "default" or empty browser_id to the first active browser session's actual ID.
 fn resolve_browser_id<R: Runtime>(app: &AppHandle<R>, requested: &str) -> String {
     if !requested.is_empty() && requested != "default" {
         return requested.to_string();
@@ -734,8 +679,6 @@ pub fn spawn_control_server<R: Runtime>(app: AppHandle<R>) {
         ));
     }
 
-    // If another Codemux instance is already responding on this transport,
-    // do NOT steal it or start a second server.
     if transport::sync_liveness_probe(&socket_path) {
         crate::diagnostics::stderr_line(&format!(
             "[codemux::control] Existing control endpoint at {:?} is alive; skipping new control server",
@@ -756,7 +699,6 @@ pub fn spawn_control_server<R: Runtime>(app: AppHandle<R>) {
         return;
     }
 
-    // The owner lock this server enforces until it next starts.
     crate::owner_auth::load_for_server();
 
     tauri::async_runtime::spawn(async move {
@@ -819,19 +761,8 @@ pub fn spawn_control_server<R: Runtime>(app: AppHandle<R>) {
     });
 }
 
-/// Lines a client may send ahead while a request parks. One more ends the
-/// parked request with `resource_limit` and closes the connection.
 const MAX_PIPELINED_LINES: usize = 64;
 
-/// Answers each request line with one response line, in order.
-///
-/// A client must keep the connection open until it has read its reply. A
-/// request that parks (`thread_wait`) ends when the client hangs up, since
-/// nobody is left to read its result; lines the client pipelines meanwhile
-/// are kept and answered after it, and the hang-up is still watched for.
-/// The server keeps reading so it can see the hang-up, so a line past
-/// [`MAX_PIPELINED_LINES`] is refused rather than left unread. Other
-/// requests always run to the end.
 async fn handle_client<R: Runtime, S>(app: AppHandle<R>, stream: S, peer_pid: Option<u32>) -> Result<(), String>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send,
@@ -858,17 +789,12 @@ where
 
         let mut overflowed = false;
         let response = match serde_json::from_str::<ControlEnvelope>(&line) {
-            // A line this server cannot read (for example an access level a
-            // newer client knows) is answered, so the client can say why.
             Err(error) => control_response(Err(crate::agent_control::ControlError::new(
                 crate::agent_control::ErrorCode::InvalidArguments,
                 format!("Invalid control request JSON: {error}"),
             )
             .to_string())),
             Ok(envelope) => {
-                // Peer verification reads the OS process table and an owner
-                // proof runs argon2, both blocking; keep them off the async
-                // workers. A failed task closes the connection.
                 let (client, proof) = (envelope.client, envelope.owner_proof);
                 let resolved = tokio::task::spawn_blocking(move || {
                     crate::control_identity::resolve_socket_request(client, peer_pid, proof)
@@ -892,11 +818,8 @@ where
                     loop {
                         tokio::select! {
                             response = &mut work => break response,
-                            // `next_line` is cancel safe: no line is lost here.
                             next = lines.next_line() => match next {
                                 Ok(Some(line)) if pipelined.len() < MAX_PIPELINED_LINES => pipelined.push_back(line),
-                                // Holding it would grow without bound, and
-                                // leaving it unread would stop the hang-up watch.
                                 Ok(Some(_)) => {
                                     overflowed = true;
                                     break control_response(Err(crate::agent_control::ControlError::new(
@@ -918,7 +841,6 @@ where
             .write_all(format!("{payload}\n").as_bytes())
             .await
             .map_err(|error| format!("Failed to write control response: {error}"))?;
-        // The held lines go unanswered; the client learned why above.
         if overflowed {
             return Ok(());
         }
@@ -927,8 +849,6 @@ where
     Ok(())
 }
 
-/// Whether `request` runs a registry tool that may park for a time the client
-/// chooses: the same predicate the stdio and HTTP doors use.
 fn may_park(request: &ControlRequest) -> bool {
     let tool = match request.command.as_str() {
         "tool_call" => request.params.get("name").and_then(Value::as_str),
@@ -947,9 +867,6 @@ pub async fn send_control_request(request: ControlRequest) -> Result<ControlResp
     send_control_request_as(request, ControlClient::current().as_ref()).await
 }
 
-/// [`send_control_request`] with an explicit identity. `client = None` speaks
-/// as the owner: tests that drive a real socket pass `None` so a developer's
-/// own agent identity never leaks into them.
 pub async fn send_control_request_as(
     request: ControlRequest,
     client: Option<&ControlClient>,
@@ -957,16 +874,8 @@ pub async fn send_control_request_as(
     send_control_request_to(&control_socket_candidates(), request, client).await
 }
 
-/// The passphrase this `codemux` process was given, so a command that sends
-/// several owner requests (such as `connect`) asks only once. It lives in this
-/// process's memory only and is gone when the command exits; nothing writes
-/// it anywhere, so the next command asks again.
 static COMMAND_PROOF: std::sync::Mutex<Option<crate::owner_auth::OwnerProof>> = std::sync::Mutex::new(None);
 
-/// With the owner lock on, a request that needs more than read access is
-/// refused with `owner_proof_required`. At an interactive terminal the CLI
-/// then asks for the passphrase and resends that request. Elsewhere (a
-/// script, a pipe, `codemux mcp`) the refusal stands.
 async fn send_control_request_to(
     candidates: &[PathBuf],
     request: ControlRequest,
@@ -1003,8 +912,6 @@ fn needs_owner_proof(response: &ControlResponse) -> bool {
     refused_with_code(response, crate::agent_control::ErrorCode::OwnerProofRequired)
 }
 
-/// Send one request with an owner proof the caller already asked for (the
-/// `codemux owner passphrase` commands, which need the current passphrase).
 pub(crate) async fn send_control_request_with_proof(
     request: ControlRequest,
     proof: crate::owner_auth::OwnerProof,
@@ -1014,8 +921,6 @@ pub(crate) async fn send_control_request_with_proof(
     connection.exchange(&envelope).await
 }
 
-/// MCP callers need a finite exchange even when the endpoint accepts but
-/// stops responding. CLI callers retain their existing wait behavior.
 pub(crate) async fn send_mcp_control_request(request: ControlRequest) -> Result<ControlResponse, McpControlError> {
     let budget = mcp_control_budget(&request);
     send_mcp_control_request_to(
@@ -1025,17 +930,12 @@ pub(crate) async fn send_mcp_control_request(request: ControlRequest) -> Result<
 }
 
 fn mcp_control_budget(request: &ControlRequest) -> std::time::Duration {
-    // Direct stdio clients have no outer relay timeout. This ceiling only
-    // prevents an endless wait; lifecycle, network and plugin work can be slow.
     let ordinary = std::time::Duration::from_secs(300);
     if request.command == "browser_automation" {
-        // A fresh daemon can spend 30 s applying the viewport, then 60 s
-        // opening the page. Leave overhead inside the 120 s browser relay.
         return std::time::Duration::from_secs(105);
     }
     let wait_args = match request.command.as_str() {
         "tool_call" if request.params["name"] == "thread_wait" => Some(&request.params["arguments"]),
-        // Older apps expose only the bare socket alias.
         "thread_wait" => Some(&request.params),
         _ => None,
     };
@@ -1052,15 +952,12 @@ fn mcp_control_budget(request: &ControlRequest) -> std::time::Duration {
 pub(crate) struct McpControlError {
     message: String,
     pub(crate) outcome_unknown: bool,
-    // Present only for an admitted mutation whose deadline expired. False
-    // means its original connection acknowledged completion or closed.
     pub(crate) pending_mutation: Option<tokio::sync::watch::Receiver<bool>>,
 }
 
 impl std::fmt::Display for McpControlError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if self.outcome_unknown {
-            // ControlError::from_text uses this prefix to preserve the non-retryable code.
             write!(f, "outcome_unknown: {}; the request outcome is unknown. Do not automatically retry a mutation", self.message)
         } else {
             f.write_str(&self.message)
@@ -1078,7 +975,6 @@ pub(crate) async fn send_mcp_control_request_to(
     total_budget: std::time::Duration,
 ) -> Result<ControlResponse, McpControlError> {
     let deadline = tokio::time::Instant::now() + total_budget;
-    // One budget covers all fallback sockets, including Windows pipe retries.
     let connection = mcp_connect(Connection::open(candidates), connect_budget, deadline).await?;
     connection.mcp_exchange(request, client, deadline).await
 }
@@ -1116,9 +1012,6 @@ async fn ensure_server_enforces_access<S: AsyncRead + AsyncWrite + Unpin>(connec
     Ok(())
 }
 
-/// A client's connection to the control endpoint. Every server version
-/// answers any number of request lines on one connection, in order, so the
-/// access probe and the request share it.
 struct Connection<S = transport::ClientStream> {
     lines: tokio::io::Lines<BufReader<tokio::io::ReadHalf<S>>>,
     writer: tokio::io::WriteHalf<S>,
@@ -1190,15 +1083,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         }).await;
         match result {
             Ok(Ok(response)) => Ok(response),
-            // A closed or invalid reply has no app-side work left to await.
             Ok(Err(message)) => Err(McpControlError { message, outcome_unknown: admitted, pending_mutation: None }),
             Err(_) => {
                 let pending_mutation = if admitted && mutates {
                     let (completed, pending) = tokio::sync::watch::channel(true);
                     tokio::spawn(async move {
-                        // Finish a partial line, then send EOF so the app
-                        // resolves it. Read concurrently: a stalled write or
-                        // shutdown must not hide a late reply or disconnect.
                         tokio::select! {
                             _ = async {
                                 let _ = self.writer.write_all_buf(&mut pending_write).await;
@@ -1221,7 +1110,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         }
     }
 
-    /// One request line, one response line.
     async fn exchange(&mut self, envelope: &ControlEnvelope) -> Result<ControlResponse, String> {
         self.exchange_admitted(envelope, &mut false, &mut std::io::Cursor::new(Vec::new())).await
     }
@@ -1231,9 +1119,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     ) -> Result<ControlResponse, String> {
         let payload = serde_json::to_string(envelope).map_err(|error| error.to_string())?;
         *pending_write = std::io::Cursor::new(format!("{payload}\n").into_bytes());
-        // The server also parses an unterminated final line at EOF. A
-        // partial write may therefore be admitted when this socket closes;
-        // conservatively track uncertainty as soon as writing starts.
         *admitted = true;
         self.writer
             .write_all_buf(pending_write)
@@ -1251,15 +1136,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     }
 }
 
-/// Runs a request as the owner. Only tests call it: every socket request
-/// goes through [`dispatch_socket_request`] with the caller it resolved.
 #[cfg(test)]
 pub(crate) async fn dispatch_request<R: Runtime>(app: &AppHandle<R>, request: ControlRequest) -> ControlResponse {
     dispatch_request_as(app, &SocketCaller::owner(), request).await
 }
 
-/// The caller registry tools run as. A registered agent needs its chat's
-/// binding; an unverified socket peer has a separate read-only principal.
 fn registry_caller(caller: &SocketCaller) -> Result<crate::agent_control::ControlCaller, String> {
     match caller {
         SocketCaller::Local(caller) => Ok(caller.clone()),
@@ -1272,10 +1153,6 @@ fn registry_caller(caller: &SocketCaller) -> Result<crate::agent_control::Contro
     }
 }
 
-/// `web_remote_managed_shutdown` once its caller is authorized: only the
-/// named run accepts, and the off settings must be on disk before the stop
-/// is agreed to. A failed save changes nothing, keeps the server running and
-/// is returned to the caller.
 fn accept_managed_shutdown(
     own_run: Option<&str>,
     requested_run: &str,
@@ -1290,12 +1167,8 @@ fn accept_managed_shutdown(
     Ok(serde_json::json!({ "stopping": true, "relay_was_on": relay_was_on }))
 }
 
-/// The refusal of `web_remote_managed_shutdown` by a server that is not the
-/// named run of the managed service. `codemux connect off` recognises it.
 pub(crate) const MANAGED_SHUTDOWN_OTHER_RUN: &str = "This Codemux is not that run of codemux.service";
 
-/// Whether `caller` may change the owner lock: `owner` now, with the
-/// passphrase (`needs_passphrase`), or never (`refused`: agent processes).
 fn owner_lock_standing(caller: &SocketCaller) -> &'static str {
     match caller.permits("owner_lock_set", crate::agent_control::Access::Admin) {
         Ok(()) => "owner",
@@ -1304,10 +1177,6 @@ fn owner_lock_standing(caller: &SocketCaller) -> &'static str {
     }
 }
 
-/// With the owner lock on, a registry write nested in `tool_call` (or a bare
-/// socket alias) would only reach the registry as a read-only caller and be
-/// refused there. Refuse it here instead, so the CLI knows to ask for the
-/// passphrase.
 fn locked_nested_write(caller: &SocketCaller, request: &ControlRequest) -> Option<crate::agent_control::ControlError> {
     use crate::agent_control::Access;
 
@@ -1328,14 +1197,10 @@ fn locked_nested_write(caller: &SocketCaller, request: &ControlRequest) -> Optio
     writes.then(|| crate::control_identity::owner_proof_required(name))
 }
 
-/// Absent or null params read as `{}`.
 fn params_object(params: &Value) -> Value {
     if params.is_null() { serde_json::json!({}) } else { params.clone() }
 }
 
-/// `tool_call {name, arguments}`: any outside registry tool, by name. `data`
-/// is the MCP CallToolResult, tool errors included; `ok:false` only for
-/// malformed params, agent callers and unknown tools (`unknown_tool: …`).
 async fn tool_call<R: Runtime>(
     app: &AppHandle<R>,
     caller: &crate::agent_control::ControlCaller,
@@ -1356,8 +1221,6 @@ async fn tool_call<R: Runtime>(
         .map_err(|error| error.to_string())
 }
 
-/// `tools_list {}`: the outside catalog this caller may run, and who the
-/// socket took it for.
 fn tools_list(caller: &crate::agent_control::ControlCaller, params: &Value) -> Result<Value, String> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -1388,8 +1251,6 @@ fn control_response(result: Result<Value, String>) -> ControlResponse {
     }
 }
 
-/// [`dispatch_socket_request`] for a caller tests construct directly, as if
-/// it were this app process.
 #[cfg(test)]
 pub(crate) async fn dispatch_request_as<R: Runtime>(
     app: &AppHandle<R>,
@@ -1399,10 +1260,6 @@ pub(crate) async fn dispatch_request_as<R: Runtime>(
     dispatch_socket_request(app, caller, crate::owner_auth::OwnerGrant::App, request).await
 }
 
-/// Runs a request for `caller`: the access gate (`command_access` then
-/// `SocketCaller::permits`), then the command's handler. `grant` is what the
-/// caller's owner access rested on when it was authorized; owner-lock changes
-/// apply only if the lock is still in that state.
 async fn dispatch_socket_request<R: Runtime>(
     app: &AppHandle<R>,
     caller: &SocketCaller,
@@ -1419,8 +1276,6 @@ async fn dispatch_socket_request<R: Runtime>(
         }
         return control_response(Err(error.to_string()));
     }
-    // Registry tools use their own access class for admission. Legacy writes
-    // need a lease across their handler, including async worktree setup.
     let _shutdown_lease = if request.command != "tool_call"
         && !crate::agent_control::registry::is_socket_alias(&request.command)
     {
@@ -1441,7 +1296,6 @@ async fn dispatch_socket_request<R: Runtime>(
             None=>Err("threadId is required".into()),
         },
         "delegation_host_info" | "delegation_grants" | "delegation_authorize" | "delegation_revoke" | "delegate_task" | "delegation_list" | "delegation_read" | "delegation_cancel" | "delegation_respond" | "delegation_deliver" => crate::delegation::app::invoke(app, &request.command, request.params).await,
-        // The bare aliases keep returning raw data or `code: message`.
         name if crate::agent_control::registry::is_socket_alias(name) => match registry_caller(caller) {
             Ok(caller) => crate::agent_control::execute(app, &caller, name, request.params.clone())
                 .await.map_err(|error| error.to_string()),
@@ -1459,7 +1313,6 @@ async fn dispatch_socket_request<R: Runtime>(
                 .and_then(|status|serde_json::to_value(status).map_err(|e|e.to_string()))
         }
         "agent_connector_set_config" => {
-            // `port` omitted keeps the configured one.
             #[derive(Deserialize)] #[serde(deny_unknown_fields)]
             struct Args { enabled: bool, public_origin: Option<String>, #[serde(default)] port: Option<u16> }
             serde_json::from_value::<Args>(request.params.clone()).map_err(|e|e.to_string())
@@ -1501,10 +1354,6 @@ async fn dispatch_socket_request<R: Runtime>(
         "status" => {
             let state: State<'_, AppStateStore> = app.state();
             let snap = state.snapshot();
-            // Workspace summary: id + title + cwd for every open workspace.
-            // Kept tight on purpose — a brain doing `app_status` wants a
-            // one-line description per workspace, not the full git/tab
-            // shape. Use `workspace_list` / `workspace_info` for the rest.
             let workspaces: Vec<Value> = snap
                 .workspaces
                 .iter()
@@ -1516,8 +1365,6 @@ async fn dispatch_socket_request<R: Runtime>(
                     })
                 })
                 .collect();
-            // Focused pane: the active workspace's active surface's active
-            // pane id. None when there's no open workspace.
             let focused_pane = snap
                 .workspaces
                 .iter()
@@ -1605,9 +1452,6 @@ async fn dispatch_socket_request<R: Runtime>(
                 .and_then(|hits| serde_json::to_value(hits).map_err(|error| error.to_string()))
         })(),
         "create_workspace" => {
-            // Backs the legacy `workspace_create` stdio tool. It always
-            // creates, and takes focus unless `select: false` asks it not to
-            // (registry `workspace_create` is the no-focus door).
             let path = request.params.get("path").and_then(Value::as_str).map(str::to_string);
             let select = request.params.get("select").and_then(Value::as_bool).unwrap_or(true);
             crate::workspace_service::WorkspaceService::new(app)
@@ -1674,12 +1518,6 @@ async fn dispatch_socket_request<R: Runtime>(
             })
         }
         "create_worktree_workspace" => {
-            // Backs the legacy `worktree_create` stdio tool: git worktree,
-            // workspace and layout, PTYs, setup scripts and an
-            // optional preset launch with its prompt, in one call. Params are
-            // read as leniently as they always were; the defaults are a new
-            // branch from the repository's default branch, one terminal, and
-            // focus on the new workspace unless `select: false`.
             let text = |key: &str| request.params.get(key).and_then(Value::as_str).map(str::to_string);
             let required = |key: &str| text(key).ok_or_else(|| format!("Missing required parameter: {key}"));
             let model_selection = request.params.get("model_selection").cloned().and_then(|value| {
@@ -1708,9 +1546,6 @@ async fn dispatch_socket_request<R: Runtime>(
                         Ok(worktree) => crate::workspace_service::WorkspaceService::new(app)
                             .create_worktree(worktree)
                             .await
-                            // `adopted` is true when a live workspace already
-                            // held the checkout and was returned instead (any
-                            // initial_prompt was dropped).
                             .and_then(|created| serde_json::to_value(created).map_err(|error| error.to_string())),
                         Err(error) => Err(error),
                     }
@@ -1719,10 +1554,6 @@ async fn dispatch_socket_request<R: Runtime>(
             }
         }
         "get_presets" => {
-            // Phase 1.5: backs the `preset_list` MCP tool. Returns the
-            // preset registry enriched with `commands_available` so the
-            // brain can pre-filter to agents whose CLI is actually on
-            // PATH before calling `preset_apply` or `worktree_create`.
             let presets: State<'_, crate::presets::PresetStoreState> = app.state();
             let entries = crate::commands::presets::list_presets_with_availability(&presets);
             Ok(serde_json::json!({ "presets": entries }))
@@ -1784,10 +1615,6 @@ async fn dispatch_socket_request<R: Runtime>(
                 .get("session_id")
                 .and_then(Value::as_str)
                 .map(str::to_string);
-            // `lines` is optional and capped inside `read_terminal_output` so a
-            // hostile or sloppy caller can't ask for 10M lines. We accept any
-            // non-negative integer and let the helper clamp to its own
-            // READ_TERMINAL_MAX_LINES.
             let lines = request
                 .params
                 .get("lines")
@@ -1810,10 +1637,6 @@ async fn dispatch_socket_request<R: Runtime>(
                 .map(str::to_string)
                 .ok_or_else(|| "Missing required parameter: workspace_id".to_string());
             workspace_id.and_then(|ws_id| {
-                // Reuse the in-app workspace-switch path so the socket / MCP
-                // surface gets identical side effects: git refresh, PTY
-                // hydration, app-state emit, and queued ui-state persistence. See
-                // `activate_workspace_impl` for the full breakdown.
                 crate::commands::workspace::activate_workspace_impl(
                     app.clone(),
                     &state,
@@ -1823,9 +1646,6 @@ async fn dispatch_socket_request<R: Runtime>(
             })
         }
         "close_workspace" => {
-            // Backs the legacy `workspace_close` stdio tool, through the
-            // desktop close dialog's teardown and deletion guards. Closing
-            // never removes a worktree unless asked to.
             let flag = |key: &str| request.params.get(key).and_then(Value::as_bool).unwrap_or(false);
             match request.params.get("workspace_id").and_then(Value::as_str) {
                 Some(workspace_id) => crate::workspace_service::WorkspaceService::new(app)
@@ -1834,7 +1654,6 @@ async fn dispatch_socket_request<R: Runtime>(
                         remove_worktree: flag("delete_worktree"),
                         delete_branch: flag("delete_branch"),
                         force: flag("force_delete"),
-                        // As the desktop dialog.
                         commits: crate::workspace_service::CommitLoss::Allow,
                     })
                     .await
@@ -1843,10 +1662,6 @@ async fn dispatch_socket_request<R: Runtime>(
             }
         }
         "archive_workspace" => {
-            // Backs the `workspace_archive` MCP tool. Same close path as
-            // `close_workspace` (teardown, PTY termination) but with the
-            // worktree/files/branch guaranteed untouched, plus an archive
-            // entry so the workspace can be restored later.
             let state: State<'_, AppStateStore> = app.state();
             let db: State<'_, crate::database::DatabaseStore> = app.state();
             let workspace_id = request
@@ -1874,9 +1689,6 @@ async fn dispatch_socket_request<R: Runtime>(
             }
         }
         "unarchive_workspace" => {
-            // Backs the `workspace_unarchive` MCP tool. Restores through
-            // the same creation paths the in-app flows use (worktree
-            // create / add-repository), then activates the result.
             let state: State<'_, AppStateStore> = app.state();
             let db: State<'_, crate::database::DatabaseStore> = app.state();
             let pty_state: State<'_, PtyState> = app.state();
@@ -1908,19 +1720,12 @@ async fn dispatch_socket_request<R: Runtime>(
             }
         }
         "list_archived_workspaces" => {
-            // Backs the `workspace_archive_list` MCP tool. Entries come
-            // straight from state — same data the frontend's archive UI
-            // renders — via the narrow accessor (no full-snapshot clone).
             let state: State<'_, AppStateStore> = app.state();
             serde_json::to_value(state.archived_workspaces_list())
                 .map(|entries| serde_json::json!({ "archived_workspaces": entries }))
                 .map_err(|e| e.to_string())
         }
         "close_pane" => {
-            // Phase 1.6: backs the `pane_close` MCP tool. Wraps the
-            // existing `close_pane_impl`. State-layer `close_pane`
-            // handles the last-pane case by removing the surface + tab;
-            // workspace stays open until explicitly closed.
             let pane_id = request
                 .params
                 .get("pane_id")
@@ -1945,16 +1750,6 @@ async fn dispatch_socket_request<R: Runtime>(
                 Err(error) => Err(error),
             }
         }
-        // ── Monitoring (provider-agnostic) ───────────────────────────────
-        //
-        // The escape hatch that makes the Monitoring status work for agents
-        // Codemux has no event stream for. A terminal agent, a Codex/OpenCode
-        // chat agent, anything with a shell: run `codemux monitor start` and
-        // the pane reads as monitoring until `codemux monitor stop`.
-        //
-        // Pane resolution is `resolve_monitor_pane`'s job (explicit pane id →
-        // the workspace's active pane → its first pane). Both commands echo
-        // back the pane they acted on so a script can see what it hit.
         "monitor_start" => {
             let state: State<'_, AppStateStore> = app.state();
             let pane_id = request.params.get("pane_id").and_then(Value::as_str);
@@ -2007,9 +1802,6 @@ async fn dispatch_socket_request<R: Runtime>(
             match state.resolve_monitor_pane(pane_id, workspace_id) {
                 Some(pane_id) => {
                     let manual = state.manual_monitor_reason(&pane_id);
-                    // Report the EFFECTIVE status (the snapshot the sidebar
-                    // reads), not the flag: a pane can be monitoring because
-                    // its provider's watch loops say so, with no flag at all.
                     let status = state.snapshot().pane_statuses.get(&pane_id).cloned();
                     Ok(serde_json::json!({
                         "pane_id": pane_id,
@@ -2030,11 +1822,6 @@ async fn dispatch_socket_request<R: Runtime>(
                 .and_then(Value::as_str)
                 .map(str::to_string);
             let snap = state.snapshot();
-            // Filter on `workspace_id` when provided; otherwise return every
-            // detected port. `detected_ports` carries the same fields as
-            // `ports::PortInfo` plus the workspace association the detector
-            // assigns, so the wire payload is identical to what the UI's
-            // ports panel sees.
             let ports = filter_ports_by_workspace(&snap.detected_ports, workspace_filter.as_deref());
             serde_json::to_value(&ports)
                 .map(|ports_json| serde_json::json!({ "ports": ports_json }))
@@ -2070,8 +1857,6 @@ async fn dispatch_socket_request<R: Runtime>(
 
             let params = request.params.get("action").cloned().unwrap_or(Value::Null);
 
-            // A read-only status query must use an existing session. The
-            // shared command path below allocates one and may create a pane.
             if action_kind == "viewport_status" {
                 let cli_session_name = if !workspace_id.is_empty() {
                     state.snapshot().agent_browser_sessions.iter()
@@ -2093,27 +1878,7 @@ async fn dispatch_socket_request<R: Runtime>(
                 return control_response(result);
             }
 
-            // Resolve the CLI session name to use for agent-browser commands.
             let cli_session_name = if !workspace_id.is_empty() {
-                // Allocate the stream port keyed by `cli_session_name`
-                // directly, not by `workspace_id` plus an alias.
-                //
-                // The old flow allocated against `workspace_id`, then
-                // mirrored the port into the manager under
-                // `cli_session_name`. That left two
-                // HashMap entries pinning the same port, which `close()`
-                // could not fully reap (it only removed the key it was
-                // passed) — every workspace churn leaked a phantom slot
-                // and eventually exhausted or aliased the 9223–9299
-                // range. Allocating against `cli_session_name` from the
-                // start removes the alias entirely.
-                //
-                // We resolve the agent session once with a placeholder
-                // port (the previously-stored value, or
-                // `DEFAULT_STREAM_PORT` for the very first call) so we
-                // know the canonical `cli_session_name`, then allocate
-                // for real and write the actual port back into state so the
-                // frontend's reactive `stream_url` reflects reality.
                 let existing_port =
                     state.agent_browser_stream_port_for_workspace(&workspace_id);
                 let placeholder_port = existing_port
@@ -2122,9 +1887,6 @@ async fn dispatch_socket_request<R: Runtime>(
                     &workspace_id,
                     placeholder_port,
                 );
-                // `resolve_` inserts a record when none existed (but not for a
-                // workspace that is already gone), so the state is checked
-                // again rather than assumed.
                 let session_created = existing_port.is_none()
                     && state
                         .agent_browser_stream_port_for_workspace(&workspace_id)
@@ -2134,9 +1896,6 @@ async fn dispatch_socket_request<R: Runtime>(
                     .await
                     .unwrap_or(crate::agent_browser::DEFAULT_STREAM_PORT);
 
-                // Persist the real port back into the agent session so
-                // the frontend's `stream_url` is reactive when the port
-                // gets re-allocated after a teardown/respawn.
                 let port_changed = state
                     .update_agent_browser_stream_port(&workspace_id, stream_port)
                     .unwrap_or(false);
@@ -2145,23 +1904,12 @@ async fn dispatch_socket_request<R: Runtime>(
                     stream_port,
                 );
 
-                // The emits further down are scoped to the action kinds that
-                // create or attach a pane, so a screenshot/click/type action —
-                // or an `open_url` that hits neither branch — would leave the
-                // new session record and the moved `stream_url` unrendered.
                 if session_created || port_changed {
                     crate::state::schedule_emit_app_state(&app);
                 }
 
-                // In GUI-mode background browsing, when the Agent Chat GUI
-                // beta is on, the agent's browser session must stay detached.
-                // The frontend renders it as an inline chip + context-bar
-                // indicator instead of splitting the chat into a pane.
-                // The flag-off path keeps today's split-pane behavior.
                 let gui_background_mode = observability.agent_chat_enabled();
 
-                // Auto-create a browser pane if no pane is attached and user hasn't dismissed it
-                // — unless GUI-mode background browsing suppresses it (see above).
                 let should_create = should_create_browser_pane(
                     agent_session.is_surfaced(),
                     agent_session.user_dismissed,
@@ -2169,12 +1917,6 @@ async fn dispatch_socket_request<R: Runtime>(
                 );
 
                 if gui_background_mode {
-                    // Mark the session live even though no pane will be
-                    // attached, so the frontend's "background session is
-                    // live" chip/indicator can key off `is_active` the
-                    // same way an attached session does. Emit immediately
-                    // so the chip/indicator appear without waiting for a
-                    // later `open` action to trigger the next emit.
                     state.mark_agent_browser_active(&workspace_id);
                     crate::state::emit_app_state(&app);
                 }
@@ -2188,8 +1930,6 @@ async fn dispatch_socket_request<R: Runtime>(
                             .map(|s| s.active_pane_id.0.clone())
                     };
                     if let Some(pane_id) = target_pane_id {
-                        // Save the user's current workspace so we can restore it after
-                        // create_browser_pane (which sets active_workspace_id).
                         let user_workspace = state.snapshot().active_workspace_id.clone();
 
                         let url = params.get("url")
@@ -2197,9 +1937,6 @@ async fn dispatch_socket_request<R: Runtime>(
                             .map(String::from);
                         match state.create_browser_pane(&pane_id, url.as_deref()) {
                             Ok((new_pane_id, new_browser_id)) => {
-                                // Mark the browser session as agent-backed BEFORE
-                                // emitting state so the pane starts its screencast
-                                // daemon with the agent's session name.
                                 state.set_browser_agent_session_name(
                                     &new_browser_id,
                                     agent_session.cli_session_name.clone(),
@@ -2209,7 +1946,6 @@ async fn dispatch_socket_request<R: Runtime>(
                                     &new_pane_id,
                                     &new_browser_id,
                                 );
-                                // Restore the user's workspace — don't steal focus.
                                 state.activate_workspace(&user_workspace.0);
                                 crate::state::emit_app_state(&app);
                             }
@@ -2218,13 +1954,9 @@ async fn dispatch_socket_request<R: Runtime>(
                     }
                 }
 
-                // Track URL on the agent session for reconnection, and sync
-                // to the browser_sessions entry so the frontend URL bar updates.
                 if action_kind == "open" {
                     if let Some(url) = params.get("url").and_then(Value::as_str) {
                         let _ = state.update_agent_browser_url(&workspace_id, url.to_string());
-                        // Re-read the session to get the current browser_id (may have
-                        // been set by attach_agent_browser_to_pane in the create block).
                         let current_session = state.resolve_agent_browser_session(
                             &workspace_id,
                             stream_port,
@@ -2238,19 +1970,6 @@ async fn dispatch_socket_request<R: Runtime>(
 
                 agent_session.cli_session_name
             } else {
-                // Legacy global path: no workspace context (backward compat).
-                //
-                // The GUI-mode background-browsing gate deliberately does
-                // NOT apply here. This path has no resolved `workspace_id`,
-                // so no `AgentBrowserSession` exists to mark active — the
-                // background chip / context-bar indicator / peek overlay
-                // all key off a workspace's `agent_browser_sessions` entry
-                // and could never surface this browser. Suppressing the
-                // pane would therefore leave the browser running completely
-                // invisibly (no pane, no chip, no way to view or promote);
-                // a visible pane is the only safe behavior. See
-                // `should_create_legacy_browser_pane` for the unit-tested
-                // decision.
                 if should_create_legacy_browser_pane(
                     state.snapshot().browser_sessions.is_empty(),
                     observability.agent_chat_enabled(),
@@ -2276,14 +1995,11 @@ async fn dispatch_socket_request<R: Runtime>(
             };
 
             let result = match action_kind.as_str() {
-                // Direct stream and OS input share the browser confirmation
-                // lifecycle gate before resolving a port or sending input.
                 "click_at" | "type_at" | "scroll_at" | "key_press" | "drag" | "click_os" | "type_os" => {
                     agent_browser.run_direct_input_action(&cli_session_name, &action_kind, params)
                         .await
                         .and_then(|result| serde_json::to_value(result).map_err(|error| error.to_string()))
                 }
-                // Tier 1: existing agent-browser CLI path
                 _ => {
                     agent_browser.run_command(&cli_session_name, &action_kind, params)
                         .await
@@ -2291,14 +2007,6 @@ async fn dispatch_socket_request<R: Runtime>(
                 }
             };
 
-            // A successful `close` ends the browser session — mirror that
-            // into the workspace's `AgentBrowserSession` so the GUI-mode
-            // background chip / context-bar indicator / peek overlay (which
-            // key off `is_active`) stop showing LIVE. Without this the
-            // session stayed `is_active: true` forever, since only
-            // `attach_agent_browser_to_pane` / `mark_agent_browser_active`
-            // ever touched the flag. Scoped to the workspace path — the
-            // legacy no-workspace path has no `AgentBrowserSession`.
             if action_kind == "close" && result.is_ok() && !workspace_id.is_empty() {
                 if state.mark_agent_browser_inactive(&workspace_id) {
                     crate::state::emit_app_state(&app);
@@ -2468,10 +2176,6 @@ async fn dispatch_socket_request<R: Runtime>(
             });
             match target {
                 Err(error) => Err(error),
-                // Setup scripts block until they finish, and one may call
-                // `codemux` back. On an async worker that call could never be
-                // answered: the blocked worker can leave nobody polling the
-                // socket.
                 Ok((cwd, title, branch, ws_id, expects_worktree)) => {
                     let app = app.clone();
                     tokio::task::spawn_blocking(move || {
@@ -2493,12 +2197,6 @@ async fn dispatch_socket_request<R: Runtime>(
                 }
             }
         }
-        // ── Automations ──
-        //
-        // Agent / MCP control surface. Each arm delegates to the shared
-        // `commands::automations::*_impl` helpers so the validation and
-        // `next_run_at` bookkeeping match the desktop command surface
-        // exactly.
         "automation_list" => (|| -> Result<Value, String> {
             let db: State<'_, crate::database::DatabaseStore> = app.state();
             serde_json::to_value(crate::commands::automations::list_automations_impl(&db))
@@ -2587,14 +2285,6 @@ async fn dispatch_socket_request<R: Runtime>(
             serde_json::to_value(serde_json::json!({ "runs": runs }))
                 .map_err(|error| error.to_string())
         })(),
-        // ── Web remote access ──
-        //
-        // Mint a one-time web-remote pairing code from the terminal (the
-        // `codemux remote pair` CLI, typically over SSH). The link goes back
-        // to that caller only. It is Admin: agent processes are refused, and
-        // with the owner lock on the caller must send the owner passphrase.
-        // Reuses the exact token path + endpoint
-        // enumeration the Settings pane uses (`web_remote::control_pair`).
         "web_remote_pair" => {
             let name = request
                 .params
@@ -2624,9 +2314,6 @@ async fn dispatch_socket_request<R: Runtime>(
                 Err(error) => Err(error.to_string()),
                 Ok(args) => match app.try_state::<crate::web_remote::serve::ServeShutdown>() {
                     None => Err(format!("invalid_target: {MANAGED_SHUTDOWN_OTHER_RUN}")),
-                    // On the startup in-memory fallback the off save would
-                    // not outlive the stop: the next run would read the old
-                    // settings from disk. Refuse, and keep running.
                     Some(shutdown) => app.state::<crate::database::DatabaseStore>().require_persistent_storage().and_then(|()| accept_managed_shutdown(
                         std::env::var("INVOCATION_ID").ok().as_deref(),
                         &args.invocation_id,
@@ -2649,9 +2336,6 @@ async fn dispatch_socket_request<R: Runtime>(
         "web_remote_connect" => {
             #[derive(Deserialize)] #[serde(deny_unknown_fields)]
             struct Args {
-                /// Only confirm that this caller may run `connect` here, and
-                /// that this instance supports it; change nothing. The CLI
-                /// asks this before it collects any credentials.
                 #[serde(default)] check: bool,
                 #[serde(default)] session: Value,
                 #[serde(default)] scope: Option<String>,
@@ -2659,24 +2343,12 @@ async fn dispatch_socket_request<R: Runtime>(
             }
             match serde_json::from_value::<Args>(request.params.clone()) {
                 Err(error) => Err(error.to_string()),
-                // A backend on the in-memory fallback could save neither the
-                // account nor the settings, so it says so before the CLI
-                // asks for a sign-in.
                 Ok(args) if args.check => app
                     .state::<crate::database::DatabaseStore>()
                     .require_persistent_storage()
                     .map(|()| serde_json::json!({ "ready": true })),
                 Ok(args) => async {
                     let prepared = crate::auth::cli_login::PreparedConnectSignIn::from_request(args.session)?;
-                    // The account (at the revision read before verification)
-                    // and the remote settings row are saved in one database
-                    // transaction, after the stop check and only to the
-                    // database file. A refusal (owner, stopping, no database
-                    // file) or a failed transaction saves neither. Once that
-                    // transaction commits, both stay saved: a later transport
-                    // error, such as the LAN listener failing to bind, is
-                    // reported but leaves the session and relay settings in
-                    // place.
                     let db = app.state::<crate::database::DatabaseStore>().inner();
                     let (account, enabled, relay) = crate::web_remote::control_connect_with_account(app, args.scope, args.port, |key, value| {
                         crate::auth::cli_login::commit_connect_sign_in_with_setting(db, prepared, (key, value))
@@ -2686,22 +2358,11 @@ async fn dispatch_socket_request<R: Runtime>(
                     Ok::<_, String>(serde_json::json!({
                         "account": account,
                         "enable": serde_json::to_value(enabled).map_err(|error| error.to_string())?,
-                        // From this `connect`'s own relay transition; the CLI
-                        // decides its message and exit status from it.
                         "relay_outcome": relay.as_str(),
                     }))
                 }.await,
             }
         }
-        // The optional owner lock (`codemux owner passphrase …`). Setting,
-        // replacing or clearing it is Admin: with the lock on that needs the
-        // current passphrase, and agent processes are always refused. Each
-        // change applies only while the lock is still in the state the
-        // request was authorized against (`grant`), checked and committed
-        // under one guard.
-        // Also says whether this caller may manage the lock, so the CLI asks
-        // for no passphrase when the answer will be no. Only the caller's
-        // own standing, nothing about others; no proof is checked.
         "owner_lock_status" => {
             let mut status = crate::owner_auth::server_status();
             status["caller"] = serde_json::json!(owner_lock_standing(caller));
@@ -2722,9 +2383,6 @@ async fn dispatch_socket_request<R: Runtime>(
             .await
             .map_err(|error| error.to_string())
             .and_then(|result| result),
-        // Review and approve the MCP servers a project's own files define
-        // (`codemux mcp-approve`). Paired devices cannot approve, so this is
-        // how a headless `serve` host does.
         "mcp_project_approval" => {
             #[derive(Deserialize)] #[serde(deny_unknown_fields)]
             struct Args {
@@ -2743,15 +2401,10 @@ async fn dispatch_socket_request<R: Runtime>(
                 Err(error) => Err(error.to_string()),
             }
         }
-        // The live remote-access status (`codemux connect status`): what is
-        // actually bound and registered, not just what the config says.
         "web_remote_status" => {
             serde_json::to_value(crate::web_remote::web_remote_status(app.clone()))
                 .map_err(|error| error.to_string())
         }
-        // Enable web remote access through the owner gate, optionally
-        // selecting the bind scope and port. Shares the exact bind/rollback
-        // and state-emission paths the Settings pane uses.
         "web_remote_enable" => {
             let scope = request
                 .params
@@ -2763,11 +2416,6 @@ async fn dispatch_socket_request<R: Runtime>(
                 .get("port")
                 .and_then(Value::as_u64)
                 .and_then(|p| u16::try_from(p).ok());
-            // `codemux connect` before `web_remote_connect` sent
-            // `keep_relay_only`, decided on the config
-            // as it was before it turned relay mode on, so a relay-only setup
-            // stays off the LAN. `codemux remote enable` omits it — that
-            // command opens the listener.
             let keep_relay_only = request
                 .params
                 .get("keep_relay_only")
@@ -2778,21 +2426,10 @@ async fn dispatch_socket_request<R: Runtime>(
                     .await;
             result.and_then(|res| serde_json::to_value(res).map_err(|error| error.to_string()))
         }
-        // Turn the from-anywhere relay transport on/off in this running
-        // instance (`codemux connect` / `codemux connect off` when a GUI or
-        // `serve` already holds the control endpoint). The CLI cannot just
-        // write the setting row in that case — the running instance owns the
-        // in-memory config and re-persists it — so relay mode is flipped in
-        // the live config, with the same switch rules as the Settings pane,
-        // but saved with a checked write before it is made live: a failed
-        // write is returned to the CLI. Returns the resulting status. The CLI reports the change as saved, so a backend on the
-        // in-memory fallback refuses it (Settings itself still works there).
         "web_remote_set_relay" => match request.params.get("enabled").and_then(Value::as_bool) {
             None => Err("web_remote_set_relay requires a boolean `enabled`".to_string()),
             Some(enabled) => match app.state::<crate::database::DatabaseStore>().require_persistent_storage() {
                 Err(error) => Err(error),
-                // A relay-off succeeds only with its stop confirmed under
-                // the relay transition lock; the CLI requires this field.
                 Ok(()) => crate::web_remote::control_set_relay(app, enabled).await.and_then(|res| {
                     let mut reply = serde_json::to_value(res).map_err(|error| error.to_string())?;
                     if !enabled {
@@ -2802,10 +2439,6 @@ async fn dispatch_socket_request<R: Runtime>(
                 }),
             },
         },
-        // Reload the desktop window's page from the app process
-        // (`codemux reload-ui`): recovery for a blank or frozen window that
-        // cannot take keyboard input. Only the webview reloads; the backend,
-        // terminals, and agents keep running.
         "reload_ui" => (|| -> Result<Value, String> {
             crate::ensure_gui_mode(app)?;
             let window = app
@@ -2817,7 +2450,6 @@ async fn dispatch_socket_request<R: Runtime>(
             )?;
             Ok(serde_json::json!({ "requested": true }))
         })(),
-        // Disable web remote access from the terminal (`codemux remote disable`).
         "web_remote_disable" => crate::web_remote::control_disable(app)
             .and_then(|res| serde_json::to_value(res).map_err(|error| error.to_string())),
         _ => Err(format!("Unknown control command: {}", request.command)),
@@ -2891,19 +2523,6 @@ fn should_create_legacy_browser_pane(
     browser_sessions_empty
 }
 
-/// Pick the workspace a `browser_automation` call acts on. Returns
-/// `(workspace_id, cwd_resolved)`; an empty id means "legacy global path"
-/// (whatever workspace the user is viewing).
-///
-/// A caller-supplied id only counts when it names a workspace in the
-/// snapshot. The shared `codemux mcp` child forwards whatever `_meta` tag
-/// or env var it was handed, so an id from a session whose workspace has
-/// since closed would otherwise reach `resolve_agent_browser_session` and
-/// mint a phantom `ws-<id>` session that no pane can show. An unknown or
-/// empty id falls through to the Layer B `cwd` hint: when the caller's
-/// `CODEMUX_WORKSPACE_ID` env was never injected (the agent-chat sidecar's
-/// Bash subprocesses, OpenCode's shared server, etc.) the owning workspace
-/// is resolved by path so the pane lands in the *agent's* workspace.
 fn resolve_browser_workspace_id(
     workspaces: &[crate::state::WorkspaceSnapshot],
     requested: &str,
@@ -2918,24 +2537,6 @@ fn resolve_browser_workspace_id(
     }
 }
 
-/// Resolve which workspace owns a given `cwd`, for browser routing when the
-/// caller sent an empty `workspace_id` (agent-chat Bash subprocesses,
-/// OpenCode's shared server, or any MCP/CLI caller whose
-/// `CODEMUX_WORKSPACE_ID` env is missing). Without this, such a caller
-/// takes the "Legacy global path" in the `browser_automation` handler and
-/// its browser pane lands on whatever workspace the *user* is viewing.
-///
-/// Matching is purely lexical — we deliberately do NOT `fs::canonicalize`,
-/// both because it would hit the filesystem on the control-socket hot path
-/// and because the unit tests use paths that don't exist on disk. Each
-/// workspace contributes two candidate roots: its `cwd` and its
-/// `worktree_path` (when set). A root matches when `cwd` equals it exactly
-/// or is a subdirectory of it at a path-component boundary — so
-/// `"/a/b"` matches cwd `"/a/b/src"` but NOT `"/a/bc"`. Trailing slashes on
-/// either side are ignored. The workspace with the *longest* matching root
-/// wins, so a nested worktree checked out under another workspace resolves
-/// to the deepest (most specific) match. Returns `None` when `cwd` is empty
-/// or nothing matches, in which case the handler keeps today's legacy path.
 fn resolve_workspace_id_by_cwd(
     workspaces: &[crate::state::WorkspaceSnapshot],
     cwd: &str,
@@ -2956,8 +2557,6 @@ fn resolve_workspace_id_by_cwd(
             }
             if cwd_is_within(cwd_n, root_n) {
                 let root_len = root_n.len();
-                // Strict `>` so, on a length tie, the first workspace in the
-                // snapshot order wins deterministically.
                 if best.map_or(true, |(best_len, _)| root_len > best_len) {
                     best = Some((root_len, ws.workspace_id.0.as_str()));
                 }
@@ -2968,9 +2567,6 @@ fn resolve_workspace_id_by_cwd(
     best.map(|(_, id)| id.to_string())
 }
 
-/// True when `cwd` is `root` itself or a subdirectory of `root`, comparing
-/// at path-component boundaries so `"/a/bc"` is not considered within
-/// `"/a/b"`. Both inputs are expected to be already trailing-slash-trimmed.
 fn cwd_is_within(cwd: &str, root: &str) -> bool {
     if cwd == root {
         return true;
@@ -2983,8 +2579,6 @@ fn cwd_is_within(cwd: &str, root: &str) -> bool {
         .is_some_and(|rest| rest.starts_with('/') || rest.starts_with('\\'))
 }
 
-/// Resolve the repo path for control socket commands.
-/// Checks `repo_path` param first, then falls back to active workspace's project_root/cwd.
 fn resolve_control_repo_path<R: Runtime>(
     _app: &AppHandle<R>,
     state: &State<'_, AppStateStore>,
@@ -3001,13 +2595,6 @@ fn resolve_control_repo_path<R: Runtime>(
     }
     ".".to_string()
 }
-
-// ---------------------------------------------------------------------------
-// Control and transport tests
-//
-// The Windows external-peer test crosses a real named pipe from a separate
-// process into request dispatch with a mock AppHandle.
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
@@ -3043,14 +2630,11 @@ mod tests {
         assert!(response.ok,"{:?}",response.error);
         let status = response.data.unwrap();
         let fields: std::collections::BTreeSet<_> = status.as_object().unwrap().keys().map(String::as_str).collect();
-        // `revokedGrants` appears only in set_config replies.
         assert_eq!(fields, ["bindError","clients","enabled","listenerRunning","localCommand","localExecutable","localUrl","mcpUrl","pending","port","publicOrigin"].into());
         assert_eq!(status["enabled"],false);
         assert_eq!(status["listenerRunning"],false);
     }
 
-    /// The CLI's `connector enable --port`, `issue` and `revoke --all` reach
-    /// the connector through these arms, with exactly the fields they send.
     #[tokio::test]
     async fn connector_port_tokens_and_revoke_all_are_socket_commands() {
         use tauri::Manager;
@@ -3065,7 +2649,6 @@ mod tests {
         assert!(enabled.ok, "{:?}", enabled.error);
         let enabled = enabled.data.unwrap();
         assert_eq!((enabled["port"].clone(), enabled["listenerRunning"].clone()), (serde_json::json!(port), serde_json::json!(true)), "{enabled}");
-        // Callers that predate `port` keep the configured one.
         let kept = call("agent_connector_set_config", serde_json::json!({"enabled":true,"public_origin":null})).await;
         assert_eq!(kept.data.unwrap()["port"], port);
 
@@ -3106,12 +2689,10 @@ mod tests {
         SocketCaller::Local(crate::agent_control::ControlCaller::local(name.as_ref(), access))
     }
 
-    /// A process in a registered agent's tree.
     fn agent(access: crate::agent_control::ControlAccess) -> SocketCaller {
         SocketCaller::Agent { kind: "test".into(), access, machine: false }
     }
 
-    /// This app's `codemux-self` relay.
     fn relay(access: crate::agent_control::ControlAccess) -> SocketCaller {
         SocketCaller::Agent { kind: "codemux-self".into(), access, machine: true }
     }
@@ -3136,8 +2717,6 @@ mod tests {
         assert!(stopped.get());
     }
 
-    /// An app whose remote-access settings were made final by an accepted
-    /// `connect off`.
     fn stopped_app() -> tauri::App<tauri::test::MockRuntime> {
         let app = operation_app();
         app.manage(crate::web_remote::WebRemoteState::default());
@@ -3151,7 +2730,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_relay_change_that_reaches_its_mutation_after_the_stop_is_refused() {
-        // Admitted before the stop; its change arrives after the off save.
         let app = stopped_app();
         let relay = crate::web_remote::control_set_relay(app.handle(), true).await;
         assert_eq!(relay.unwrap_err(), crate::web_remote::STOPPING);
@@ -3181,8 +2759,6 @@ mod tests {
     #[test]
     fn locked_peers_are_asked_for_proof_for_nested_registry_writes() {
         let locked = SocketCaller::OwnerLocked;
-        // A registry tool's own class must be consulted even though the
-        // outer `tool_call` command is classified as a read.
         for (name, _, _) in crate::agent_control::registry::outside_tool_index() {
             let nested = request("tool_call", serde_json::json!({"name":name}));
             let writes = crate::agent_control::registry::lookup(name)
@@ -3197,9 +2773,7 @@ mod tests {
             "name": "worktree_create", "arguments": {"agent_preset_id": "p"}
         }))).is_some());
         assert!(locked_nested_write(&locked, &request("tool_call", serde_json::json!({"name":"thread_list"}))).is_none());
-        // Top-level commands are gated by `SocketCaller::permits`.
         assert!(locked_nested_write(&locked, &request("notify", serde_json::json!({"message":"hi"}))).is_none());
-        // Callers that are not waiting on a passphrase reach the registry gate.
         for caller in [SocketCaller::Unverified, SocketCaller::owner(), agent(crate::agent_control::ControlAccess::FullAccess)] {
             assert!(locked_nested_write(&caller, &request("tool_call", serde_json::json!({"name":"workspace_create"}))).is_none());
         }
@@ -3236,7 +2810,6 @@ mod tests {
         assert!(!crate::web_remote::config_snapshot(app.handle()).relay_mode_enabled, "a check turns nothing on");
         let flagged = dispatch_request(app.handle(), request("web_remote_connect", serde_json::json!({"keep_relay_only": true}))).await;
         assert!(flagged.error.as_deref().is_some_and(|error| error.contains("unknown field")), "{:?}", flagged.error);
-        // Refused callers never reach the handler, check or not.
         for caller in [SocketCaller::OwnerLocked, SocketCaller::Unverified, agent(crate::agent_control::ControlAccess::FullAccess)] {
             let refused = dispatch_request_as(app.handle(), &caller, request("web_remote_connect", serde_json::json!({"check": true}))).await;
             assert!(!refused.ok, "{caller:?}");
@@ -3323,8 +2896,6 @@ mod tests {
         let notify = dispatch_request_as(app.handle(), &full, request("notify", serde_json::json!({"message":"hi"}))).await;
         assert!(notify.ok, "{:?}", notify.error);
         assert_eq!(app.state::<AppStateStore>().snapshot().notifications.len(), 1);
-        // `codemux browser` from an agent's shell: every action passes the
-        // gate (the handler itself needs a live browser).
         for action in [serde_json::json!({"kind":"open","url":"about:blank"}), serde_json::json!({"kind":"snapshot"}),
             serde_json::json!({"kind":"click_os"}), serde_json::json!({"kind":"eval","script":"1"})] {
             let required = crate::control_identity::command_access("browser_automation", &serde_json::json!({"action": action}));
@@ -3339,17 +2910,13 @@ mod tests {
         app.manage(crate::database::DatabaseStore::new_in_memory());
         let full = relay(crate::agent_control::ControlAccess::FullAccess);
         let tree = agent(crate::agent_control::ControlAccess::FullAccess);
-        // The gate lets the relay through; the handler then fails on the
-        // unknown workspace without side effects.
         let rerun = dispatch_request_as(app.handle(), &full, request("rerun_setup", serde_json::json!({"workspace_id":"missing"}))).await;
         assert_eq!(rerun.error.as_deref(), Some("No workspace found for missing"));
-        // An agent tree is refused before the handler, whatever access it asked for.
         let rerun = dispatch_request_as(app.handle(), &tree, request("rerun_setup", serde_json::json!({"workspace_id":"missing"}))).await;
         assert!(refused_with(&rerun, "access_denied"), "{:?}", rerun.error);
         for (command, params) in [
             ("create_workspace", serde_json::json!({"path":"/tmp/project"})),
             ("create_worktree_workspace", serde_json::json!({"repo_path":"/r","branch":"b"})),
-            // A prompt without a preset is dropped: nothing launches.
             ("create_worktree_workspace", serde_json::json!({"repo_path":"/r","branch":"b","initial_prompt":"go"})),
             ("close_workspace", serde_json::json!({"workspace_id":"w","delete_worktree":true})),
             ("close_workspace", serde_json::json!({"workspace_id":"w"})),
@@ -3368,9 +2935,6 @@ mod tests {
         assert!(refused_with(&create, "access_denied"), "{:?}", create.error);
     }
 
-    /// Closing and archiving run the worktree's teardown scripts even when
-    /// the worktree stays, so a supervised caller is refused both before
-    /// anything closes.
     #[tokio::test]
     async fn supervised_callers_cannot_close_or_archive() {
         use crate::agent_control::ControlAccess::Supervised;
@@ -3415,8 +2979,6 @@ mod tests {
     }
 
     fn operation_app() -> tauri::App<tauri::test::MockRuntime> {
-        // A database file, as a backend that opened its database has. The
-        // directory outlives the test process's use of it.
         let dir = tempfile::tempdir().unwrap().keep();
         operation_app_with(crate::database::init_test_file_database(&dir.join("codemux.db")))
     }
@@ -3429,12 +2991,6 @@ mod tests {
         app
     }
 
-    /// The backend fell back to an in-memory database at startup while the
-    /// database file stays readable to the CLI. Nothing the CLI reports as
-    /// saved is acknowledged: `connect` (its check, a new sign-in and the
-    /// settings-only save of an already signed-in machine), the managed
-    /// `connect off` stop and the live relay-off all refuse, and change
-    /// nothing in the file or in the running instance.
     #[tokio::test]
     async fn a_backend_without_its_database_file_acknowledges_no_saved_change() {
         let dir = tempfile::tempdir().unwrap();
@@ -3458,7 +3014,6 @@ mod tests {
         assert_eq!(connected.error.as_deref(), not_durable, "{:?}", connected.data);
         assert!(crate::auth::load_token(&db).is_none(), "no session, even in memory");
 
-        // Already signed in: only the settings row would be written.
         crate::auth::save_token(&db, "in-memory", "2099-01-01T00:00:00Z").unwrap();
         assert!(matches!(crate::auth::cli_login::auth_status(&db), crate::auth::cli_login::AuthStatusReport::SignedIn { .. }));
         let settings_only = request("web_remote_connect", serde_json::json!({"session": session(db.auth_session_revision().unwrap())}));
@@ -3479,10 +3034,6 @@ mod tests {
         assert!(crate::auth::load_token(&file).is_none(), "no session in the file");
     }
 
-    /// A Settings relay-off saved the switch but has not stopped the relay
-    /// yet (its reconcile is still on LAN work). A live `connect off` then
-    /// changes no switch, but still stops the relay, and its reply, which the
-    /// CLI requires, confirms the relay is down.
     #[tokio::test]
     async fn a_live_relay_off_stops_a_relay_still_running_under_a_saved_off_switch() {
         let dir = tempfile::tempdir().unwrap();
@@ -3509,17 +3060,11 @@ mod tests {
         assert!(!crate::web_remote::web_remote_status(app.handle().clone()).relay_running, "stopped before the reply");
     }
 
-    /// A live `connect` queued behind another relay transition, while
-    /// `connect off` (or Settings) saves relay off: its own transition finds
-    /// relay off, and the CLI fails as superseded instead of printing the
-    /// success banner with a "still starting" note. The sign-in stays saved.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_live_connect_overtaken_by_a_relay_off_is_reported_superseded() {
         assert_live_connect_superseded(false).await;
     }
 
-    /// Relay-off is saved after `connect` binds, before it installs the
-    /// endpoint. The CLI must report that the newer setting took effect.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_live_connect_overtaken_during_relay_bind_is_reported_superseded() {
         assert_live_connect_superseded(true).await;
@@ -3601,9 +3146,6 @@ mod tests {
         assert!(shared.iroh.fully_stopped());
     }
 
-    /// Live `connect off` against an instance whose database file rejects
-    /// the settings write: the command fails, and relay stays on both in
-    /// the running instance and on disk, so the CLI never reports it off.
     #[tokio::test]
     async fn a_live_relay_off_whose_settings_write_fails_is_reported_and_not_made() {
         let dir = tempfile::tempdir().unwrap();
@@ -3634,7 +3176,6 @@ mod tests {
         assert!(saved.ok, "{:?}", saved.error);
         assert!(!crate::web_remote::config_snapshot(app.handle()).relay_mode_enabled);
         assert!(!crate::web_remote::load_config_from_db(&db).relay_mode_enabled, "saved off");
-        // Already off: the row is written again, and a failure still surfaces.
         db.execute_batch_for_test(
             "CREATE TEMP TRIGGER fail_remote_settings BEFORE UPDATE ON settings
              WHEN NEW.key = 'web_remote.config' BEGIN SELECT RAISE(ABORT, 'injected'); END;",
@@ -3656,7 +3197,6 @@ mod tests {
         assert!(!alias.ok);
         assert_eq!(alias.error.as_deref(), result["content"][0]["text"].as_str(), "the alias keeps its `code: message` text");
 
-        // Bad arguments are tool errors with detail; null arguments are `{}`.
         let bogus = dispatch_request(app.handle(), request("tool_call", serde_json::json!({"name": "operation_status", "arguments": {"bogus": 1}}))).await;
         let bogus = bogus.data.unwrap();
         assert_eq!(bogus["structuredContent"]["error"]["code"], "invalid_arguments", "{bogus}");
@@ -3665,7 +3205,6 @@ mod tests {
         let null = null.data.unwrap();
         assert!(null["content"][0]["text"].as_str().unwrap().contains("operation_id"), "null reads as no arguments: {null}");
 
-        // Unknown tools and malformed requests are failed requests.
         let unknown = dispatch_request(app.handle(), request("tool_call", serde_json::json!({"name": "nope"}))).await;
         assert_eq!(unknown.error.as_deref(), Some("unknown_tool: Unknown tool: nope"));
         let in_app_only = dispatch_request(app.handle(), request("tool_call", serde_json::json!({"name": "create_threads", "arguments": {}}))).await;
@@ -3723,8 +3262,6 @@ mod tests {
         assert_eq!(write.data.unwrap()["structuredContent"]["error"]["code"], "access_denied");
     }
 
-    /// A persisted chat with no live session. A wait with `since` set to its
-    /// current cursor parks until something changes or it times out.
     async fn waitable() -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir, Value) {
         let app = operation_app();
         let root = tempfile::tempdir().unwrap();
@@ -3741,8 +3278,6 @@ mod tests {
         (app, root, wait)
     }
 
-    /// A client connection served by `handle_client`, as the socket server
-    /// runs it.
     fn connect(
         app: &tauri::App<tauri::test::MockRuntime>,
     ) -> (
@@ -3751,8 +3286,6 @@ mod tests {
         tokio::io::WriteHalf<tokio::io::DuplexStream>,
     ) {
         let (client, server) = tokio::io::duplex(1 << 16);
-        // A duplex stream has no kernel peer credentials. Supply this test
-        // process as the verified peer so wait behavior reaches the handler.
         let served = tokio::spawn(handle_client(app.handle().clone(), server, Some(std::process::id())));
         let (reader, writer) = tokio::io::split(client);
         (served, BufReader::new(reader).lines(), writer)
@@ -3775,7 +3308,6 @@ mod tests {
         let served = tokio::spawn(handle_client(app.handle().clone(), server, Some(std::process::id())));
         let (reader, mut writer) = tokio::io::split(client);
         let mut replies = BufReader::new(reader).lines();
-        // Whatever it sends, including an owner proof.
         for command in ["web_remote_disable", "agent_connector_revoke_all", "owner_lock_set", "owner_lock_clear"] {
             let line = serde_json::json!({
                 "command": command, "params": {}, "client": {"agent": {"kind": "1"}}, "owner_proof": "correct horse battery",
@@ -3816,7 +3348,6 @@ mod tests {
         let mut short = wait;
         short["timeout_ms"] = serde_json::json!(400);
         let (served, mut replies, mut writer) = connect(&app);
-        // The later lines arrive while the wait is parked.
         let status = serde_json::json!({"command": "status"});
         let lines = format!("{}\n{status}\n{status}\n", serde_json::json!({"command": "thread_wait", "params": short}));
         writer.write_all(lines.as_bytes()).await.unwrap();
@@ -3848,7 +3379,6 @@ mod tests {
         assert_eq!(ended.unwrap(), Ok(()));
     }
 
-    /// `thread_wait` that parks, followed by `held` pipelined status lines.
     fn wait_then_status_lines(wait: &Value, held: usize) -> String {
         let status = serde_json::json!({"command": "status"});
         format!("{}\n", serde_json::json!({"command": "thread_wait", "params": wait})) + &format!("{status}\n").repeat(held)
@@ -3877,8 +3407,6 @@ mod tests {
         long["timeout_ms"] = serde_json::json!(600_000);
         let (served, mut replies, mut writer) = connect(&app);
         writer.write_all(wait_then_status_lines(&long, MAX_PIPELINED_LINES + 1).as_bytes()).await.unwrap();
-        // The parked wait answers with the reason, then the connection closes
-        // without answering the held lines.
         let refused = reply(&mut replies).await;
         assert!(refused_with(&refused, "resource_limit"), "{:?}", refused.error);
         let after = tokio::time::timeout(std::time::Duration::from_secs(5), replies.next_line())
@@ -3893,7 +3421,6 @@ mod tests {
         let app = tauri::test::mock_app();
         app.manage(AppStateStore::default());
         let (served, mut replies, mut writer) = connect(&app);
-        // A newer client may send an access level this server does not know.
         let lines = "{\"command\":\"status\",\"client\":{\"access\":\"root\"}}\nnot json\n{\"command\":\"status\"}\n";
         writer.write_all(lines.as_bytes()).await.unwrap();
         for _ in 0..2 {
@@ -4027,8 +3554,6 @@ mod tests {
         );
     }
 
-    /// Clients look up the /tmp fallback on every request, so the lookup must
-    /// not create the dir (or log), which is the server's part.
     #[cfg(unix)]
     #[test]
     fn client_fallback_lookup_creates_nothing_and_skips_foreign_dirs() {
@@ -4062,8 +3587,6 @@ mod tests {
         assert!(!private_runtime_dir(&private, uid));
     }
 
-    /// A one-connection-at-a-time line server: answers every line with
-    /// `version` and records `(connection, command)`.
     #[cfg(unix)]
     fn spawn_line_server(
         path: &std::path::Path,
@@ -4108,7 +3631,6 @@ mod tests {
     async fn clients_skip_missing_and_stale_sockets() {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("missing.sock");
-        // A crashed app leaves its socket file behind: connecting is refused.
         let stale = dir.path().join("stale.sock");
         drop(std::os::unix::net::UnixListener::bind(&stale).unwrap());
         let live = dir.path().join("live.sock");
@@ -4119,7 +3641,6 @@ mod tests {
         assert!(reply.ok);
         assert_eq!(*seen.lock().unwrap(), vec![(0, "status".to_owned())]);
 
-        // A narrowed client's probe and request share one connection.
         let read_only = ControlClient { name: None, access: Some(crate::agent_control::ControlAccess::ReadOnly), agent: None };
         let reply = send_control_request_to(&candidates, request("notify", serde_json::json!({})), Some(&read_only)).await.unwrap();
         assert!(reply.ok);
@@ -4177,7 +3698,6 @@ mod tests {
     async fn mcp_deadline_partial_write_recovers_without_duplicating_bytes() {
         use std::time::Duration;
         let envelope = ControlEnvelope { request: request("notify", serde_json::json!({})), client: None, owner_proof: None };
-        // Fit all the JSON, but not the newline, before the writer stalls.
         let capacity = serde_json::to_vec(&envelope).unwrap().len();
         let (stream, peer) = tokio::io::duplex(capacity);
         let connection = Connection::from_stream(stream);
@@ -4186,8 +3706,6 @@ mod tests {
         assert!(error.outcome_unknown);
         let mut pending = error.pending_mutation.unwrap();
         assert!(*pending.borrow(), "the incomplete write is still unresolved");
-        // Recovery finishes the line without duplicating any partial write,
-        // and retains the connection until the app acknowledges completion.
         let (reader, mut writer) = tokio::io::split(peer);
         let mut lines = BufReader::new(reader).lines();
         let line = lines.next_line().await.unwrap().unwrap();
@@ -4380,7 +3898,6 @@ mod tests {
             .await.unwrap_err();
         assert!(error.starts_with("server_too_old: "), "{error}");
         assert_eq!(commands(), vec!["status"], "the real request never reached the old server");
-        // A full-access or unnamed client keeps today's behaviour with an old app.
         let named = ControlClient { name: Some("bot".into()), access: None, agent: None };
         let reply = send_control_request_to(&path, request("notify", serde_json::json!({})), Some(&named)).await.unwrap();
         assert!(reply.ok);
@@ -4388,10 +3905,6 @@ mod tests {
         server.abort();
     }
 
-    /// A long-lived narrowed client (`codemux mcp --access read-only`) can
-    /// outlive the app it first reached: an older build may come up on the
-    /// same socket. The answer of one connection says nothing about the
-    /// server behind the next one.
     #[cfg(unix)]
     #[tokio::test]
     async fn narrowed_client_refuses_an_old_server_that_replaced_a_new_one() {
@@ -4407,7 +3920,6 @@ mod tests {
         new_app.abort();
         assert!(new_app.await.unwrap_err().is_cancelled());
 
-        // `bind` replaces the socket file, as a restarted app does.
         let (old_app, seen) = spawn_line_server(&path[0], 1);
         let error = send_control_request_to(&path, request("notify", serde_json::json!({})), Some(&read_only))
             .await.unwrap_err();
@@ -4427,8 +3939,6 @@ mod tests {
         }
     }
 
-    /// `codemux reload-ui` only ever reloads the desktop webview. Headless
-    /// `codemux serve` has none and must say so instead of doing anything.
     #[tokio::test]
     async fn reload_ui_is_refused_without_a_desktop_window() {
         let serve = tauri::test::mock_app();
@@ -4447,12 +3957,6 @@ mod tests {
         assert_eq!(response.error.as_deref(), Some("The Codemux window is not open"));
     }
 
-    // ─── port_list filter (socket command behaviour) ────────────────────
-    //
-    // The `port_list` socket command runs this filter directly on
-    // `AppStateSnapshot::detected_ports`. The MCP tool of the same name
-    // forwards the optional `workspace_id` argument unchanged, so anything
-    // we promise here is also the MCP-tool contract.
     #[test]
     fn port_list_filter_scopes_by_workspace() {
         let ports = vec![
@@ -4461,9 +3965,6 @@ mod tests {
             port(4173, Some("ws-b"), Some("vite")),
             port(5173, Some("ws-a"), Some("vite")),
         ];
-        // A port with no `workspace_id` must NOT match any workspace filter
-        // — including an empty-string filter — otherwise unscoped ports leak
-        // into a workspace query.
         for (filter, expected) in [
             (None, vec![3000, 8080, 4173, 5173]),
             (Some("ws-a"), vec![3000, 5173]),
@@ -4478,13 +3979,8 @@ mod tests {
         }
     }
 
-    // ─── should_create_browser_pane (GUI-mode background browsing gate) ─
-
     #[test]
     fn browser_pane_creation_gates() {
-        // (attached, dismissed, gui_background_mode) -> create. Only a
-        // detached, non-dismissed session outside GUI background mode
-        // (Agent Chat beta) gets a pane.
         for (attached, dismissed, gui, expected) in [
             (false, false, false, true),
             (true, false, false, false),
@@ -4499,31 +3995,12 @@ mod tests {
                 "attached={attached} dismissed={dismissed} gui={gui}"
             );
         }
-        // The no-workspace-context fallback has no AgentBrowserSession to
-        // surface a background browser through (no chip / indicator /
-        // peek), so GUI background mode must NOT suppress the pane there —
-        // a visible pane is the only safe behavior. Regression guard
-        // against re-adding the gate on this path. It still only
-        // bootstraps a pane when no browser session exists yet.
         for gui in [false, true] {
             assert!(should_create_legacy_browser_pane(true, gui), "gui={gui}");
             assert!(!should_create_legacy_browser_pane(false, gui), "gui={gui}");
         }
     }
 
-    // ─── resolve_workspace_id_by_cwd (browser routing fallback) ─────────
-    //
-    // Backs the Layer B cwd fallback in the `browser_automation` handler:
-    // when an env-less caller (agent-chat Bash subprocess, OpenCode's
-    // shared server, an MCP caller without `CODEMUX_WORKSPACE_ID`) sends an
-    // empty `workspace_id` plus a `cwd` hint, the browser pane must resolve
-    // to the *agent's* workspace, not whatever workspace the user is
-    // viewing. Matching is purely lexical (no `fs::canonicalize`), so these
-    // fixtures use paths that need not exist on disk.
-
-    /// Minimal `WorkspaceSnapshot` fixture varying only the fields the
-    /// resolver reads (`workspace_id`, `cwd`, `worktree_path`); mirrors the
-    /// pattern used by `workspaces_sync`'s `make_ws`.
     fn ws(id: &str, cwd: &str, worktree_path: Option<&str>) -> crate::state::WorkspaceSnapshot {
         use crate::state::*;
         WorkspaceSnapshot {
@@ -4571,13 +4048,8 @@ mod tests {
         }
     }
 
-    // ─── resolve_browser_workspace_id (id validation + cwd fallback) ────
-
     #[test]
     fn browser_workspace_validates_id_then_falls_back_to_cwd() {
-        // A known id wins over the cwd. A stale `_meta` / env id (workspace
-        // closed, app restarted) must not mint a phantom `ws-<id>` session;
-        // the cwd hint takes over, else the legacy global session ("").
         let workspaces = vec![ws("ws-a", "/home/user/proj-a", None), ws("ws-b", "/home/user/proj-b", None)];
         for (id, cwd, expected, via_cwd) in [
             ("ws-b", "/home/user/proj-a", "ws-b", false),
@@ -4621,7 +4093,6 @@ mod tests {
             (r"C:\Users\dev\projx", None),
             ("/somewhere/else", None),
             ("", None),
-            // A cwd of only slashes normalizes to empty and must not match.
             ("/", None),
         ] {
             assert_eq!(
@@ -4634,8 +4105,6 @@ mod tests {
 
     #[test]
     fn resolve_cwd_longest_root_wins_for_nested_workspaces() {
-        // A worktree checked out *under* another workspace must resolve to
-        // the deepest (most specific) root, regardless of snapshot order.
         let outer = ws("ws-outer", "/home/user/repo", None);
         let inner = ws("ws-inner", "/home/user/repo/worktrees/feature", None);
         let cwd = "/home/user/repo/worktrees/feature/src";
@@ -4644,16 +4113,12 @@ mod tests {
             resolve_workspace_id_by_cwd(&[outer.clone(), inner.clone()], cwd),
             Some("ws-inner".to_string())
         );
-        // Order-independent: the deepest root still wins.
         assert_eq!(
             resolve_workspace_id_by_cwd(&[inner, outer], cwd),
             Some("ws-inner".to_string())
         );
     }
 
-    /// Tiny echo handler used by the round-trip tests: reads one line at a
-    /// time and writes it back unchanged. Mirrors the real `handle_client`
-    /// signature so it exercises the same generic stream bounds.
     async fn echo_loop<S>(stream: S) -> std::io::Result<()>
     where
         S: AsyncRead + AsyncWrite + Unpin + Send,
@@ -4670,9 +4135,6 @@ mod tests {
 
     #[test]
     fn test_control_socket_path_format() {
-        // `control_socket_path()` should always return *some* path on a
-        // properly-configured system, and that path should match the
-        // platform-specific format documented in the header.
         let path = control_socket_path().expect("control_socket_path should return a value");
         let display = path.to_string_lossy().into_owned();
 
@@ -4732,9 +4194,6 @@ mod tests {
 
     #[test]
     fn test_named_pipe_path_never_panics_on_pathological_input() {
-        // Single call on a handful of pathological inputs — must not
-        // panic and must produce a parsable pipe path. We don't assert
-        // on the exact output; just that the function returns cleanly.
         let long_input = "a".repeat(1024);
         let pathological = [
             "\x00",
@@ -4754,8 +4213,6 @@ mod tests {
         }
     }
 
-    // ----- Unix-only tests ------------------------------------------------
-
     #[cfg(unix)]
     #[tokio::test]
     async fn test_unix_socket_round_trip() {
@@ -4768,7 +4225,6 @@ mod tests {
             echo_loop(stream).await.expect("echo_loop");
         });
 
-        // Give the listener a moment to be ready in the runtime.
         tokio::task::yield_now().await;
 
         let stream = transport::connect(&path).await.expect("connect client");
@@ -4801,15 +4257,11 @@ mod tests {
         let path = dir.path().join("probe.sock");
         let listener = transport::bind(&path).expect("bind unix socket");
 
-        // The probe is sync, so run it on a blocking task to avoid tying up
-        // the current single-threaded runtime.
         let probe_path = path.clone();
         let probe = tokio::task::spawn_blocking(move || {
             transport::sync_liveness_probe(&probe_path)
         });
 
-        // Accept exactly one connection (the probe) so the probe's connect
-        // call succeeds and returns true.
         let accept_task = tokio::spawn(async move {
             let _ = listener.accept().await;
         });
@@ -4894,8 +4346,12 @@ mod tests {
         assert!(!nested.join(filename).exists());
     }
 
-    /// A pre-existing fallback directory must already be private. Use a
-    /// temporary path because the usual fallback belongs to the running app.
+    #[cfg(unix)]
+    #[test]
+    fn fallback_runtime_dir_is_stable_across_client_environments() {
+        assert_eq!(fallback_runtime_dir(42), PathBuf::from("/tmp").join("codemux-42"));
+    }
+
     #[cfg(unix)]
     #[test]
     fn test_fallback_dir_permission_isolation() {
@@ -4911,8 +4367,6 @@ mod tests {
         fs::set_permissions(&fallback_dir, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(client_fallback_socket(fallback_dir, uid).is_none());
     }
-
-    // ----- Windows-only tests ---------------------------------------------
 
     #[cfg(windows)]
     fn random_pipe_path() -> PathBuf {
@@ -4935,7 +4389,6 @@ mod tests {
             echo_loop(stream).await.expect("echo_loop");
         });
 
-        // Give the listener a moment to be ready.
         tokio::task::yield_now().await;
 
         let stream = transport::connect(&path).await.expect("connect client");
@@ -4950,14 +4403,6 @@ mod tests {
         server.abort();
     }
 
-    // ── Owner access from a separate process, with and without the lock ──
-    //
-    // The worker is this test binary run again as another process. On
-    // Windows it is started through a launcher that exits before the worker
-    // connects, so its ancestry cannot be walked, as for a CLI whose
-    // terminal or script has finished.
-
-    /// A fresh endpoint path for one test.
     fn owner_test_endpoint(dir: &std::path::Path) -> PathBuf {
         #[cfg(windows)]
         { let _ = dir; random_pipe_path() }
@@ -4965,8 +4410,6 @@ mod tests {
         { dir.join("owner.sock") }
     }
 
-    /// Start the `worker` test as a separate process and return its pid. The
-    /// worker waits for the `go` file before it connects.
     fn launch_owner_worker(worker: &str, endpoint: &std::path::Path, dir: &std::path::Path) -> u32 {
         #[cfg(windows)]
         let pid = {
@@ -4987,7 +4430,6 @@ mod tests {
                 .status()
                 .expect("run the launcher");
             assert!(status.success(), "launcher failed");
-            // The launcher has exited by now.
             std::fs::read_to_string(&pid_path).unwrap().trim().parse().unwrap()
         };
         #[cfg(unix)]
@@ -5005,7 +4447,6 @@ mod tests {
         pid
     }
 
-    /// Serve the worker's one connection and wait for its verdict.
     async fn serve_owner_worker(worker: &str) -> tauri::App<tauri::test::MockRuntime> {
         let dir = tempfile::tempdir().unwrap();
         let endpoint = owner_test_endpoint(dir.path());
@@ -5024,8 +4465,6 @@ mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         let verdict = loop {
             let text = std::fs::read_to_string(&out).unwrap_or_default();
-            // The summary line ends with the run time; until then the worker
-            // may still be writing it.
             if text.lines().any(|line| line.starts_with("test result:") && line.contains(" finished in ")) { break text; }
             assert!(std::time::Instant::now() < deadline, "worker never finished:\n{text}\n{}", err());
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -5034,7 +4473,6 @@ mod tests {
         app
     }
 
-    /// The worker side: wait for the go-ahead, then connect.
     fn owner_worker_connection() -> (tokio::runtime::Runtime, Connection) {
         let go = PathBuf::from(std::env::var_os("CODEMUX_TEST_GO").expect("go file"));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -5056,8 +4494,6 @@ mod tests {
         }
     }
 
-    /// An admin request got past the access gate (its handler may still fail
-    /// on this test app's missing state).
     fn admitted(response: &ControlResponse) -> bool {
         ["access_denied", "admin_refused", "owner_proof_required", "owner_proof_rejected"]
             .iter()
@@ -5082,8 +4518,6 @@ mod tests {
         });
     }
 
-    /// With the owner lock off (the default), a separate CLI is the owner, as
-    /// it was before the lock existed. On Windows its launcher has exited.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn separate_cli_owner_writes_and_administers_with_the_lock_off() {
         if crate::test_isolation::isolated("control::tests::separate_cli_owner_writes_and_administers_with_the_lock_off") {
@@ -5122,9 +4556,6 @@ mod tests {
         });
     }
 
-    /// With the owner lock on, the same separate CLI can read, is asked for
-    /// the passphrase for writes and Admin, and gets owner access for one
-    /// request with the right one. On Windows its launcher has exited.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn separate_cli_needs_the_passphrase_with_the_lock_on() {
         if crate::test_isolation::isolated("control::tests::separate_cli_needs_the_passphrase_with_the_lock_on") {

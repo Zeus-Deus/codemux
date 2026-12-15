@@ -447,11 +447,11 @@ function SubagentRunLine({
       onOpenChange={setExpanded}
     >
       <TraceCollapsibleTrigger aria-label={`View ${count} subagents`}>
-        <TraceLine status={traceStatus(status)}>
+        <TraceLine data-subagent-line status={traceStatus(status)}>
           <TraceIcon><Bot /></TraceIcon>
           <TraceTitle>
             {status === "running" ? "Running" : "Ran"} {count} subagents{" "}
-            <span className="text-subtle-foreground">{subagentPreview(run.subagents)}</span>
+            <span data-subagent-preview className="text-subtle-foreground">{subagentPreview(run.subagents)}</span>
           </TraceTitle>
           <SubagentUsage view={groupUsage} className={cn(META_CLASS, "text-subtle-foreground")} />
           <TickingText
@@ -483,7 +483,7 @@ function SubagentRunButton({ view, open }: { view: SubagentView; open?: OpenSuba
       className="group/subagents rounded-sm disabled:cursor-default"
       {...subagentClickProps((inMain) => open?.(view.id, inMain))}
     >
-      <TraceLine status={traceStatus(status)}>
+      <TraceLine data-subagent-line status={traceStatus(status)}>
         <TraceIcon><Bot /></TraceIcon>
         <TraceTitle>{title}</TraceTitle>
         <SubagentUsage view={view} className={cn(META_CLASS, "text-subtle-foreground")} />

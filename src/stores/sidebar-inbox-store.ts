@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { isRemoteClient } from "@/components/remote/is-remote-client";
 import { dbGetUiState, dbSetUiState, setWorkspacePinned } from "@/tauri/commands";
 import type { InboxDrop } from "@/components/layout/sidebar-inbox-order";
 
@@ -164,6 +165,7 @@ const writes = new Set<Promise<void>>();
 let dropInFlight = false;
 let dropDone = Promise.resolve();
 let dirtyDuringDrop = false;
+let browserWriteQueued = false;
 
 function writeInbox(state: Pick<SidebarInboxStore, "settled" | "snoozed" | "keepActive" | "activity" | "order">): Promise<void> {
   const blob: PersistedInbox = {
@@ -188,6 +190,18 @@ function persist(state: {
 }): void {
   // Do not let a lifecycle write overtake the drop's persisted snapshot.
   if (dropInFlight) { dirtyDuringDrop = true; return; }
+  if (isRemoteClient()) {
+    // The browser shim uses synchronous localStorage. A first sweep may
+    // stamp hundreds of rows in one turn. Serialize the final inbox once.
+    if (browserWriteQueued) return;
+    browserWriteQueued = true;
+    queueMicrotask(() => {
+      browserWriteQueued = false;
+      if (dropInFlight) { dirtyDuringDrop = true; return; }
+      void writeInbox(useSidebarInboxStore.getState()).catch(console.error);
+    });
+    return;
+  }
   void writeInbox({ ...state, order: useSidebarInboxStore.getState().order }).catch(console.error);
 }
 
