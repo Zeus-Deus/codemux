@@ -6,7 +6,7 @@ import { SerializeAddon } from "@xterm/addon-serialize";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { SearchAddon } from "@xterm/addon-search";
-import { Copy, RotateCcw } from "lucide-react";
+import { Copy, Keyboard, Monitor, RotateCcw, Smartphone } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useConfirm } from "@/components/ui/confirm-dialog";
 import { StatusSymbol } from "@/components/ui/status-indicator";
@@ -57,6 +57,7 @@ import {
 import { openExternalUrl } from "@/lib/open-url";
 import { openRightPanelDoc } from "@/lib/open-right-panel-doc";
 import { toast } from "@/lib/toast";
+import { copyToClipboard, COPY_FAILED_MESSAGE } from "@/lib/clipboard";
 import {
   findTerminalLinks,
   hyperlinkDestination,
@@ -88,6 +89,11 @@ import { useSyntaxThemeColors } from "@/hooks/use-theme-colors";
 import { themeColorsToXtermTheme } from "@/lib/xterm-theme";
 import { useTauriEvent } from "@/hooks/use-tauri-event";
 import type { TerminalStatusPayload } from "@/tauri/types";
+
+const MOBILE_KEYS = [
+  ["Esc", "\x1b"], ["Tab", "\t"], ["Ctrl C", "\x03"],
+  ["↑", "\x1b[A"], ["↓", "\x1b[B"], ["←", "\x1b[D"], ["→", "\x1b[C"],
+] as const;
 
 interface Props {
   sessionId: string;
@@ -586,12 +592,14 @@ export const TerminalPane = memo(function TerminalPane({ sessionId, paneId, focu
       if (copyCombo && matchesKeyCombo(ev, copyCombo)) {
         if (ev.type === "keydown") {
           const selection = term.getSelection();
-          if (selection) navigator.clipboard.writeText(selection).catch(console.error);
+          if (selection) void copyToClipboard(selection).then((ok) => {
+            if (!ok) toast.error(COPY_FAILED_MESSAGE);
+          });
         }
         ev.preventDefault?.();
         return false;
       }
-      if (pasteCombo && matchesKeyCombo(ev, pasteCombo)) {
+      if (pasteCombo && matchesKeyCombo(ev, pasteCombo) && navigator.clipboard?.readText) {
         if (ev.type === "keydown") {
           navigator.clipboard
             .readText()
@@ -999,7 +1007,7 @@ export const TerminalPane = memo(function TerminalPane({ sessionId, paneId, focu
           if (!ownsOutput(epoch) || remoteViewHost() !== host) return;
           if (status) showTerminalStatus(status);
         }
-        if (await attachOutput(epoch) && ownsOutput(epoch)) term.focus();
+        if (await attachOutput(epoch) && ownsOutput(epoch) && !mobileRef.current) term.focus();
       } finally {
         restarting = false;
       }
@@ -1216,11 +1224,9 @@ export const TerminalPane = memo(function TerminalPane({ sessionId, paneId, focu
   const handleRestart = useCallback(() => {
     void restartRef.current?.();
   }, []);
-  const handleCopyError = useCallback(() => {
-    navigator.clipboard
-      .writeText(statusRef.current.message ?? "")
-      .then(() => toast.success("Error copied"))
-      .catch(console.error);
+  const handleCopyError = useCallback(async () => {
+    if (await copyToClipboard(statusRef.current.message ?? "")) toast.success("Error copied");
+    else toast.error(COPY_FAILED_MESSAGE);
   }, []);
   const handleClosePane = useCallback(() => {
     if (paneId) closePane(paneId).catch(console.error);
@@ -1234,7 +1240,35 @@ export const TerminalPane = memo(function TerminalPane({ sessionId, paneId, focu
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col">
-      {mobile && <div className="mobile-terminal-keys">{[["Esc", "\x1b"],["Tab", "\t"],["Ctrl C", "\x03"],["↑", "\x1b[A"],["↓", "\x1b[B"],["←", "\x1b[D"],["→", "\x1b[C"]].map(([label,key]) => <button key={label} onPointerDown={e => e.preventDefault()} onClick={() => writePtyInput(sessionId, key)}>{label}</button>)}<button onClick={() => termRef.current?.focus()}>Keyboard</button><button aria-pressed={phoneControl} onClick={() => setPhoneControl(v => !v)}>{phoneControl ? "Follow desktop size" : "Fit to phone"}</button></div>}
+      {mobile && (
+        <div className="mobile-terminal-keys" role="group" aria-label="Terminal controls">
+          <button type="button" aria-label="Keyboard" onClick={() => termRef.current?.focus()}>
+            <Keyboard size={19} aria-hidden />
+          </button>
+          <button
+            type="button"
+            aria-pressed={phoneControl}
+            aria-label={phoneControl ? "Follow desktop size" : "Fit to phone"}
+            onPointerDown={(event) => event.preventDefault()}
+            onClick={() => setPhoneControl((active) => !active)}
+          >
+            {phoneControl ? <Monitor size={16} aria-hidden /> : <Smartphone size={16} aria-hidden />}
+            {phoneControl ? "Follow" : "Fit"}
+          </button>
+          <div className="mobile-terminal-shortcuts">
+            {MOBILE_KEYS.map(([label, key]) => (
+              <button
+                type="button"
+                key={label}
+                onPointerDown={(event) => event.preventDefault()}
+                onClick={() => writePtyInput(sessionId, key)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
     <div className="min-h-0 min-w-0 flex-1 overflow-auto">
     <div ref={shellRef} className="relative flex flex-1 w-full h-full min-w-0 min-h-0 bg-background" style={mobile && !phoneControl ? { minWidth: `${(mirrorSize?.cols ?? 80) * 9 + 16}px`, minHeight: `${(mirrorSize?.rows ?? 24) * 18 + 12}px` } : undefined}>
       <div

@@ -27,6 +27,7 @@ import type { SlashCommandFooterNote } from "./SlashCommandPopup";
 const stopRowSelection = (event: SyntheticEvent) => event.stopPropagation();
 
 interface Props {
+  inSheet?: boolean;
   /** Hide / show. */
   open: boolean;
   /** Rows to render — already submode-appropriate AND already filtered
@@ -73,6 +74,7 @@ interface Props {
  * "coming soon / not available" rows stay visible with their reason.
  */
 export function ComposerCommandMenu({
+  inSheet = false,
   open,
   items,
   query,
@@ -89,24 +91,24 @@ export function ComposerCommandMenu({
   const listRef = useRef<HTMLDivElement>(null);
   const edges = useScrollEdges(listRef, open);
   const rootRef = useRef<HTMLDivElement>(null);
-  const room = useRoomAbove(rootRef, open);
+  const room = useRoomAbove(rootRef, open && !inSheet);
 
   // Reclaim focus on open and after every submode pivot. Clicking a
   // drill-in row blurs the input; re-focusing keeps cmdk's keyboard nav
   // live for the freshly-swapped list. Not on touch screens: there the
   // focus would raise the on-screen keyboard over the menu just opened.
   useEffect(() => {
-    if (!open || window.matchMedia?.("(pointer: coarse)").matches) return;
+    if (!open || inSheet || window.matchMedia?.("(pointer: coarse)").matches) return;
     const raf = requestAnimationFrame(() => inputRef.current?.focus());
     return () => cancelAnimationFrame(raf);
-  }, [open, submode]);
+  }, [open, submode, inSheet]);
 
   if (!open) return null;
 
   const groups = groupSlashItems(items);
   // The resting menu lays its groups out in two columns so it stays short;
   // a search or a submode is one list read top to bottom.
-  const twoColumn = submode === "main" && query.trim() === "" && groups.length > 1;
+  const twoColumn = !inSheet && submode === "main" && query.trim() === "" && groups.length > 1;
 
   return (
     <div
@@ -115,7 +117,7 @@ export function ComposerCommandMenu({
       // Shrinks to the room above the card (a phone's landing page has
       // little), scrolling its list rather than sliding under the header.
       style={room === undefined ? undefined : { maxHeight: room }}
-      className={cn(
+      className={inSheet ? "flex min-h-0 flex-1 flex-col" : cn(
         // Anchored bottom-left to the `+` trigger, 8px above the
         // composer card, content-width — never stretched across it, nor
         // past its far edge on a narrow card.
@@ -128,7 +130,7 @@ export function ComposerCommandMenu({
       // collides with cmdk's own arrow / Enter handling on the root:
       // keydown bubbles input → cmdk root (handles nav) → here (Escape).
       onKeyDown={(e) => {
-        if (e.key === "Escape") {
+        if (!inSheet && e.key === "Escape") {
           e.preventDefault();
           onEscape();
         }
@@ -152,6 +154,9 @@ export function ComposerCommandMenu({
             value={query}
             onValueChange={onQueryChange}
             placeholder={placeholder}
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
             data-testid="composer-command-search"
             className={cn(
               "flex-1 bg-transparent text-body-sm text-foreground",
@@ -192,7 +197,7 @@ export function ComposerCommandMenu({
                 <CommandPrimitive.Group
                   key={group}
                   heading={
-                    groupShortcuts?.[group] ? (
+                    !inSheet && groupShortcuts?.[group] ? (
                       <span className="flex items-center justify-between gap-2">
                         {commandGroupLabel(group)}
                         <span className="pointer-coarse:hidden">
@@ -341,7 +346,7 @@ export function ComposerCommandMenu({
         {/* Keyboard hints are noise on a touch screen. */}
         <div
           aria-hidden
-          className="flex shrink-0 items-center gap-4 px-3.5 pt-1 pb-2.5 pointer-coarse:hidden"
+          className={inSheet ? "hidden" : "flex shrink-0 items-center gap-4 px-3.5 pt-1 pb-2.5 pointer-coarse:hidden"}
         >
           <KeyHint keys="↑↓" label="move" />
           <KeyHint keys="↵" label="select" />

@@ -50,7 +50,7 @@ function ProviderRow({ provider, capability }: { provider: WorkflowProviderKind;
   const catalog = modelsForProvider(provider).filter((model) => model.id !== "default");
   const label = WORKFLOW_PROVIDER_LABELS[provider];
   const unavailable = status.tone === "off" && !!capability;
-  return <div data-settings-row data-testid={`workflow-provider-${provider}`} className="grid min-h-11 grid-cols-[auto_minmax(0,1fr)_minmax(0,13rem)] items-center gap-x-4 gap-y-1 py-1.5">
+  return <div data-settings-row data-workflow-provider data-testid={`workflow-provider-${provider}`} className="grid min-h-11 grid-cols-[auto_minmax(0,1fr)_minmax(0,13rem)] items-center gap-x-4 gap-y-1 py-1.5">
     <Switch aria-label={`Allow ${label} in workflows`} checked={preference.enabled && !unavailable} disabled={unavailable} onCheckedChange={(enabled) => setWorkflowProviderPreference(provider, { enabled })} />
     <div className="min-w-0">
       <div className="flex items-center gap-2.5">

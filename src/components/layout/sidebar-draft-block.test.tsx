@@ -161,6 +161,15 @@ describe("SidebarDraftBlock", () => {
     expect(useChatDraftStore.getState().draftsById[first.draftId]).toBeDefined();
   });
 
+  it("identifies an imported conversation without a prompt or attachments", () => {
+    const drafts = useChatDraftStore.getState();
+    drafts.openImportedHistoryDraft("imported-thread", "");
+    drafts.setActiveDraft(null);
+    render(<DraftBlockHarness filterPath={null} />);
+    expect(screen.getByTestId("sidebar-draft-row")).toHaveTextContent("Imported conversation");
+    expect(expectCountMatchesRows()).toBe(1);
+  });
+
   it("surfaces attachment-only drafts and honors the project filter", () => {
     const repoDraft = useChatDraftStore
       .getState()

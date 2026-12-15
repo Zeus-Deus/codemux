@@ -405,7 +405,7 @@ describe("AppShell rendering gates", () => {
     const view = render(<AppShell />);
     expect(await view.findByTestId("settings-view")).toBeInTheDocument();
     PALETTE_COMMANDS.find((command) => command.id === "automations")?.run?.({
-      inboxLoaded: true, workspace: null, activePaneId: undefined,
+      mobile: false, inboxLoaded: true, workspace: null, activePaneId: undefined,
       workspaceStatus: null, parked: false, runningAgent: null, nextWorkspaceId: null,
     });
     view.rerender(<AppShell />);

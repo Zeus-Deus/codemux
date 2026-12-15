@@ -32,7 +32,10 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 describe("no PR for a pushed branch", () => {
   it("says how far ahead the branch is and offers to open one", async () => {
@@ -132,6 +135,7 @@ describe("host not authenticated", () => {
   it("names the product and hands over the command that fixes it", async () => {
     const user = userEvent.setup();
     const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("isSecureContext", true);
     Object.defineProperty(navigator, "clipboard", {
       value: { writeText },
       configurable: true,

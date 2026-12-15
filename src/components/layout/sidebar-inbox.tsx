@@ -69,6 +69,7 @@ import {
 } from "./new-workspace-sends";
 import { setJumpTargets, MAX_JUMP_HINTS } from "./sidebar-inbox-jump";
 import { subscribeInboxLifecycle } from "./inbox-lifecycle-events";
+import { isSnoozeable } from "./inbox-lifecycle-rules";
 import { useJumpHintsVisible } from "./use-jump-hints-visible";
 import type { ActivePaneStatus, WorkspaceSnapshot } from "@/tauri/types";
 import {
@@ -114,12 +115,7 @@ const ARRIVE_MS = 600;
 const SETTLED_INITIAL_COUNT = 10;
 const SETTLED_PAGE_COUNT = 25;
 
-export const MAX_TIMER_DELAY_MS = 2_147_483_647;
-
-export function clampTimerDelay(ms: number): number {
-  if (!Number.isFinite(ms) || ms <= 0) return 0;
-  return Math.min(ms, MAX_TIMER_DELAY_MS);
-}
+export { MAX_TIMER_DELAY_MS, clampTimerDelay, effectiveActivityAt, isSnoozeable, shouldAutoSettle } from "./inbox-lifecycle-rules";
 
 export function compareNewestFirst(
   a: { storedIndex: number },
@@ -135,21 +131,6 @@ export function isWrappingUp(
   prOnCurrentBranch = true,
 ): boolean {
   return prState === "open" && status === null && !unread && prOnCurrentBranch;
-}
-
-export function shouldAutoSettle(
-  prState: PrStatusState | null,
-  status: ActivePaneStatus | null,
-  lastActivityAt: number | undefined,
-  now: number,
-  autoSettleDays: number | null,
-  prOnCurrentBranch = true,
-): boolean {
-  if (status === "working" || status === "permission") return false;
-  if (prOnCurrentBranch && (prState === "merged" || prState === "closed"))
-    return true;
-  if (autoSettleDays === null || lastActivityAt === undefined) return false;
-  return now - lastActivityAt > autoSettleDays * 86_400_000;
 }
 
 export function nextWorkspaceAfterPark(
@@ -176,17 +157,6 @@ export function isWorkspaceUnread(
   if (manuallyMarked) return true;
   if (lastActiveAt == null) return false;
   return lastVisitedAt == null || lastActiveAt > lastVisitedAt;
-}
-
-export function effectiveActivityAt(
-  backendAt: number | null | undefined,
-  clientAt: number | undefined,
-): number | undefined {
-  return backendAt ?? clientAt;
-}
-
-export function isSnoozeable(status: ActivePaneStatus | null): boolean {
-  return status !== "working" && status !== "permission";
 }
 
 export function selectRange(

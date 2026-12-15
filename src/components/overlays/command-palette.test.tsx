@@ -1,4 +1,5 @@
 /// <reference types="@testing-library/jest-dom/vitest" />
+import { mockMobileLayout } from "@/components/mobile/test-layout";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { Profiler, StrictMode } from "react";
@@ -25,6 +26,7 @@ const mocks = vi.hoisted(() => ({
   },
   app: {
     appState: null as unknown,
+    remoteActiveWorkspaceId: null as string | null,
   },
   auth: { user: null as AuthUser | null },
   backend: {
@@ -112,6 +114,8 @@ vi.mock("@/lib/agent-chat/conversation-search", () => ({
 
 
 import { CommandPalette, PALETTE_COMMANDS } from "./command-palette";
+import { useMobileNavigationStore } from "@/stores/mobile-navigation-store";
+import { createBrowserPane } from "@/tauri/commands";
 import { KEYBIND_REGISTRY } from "@/lib/keybind-registry";
 import { activateWorkspaceInteraction } from "@/lib/perf/instrumented-activate";
 import { useSidebarInboxStore, __resetSidebarInboxStoreForTests } from "@/stores/sidebar-inbox-store";
@@ -532,11 +536,31 @@ describe("command palette — conversation search", () => {
     expect(dialog.className).not.toMatch(/zoom-|slide-|duration-250/);
     expect(overlay).toHaveClass("duration-100");
     expect(overlay.className).not.toMatch(/backdrop-blur/);
-    expect(dialog).toHaveClass("in-[[data-mobile]]:top-[calc(var(--mobile-top,0px)+12px)]!");
-    expect(dialog).toHaveClass("in-[[data-mobile]]:p-0!");
+    expect(dialog).toHaveClass("mobile-search-dialog");
     const list = document.querySelector("[cmdk-list]");
     expect(list).toHaveClass("max-h-[max(96px,calc(var(--mobile-height,100dvh)-220px))]");
     expect(list).toHaveClass("h-104");
+  });
+
+  it("switches search scope by touch without editing the query or showing shortcut prefixes", () => {
+    mockMobileLayout();
+    try {
+      mocks.ui.takeCommandPaletteQuery.mockReturnValue("settings");
+      const onOpenChange = vi.fn();
+      render(withClient(<CommandPalette open onOpenChange={onOpenChange} />));
+      const input = screen.getByRole("combobox");
+      fireEvent.click(screen.getByRole("button", { name: "Commands" }));
+      expect(input).toHaveValue("settings");
+      expect(screen.getByRole("button", { name: "Commands" })).toHaveAttribute("aria-pressed", "true");
+      fireEvent.change(input, { target: { value: "mobile" } });
+      fireEvent.click(screen.getByRole("button", { name: "Pull requests" }));
+      expect(input).toHaveValue("mobile");
+      expect(mocks.backend.prOverview).toHaveBeenLastCalledWith(true);
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("never paints no-matches before an eligible first search has finished", async () => {
@@ -729,6 +753,52 @@ const chatSurface = (paneId: string, threadId: string) => ({
   title: "Chat",
   active_pane_id: paneId,
   root: { kind: "agent_chat", pane_id: paneId, title: "Chat", thread_id: threadId, provider: "claude", cwd: "/repo" },
+});
+
+describe("command palette on a paired phone", () => {
+  beforeEach(() => {
+    mockMobileLayout();
+    vi.stubGlobal("__CODEMUX_REMOTE__", true);
+    useMobileNavigationStore.setState({ home: false });
+    mocks.app.remoteActiveWorkspaceId = "ws-here";
+    mocks.app.appState = {
+      active_workspace_id: "ws-desktop",
+      pane_statuses: {},
+      workspaces: [workspace("ws-here", "Here", {
+        active_surface_id: "surface-1", surfaces: [chatSurface("pane-1", "thread-1")],
+      })],
+    };
+    mocks.ui.takeCommandPaletteQuery.mockReturnValue(">");
+  });
+
+  afterEach(() => {
+    mocks.app.remoteActiveWorkspaceId = null;
+    useMobileNavigationStore.setState(useMobileNavigationStore.getInitialState());
+    vi.unstubAllGlobals();
+  });
+
+  it("opens the phone browser tool without splitting the paired desktop", () => {
+    renderPalette();
+    fireEvent.click(screen.getByText("Open browser"));
+    expect(mocks.ui.setRightPanelTab).toHaveBeenCalledWith("ws-here", "browser");
+    expect(createBrowserPane).not.toHaveBeenCalled();
+  });
+
+  it("offers the session picker and tools in place of unavailable desktop controls", () => {
+    renderPalette();
+    expect(screen.queryByText(/^(Split pane|Zoom pane|Focus .*pane|Run dev command|Toggle right panel|Close tab)/)).toBeNull();
+    expect(screen.getByText("Workspace tools")).toBeInTheDocument();
+    expect(screen.getByText("Search in files")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Switch or close a session"));
+    expect(useMobileNavigationStore.getState().sheet).toBe("sessions");
+  });
+
+  it("does not search or modify a workspace hidden behind Home", () => {
+    useMobileNavigationStore.setState({ home: true });
+    renderPalette();
+    expect(screen.getByText("Create new workspace")).toBeInTheDocument();
+    expect(screen.queryByText(/^(Open browser|Workspace tools|Search in files|Find file by name)/)).toBeNull();
+  });
 });
 
 describe("command palette — switching away from the current workspace", () => {

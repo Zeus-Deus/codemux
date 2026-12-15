@@ -24,6 +24,7 @@ import {
   type KeybindCategory,
 } from "@/lib/keybind-registry";
 import { cn } from "@/lib/utils";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { useUIStore } from "@/stores/ui-store";
 
 const HIDDEN_IDS = new Set(["blockReload", "blockHardReload", "blockF5Reload"]);
@@ -98,6 +99,7 @@ export function buildShortcutGroups(
 }
 
 export function ShortcutsSheet() {
+  const mobile = useMobileLayout();
   const setOpen = useUIStore((s) => s.setShowShortcutsSheet);
   const { keybindMap } = useResolvedKeybinds();
   const [query, setQuery] = useState("");
@@ -117,10 +119,16 @@ export function ShortcutsSheet() {
     <Dialog open onOpenChange={setOpen}>
       <DialogContent
         showCloseButton={false}
-        onEscapeKeyDown={(event) => event.preventDefault()}
+        // The desktop shortcut handler owns Escape. On mobile Radix
+        // also handles the browser Back gesture.
+        onEscapeKeyDown={mobile ? undefined : (event) => event.preventDefault()}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
-          inputRef.current?.focus();
+          if (mobile && event.target instanceof HTMLElement) {
+            event.target.focus({ preventScroll: true });
+          } else {
+            inputRef.current?.focus();
+          }
         }}
         data-testid="shortcuts-sheet"
         // mobile.css centres every dialog's `top` on the mobile shell and
@@ -153,6 +161,12 @@ export function ShortcutsSheet() {
           <Search className="size-3.5 shrink-0 text-subtle-foreground" />
           <input
             ref={inputRef}
+            autoCapitalize="none"
+            autoCorrect="off"
+            enterKeyHint="done"
+            onKeyDown={(event) => {
+              if (mobile && event.key === "Enter" && !event.nativeEvent.isComposing) event.currentTarget.blur();
+            }}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="Filter shortcuts"

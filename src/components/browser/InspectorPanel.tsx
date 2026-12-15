@@ -31,7 +31,7 @@ export function InspectorPanel({ element, agentTargetTitle, onDismiss, onTellAge
     : "No agent in this workspace";
 
   return (
-    <div className="flex shrink-0 items-center gap-2 py-1 pr-2.5 pl-3.5 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-top-1 motion-safe:duration-150">
+    <div data-browser-inspector className="flex shrink-0 items-center gap-2 py-1 pr-2.5 pl-3.5 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-top-1 motion-safe:duration-150">
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <span className="shrink-0 font-mono text-label font-semibold text-foreground">
           {element.tag}

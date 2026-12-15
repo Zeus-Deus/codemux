@@ -6,7 +6,7 @@ import { useSyncedSettingsStore } from "@/stores/synced-settings-store";
 
 const SAVED_VISIBLE_MS = 2000;
 
-export function SettingsSyncIndicator() {
+export function SettingsSyncIndicator({ compact = false }: { compact?: boolean }) {
   const isSyncing = useSyncedSettingsStore((s) => s.isSyncing);
   const syncIssue = useSyncedSettingsStore((s) => s.syncIssue);
   const [showSaved, setShowSaved] = useState(false);
@@ -35,7 +35,7 @@ export function SettingsSyncIndicator() {
     content = (
       <>
         <CloudOff className="size-3.5" aria-hidden />
-        Offline. Saved on this device, will sync
+        {compact ? <>Saved offline<span className="sr-only">. Will sync when connected.</span></> : "Offline. Saved on this device, will sync"}
       </>
     );
   } else if (syncIssue === "failed") {
@@ -57,7 +57,7 @@ export function SettingsSyncIndicator() {
 
   const quiet = !isSyncing && !syncIssue && !showSaved;
   return (
-    <span aria-live="polite" className="flex">
+    <span aria-live="polite" className="flex" data-sync-issue={syncIssue ?? undefined}>
       <span
         aria-hidden={quiet || undefined}
         className={cn(

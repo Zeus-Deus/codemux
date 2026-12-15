@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react"
 import { Toaster as Sonner, type ToasterProps } from "sonner"
 import { useAppTheme } from "@/hooks/use-app-theme"
+import { useMobileLayout } from "@/hooks/use-mobile-layout"
 import { CircleCheckIcon, InfoIcon, TriangleAlertIcon, OctagonXIcon } from "lucide-react"
 import { Spinner } from "@/components/ui/spinner"
 
@@ -11,12 +12,14 @@ function subscribeVisibility(onChange: () => void) {
 
 const Toaster = ({ ...props }: ToasterProps) => {
   const scheme = useAppTheme().theme.scheme
+  const mobile = useMobileLayout()
   const hidden = useSyncExternalStore(subscribeVisibility, () => document.hidden, () => false)
   return (
     <Sonner
       theme={scheme}
       className={hidden ? "toaster group cm-toaster-hidden" : "toaster group"}
-      position="bottom-right"
+      position={mobile ? "top-center" : "bottom-right"}
+      visibleToasts={mobile ? 2 : undefined}
       icons={{
         success: (
           <CircleCheckIcon className="size-4" />

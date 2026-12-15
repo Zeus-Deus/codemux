@@ -63,7 +63,7 @@ export const PANE_REGISTRY: readonly PaneMeta[] = [
     id: "diff",
     label: "Diff",
     icon: GitCompare,
-    description: "Read one file's changes side by side.",
+    description: "Compare changes to a file.",
   },
   {
     id: "review",
@@ -75,7 +75,7 @@ export const PANE_REGISTRY: readonly PaneMeta[] = [
     id: "browser",
     label: "Browser",
     icon: Globe,
-    description: "Open a local app or URL beside the chat.",
+    description: "Preview a local app or URL.",
   },
   {
     id: "workflows",

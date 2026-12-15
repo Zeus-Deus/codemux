@@ -15,7 +15,7 @@ import {
   clampTimerDelay,
   effectiveActivityAt,
   shouldAutoSettle,
-} from "./sidebar-inbox";
+} from "./inbox-lifecycle-rules";
 
 function wake(
   ws: WorkspaceSnapshot | undefined,
@@ -37,7 +37,7 @@ function wake(
  *  that started working was never resurfaced, and once it finished it went
  *  straight back onto the Settled shelf with nothing able to recover it.
  *  Mount this exactly once, somewhere that is always rendered
- *  (`SidebarWorkspaceList` does it via `<InboxLifecycle />`). Views that want
+ *  (both `SidebarWorkspaceList` and `MobileShell` render `<InboxLifecycle />`). Views that want
  *  to animate a transition listen through `subscribeInboxLifecycle`. */
 export function useInboxLifecycle(): void {
   const workspaces = useAppStore((s) => s.appState?.workspaces);
@@ -48,7 +48,9 @@ export function useInboxLifecycle(): void {
   const selectedWorkspaceId = useAppStore(selectActiveWorkspaceId) ?? "";
   const activeWorkspaceId = activeDraftId ? "" : selectedWorkspaceId;
 
-  const autoSettleDays = useSettingsStore(selectSidebarAutoSettleDays);
+  // The inbox and preferences load independently. A slow desktop must
+  // not sweep a phone's inbox with the default before "Off" is restored.
+  const autoSettleDays = useSettingsStore((s) => s.loaded ? selectSidebarAutoSettleDays(s) : null);
 
   const load = useSidebarInboxStore((s) => s.load);
   const loaded = useSidebarInboxStore((s) => s.loaded);

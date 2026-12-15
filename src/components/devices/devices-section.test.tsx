@@ -106,9 +106,23 @@ beforeEach(() => {
   h.activateWorkspace.mockClear();
   __resetWorktreeSizesForTests();
 });
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 describe("DevicesSection", () => {
+  it("shows a paired browser the synced workspaces without unsupported host transfers", () => {
+    vi.stubGlobal("__CODEMUX_REMOTE__", true);
+    h.hosts = [host(2, "zeus")];
+    h.statuses = { 2: status(2, { reachable: true }) };
+    h.rows = [row({ id: 1, title: "remote-copy", git_branch: "feat" })];
+    render(<DevicesSection />);
+    expect(screen.getByText("Paired desktop")).toBeVisible();
+    expect(screen.getByText("remote-copy")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /Pull|Open on|Add device/ })).toBeNull();
+  });
+
   it("renders an online device card with the Remote Control pill and a Connect button", () => {
     h.hosts = [host(2, "zeus")];
     h.statuses = {

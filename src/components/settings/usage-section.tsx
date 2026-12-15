@@ -1,3 +1,4 @@
+import { isRemoteClient } from "@/components/remote/is-remote-client";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import {
@@ -20,6 +21,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { escapeClaimedElsewhere } from "@/lib/escape-guard";
 import { ProviderLogo } from "@/components/chat/provider-logo";
@@ -225,7 +227,10 @@ export function UsageSection({
       .finally(() => setRefreshing(false));
   }, [period]);
 
+  const remote = isRemoteClient();
   const scan = useCallback(async () => {
+    // Paired clients can read the latest totals, but only the desktop indexes history.
+    if (remote) return;
     setScanning(true);
     try {
       await usageScanProviderHistory();
@@ -234,7 +239,7 @@ export function UsageSection({
     } finally {
       setScanning(false);
     }
-  }, []);
+  }, [remote]);
 
   const scanThenRefresh = useCallback(async () => {
     await scan();
@@ -398,7 +403,7 @@ export function UsageSection({
   );
 
   return (
-    <div>
+    <div data-usage-section>
       <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2">
         {showTitle && <h2 className="text-body font-semibold text-foreground">Usage</h2>}
         <SegmentedControl
@@ -417,13 +422,13 @@ export function UsageSection({
                 : newestReading > 0
                   ? `Plan limits · checked ${formatCheckedAgo(newestReading, now)}`
                   : "Plan limits"
-              : `${summary ? rangeLabel(summary) : "Loading…"} · this machine · ${
+              : `${summary ? rangeLabel(summary) : "Loading…"} · ${remote ? "desktop" : "this machine"} · ${
                   scanning ? "reading provider history" : refreshing ? "refreshing" : "live"
                 }`}
             {busy && <Spinner className="size-3" aria-hidden />}
           </p>
         </div>
-        <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+        <div data-usage-controls className="ml-auto flex flex-wrap items-center justify-end gap-2">
           <ProviderFilter
             providers={knownProviders}
             hidden={hiddenProviders}
@@ -447,17 +452,20 @@ export function UsageSection({
           >
             <RefreshCw className="size-3.5" aria-hidden />
           </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={handleExport}
-            disabled={exporting || !summary || view === "limits"}
-            aria-label="Export CSV"
-            title="Export CSV"
-          >
-            <Download className="size-3.5" aria-hidden />
-            <span className="hidden xl:inline">Export CSV</span>
-          </Button>
+          {!remote && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleExport}
+              disabled={exporting || !summary || view === "limits"}
+              aria-label="Export CSV"
+              title="Export CSV"
+            >
+              <Download className="size-3.5" aria-hidden />
+              {/* Icon-only until the header has room for the words. */}
+              <span className="hidden xl:inline">Export CSV</span>
+            </Button>
+          )}
         </div>
       </div>
 
@@ -626,9 +634,9 @@ function ProviderFilter({
           className={cn(visibleCount < providers.length && "text-foreground")}
         >
           <ListFilter className="size-3.5" aria-hidden />
-          <span className="hidden xl:inline">{label}</span>
+          <span data-filter-label className="hidden xl:inline">{label}</span>
           {visibleCount < providers.length && (
-            <span className="text-caption tabular-nums xl:hidden">
+            <span data-filter-count className="text-caption tabular-nums xl:hidden">
               {visibleCount}/{providers.length}
             </span>
           )}
@@ -924,6 +932,9 @@ function OverTimeSection({
   overlay: { model: string; values: number[] } | null;
 }) {
   const { providers, buckets, models } = summary;
+  const mobile = useMobileLayout();
+  const [pinned, setPinned] = useState<string | null>(null);
+  const highlight = mobile ? providers.find((p) => p.provider === pinned)?.provider ?? null : hoveredProvider;
   const hourly = summary.period === "today";
   const order = useMemo(
     () => [...providers].sort((a, b) => metricOf(b, metric) - metricOf(a, metric)),
@@ -1001,18 +1012,24 @@ function OverTimeSection({
           )
         }
       >
-        <ul className="flex flex-wrap items-center gap-1" aria-label="Providers in the chart">
+        <ul
+          data-usage-legend
+          className={cn("flex-wrap items-center gap-1", mobile && view !== "chart" ? "hidden" : "flex")}
+          aria-label="Providers in the chart"
+        >
           {order.map((p) => (
             <li key={p.provider}>
               <button
                 type="button"
-                onPointerEnter={() => onHoverProvider(p.provider)}
-                onPointerLeave={() => onHoverProvider(null)}
-                onFocus={() => onHoverProvider(p.provider)}
-                onBlur={() => onHoverProvider(null)}
+                aria-pressed={mobile ? highlight === p.provider : undefined}
+                onClick={mobile ? () => setPinned(highlight === p.provider ? null : p.provider) : undefined}
+                onPointerEnter={mobile ? undefined : () => onHoverProvider(p.provider)}
+                onPointerLeave={mobile ? undefined : () => onHoverProvider(null)}
+                onFocus={mobile ? undefined : () => onHoverProvider(p.provider)}
+                onBlur={mobile ? undefined : () => onHoverProvider(null)}
                 className={cn(
                   "inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-label transition-colors duration-150 hover:bg-accent/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
-                  hoveredProvider && hoveredProvider !== p.provider
+                  highlight && highlight !== p.provider
                     ? "text-subtle-foreground"
                     : "text-foreground",
                 )}
@@ -1036,8 +1053,10 @@ function OverTimeSection({
       </SectionHeading>
 
       {view === "chart" && (
-        <p className="-mt-2 h-5 text-body-sm text-muted-foreground" aria-live="polite">
-          {overlay ? (
+        <p className={cn("-mt-2 text-body-sm text-muted-foreground", !mobile && "h-5")} aria-live="polite">
+          {mobile ? (
+            <>Tap a {unit} for details or a provider to highlight its line.</>
+          ) : overlay ? (
             <>
               Dashed line: <span className="font-mono text-foreground">{overlay.model}</span>{" "}
               on its own
@@ -1051,15 +1070,15 @@ function OverTimeSection({
         <UsageTrendChart
           series={series}
           points={points}
-          height={CHART_HEIGHT_PX}
+          height={mobile ? 176 : CHART_HEIGHT_PX}
           hovered={hovered}
           onHover={onHover}
-          highlightedSeries={hoveredProvider}
+          highlightedSeries={highlight}
           formatValue={formatValue}
           formatAxis={formatAxis}
           secondaryValue={secondaryValue}
           readoutExtra={topModel}
-          overlay={overlay?.values ?? null}
+          overlay={mobile ? null : overlay?.values ?? null}
           ariaLabel={
             metric === "cost"
               ? `Estimated API value per ${unit} by provider`
@@ -1092,6 +1111,7 @@ function DayRows({
   hovered: number | null;
   onHover: (index: number | null) => void;
 }) {
+  const mobile = useMobileLayout();
   const rows = summary.buckets
     .map((bucket, index) => {
       const providers = Object.values(bucket.providers);
@@ -1112,6 +1132,39 @@ function DayRows({
       <p className="py-4 text-body-sm text-subtle-foreground">
         No activity in this period.
       </p>
+    );
+  }
+  if (mobile) {
+    // Keep both totals visible. A native disclosure opens the provider
+    // breakdown without requiring a sideways pan to identify the day.
+    return (
+      <div className="mobile-usage-days">
+        <div>
+          <span>{summary.period === "today" ? "Hour" : "Day"}</span>
+          <span>Est. value</span>
+          <span>Tokens</span>
+        </div>
+        {rows.map((row) => (
+          <details key={row.key}>
+            <summary>
+              <span>{row.label}</span>
+              <span className={metric === "cost" ? "text-foreground" : undefined}>{formatMoney(row.cost)}</span>
+              <span className={metric === "tokens" ? "text-foreground" : undefined}>{formatTokens(row.tokens)}</span>
+              <ChevronRight size={16} aria-hidden />
+            </summary>
+            {order.map((provider) => {
+              const entry = row.byProvider[provider];
+              return (
+                <div key={provider}>
+                  <span>{seriesLabel(provider)}</span>
+                  <span>{entry ? formatMoney(entry.cost_usd) : "—"}</span>
+                  <span>{entry ? formatTokens(entry.tokens) : "—"}</span>
+                </div>
+              );
+            })}
+          </details>
+        ))}
+      </div>
     );
   }
   const columns = `minmax(5.5rem,1fr) repeat(${order.length}, minmax(4.5rem,5.5rem)) 6rem 5rem`;
@@ -1327,6 +1380,7 @@ function ToolGroup({
   onOpenLimits: () => void;
 }) {
   const [showAll, setShowAll] = useState(false);
+  const mobile = useMobileLayout();
   const bars = quota ? meterWindows(quota.windows) : [];
   const now = Date.now();
   const values = useMemo(
@@ -1344,7 +1398,7 @@ function ToolGroup({
       onPointerEnter={() => onHoverProvider(provider.provider)}
       onPointerLeave={() => onHoverProvider(null)}
     >
-      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-6 gap-y-3 px-4 py-3.5 @xl:grid-cols-[minmax(10rem,13rem)_minmax(0,1fr)_auto] @2xl:grid-cols-[minmax(10rem,13rem)_11.5rem_minmax(0,1fr)_auto]">
+      <div data-usage-provider className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-6 gap-y-3 px-4 py-3.5 @xl:grid-cols-[minmax(10rem,13rem)_minmax(0,1fr)_auto] @2xl:grid-cols-[minmax(10rem,13rem)_11.5rem_minmax(0,1fr)_auto]">
         <span className="flex min-w-0 items-center gap-2.5">
           {isKnownProvider(provider.provider) ? (
             <ProviderLogo provider={provider.provider} className="size-4.5 shrink-0" />
@@ -1452,7 +1506,7 @@ function ToolGroup({
       </div>
 
       {models.length > 0 && (
-        <ul className="pb-2" aria-label={`${seriesLabel(provider.provider)} models`}>
+        <ul data-usage-models className="pb-2" aria-label={`${seriesLabel(provider.provider)} models`}>
           {shown.map((m) => {
             const modelValue = metricOf(m, metric);
             const subagents = (subagentTokens.get(m.model) ?? 0) > 0;
@@ -1471,7 +1525,7 @@ function ToolGroup({
                   <span className="flex min-w-0 items-center gap-2">
                     <span className="truncate font-mono text-body-sm text-foreground">{m.model}</span>
                     {m.price_overridden && <Pill>your price</Pill>}
-                    {!m.priced && <Pill>no price</Pill>}
+                    {!m.priced && (!mobile || metric !== "cost") && <Pill>no price</Pill>}
                     {subagents && <Pill>subagents</Pill>}
                   </span>
                   <span className="hidden h-1 overflow-hidden rounded-full bg-line-strong @xl:block" aria-hidden>

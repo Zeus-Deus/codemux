@@ -4,9 +4,9 @@ export function PanePicker({ surfaces }: { surfaces: SurfaceAction[] }) {
   return (
     <div
       data-testid="right-panel-picker"
-      className="flex h-full min-h-0 items-center justify-center overflow-y-auto px-6 pb-12"
+      className="flex h-full min-h-0 justify-center overflow-y-auto px-6 pb-12"
     >
-      <div className="flex w-full max-w-[312px] flex-col gap-0.5 py-6">
+      <div className="my-auto flex w-full max-w-[312px] flex-col gap-0.5 py-6">
         <h3 className="px-2 pb-2 text-body font-semibold text-foreground">
           Open a surface
         </h3>

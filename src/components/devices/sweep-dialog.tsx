@@ -1,3 +1,4 @@
+import { isRemoteClient } from "@/components/remote/is-remote-client";
 import { useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -178,7 +179,9 @@ export function SweepDialog({ open, onOpenChange, candidates, knownBytes }: Prop
                 )}
               </DialogTitle>
               <DialogDescription className="leading-relaxed">
-                Removes their worktrees from disk; branches are kept. Worktrees
+                {isRemoteClient()
+                  ? "Removes their worktrees from the paired desktop. Branches are kept."
+                  : "Removes their worktrees from disk. Branches are kept."} Worktrees
                 with uncommitted or unpushed work are skipped.
               </DialogDescription>
             </DialogHeader>

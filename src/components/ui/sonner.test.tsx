@@ -1,4 +1,5 @@
 /// <reference types="@testing-library/jest-dom/vitest" />
+import { mockMobileLayout } from "@/components/mobile/test-layout";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { toast } from "sonner";
@@ -15,6 +16,7 @@ import { Toaster } from "./sonner";
 afterEach(() => {
   act(() => toast.dismiss());
   cleanup();
+  vi.unstubAllGlobals();
 });
 
 async function renderedTheme(): Promise<string | null> {
@@ -31,6 +33,14 @@ async function renderedTheme(): Promise<string | null> {
 }
 
 describe("Toaster", () => {
+  it("keeps notifications above the composer on phones", async () => {
+    mockMobileLayout();
+    await renderedTheme();
+    const list = document.querySelector("[data-sonner-toaster]");
+    expect(list).toHaveAttribute("data-y-position", "top");
+    expect(list).toHaveAttribute("data-x-position", "center");
+  });
+
   it.each(["light", "dark"] as const)("follows a %s theme", async (theme) => {
     scheme.current = theme;
     expect(await renderedTheme()).toBe(theme);

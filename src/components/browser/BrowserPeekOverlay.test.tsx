@@ -1,4 +1,5 @@
 /// <reference types="@testing-library/jest-dom/vitest" />
+import { mockMobileLayout } from "@/components/mobile/test-layout";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -143,11 +144,26 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   useAppStore.setState({ appState: null });
 });
 
 describe("BrowserPeekOverlay", () => {
+  it("opens one phone sheet with a single dismiss action and no resize handle", async () => {
+    mockMobileLayout();
+    setAppState([makeSession()]);
+    useBrowserPeekStore.getState().open("ws-1");
+    renderOverlay();
+    const sheet = screen.getByRole("dialog");
+    expect(sheet).toHaveAccessibleName("Background browser preview");
+    expect(sheet.querySelector("[data-peek-resize]")).toBeNull();
+    expect(sheet).toHaveTextContent("example.com/dashboard");
+    expect(screen.getByRole("button", { name: "Open in workspace tools" })).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    expect(useBrowserPeekStore.getState().isOpen("ws-1")).toBe(false);
+  });
+
   it.each([
     ["the peek isn't open", { open: false, guiChrome: true, sessions: true }],
     ["GUI chrome doesn't apply, even if opened", { open: true, guiChrome: false, sessions: true }],

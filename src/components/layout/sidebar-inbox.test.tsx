@@ -2872,6 +2872,19 @@ describe("SidebarInbox — new workspace arrival", () => {
     return draft;
   }
 
+  it("does not mistake late hosted hydration for a first send in this session", async () => {
+    workspaces = [makeWorkspace({ title: "Existing" })];
+    const base = useChatDraftStore.getState().getOrCreateHomeDraft();
+    useChatDraftStore.setState({ draftsById: {}, activeHomeDraftId: null });
+    const { container, rerender } = await flushRender();
+    act(() => useChatDraftStore.setState({
+      draftsById: { [base.draftId]: { ...base, promoting: true } },
+      activeHomeDraftId: base.draftId,
+    }));
+    await rerenderInbox(rerender);
+    expect(container.querySelector("[data-creating-card]")).toBeNull();
+  });
+
   it("holds a creating card for a first send, then hands off to the real card", async () => {
     workspaces = [makeWorkspace({ title: "Existing" })];
     const { container, rerender } = await flushRender();

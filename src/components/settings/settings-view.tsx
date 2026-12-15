@@ -1,7 +1,11 @@
 import { Kbd } from "@/components/ui/kbd";
+import { MobileSheetContent } from "@/components/mobile/mobile-sheet";
+import { MobileKeyboardDismiss } from "@/components/mobile/mobile-keyboard-dismiss";
 import { MobileInstall } from "@/components/mobile/mobile-install";
 import { useChatGptStore } from "@/stores/chatgpt-store";
 import { isRemoteClient } from "@/components/remote/is-remote-client";
+import { useRemoteConnectionStore } from "@/remote/remote-connection-store";
+import { RemoteConnectionBanner } from "@/components/remote/remote-connection-indicator";
 import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { PluginSettingsPageView, PluginsSettings, usePluginSettingsPages } from "./plugins-settings";
 import { Slot } from "@/contrib/react/slot";
@@ -23,6 +27,7 @@ import { useConfirm } from "@/components/ui/confirm-dialog";
 import {
   Sheet,
   SheetContent,
+  SheetTrigger,
   SheetHeader,
   SheetTitle,
   SheetDescription,
@@ -38,6 +43,7 @@ import {
 } from "@/components/ui/select";
 import {
   ArrowLeft,
+  Search,
   Check,
   FolderOpen,
   Trash2,
@@ -588,33 +594,37 @@ function BrowserSection() {
             {dataSize === null ? "…" : formatBytes(dataSize)}
           </span>
         </SettingRow>
-        <SettingRow
-          label="Clear cookies & site data"
-          description="Removes saved cookies and session storage. You'll need to re-accept cookie consent pages."
-        >
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={clearing !== null}
-            onClick={handleClearCookies}
+        {!isRemoteClient() && (
+          <SettingRow
+            label="Clear cookies & site data"
+            description="Removes saved cookies and session storage. You'll need to re-accept cookie consent pages."
           >
-            {clearing === "cookies" ? "Clearing…" : "Clear cookies"}
-          </Button>
-        </SettingRow>
-        <SettingRow
-          label="Clear all browser data"
-          description="Completely resets the browser profile. Removes cookies, cache, screenshots, and all saved data."
-        >
-          <Button
-            variant="outline"
-            size="sm"
-            className="text-bad hover:bg-bad-soft"
-            disabled={clearing !== null}
-            onClick={handleClearAll}
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={clearing !== null}
+              onClick={handleClearCookies}
+            >
+              {clearing === "cookies" ? "Clearing…" : "Clear cookies"}
+            </Button>
+          </SettingRow>
+        )}
+        {!isRemoteClient() && (
+          <SettingRow
+            label="Clear all browser data"
+            description="Completely resets the browser profile. Removes cookies, cache, screenshots, and all saved data."
           >
-            {clearing === "all" ? "Clearing…" : "Clear all data"}
-          </Button>
-        </SettingRow>
+            <Button
+              variant="outline"
+              size="sm"
+              className="text-bad hover:bg-bad-soft"
+              disabled={clearing !== null}
+              onClick={handleClearAll}
+            >
+              {clearing === "all" ? "Clearing…" : "Clear all data"}
+            </Button>
+          </SettingRow>
+        )}
       </div>
       {message && (
         <SettingsNotice
@@ -698,6 +708,34 @@ function SavedNote({ visible }: { visible: boolean }) {
   );
 }
 
+function PresetSheetContent({ children, onDismiss }: {
+  children: React.ReactNode;
+  onDismiss: () => void;
+}) {
+  const content = useRef<HTMLDivElement>(null);
+  if (useMobileLayout()) {
+    return (
+      <MobileSheetContent
+        ref={content}
+        className="mobile-preset-editor"
+        onDismiss={onDismiss}
+        showCloseButton={false}
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          content.current?.focus({ preventScroll: true });
+        }}
+      >
+        {children}
+      </MobileSheetContent>
+    );
+  }
+  return (
+    <SheetContent side="right" className="sm:max-w-xl w-full flex flex-col gap-0 p-0" showCloseButton={false}>
+      {children}
+    </SheetContent>
+  );
+}
+
 function PresetEditorSheet({
   preset,
   open,
@@ -711,8 +749,10 @@ function PresetEditorSheet({
   onOpenChange: (open: boolean) => void;
   agentOptions: TerminalPreset[];
   isDraft?: boolean;
-  onCreate?: (payload: Parameters<typeof createPreset>[0]) => void;
+  onCreate: (payload: Parameters<typeof createPreset>[0]) => Promise<void>;
 }) {
+  const mobile = useMobileLayout();
+  const [creating, setCreating] = useState(false);
   const claudeCaps = useProviderCapabilities((s) => s.claude);
   const codexCaps = useProviderCapabilities((s) => s.codex);
   const opencodeCaps = useProviderCapabilities((s) => s.opencode);
@@ -962,7 +1002,24 @@ function PresetEditorSheet({
     (structured
       ? prompt !== (preset.launch_config?.prompt ?? "")
       : commands.filter((c) => c.trim()).join("\n") !== preset.commands.join("\n"));
-  const handleOpenChange = (next: boolean) => {
+  const draftEdited = isDraft && (
+    textEdited || pinned !== preset.pinned || launchMode !== preset.launch_mode ||
+    structured !== !!preset.launch_config || (structured && (
+      agentCommand !== preset.launch_config?.agent_command ||
+      modelSelection.model !== preset.launch_config?.model_selection.model ||
+      modelSelection.reasoning !== preset.launch_config?.model_selection.reasoning ||
+      modelSelection.context !== preset.launch_config?.model_selection.context
+    ))
+  );
+  const handleOpenChange = async (next: boolean) => {
+    if (creating) return;
+    if (!next && mobile && draftEdited && !(await confirm({
+      title: "Discard this preset?",
+      description: "Your changes to this new preset will be lost.",
+      confirmLabel: "Discard preset",
+      cancelLabel: "Keep editing",
+      destructive: true,
+    }))) return;
     if (!next && textEdited) save();
     onOpenChange(next);
   };
@@ -1003,6 +1060,18 @@ function PresetEditorSheet({
     };
   };
 
+  const handleCreate = async () => {
+    if (creating) return;
+    setCreating(true);
+    try {
+      await onCreate(buildCreatePayload());
+    } catch (error) {
+      toast.failure("Couldn't create the preset", error);
+    } finally {
+      setCreating(false);
+    }
+  };
+
   const handleCommandChange = (index: number, value: string) => {
     const next = [...commands];
     next[index] = value;
@@ -1022,25 +1091,31 @@ function PresetEditorSheet({
 
   return (
     <Sheet open={open} onOpenChange={handleOpenChange}>
-      <SheetContent
-        side="right"
-        className="sm:max-w-xl w-full flex flex-col gap-0 p-0"
-        showCloseButton={false}
-      >
+      <PresetSheetContent onDismiss={() => void handleOpenChange(false)}>
         <SheetHeader className="px-5 pt-5 pb-3">
           <SheetTitle className="flex items-center gap-2 text-body">
             <PresetIcon icon={agentIcon} className="size-4 shrink-0" />
-            {name || preset.name}
+            <span className="truncate">{name || preset.name}</span>
           </SheetTitle>
           <SheetDescription>
             Configure how this preset launches.
           </SheetDescription>
         </SheetHeader>
 
-        <div className="flex-1 space-y-5 overflow-y-auto px-5 py-3">
+        <div
+          data-mobile-unsaved={mobile && draftEdited ? "" : undefined}
+          className="flex-1 space-y-5 overflow-y-auto px-5 py-3"
+          onKeyDown={(event) => {
+            if (mobile && event.key === "Enter" && !event.nativeEvent.isComposing && event.target instanceof HTMLInputElement) {
+              event.preventDefault();
+              event.target.blur();
+            }
+          }}
+        >
           <div className="space-y-2">
             <label className="text-body-sm font-medium text-foreground">Name</label>
             <Input
+              aria-label="Name"
               value={name}
               onChange={(e) => setName(e.target.value)}
               onBlur={() => name !== preset.name && save()}
@@ -1051,6 +1126,7 @@ function PresetEditorSheet({
           <div className="space-y-2">
             <label className="text-body-sm font-medium text-foreground">Description</label>
             <Input
+              aria-label="Description"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               onBlur={() => save()}
@@ -1147,6 +1223,7 @@ function PresetEditorSheet({
               <div className="space-y-2">
                 <label className="text-body-sm font-medium text-foreground">Prompt</label>
                 <Textarea
+                  aria-label="Prompt"
                   value={prompt}
                   onChange={(e) => setPrompt(e.target.value)}
                   onBlur={() => save()}
@@ -1165,11 +1242,15 @@ function PresetEditorSheet({
                 {commands.map((cmd, i) => (
                   <div key={i} className="group/cmd flex items-center gap-2">
                     <Input
+                      aria-label={`Command ${i + 1}`}
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
                       value={cmd}
                       onChange={(e) => handleCommandChange(i, e.target.value)}
                       onBlur={handleCommandBlur}
                       placeholder="e.g. bun run dev"
-                      className="flex-1 font-mono text-body-sm"
+                      className="min-w-0 flex-1 font-mono text-body-sm"
                     />
                     {commands.length > 1 && (
                       <Button
@@ -1225,6 +1306,7 @@ function PresetEditorSheet({
               <div className="space-y-4">
                 <div className="flex items-start gap-3">
                   <Switch
+                    aria-label="When creating a workspace"
                     checked={autoRunOnWorkspace}
                     onCheckedChange={(checked) => {
                       setAutoRunOnWorkspace(checked);
@@ -1241,6 +1323,7 @@ function PresetEditorSheet({
                 </div>
                 <div className="flex items-start gap-3">
                   <Switch
+                    aria-label="When opening a new tab"
                     checked={autoRunOnNewTab}
                     onCheckedChange={(checked) => {
                       setAutoRunOnNewTab(checked);
@@ -1266,14 +1349,14 @@ function PresetEditorSheet({
                   Pin this preset to the quick-launch bar
                 </p>
               </div>
-              <Switch checked={pinned} onCheckedChange={handlePinnedChange} />
+              <Switch aria-label="Show in preset bar" checked={pinned} onCheckedChange={handlePinnedChange} />
             </div>
           </div>
         </div>
 
         <SheetFooter className="px-5 pt-3 pb-5 sm:flex-row sm:items-center sm:justify-between">
           {isDraft ? (
-            <Button variant="ghost" size="sm" onClick={() => onOpenChange(false)}>
+            <Button variant="ghost" size="sm" disabled={creating} onClick={() => void handleOpenChange(false)}>
               Cancel
             </Button>
           ) : !preset.is_builtin ? (
@@ -1289,16 +1372,13 @@ function PresetEditorSheet({
           )}
           <Button
             size="sm"
-            onClick={
-              isDraft
-                ? () => onCreate?.(buildCreatePayload())
-                : () => handleOpenChange(false)
-            }
+            disabled={creating}
+            onClick={isDraft ? handleCreate : () => handleOpenChange(false)}
           >
-            {isDraft ? "Create preset" : "Done"}
+            {creating ? "Creating…" : isDraft ? "Create preset" : "Done"}
           </Button>
         </SheetFooter>
-      </SheetContent>
+      </PresetSheetContent>
       {confirmDialog}
     </Sheet>
   );
@@ -1370,7 +1450,27 @@ function viewportOf(scrollArea: HTMLElement | null): HTMLElement | null {
   return scrollArea?.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]') ?? null;
 }
 
+function PairedRemoteAccess() {
+  const status = useRemoteConnectionStore((s) => s.status);
+  const host = useRemoteConnectionStore((s) => s.host);
+  const label = status === "connected" ? "Connected" : status === "offline" ? "Offline"
+    : status === "reconnecting" ? "Reconnecting…" : "Paired browser";
+  return (
+    <div>
+      <SectionHeader
+        title="Remote access"
+        description="Manage pairing, access and trusted browsers in Settings → Connections on your desktop."
+      />
+      <p role="status" className="text-body-sm font-medium">
+        {label}
+        {host && <span className="ml-2 break-all text-muted-foreground">{host}</span>}
+      </p>
+    </div>
+  );
+}
+
 export function SettingsView() {
+  const remote = isRemoteClient();
   const mobile = useMobileLayout();
   const navRef = useRef<HTMLElement>(null);
   const navWidth = clampSidebarWidth(useUIStore((s) => s.sidebarWidth));
@@ -1441,11 +1541,11 @@ export function SettingsView() {
   const pluginRecords = usePluginsStore((s) => s.records);
   const pluginNavItems = useMemo(
     () =>
-      [...pluginSettingsPages.keys()].map((pluginId) => ({
+      remote ? [] : [...pluginSettingsPages.keys()].map((pluginId) => ({
         id: `plugin:${pluginId}`,
         label: pluginRecords[pluginId]?.name ?? pluginId,
       })),
-    [pluginSettingsPages, pluginRecords],
+    [pluginSettingsPages, pluginRecords, remote],
   );
   const settingsNavigationVersion = useUIStore((s) => s.settingsNavigationVersion);
   const pageIdFor = useCallback(
@@ -1532,6 +1632,7 @@ export function SettingsView() {
   }, []);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const [mobileSearch, setMobileSearch] = useState(false);
   const closeKeys = useShortcutLabel("closeOverlay");
   const navigateToSearchResult = useCallback(
     (result: SettingsSearchResult) => openSection(result.section, result.anchor),
@@ -1823,12 +1924,8 @@ export function SettingsView() {
 
   const handleCreatePreset = useCallback(
     async (payload: Parameters<typeof createPreset>[0]) => {
-      try {
-        await createPreset(payload);
-        setDraftPreset(null);
-      } catch (err) {
-        console.error("[settings] create preset failed:", err);
-      }
+      await createPreset(payload);
+      setDraftPreset(null);
     },
     [],
   );
@@ -1847,7 +1944,7 @@ export function SettingsView() {
 
   useEffect(() => {
     if (
-      editors.length > 0 &&
+      !remote && editors.length > 0 &&
       !defaultEditor &&
       !useSyncedSettingsStore.getState().isLoading
     ) {
@@ -1855,12 +1952,23 @@ export function SettingsView() {
         console.error,
       );
     }
-  }, [defaultEditor, editors, updateSyncedSetting]);
+  }, [defaultEditor, editors, remote, updateSyncedSetting]);
 
   const renderSection = (section: Section) => {
     switch (section) {
-      case "plugins": return <PluginsSettings onOpenSettings={(id) => setActivePage(`plugin:${id}`)} />;
+      case "plugins":
+        return <PluginsSettings onOpenSettings={(id) => setActivePage(`plugin:${id}`)} />;
       case "account":
+        if (remote) {
+          return (
+            <SectionHeader
+              title="Account"
+              description={<>Manage your account and skills sync on the paired desktop.
+                {authUser && <span className="mt-1 block select-text break-all text-foreground">{authUser.email}</span>}
+              </>}
+            />
+          );
+        }
         return (
           <div>
             <SectionHeader
@@ -1943,7 +2051,9 @@ export function SettingsView() {
                 <section>
                   <SectionHeader
                     title="Theme"
-                    description="Pick one from the command palette, where the whole app repaints as you arrow through the list. Your selection and custom themes sync between devices."
+                    description={mobile
+                      ? "Choose a theme or customize your own. Themes sync between devices."
+                      : "Pick one from the command palette, where the whole app repaints as you arrow through the list. Your selection and custom themes sync between devices."}
                   />
                   <ThemeSettings />
                 </section>
@@ -1985,6 +2095,7 @@ export function SettingsView() {
                   </SettingRow>
                   <SettingRow
                     label="Reduce motion"
+                    scope="device"
                     description="Stop looping and sliding animations, and swap spinners for a slow fade. Always on when your system asks for reduced motion."
                   >
                     <Switch
@@ -2009,6 +2120,7 @@ export function SettingsView() {
                   </SettingRow>
                   <SettingRow
                     label="Time format"
+                    scope="device"
                     description={`How clock times read in chats, tasks, pull requests and snooze menus. System follows your locale (it reads ${new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} right now).`}
                   >
                     <SegmentedControl<TimeFormat>
@@ -2024,7 +2136,7 @@ export function SettingsView() {
                   </SettingRow>
                   <SettingRow
                     label="Resource monitor"
-                    description="Show the CPU/memory monitor icon in the title bar."
+                    description={mobile ? "Show CPU and memory usage in the desktop title bar." : "Show the CPU/memory monitor icon in the title bar."}
                   >
                     <Switch
                       checked={syncedSettings.appearance.show_resource_monitor}
@@ -2041,12 +2153,12 @@ export function SettingsView() {
 
                 <section>
                   <SectionHeader
-                    title="Sidebar"
-                    description="What the workspace inbox shows on each card."
+                    title={mobile ? "Workspace list" : "Sidebar"}
+                    description={mobile ? "Choose what appears on this device." : "What the workspace inbox shows on each card."}
                   />
                   <SettingRow
                     label="Show git stats"
-                    description="Show the ↑ahead and +/− diff numbers on workspace cards. The branch name always shows."
+                    description={mobile ? "Show the number of changed files next to each workspace." : "Show the ↑ahead and +/− diff numbers on workspace cards. The branch name always shows."}
                     scope="device"
                   >
                     <Switch
@@ -2058,7 +2170,7 @@ export function SettingsView() {
                   </SettingRow>
                   <SettingRow
                     label="Auto-settle idle work"
-                    description="Sweep a workspace card into the Settled section after this many days without agent activity. Cards whose PR merges or closes settle once the agent has also been idle for an hour, so follow-up work stays visible while it is warm. Un-settling a card keeps it active until its agent runs again."
+                    description="Move idle workspaces to Settled after this many days. Merged or closed pull requests can settle sooner. Unsettle a workspace to keep it active until its agent runs again."
                     scope="device"
                   >
                     <SegmentedControl<AutoSettleDays>
@@ -2089,7 +2201,7 @@ export function SettingsView() {
           <div>
             <SectionHeader
               title="Editor"
-              description="Configure which external editor opens when you click a file."
+              description={remote ? "Choose which external editor opens files on the desktop." : "Configure which external editor opens when you click a file."}
             />
             <div className="space-y-1">
               <SettingRow label="Default editor" description="Used when opening files from the file tree panel.">
@@ -2199,7 +2311,7 @@ export function SettingsView() {
               description="Quick-launch presets for CLI agents and tools. Pinned presets appear in the preset bar."
             />
             <div className="space-y-1">
-              {presetStore && (
+              {presetStore && !remote && (
                 <SettingRow label="Show preset bar" description="Display the preset quick-launch bar below the tab bar." scope="device">
                   <Switch
                     checked={presetStore.bar_visible}
@@ -2214,7 +2326,7 @@ export function SettingsView() {
             <SectionGroup>
               <SubsectionHeader
                 title="Your presets"
-                description="Drag the grip to reorder. Click a preset to edit, pin, or delete."
+                description={remote ? "Choose a preset to edit it. Reorder presets on your desktop." : "Drag the grip to reorder. Select a preset to edit, pin, or delete."}
                 action={
                   <Button variant="outline" size="sm" onClick={handleNewPreset}>
                     <Plus className="size-3.5" />
@@ -2344,40 +2456,42 @@ export function SettingsView() {
               </div>
             </SectionGroup>
 
-            <SectionGroup>
-              <SubsectionHeader
-                title="AI tools"
-                description="AI-assisted git workflows. Requires the Claude CLI."
-              />
-              <div className="space-y-1">
-                <SettingRow label="AI commit messages" description="Show the generate button next to the commit input." scope="device">
-                  <Switch
-                    checked={config?.ai_commit_message_enabled ?? true}
-                    onCheckedChange={(checked) => {
-                      setAiCommitMessageEnabled(checked).catch(reportFailure("Couldn't save AI commit messages"));
-                      storeSet("ai_commit_message_enabled", String(checked));
-                    }}
-                  />
-                </SettingRow>
-                {/* Same `MultiProviderModelPicker` the agent-chat composer
-                    uses, restricted to the providers `build_resolver_argv`
-                    can actually run — the commit-message backend in
-                    `src-tauri/src/ai.rs:generate_commit_message`
-                    dispatches through it, so claude / codex / opencode
-                    all work and nothing else does. Picking a model
-                    atomically writes both the
-                    CLI and the model so they can never drift out of sync.
-                    Reuse buys us favorites carry-over for free: star a
-                    model anywhere (chat composer, this row) and it's
-                    starred everywhere via the shared
-                    `picker-favorites-store`. */}
-                <SettingRow label="Agent override" description="Uses the Utility agent by default. Set an override only when commit messages need a different model." scope="device">
-                  <AiCommitMessageAgentRow
-                    disabled={!(config?.ai_commit_message_enabled ?? true)}
-                  />
-                </SettingRow>
-              </div>
-            </SectionGroup>
+            {!remote && (
+              <SectionGroup>
+                <SubsectionHeader
+                  title="AI tools"
+                  description="AI-assisted git workflows. Requires the Claude CLI."
+                />
+                <div className="space-y-1">
+                  <SettingRow label="AI commit messages" description="Show the generate button next to the commit input." scope="device">
+                    <Switch
+                      checked={config?.ai_commit_message_enabled ?? true}
+                      onCheckedChange={(checked) => {
+                        setAiCommitMessageEnabled(checked).catch(reportFailure("Couldn't save AI commit messages"));
+                        storeSet("ai_commit_message_enabled", String(checked));
+                      }}
+                    />
+                  </SettingRow>
+                  {/* Same `MultiProviderModelPicker` the agent-chat composer
+                      uses, restricted to the providers `build_resolver_argv`
+                      can actually run — the commit-message backend in
+                      `src-tauri/src/ai.rs:generate_commit_message`
+                      dispatches through it, so claude / codex / opencode
+                      all work and nothing else does. Picking a model
+                      atomically writes both the
+                      CLI and the model so they can never drift out of sync.
+                      Reuse buys us favorites carry-over for free: star a
+                      model anywhere (chat composer, this row) and it's
+                      starred everywhere via the shared
+                      `picker-favorites-store`. */}
+                  <SettingRow label="Agent override" description="Uses the Utility agent by default. Set an override only when commit messages need a different model." scope="device">
+                    <AiCommitMessageAgentRow
+                      disabled={!(config?.ai_commit_message_enabled ?? true)}
+                    />
+                  </SettingRow>
+                </div>
+              </SectionGroup>
+            )}
           </div>
         );
 
@@ -2425,89 +2539,92 @@ export function SettingsView() {
                 </div>
               </SectionGroup>
             )}
-            <SectionGroup>
-              <SubsectionHeader title={enableAgentChat ? "Background work" : "Agents"} />
-              <div className="space-y-1">
-                <SettingRow
-                  label="Utility agent"
-                  description="A cheap model for handoff summaries, workspace and branch names, and other small jobs. Automatic prefers Codex Luna, then Claude Haiku."
-                  scope="device"
-                >
-                  <UtilityAgentSetting />
-                </SettingRow>
-                {enableAgentChat && (
-                  <>
-                    <SettingRow
-                      label="Resume automatically after usage limits reset"
-                      description="Continue an interrupted run when the limit resets. Retries at most twice."
-                      scope="device"
-                    >
-                      <Switch
-                        checked={autoResumeUsageLimit}
-                        onCheckedChange={(checked) =>
-                          storeSet(
-                            "agents.auto_resume_usage_limit",
-                            checked ? "true" : "false",
-                          )
-                        }
-                      />
-                    </SettingRow>
-                    <SettingRow
-                      label="Continue in a fresh session when context is full"
-                      description="Carry over recent history and retry the message once if the agent runs out of context."
-                      scope="device"
-                    >
-                      <Switch
-                        checked={continueWhenContextFull}
-                        onCheckedChange={(checked) =>
-                          storeSet("agents.continue_when_context_full", checked ? "true" : "false")
-                        }
-                      />
-                    </SettingRow>
-                    <SettingRow
-                      label="Auto-resume agents after restart"
-                      description="When Codemux quits or crashes mid-run, Claude and Codex chats continue on the next launch. They check the current state first. Chats waiting on you are flagged instead."
-                      scope="device"
-                    >
-                      <Switch
-                        checked={autoResumeAfterRestart}
-                        onCheckedChange={(checked) =>
-                          storeSet(
-                            "agents.auto_resume_after_restart",
-                            checked ? "true" : "false",
-                          )
-                        }
-                      />
-                    </SettingRow>
-                    <SettingRow
-                      label="Let agents work with other chats"
-                      description="Claude and Codex agents can start chats, message them, and hand them tasks within the current chat’s permissions. Delegated tasks open as tabs. Turn this off to remove these tools from new sessions."
-                    >
-                      <Switch
-                        checked={crossProviderDelegation}
-                        onCheckedChange={(checked) =>
-                          storeSet(
-                            "agents.cross_provider_delegation",
-                            checked ? "true" : "false",
-                          )
-                        }
-                      />
-                    </SettingRow>
-                    <SettingRow
-                      label="Per-turn revert checkpoints"
-                      description="Snapshot the workspace before Claude and Codex turns so you can rewind the conversation and optionally restore files."
-                    >
-                      <Switch
-                        checked={syncedSettings.agent_chat?.checkpoints_enabled ?? false}
-                        onCheckedChange={(checked) => {
-                          updateSyncedSetting("agent_chat", "checkpoints_enabled", checked).catch(console.error);
-                        }}
-                      />
-                    </SettingRow>
-                  </>
-                )}
-              </div>
-            </SectionGroup>
+            {!remote ? (
+              <SectionGroup>
+                <SubsectionHeader title={enableAgentChat ? "Background work" : "Agents"} />
+                <div className="space-y-1">
+                  <SettingRow
+                    label="Utility agent"
+                    description="A cheap model for handoff summaries, workspace and branch names, and other small jobs. Automatic prefers Codex Luna, then Claude Haiku."
+                    scope="device"
+                  >
+                    <UtilityAgentSetting />
+                  </SettingRow>
+                  {enableAgentChat && (
+                    <>
+                      <SettingRow
+                        label="Resume automatically after usage limits reset"
+                        description="Continue an interrupted run when the limit resets. Retries at most twice."
+                        scope="device"
+                      >
+                        <Switch
+                          checked={autoResumeUsageLimit}
+                          onCheckedChange={(checked) =>
+                            storeSet(
+                              "agents.auto_resume_usage_limit",
+                              checked ? "true" : "false",
+                            )
+                          }
+                        />
+                      </SettingRow>
+                      <SettingRow
+                        label="Continue in a fresh session when context is full"
+                        description="Carry over recent history and retry the message once if the agent runs out of context."
+                        scope="device"
+                      >
+                        <Switch
+                          checked={continueWhenContextFull}
+                          onCheckedChange={(checked) =>
+                            storeSet("agents.continue_when_context_full", checked ? "true" : "false")
+                          }
+                        />
+                      </SettingRow>
+                      <SettingRow
+                        label="Auto-resume agents after restart"
+                        description="When Codemux quits or crashes mid-run, Claude and Codex chats continue on the next launch. They check the current state first. Chats waiting on you are flagged instead."
+                        scope="device"
+                      >
+                        <Switch
+                          checked={autoResumeAfterRestart}
+                          onCheckedChange={(checked) =>
+                            storeSet(
+                              "agents.auto_resume_after_restart",
+                              checked ? "true" : "false",
+                            )
+                          }
+                        />
+                      </SettingRow>
+                      <SettingRow
+                        label="Let agents work with other chats"
+                        description="Claude and Codex agents can start chats, message them, and hand them tasks within the current chat’s permissions. Delegated tasks open as tabs. Turn this off to remove these tools from new sessions."
+                      >
+                        <Switch
+                          checked={crossProviderDelegation}
+                          onCheckedChange={(checked) =>
+                            storeSet(
+                              "agents.cross_provider_delegation",
+                              checked ? "true" : "false",
+                            )
+                          }
+                        />
+                      </SettingRow>
+                      {/* True turn checkpoints are an Agent Chat affordance. */}
+                      <SettingRow
+                        label="Per-turn revert checkpoints"
+                        description="Snapshot the workspace before Claude and Codex turns so you can rewind the conversation and optionally restore files."
+                      >
+                        <Switch
+                          checked={syncedSettings.agent_chat?.checkpoints_enabled ?? false}
+                          onCheckedChange={(checked) => {
+                            updateSyncedSetting("agent_chat", "checkpoints_enabled", checked).catch(console.error);
+                          }}
+                        />
+                      </SettingRow>
+                    </>
+                  )}
+                </div>
+              </SectionGroup>
+            ) : <p className="mt-6 text-body-sm text-muted-foreground">Manage background agents and automatic resume on your desktop.</p>}
             {enableAgentChat && (
               <SectionGroup>
                 <SubsectionHeader title="Tools" />
@@ -2530,7 +2647,9 @@ export function SettingsView() {
         );
 
       case "interface":
-        return <InterfaceSection />;
+        return remote
+          ? <SectionHeader title="Chat interface" description={`${enableAgentChat ? "Agent Chat" : "Classic CLI"} is active. Switch interfaces in the desktop app.`} />
+          : <InterfaceSection />;
 
       case "about":
         return <AboutSection />;
@@ -2539,7 +2658,9 @@ export function SettingsView() {
         return enableAgentChat ? <UsageSection showTitle={false} /> : <InterfaceSection />;
 
       case "workflows":
-        return enableAgentChat ? <WorkflowsSection /> : <InterfaceSection />;
+        return remote
+          ? <SectionHeader title="Workflows" description="Create workflows and choose their agents, budget and file access on the desktop." />
+          : enableAgentChat ? <WorkflowsSection /> : <InterfaceSection />;
 
       case "permissions":
         return enableAgentChat ? (
@@ -2577,7 +2698,7 @@ export function SettingsView() {
           <div>
             <SectionHeader
               title="Devices"
-              description="Run threads on your other machines — a home server, a desktop, a cloud VM. Codemux connects over SSH and sets everything up for you."
+              description={remote ? "Check the machines available for running chats." : "Run threads on your other machines — a home server, a desktop, a cloud VM. Codemux connects over SSH and sets everything up for you."}
             />
             <HostsSection />
           </div>
@@ -2595,7 +2716,7 @@ export function SettingsView() {
         );
 
       case "remote_access":
-        return <RemoteAccessSection />;
+        return remote ? <PairedRemoteAccess /> : <RemoteAccessSection />;
 
       case "outside_assistants":
         return <OutsideAssistantsSection />;
@@ -2644,7 +2765,9 @@ export function SettingsView() {
           <div>
             <SectionHeader
               title="Projects"
-              description={scriptReview
+              description={remote
+                ? "Review lifecycle scripts and worktree files here. Edit them on the paired desktop."
+                : scriptReview
                 ? "Lifecycle scripts and worktree files for each project."
                 : "Lifecycle scripts and worktree files for each project. Changes save when you leave a field."}
               action={
@@ -2726,9 +2849,10 @@ export function SettingsView() {
                   className="min-h-22.5 font-mono text-body-sm leading-relaxed"
                   placeholder={".env\n.env.*\n.env.local"}
                   value={worktreeIncludes}
+                  readOnly={remote}
                   disabled={!scriptsReady || reviewSaving}
                   onChange={(e) => setWorktreeIncludes(e.target.value)}
-                  onBlur={() => saveProjectSettings("includes")}
+                  onBlur={remote ? undefined : () => saveProjectSettings("includes")}
                 />
               </FormField>
 
@@ -2741,9 +2865,10 @@ export function SettingsView() {
                   className="min-h-22.5 font-mono text-body-sm leading-relaxed"
                   placeholder="e.g. npm install"
                   value={setupScripts}
+                  readOnly={remote}
                   disabled={!scriptsReady || reviewSaving}
                   onChange={(e) => setSetupScripts(e.target.value)}
-                  onBlur={() => saveProjectSettings("setup")}
+                  onBlur={remote ? undefined : () => saveProjectSettings("setup")}
                 />
               </FormField>
 
@@ -2756,9 +2881,10 @@ export function SettingsView() {
                   className="min-h-22.5 font-mono text-body-sm leading-relaxed"
                   placeholder="e.g. docker compose down"
                   value={teardownScripts}
+                  readOnly={remote}
                   disabled={!scriptsReady || reviewSaving}
                   onChange={(e) => setTeardownScripts(e.target.value)}
-                  onBlur={() => saveProjectSettings("teardown")}
+                  onBlur={remote ? undefined : () => saveProjectSettings("teardown")}
                 />
               </FormField>
 
@@ -2775,9 +2901,10 @@ export function SettingsView() {
                   className="font-mono text-body-sm"
                   placeholder="e.g. npm run dev"
                   value={runCommand}
+                  readOnly={remote}
                   disabled={!scriptsReady || reviewSaving}
                   onChange={(e) => setRunCommand(e.target.value)}
-                  onBlur={() => saveProjectSettings("run")}
+                  onBlur={remote ? undefined : () => saveProjectSettings("run")}
                 />
               </FormField>
             </div>
@@ -2954,6 +3081,11 @@ export function SettingsView() {
     </Button>
   );
 
+  const selectPage = (id: string) => {
+    setActivePage(id);
+    setMobileSearch(false);
+  };
+
   const navList = (
     <div className="space-y-px px-2">
       {pages.map((item) => {
@@ -2964,10 +3096,13 @@ export function SettingsView() {
               icon={item.icon}
               label={item.label}
               active={active}
-              onClick={() => setActivePage(item.id)}
+              onClick={() => selectPage(item.id)}
             />
             {active && stacked && (
-              <OnThisPage sections={item.sections} current={currentSection} onSelect={jumpToSection} />
+              <OnThisPage sections={item.sections} current={currentSection} onSelect={(section, index) => {
+                setMobileSearch(false);
+                jumpToSection(section, index);
+              }} />
             )}
           </div>
         );
@@ -2983,7 +3118,7 @@ export function SettingsView() {
               icon={Blocks}
               label={item.label}
               active={activePage === item.id}
-              onClick={() => setActivePage(item.id)}
+              onClick={() => selectPage(item.id)}
             />
           ))}
         </div>
@@ -2996,24 +3131,55 @@ export function SettingsView() {
       {mobile && (
         <>
           <WindowChrome />
-          <div data-mobile-page-header className="flex shrink-0 items-center gap-2 px-3 pt-7 pb-2">
+          <div data-mobile-page-header className="flex shrink-0 items-center gap-1">
             {closeButton}
-            <span className="text-body font-semibold text-foreground">Settings</span>
-            <SettingsSyncIndicator />
+            <label className="mobile-settings-page">
+              <span className="flex items-center gap-2 text-label text-muted-foreground">
+                <span>Settings</span>
+                <SettingsSyncIndicator compact />
+              </span>
+              <select
+                aria-label="Settings page"
+                className="mobile-pane-picker"
+                value={activePage}
+                onChange={(e) => selectPage(e.target.value)}
+              >
+                {pages.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+                {pluginNavItems.length > 0 && (
+                  <optgroup label="Plugin settings">
+                    {pluginNavItems.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+                  </optgroup>
+                )}
+              </select>
+            </label>
+            <MobileKeyboardDismiss />
+            <Sheet open={mobileSearch} onOpenChange={setMobileSearch}>
+              <SheetTrigger asChild>
+                <Button variant="ghost" size="icon" aria-label="Search settings">
+                  <Search />
+                </Button>
+              </SheetTrigger>
+              <MobileSheetContent className="mobile-settings-search" onDismiss={() => setMobileSearch(false)}>
+                <SheetHeader>
+                  <SheetTitle>Find a setting</SheetTitle>
+                  <SheetDescription className="sr-only">Choose a page or search across settings.</SheetDescription>
+                </SheetHeader>
+                <SettingsNavSearch
+                  agentChatEnabled={enableAgentChat}
+                  signedIn={!!authUser}
+                  activePage={activePage}
+                  inputRef={searchInputRef}
+                  onNavigate={(result) => {
+                    setMobileSearch(false);
+                    navigateToSearchResult(result);
+                  }}
+                >
+                  {navList}
+                </SettingsNavSearch>
+              </MobileSheetContent>
+            </Sheet>
           </div>
-          <select
-            aria-label="Settings page"
-            className="mobile-pane-picker self-start"
-            value={activePage}
-            onChange={(e) => setActivePage(e.target.value)}
-          >
-            {pages.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
-            {pluginNavItems.length > 0 && (
-              <optgroup label="Plugin settings">
-                {pluginNavItems.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
-              </optgroup>
-            )}
-          </select>
+          <RemoteConnectionBanner inline />
         </>
       )}
       {!mobile && (
@@ -3130,7 +3296,7 @@ function SortablePresetRow({
     transform,
     transition,
     isDragging,
-  } = useSortable({ id: preset.id });
+  } = useSortable({ id: preset.id, disabled: isRemoteClient() });
 
   const style: React.CSSProperties = {
     transform: CSS.Transform.toString(transform),
@@ -3142,22 +3308,25 @@ function SortablePresetRow({
   return (
     <div
       ref={setNodeRef}
+      data-preset-row
       style={style}
       className={cn(
         "group/preset flex items-center gap-1 rounded-sm pr-1 pl-0.5 transition-colors duration-100",
         selected ? "bg-sel" : "hover:bg-sel",
       )}
     >
-      <button
-        type="button"
-        className="cursor-grab touch-none rounded-sm p-1 text-subtle-foreground opacity-0 transition-opacity duration-150 group-focus-within/preset:opacity-100 group-hover/preset:opacity-100 hover:text-muted-foreground active:cursor-grabbing"
-        title="Drag to reorder"
-        {...attributes}
-        {...listeners}
-        aria-label={`Reorder ${preset.name}`}
-      >
-        <GripVertical className="size-3.5" />
-      </button>
+      {!isRemoteClient() && (
+        <button
+          type="button"
+          className="cursor-grab touch-none rounded-sm p-1 text-subtle-foreground opacity-0 transition-opacity duration-150 group-focus-within/preset:opacity-100 group-hover/preset:opacity-100 hover:text-muted-foreground active:cursor-grabbing"
+          title="Drag to reorder"
+          {...attributes}
+          {...listeners}
+          aria-label={`Reorder ${preset.name}`}
+        >
+          <GripVertical className="size-3.5" />
+        </button>
+      )}
       <button
         type="button"
         onClick={onSelect}

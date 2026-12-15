@@ -115,7 +115,7 @@ function ShareTrack({
   emphasized: boolean;
 }) {
   return (
-    <div aria-hidden className="relative h-2.5 min-w-0 overflow-hidden rounded-full bg-line-strong">
+    <div aria-hidden data-share-track={side} className="relative h-2.5 min-w-0 overflow-hidden rounded-full bg-line-strong">
       {share !== null && share > 0 && (
         <div
           className={cn(
@@ -142,6 +142,7 @@ function ShareValue({
   return (
     <span
       aria-hidden
+      data-share-value={side}
       className={cn(
         "select-text whitespace-nowrap text-label tabular-nums",
         side === "tokens" ? "text-right" : "text-left",
@@ -173,6 +174,7 @@ export function UsageTokenTypes({
     <div
       role="group"
       aria-label="Tokens and cost by type"
+      data-token-breakdown
       className={cn(
         "grid items-center gap-x-3",
         compact

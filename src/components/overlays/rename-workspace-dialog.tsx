@@ -9,6 +9,7 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { basename } from "@/lib/path";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -70,6 +71,7 @@ export function RenameWorkspaceDialog() {
 }
 
 function RenameWorkspaceDialogBody({ workspaceId }: { workspaceId: string }) {
+  const mobile = useMobileLayout();
   const closeRenameWorkspace = useUIStore((s) => s.closeRenameWorkspace);
   const workspaces = useAppStore((s) => s.appState?.workspaces);
   const workspace = workspaces?.find(
@@ -161,8 +163,11 @@ function RenameWorkspaceDialogBody({ workspaceId }: { workspaceId: string }) {
       }}
     >
       <DialogContent
+        data-rename-workspace
         showCloseButton={false}
-        onEscapeKeyDown={(event) => event.preventDefault()}
+        // Desktop Escape belongs to the app's close ladder. On mobile,
+        // Radix handles browser Back as well as a physical Escape.
+        onEscapeKeyDown={mobile ? undefined : (event) => event.preventDefault()}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           inputRef.current?.focus();
@@ -219,6 +224,9 @@ function RenameWorkspaceDialogBody({ workspaceId }: { workspaceId: string }) {
                 aria-invalid={showError}
                 aria-describedby="rename-workspace-hint"
                 autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="none"
+                enterKeyHint="done"
                 spellCheck={false}
                 placeholder="add-gpt5-benchmark-runs"
                 className="h-6 min-w-0 flex-1 border-0 bg-transparent p-0 text-body-lg text-foreground outline-none placeholder:text-subtle-foreground"

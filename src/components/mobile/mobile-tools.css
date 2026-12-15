@@ -1,0 +1,343 @@
+/* One row: tool picker, the tool's own actions, then find/close. The shell
+   header's back arrow already returns to the conversation. */
+.mobile-panel-header {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 48px;
+  padding: 0 4px 0 0;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.mobile-panel-header button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 10px;
+  flex-shrink: 0;
+  font-size: 13px;
+  color: var(--muted-foreground);
+  border-radius: var(--radius);
+}
+.mobile-panel-actions {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  gap: 2px;
+  align-items: center;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.mobile-panel-actions > :first-child {
+  margin-left: auto;
+}
+.mobile-panel-actions > * {
+  flex-shrink: 0;
+}
+.mobile-panel-header .mobile-pane-picker {
+  flex-shrink: 0;
+  max-width: min(75%, calc(100% - 94px));
+  text-overflow: ellipsis;
+}
+.mobile-panel-header:has(.mobile-panel-actions > :nth-child(4)) .mobile-pane-picker {
+  max-width: calc(100% - 186px);
+}
+.mobile-panel-header button svg {
+  width: 17px;
+  height: 17px;
+}
+.mobile-panel-header button.bg-sel {
+  color: var(--foreground);
+}
+.mobile-panel-header + [data-testid="right-panel-pane-bar"] {
+  height: auto;
+  min-height: 44px;
+  padding-inline: 12px 4px;
+}
+.mobile-panel-header + [data-testid="right-panel-pane-bar"] button,
+[data-mobile-panel] :is([data-testid="tasks-copy"], [data-testid="doc-pane-tree"] > button) {
+  min-height: 44px;
+  min-width: 44px;
+}
+[data-mobile-panel] {
+  --text-body-sm: 0.9375rem;
+  --text-label: 0.8125rem;
+  --text-caption: 0.75rem;
+}
+[data-mobile-panel] [data-testid="right-panel-picker"] {
+  padding: 0 12px 16px;
+}
+[data-mobile-panel] [data-testid="right-panel-picker"] > div {
+  padding-block: 8px;
+  max-width: 480px;
+}
+[data-mobile-panel] [data-testid="right-panel-picker"] h3 {
+  display: none;
+}
+/* Allow horizontal scrolling inside a long listing or table only. */
+html[data-mobile] .markdown-rendered {
+  overflow-wrap: anywhere;
+}
+html[data-mobile] .markdown-rendered:not(.markdown-rendered-inline) {
+  padding: 8px 16px 24px;
+  margin-inline: auto;
+  font-size: max(16px, var(--font-size-conversation, 1rem));
+}
+html[data-mobile] .markdown-rendered :is(table, pre) {
+  max-width: 100%;
+  overflow-wrap: normal;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+html[data-mobile] .markdown-rendered table {
+  display: block;
+  font-size: 0.875rem;
+}
+html[data-mobile] .markdown-rendered :is(td, th) {
+  min-width: 4rem;
+  padding: 6px clamp(4px, 4vw - 9px, 12px);
+}
+html[data-mobile] .markdown-rendered img {
+  touch-action: manipulation;
+}
+/* The hardware shortcuts have touch equivalents while writing, and Save
+   remains within reach after the keyboard has been dismissed. */
+.mobile-editor-actions {
+  display: none;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 8px;
+  border-top: 1px solid var(--border);
+  background: var(--background);
+}
+[data-mobile-editor]:focus-within .mobile-editor-actions,
+.mobile-editor-actions[data-visible] {
+  display: flex;
+}
+.mobile-editor-actions button {
+  display: grid;
+  place-items: center;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 12px;
+  font-size: 15px;
+}
+.mobile-editor-actions button:disabled {
+  opacity: 0.4;
+}
+.mobile-editor-actions button svg {
+  width: 18px;
+  height: 18px;
+}
+.mobile-editor-actions .mobile-primary {
+  margin-left: auto;
+  min-width: 76px;
+  padding-inline: 10px;
+}
+.mobile-editor-actions .mobile-primary:has([role="status"]) {
+  color: var(--ok);
+  background: var(--soft);
+  opacity: 1;
+}
+html[data-keyboard="true"] [data-testid="right-panel-pane-bar"]:has(+ [data-mobile-panel] [data-mobile-editor]) {
+  display: none;
+}
+[data-mobile-editor] [role="alert"] {
+  flex-wrap: wrap;
+  flex-shrink: 1;
+  overflow: auto;
+}
+[data-mobile-editor] [role="alert"] span {
+  min-width: 96px;
+}
+[data-mobile-editor] [role="alert"] button {
+  min-height: 44px;
+}
+html[data-short-viewport][data-keyboard="true"] .mobile-editor-actions {
+  padding-right: 52px;
+}
+/* A conflict needs a decision before Save. Give its actions the only
+   toolbar row when the keyboard leaves room for just a few lines. */
+html[data-short-viewport][data-keyboard="true"] [data-mobile-editor] [role="alert"] {
+  order: 1;
+  margin-right: 52px;
+}
+html[data-short-viewport][data-keyboard="true"] [data-mobile-editor] [role="alert"] ~ .mobile-editor-actions {
+  display: none;
+}
+[data-mobile-panel] [data-testid="workflow-panel"] > div:first-child {
+  min-height: 48px;
+}
+[data-mobile-panel] :is([data-testid="workflow-panel"], [data-testid="orchestration-panel"])
+  :is(button, [role="button"], summary, input, select) {
+  min-height: 44px;
+  min-width: 44px;
+}
+/* The route summary and Run buttons would cover the entire script editor
+   above a keyboard. Leave them at the end of the form on phones. */
+[data-mobile-panel] [data-testid="workflow-script-editor"] > .sticky {
+  position: static;
+  padding-top: 0;
+}
+[data-mobile-panel] [data-testid="workflow-script-editor"] textarea {
+  min-height: 80px;
+  max-height: max(80px, min(22rem, 100cqh - 120px));
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  resize: none;
+}
+@container mobile-content (height < 320px) {
+  html[data-keyboard="true"] .mobile-panel-header,
+  html[data-keyboard="true"] [data-testid="workflow-panel"]:has([data-testid="workflow-script-editor"]) > div:first-child {
+    display: none;
+  }
+  html[data-keyboard="true"] [data-testid="workflow-script-editor"] textarea {
+    min-height: 48px;
+    max-height: max(48px, 100cqh - 16px);
+  }
+}
+[data-mobile-panel] [data-testid="right-panel-picker"] button {
+  min-height: 60px;
+}
+[data-mobile-panel] [data-testid="right-panel-picker"] button span:last-child {
+  white-space: normal;
+}
+[data-mobile-panel] [role="treeitem"] > div:first-child {
+  min-height: 44px;
+}
+[data-mobile-panel] [role="treeitem"] svg {
+  width: 16px;
+  height: 16px;
+}
+[data-mobile-panel] [data-changes-list] > div > div:first-child,
+[data-mobile-panel] [data-changes-list] button,
+[data-mobile-panel] [data-changes-footer] button {
+  min-width: 44px;
+  min-height: 44px;
+}
+/* Names keep the full line. Stats share the second line with the folder,
+   and the stage/discard actions never rely on hover. */
+[data-mobile-panel] [data-file-row] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 2px 6px;
+  min-height: 60px;
+  height: auto;
+  padding: 6px 0 6px 8px;
+}
+[data-mobile-panel] [data-change-path] {
+  display: contents;
+}
+[data-mobile-panel] [data-change-path] > :first-child {
+  grid-column: 1 / 3;
+}
+[data-mobile-panel] [data-change-stats] {
+  grid-row: 2;
+  grid-column: 2;
+  opacity: 1;
+}
+[data-mobile-panel] [data-change-actions] {
+  position: static;
+  display: flex;
+  grid-column: 3;
+  grid-row: 1 / 3;
+}
+[data-mobile-panel] [data-change-actions] svg {
+  width: 17px;
+  height: 17px;
+}
+[data-mobile-panel] [data-file-row][data-confirm-discard] [data-change-path]::after {
+  grid-column: 1 / 3;
+  grid-row: 2;
+  content: "Tap again to discard";
+  color: var(--bad);
+  font-size: var(--text-label);
+}
+[data-mobile-panel] [data-file-row][data-confirm-discard] :is([data-change-path] > :nth-child(2), [data-change-stats]) {
+  display: none;
+}
+[data-mobile-panel] [data-changes-footer] {
+  max-height: 65%;
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+}
+[data-mobile-panel] [data-changes-footer] kbd {
+  display: none;
+}
+html[data-keyboard="true"] [data-changes-footer]:has(textarea) {
+  max-height: 100%;
+}
+html[data-keyboard="true"] [data-mobile-panel]:has([data-changes-footer] textarea) [data-testid="changes-summary"] {
+  display: none;
+}
+[data-mobile-panel] [data-changes-footer] textarea {
+  max-height: max(80px, min(160px, 100cqh - 122px));
+  overflow-y: auto;
+}
+/* The path gets its own line on narrow screens. Keep the filename visible
+   when a long directory is elided. */
+html[data-mobile] [data-testid="diff-file-header"] {
+  container: diff-header / inline-size;
+  height: auto;
+  flex-wrap: wrap;
+  padding-block: 4px;
+}
+html[data-mobile] [data-testid="diff-file-header"] button {
+  min-height: 44px;
+  min-width: 44px;
+}
+html[data-mobile] [data-testid="diff-file-header"] > span[title] > :last-child {
+  overflow: hidden;
+  max-width: 100%;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@container diff-header (width < 460px) {
+  [data-testid="diff-file-header"] > span[title] {
+    flex-basis: 100%;
+    padding-top: 4px;
+  }
+  [data-testid="diff-file-header"] button:first-of-type {
+    margin-left: auto;
+  }
+}
+[data-mobile-panel] [data-testid="tasks-panel"] [aria-label="Agent task list"] li {
+  padding-block: 8px;
+  overflow-wrap: anywhere;
+}
+[data-mobile-panel] [data-testid="tasks-panel"] [data-radix-scroll-area-viewport] > div {
+  display: block !important;
+}
+[data-mobile-panel] [data-testid="subagents-pane"] [role="group"] button {
+  min-width: 44px;
+}
+[data-mobile-panel] [data-testid="subagents-pane"] button {
+  min-height: 44px;
+}
+[data-mobile-panel] [data-subagent-summary] {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+[data-mobile-panel] [data-subagent-summary] .font-semibold {
+  flex-basis: calc(100% - 56px);
+}
+[data-mobile-panel] [data-subagent-summary] [data-subagent-model] {
+  flex-shrink: 1;
+}
+[data-mobile-panel] [data-subagent-excerpt] {
+  padding-left: 0;
+  margin-top: 2px;
+}
+
+html[data-mobile] [data-testid="right-panel-tabs-header"] {
+  height: 48px;
+}
+html[data-mobile] [data-testid="right-panel-tabs-scroll"] {
+  flex: 1;
+}
+html[data-mobile]
+  [data-testid="workspace-content-column"][data-maximized-away="true"] {
+  visibility: hidden;
+}

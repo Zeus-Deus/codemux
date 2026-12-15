@@ -10,6 +10,7 @@ vi.mock("@/tauri/events", () => ({
   onCustomAcpCatalogChanged: vi.fn().mockResolvedValue(() => {}),
 }));
 
+import { mockMobileLayout } from "@/components/mobile/test-layout";
 import { ProvidersSection } from "./providers-section";
 import { useCustomAcp } from "@/stores/custom-acp-store";
 import { useAcpMutationLock } from "@/stores/acp-mutation-lock";
@@ -43,7 +44,10 @@ beforeEach(() => {
     return null;
   });
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 const nav = () => screen.getByRole("navigation", { name: "Providers" });
 const listSwitch = () => within(nav()).getByRole("switch", { name: "Use Kimi" });
@@ -108,4 +112,20 @@ it("a ready provider says how it signs in", async () => {
   expect(within(nav()).getByRole("button", { name: /^Claude/ })).toHaveTextContent(
     "Ready · Custom endpoint · gateway.example.com",
   );
+});
+
+
+it("opens only the selected provider in a dismissible phone sheet", async () => {
+  mockMobileLayout();
+  vi.stubGlobal("__CODEMUX_REMOTE__", true);
+  render(<ProvidersSection />);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  const codex = within(nav()).getByRole("button", { name: /^Codex/ });
+  expect(codex).toHaveAttribute("aria-haspopup", "dialog");
+  fireEvent.click(codex);
+  const sheet = await screen.findByRole("dialog", { name: "Provider details" });
+  expect(within(sheet).getByRole("heading", { name: "Codex" })).toBeVisible();
+  fireEvent.keyDown(sheet, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(nav()).toBeVisible();
 });

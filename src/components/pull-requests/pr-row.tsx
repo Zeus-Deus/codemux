@@ -221,6 +221,7 @@ function PrRowImpl({
         rowTone,
       )}
     >
+      {/* Desktop keeps a single line. Narrow touch layouts allow two. */}
       <div
         className={cn(
           "flex min-w-0 items-baseline gap-2",
@@ -271,7 +272,7 @@ function PrRowImpl({
         )}
       </span>
 
-      <div className="flex min-w-0 items-center gap-2 text-label text-subtle-foreground">
+      <div data-pr-row-meta className="flex min-w-0 items-center gap-2 text-label text-subtle-foreground">
         {row.is_draft && !label ? (
           <span className="flex shrink-0 items-center gap-1.5 font-medium">
             <StatusSymbol status="idle" size="sm" labelled={false} />
@@ -298,7 +299,7 @@ function PrRowImpl({
           {ref}
         </span>
         <HostMark kind={row.providerKind} />
-        <span className="min-w-0 flex-1 truncate">
+        <span data-pr-row-repo className="min-w-0 flex-1 truncate">
           {row.repo}
           {row.author && ` · ${row.author}`}
           {existingWorkspaceId && " · checked out"}

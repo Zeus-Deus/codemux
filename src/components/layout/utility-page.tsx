@@ -2,7 +2,9 @@ import { createContext, useContext, type ReactNode } from "react";
 import { ArrowLeft } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { MobileKeyboardDismiss } from "@/components/mobile/mobile-keyboard-dismiss";
 import { isRemoteClient } from "@/components/remote/is-remote-client";
+import { RemoteConnectionBanner } from "@/components/remote/remote-connection-indicator";
 import { useTitlebarOverlay } from "@/hooks/use-gui-chrome";
 import { WINDOW_CONTROLS_RESERVE } from "@/lib/titlebar-geometry";
 import { WindowChrome } from "./window-chrome";
@@ -33,7 +35,7 @@ export function UtilityPage({ title, backLabel, onBack, actions, children }: Uti
 
   if (standalone) {
     return (
-      <div className="relative flex h-screen flex-col bg-background">
+      <div data-standalone-page className="relative flex h-screen flex-col bg-background">
         <WindowChrome />
         <div data-mobile-page-header className="flex h-11 shrink-0 items-center gap-1.5 pl-4 pr-6 mt-7">
           <Button
@@ -47,8 +49,10 @@ export function UtilityPage({ title, backLabel, onBack, actions, children }: Uti
           </Button>
           <h1 className="min-w-0 truncate text-body font-semibold text-foreground">{title}</h1>
           <div className="min-w-0 flex-1" />
+          <MobileKeyboardDismiss />
           {actions}
         </div>
+        <RemoteConnectionBanner inline />
         <div className="flex min-h-0 flex-1 flex-col">{children}</div>
       </div>
     );

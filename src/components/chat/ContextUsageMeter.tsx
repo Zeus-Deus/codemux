@@ -41,13 +41,11 @@ export function contextReadoutText(
   if (!usage) return null;
   const { usedTokens, usedPercentage } = deriveContextUsageDisplay(usage, seedMaxTokens);
   const percentText = formatContextPercentage(usedPercentage);
+  if (mobile) return percentText ?? `${formatContextTokens(usedTokens)} tokens`;
   if (usedPercentage !== null && usedPercentage > WARN_PERCENT) {
     return `Context ${percentText} full`;
   }
-  if (!mobile) return null;
-  return percentText !== null
-    ? `Context ${percentText}`
-    : `${formatContextTokens(usedTokens)} tokens`;
+  return null;
 }
 
 interface Props {
@@ -115,13 +113,18 @@ export function ContextUsageMeter({
               : "text-subtle-foreground hover:bg-sel data-[state=open]:bg-sel",
           )}
         >
-          {warning && <TriangleAlert className="size-3.5" aria-hidden />}
+          {warning ? <TriangleAlert className="size-3.5" aria-hidden /> : mobile && usedPercentage !== null ? (
+            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2">
+              <circle cx="8" cy="8" r="6" opacity="0.3" />
+              <circle cx="8" cy="8" r="6" pathLength="100" strokeDasharray={`${usedPercentage} 100`} transform="rotate(-90 8 8)" />
+            </svg>
+          ) : null}
           <span className="whitespace-nowrap tabular-nums">{triggerText}</span>
         </button>
       </PopoverTrigger>
 
       <PopoverContent side="top" align="end" className="w-64 p-3">
-        <div className="flex items-baseline justify-between gap-2">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
           <span className="text-label font-medium text-muted-foreground">
             Context window
           </span>

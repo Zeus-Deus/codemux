@@ -430,7 +430,7 @@ function SubagentRow({
         aria-label={`Open ${title} thread`}
         className="flex w-full flex-col gap-0.5 rounded-sm px-2 py-1.5 text-left transition-colors duration-100 hover:bg-sel disabled:cursor-default disabled:hover:bg-transparent"
       >
-        <span className="flex w-full items-center gap-2">
+        <span data-subagent-summary className="flex w-full items-center gap-2">
           <RowGlyph view={view} />
           <DelegatedProviderMark view={view} />
           <span className="min-w-0 flex-1 truncate text-body-sm font-semibold text-foreground">
@@ -478,7 +478,7 @@ function AttentionCard({
       style={indent}
       className="rounded-lg bg-popover px-2 py-2 shadow-[inset_0_0_0_1px_var(--color-line-strong)]"
     >
-      <div className="flex w-full items-center gap-2">
+      <div data-subagent-summary className="flex w-full items-center gap-2">
         <RowGlyph view={view} />
         <DelegatedProviderMark view={view} />
         <span className="min-w-0 flex-1 truncate text-body-sm font-semibold text-foreground">

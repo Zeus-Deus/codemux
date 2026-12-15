@@ -6,6 +6,7 @@ import {
   DialogDescription,
   DIALOG_CRISP_POSITION,
 } from "@/components/ui/dialog";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { cn } from "@/lib/utils";
 import { Eyebrow } from "@/components/ui/eyebrow";
 import { FileTypeIcon } from "@/components/icons/file-type-icon";
@@ -18,6 +19,7 @@ import { openEditorTab } from "@/lib/open-editor-tab";
 import { basename } from "@/lib/path";
 import {
   MatchHighlight,
+  openMobileSearchResult,
   ResultCapNotice,
   SearchFooter,
   SearchQueryInput,
@@ -59,6 +61,7 @@ function openEditorPaths(cwd: string): string[] {
 }
 
 export function FileSearchDialog() {
+  const mobile = useMobileLayout();
   const open = useUIStore((s) => s.showFileSearch);
   const setOpen = useUIStore((s) => s.setShowFileSearch);
   const cwd = useActiveWorkspaceCwd() ?? "";
@@ -152,7 +155,9 @@ export function FileSearchDialog() {
       if (!ws) return;
       try {
         const fullPath = filePath.startsWith("/") ? filePath : `${cwd}/${filePath}`;
-        if (useUIStore.getState().fileSearchTarget === "right-panel") {
+        if (mobile) {
+          openMobileSearchResult(ws.workspace_id, fullPath);
+        } else if (useUIStore.getState().fileSearchTarget === "right-panel") {
           openRightPanelDoc(ws.workspace_id, fullPath);
         } else {
           await openEditorTab(ws.workspace_id, ws.tabs, fullPath);
@@ -162,10 +167,11 @@ export function FileSearchDialog() {
       }
       setOpen(false);
     },
-    [cwd, setOpen],
+    [cwd, setOpen, mobile],
   );
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing || (mobile && e.target !== inputRef.current)) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
       setSelectedIndex((i) => Math.min(i + 1, items.length - 1));
@@ -190,7 +196,7 @@ export function FileSearchDialog() {
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogContent
-        className={cn(DIALOG_CRISP_POSITION, "gap-0 overflow-hidden p-0")}
+        className={cn(DIALOG_CRISP_POSITION, "mobile-search-dialog gap-0 overflow-hidden p-0")}
         showCloseButton={false}
         motion="quick"
         onKeyDown={handleKeyDown}
@@ -207,6 +213,7 @@ export function FileSearchDialog() {
           />
         </div>
         <div
+          data-search-results
           ref={listRef}
           className={cn("max-h-[50vh] overflow-y-auto p-1.5", staleListClass(loading))}
         >

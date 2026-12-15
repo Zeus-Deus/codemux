@@ -6,15 +6,18 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import { FolderOpen } from "lucide-react";
+import { FolderOpen, X } from "lucide-react";
+import { isMobileLayout, useMobileLayout } from "@/hooks/use-mobile-layout";
 import {
   Dialog,
+  DialogClose,
   DialogContent,
   DialogDescription,
   DialogTitle,
   DIALOG_CRISP_POSITION,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { useConfirm } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd";
 import { MenuKeycap } from "@/components/ui/menu-chrome";
@@ -69,7 +72,9 @@ function closeSheet(): void {
 }
 
 function finish(projectPath: string): void {
-  pointHomeDraftAt(projectPath);
+  // The phone handles its visible draft in the shared project action,
+  // including when a folder was picked directly from the command palette.
+  if (!isMobileLayout()) pointHomeDraftAt(projectPath);
   closeSheet();
 }
 
@@ -85,23 +90,40 @@ function useMountedRef() {
 }
 
 export function AddProjectSheet() {
+  const mobile = useMobileLayout();
+  const { confirm, dialog } = useConfirm();
+  const content = useRef<HTMLDivElement>(null);
   const tab = useUIStore((s) => s.addProjectSheet);
   const setTab = useUIStore((s) => s.setAddProjectSheet);
   const [busy, setBusy] = useState(false);
   const [shownTab, setShownTab] = useState<AddProjectTab>(tab ?? "open");
   if (tab && tab !== shownTab) setShownTab(tab);
 
+  const close = async () => {
+    if (mobile && !busy && content.current?.querySelector("[data-mobile-unsaved]") && !(await confirm({
+      title: "Discard project details?",
+      description: "The information you entered in this form will be lost.",
+      confirmLabel: "Discard",
+      cancelLabel: "Keep editing",
+      destructive: true,
+    }))) return;
+    setTab(null);
+    setBusy(false);
+  };
+
   return (
     <Dialog
       open={tab !== null}
-      onOpenChange={(open) => {
-        if (open) return;
-        setTab(null);
-        setBusy(false);
-      }}
+      onOpenChange={(open) => { if (!open) void close(); }}
     >
       <DialogContent
+        ref={content}
         showCloseButton={false}
+        onOpenAutoFocus={(event) => {
+          if (!mobile) return;
+          event.preventDefault();
+          content.current?.focus({ preventScroll: true });
+        }}
         data-mobile-add-project
         className={cn(DIALOG_CRISP_POSITION, "gap-0 px-4 pt-3 pb-4 sm:max-w-[540px]")}
       >
@@ -112,8 +134,13 @@ export function AddProjectSheet() {
           value={shownTab}
           onValueChange={(value) => setTab(value as AddProjectTab)}
         >
-          <div className="flex min-h-7 items-center gap-2">
+          <div data-add-project-heading className="flex min-h-7 items-center gap-2">
             <DialogTitle className="flex-1 text-body font-semibold">Add project</DialogTitle>
+            {mobile && (
+              <DialogClose aria-label="Close" className="flex items-center justify-center">
+                <X aria-hidden />
+              </DialogClose>
+            )}
             <TabsList aria-label="Add project">
               {TABS.map(({ value, label }) => (
                 <TabsTrigger
@@ -129,19 +156,23 @@ export function AddProjectSheet() {
           <TabsContent value="open" className="mt-4">
             <OpenTab />
           </TabsContent>
-          <TabsContent value="clone" className="mt-4">
+          {/* Switching tabs should preserve both phone forms until
+              the sheet is closed. Keep the recent-project query lazy. */}
+          <TabsContent value="clone" forceMount={mobile || undefined} className="mt-4 data-[state=inactive]:hidden">
             <CloneTab onBusyChange={setBusy} />
           </TabsContent>
-          <TabsContent value="new" className="mt-4">
+          <TabsContent value="new" forceMount={mobile || undefined} className="mt-4 data-[state=inactive]:hidden">
             <NewTab onBusyChange={setBusy} />
           </TabsContent>
         </Tabs>
       </DialogContent>
+      {dialog}
     </Dialog>
   );
 }
 
 function OpenTab() {
+  const mobile = useMobileLayout();
   const recentProjects = useRecentProjects(true);
   const dragging = useFolderDrop((path) => {
     void openDroppedFolder(path).then((opened) => opened && finish(path));
@@ -165,12 +196,12 @@ function OpenTab() {
           dragging && "bg-sel",
         )}
       >
-        <Button variant="outline" onClick={() => void choose()} autoFocus>
+        <Button variant="outline" onClick={() => void choose()} autoFocus={!mobile}>
           <FolderOpen />
           Choose folder…
           <MenuKeycap actionId="openProject" className="ml-1" />
         </Button>
-        {!isRemoteClient() && (
+        {!mobile && !isRemoteClient() && (
           <p
             className={cn(
               "text-label",
@@ -237,6 +268,7 @@ function FormError({ error }: { error: string | null }) {
 }
 
 function CloneTab({ onBusyChange }: { onBusyChange: (busy: boolean) => void }) {
+  const mobile = useMobileLayout();
   const urlId = useId();
   const nameId = useId();
   const { location } = useProjectsLocation();
@@ -266,7 +298,10 @@ function CloneTab({ onBusyChange }: { onBusyChange: (busy: boolean) => void }) {
     setCloneTarget(target);
     onBusyChange(true);
     try {
-      const { path } = await cloneProjectFlow(repoUrl, target);
+      const stillOpen = () => mounted.current && useUIStore.getState().addProjectSheet === "clone";
+      const { path } = await (mobile
+        ? cloneProjectFlow(repoUrl, target, stillOpen)
+        : cloneProjectFlow(repoUrl, target));
       if (mounted.current) finish(path);
     } catch (err) {
       if (mounted.current) setError(describeError(err));
@@ -285,6 +320,7 @@ function CloneTab({ onBusyChange }: { onBusyChange: (busy: boolean) => void }) {
           <DestinationPreview name={name} disabled />
         </div>
         <CloneProgressRow progress={progress} />
+        {mobile && <p className="text-muted-foreground">You can close this sheet. Cloning will continue on your desktop.</p>}
       </div>
     );
   }
@@ -301,13 +337,24 @@ function CloneTab({ onBusyChange }: { onBusyChange: (busy: boolean) => void }) {
         <label htmlFor={urlId} className={FIELD_LABEL_CLASS}>Repository</label>
         <Input
           id={urlId}
+          data-mobile-unsaved={mobile && Boolean(url || nameOverride) || undefined}
+          inputMode={mobile ? "url" : undefined}
+          enterKeyHint={mobile ? "next" : undefined}
+          onKeyDown={(event) => {
+            if (mobile && event.key === "Enter" && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              document.getElementById(nameId)?.focus();
+            }
+          }}
           value={url}
           onChange={(e) => {
             setUrl(e.target.value);
             setError(null);
           }}
           placeholder="https://, git@, or owner/repo"
-          autoFocus
+          autoFocus={!mobile}
+          autoCapitalize="none"
+          autoCorrect="off"
           spellCheck={false}
           autoComplete="off"
         />
@@ -322,6 +369,9 @@ function CloneTab({ onBusyChange }: { onBusyChange: (busy: boolean) => void }) {
             setError(null);
           }}
           placeholder="repo-name"
+          enterKeyHint={mobile ? "go" : undefined}
+          autoCapitalize="none"
+          autoCorrect="off"
           spellCheck={false}
           autoComplete="off"
         />
@@ -343,6 +393,7 @@ function CloneTab({ onBusyChange }: { onBusyChange: (busy: boolean) => void }) {
 type StartWith = "empty" | "agent";
 
 function NewTab({ onBusyChange }: { onBusyChange: (busy: boolean) => void }) {
+  const mobile = useMobileLayout();
   const nameId = useId();
   const { location } = useProjectsLocation();
   const mounted = useMountedRef();
@@ -401,7 +452,11 @@ function NewTab({ onBusyChange }: { onBusyChange: (busy: boolean) => void }) {
   };
 
   return (
-    <div className="flex flex-col gap-4" onKeyDown={onKeyDown}>
+    <div
+      className="flex flex-col gap-4"
+      data-mobile-unsaved={mobile && Boolean(name || description) || undefined}
+      onKeyDown={onKeyDown}
+    >
       <div className="flex flex-col gap-1.5">
         <label htmlFor={nameId} className={FIELD_LABEL_CLASS}>Name</label>
         <Input
@@ -412,14 +467,18 @@ function NewTab({ onBusyChange }: { onBusyChange: (busy: boolean) => void }) {
             setError(null);
           }}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.ctrlKey && !e.metaKey) {
+            if (e.key === "Enter" && !e.ctrlKey && !e.metaKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
-              void create();
+              if (mobile) e.currentTarget.blur();
+              else void create();
             }
           }}
+          enterKeyHint={mobile ? "done" : undefined}
           placeholder="my-project"
           disabled={creating}
-          autoFocus
+          autoFocus={!mobile}
+          autoCapitalize="none"
+          autoCorrect="off"
           spellCheck={false}
           autoComplete="off"
         />

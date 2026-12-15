@@ -13,7 +13,7 @@ vi.mock("@/lib/toast", () => ({ toast }));
 vi.mock("@/tauri/commands", () => ({ createBrowserPane }));
 vi.mock("@/lib/open-url", () => ({ openExternalUrl }));
 vi.mock("@/lib/open-notification-target", () => ({ openNotificationTarget }));
-vi.mock("@/hooks/use-mobile-layout", () => ({ mobileLayoutAvailable: () => phone.value }));
+vi.mock("@/hooks/use-mobile-layout", () => ({ isMobileLayout: () => phone.value }));
 
 import { useAppStore } from "@/stores/app-store";
 import { useUIStore } from "@/stores/ui-store";
@@ -97,16 +97,10 @@ describe("preview.open", () => {
 
   it("uses the system browser on a phone and when the pane can't be made", async () => {
     phone.value = true;
-    const original = window.matchMedia;
-    window.matchMedia = ((query: string) => ({ matches: true, media: query })) as typeof window.matchMedia;
-    try {
-      applyPluginIntents(target(), preview);
-      expect(toast.info).toHaveBeenCalledTimes(1);
-      expect(createBrowserPane).not.toHaveBeenCalled();
-    } finally {
-      window.matchMedia = original;
-      phone.value = false;
-    }
+    applyPluginIntents(target(), preview);
+    expect(toast.info).toHaveBeenCalledTimes(1);
+    expect(createBrowserPane).not.toHaveBeenCalled();
+    phone.value = false;
     createBrowserPane.mockRejectedValueOnce(new Error("no pane"));
     applyPluginIntents(target(), preview);
     await vi.waitFor(() => expect(openExternalUrl).toHaveBeenCalledWith("https://example.com/report"));
@@ -202,22 +196,16 @@ describe("view.open offers for a side panel", () => {
 
   it("restores the captured chat before the phone's full-screen page", async () => {
     phone.value = true;
-    const original = window.matchMedia;
-    window.matchMedia = ((query: string) => ({ matches: true, media: query })) as typeof window.matchMedia;
-    try {
-      showTwoChats("pane-a");
-      const captured = fromChatA();
-      showTwoChats("pane-b");
-      let finishReveal: (ok: boolean) => void = () => {};
-      openNotificationTarget.mockImplementationOnce(() => new Promise((resolve) => (finishReveal = resolve)));
-      applyPluginIntents(captured, openPanel);
-      acceptOffer();
-      expect(useUIStore.getState().showPluginPage).toBeNull();
-      finishReveal(true);
-      await vi.waitFor(() => expect(useUIStore.getState().showPluginPage).toBe(platformPageId(panelPlugin.installationId, "panel")));
-      expect(openNotificationTarget).toHaveBeenCalledWith({ workspace_id: "ws-1", pane_id: "pane-a" });
-    } finally {
-      window.matchMedia = original;
-    }
+    showTwoChats("pane-a");
+    const captured = fromChatA();
+    showTwoChats("pane-b");
+    let finishReveal: (ok: boolean) => void = () => {};
+    openNotificationTarget.mockImplementationOnce(() => new Promise((resolve) => (finishReveal = resolve)));
+    applyPluginIntents(captured, openPanel);
+    acceptOffer();
+    expect(useUIStore.getState().showPluginPage).toBeNull();
+    finishReveal(true);
+    await vi.waitFor(() => expect(useUIStore.getState().showPluginPage).toBe(platformPageId(panelPlugin.installationId, "panel")));
+    expect(openNotificationTarget).toHaveBeenCalledWith({ workspace_id: "ws-1", pane_id: "pane-a" });
   });
 });

@@ -229,7 +229,7 @@ export function WorkspaceMain({ mobile = false }: { mobile?: boolean } = {}) {
   const rightPanelTab =
     rightPanelTabRaw === "orchestration" && !showableWorkflowRun
       ? "files"
-      : rightPanelTabRaw === "tasks" && !hasActiveChatTasks
+      : !mobile && rightPanelTabRaw === "tasks" && !hasActiveChatTasks
         ? "files"
       : rightPanelTabRaw;
 

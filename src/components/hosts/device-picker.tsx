@@ -1,3 +1,4 @@
+import { isRemoteClient } from "@/components/remote/is-remote-client";
 import { Check, Monitor, Plus, Server, Settings2 } from "lucide-react";
 
 import {
@@ -47,6 +48,10 @@ export interface DeviceTarget {
   label: string;
 }
 
+function localDeviceLabel() {
+  return isRemoteClient() ? "Paired desktop" : "This device";
+}
+
 export function useDeviceTarget(hostId: number | null): DeviceTarget {
   const hosts = useHosts();
   const selected =
@@ -56,7 +61,7 @@ export function useDeviceTarget(hostId: number | null): DeviceTarget {
     ? selected.name
     : unavailable
       ? "Device unavailable"
-      : "This device";
+      : localDeviceLabel();
   return { selected, unavailable, label };
 }
 
@@ -70,6 +75,7 @@ export function DeviceOptions({
   const hosts = useHosts();
   const statuses = useHostStatuses();
   const localName = useLocalDeviceName();
+  const localLabel = localDeviceLabel();
   const now = Date.now();
 
   return (
@@ -79,14 +85,16 @@ export function DeviceOptions({
         onSelect={() => onSelectHostId(null)}
         showCheckmark={false}
         className={DEVICE_ROW}
-        title="Runs on this computer"
+        title={isRemoteClient() ? "Runs on the paired desktop" : "Runs on this computer"}
       >
         <Monitor className="size-3.5 text-muted-foreground" />
-        <span className="min-w-0 truncate">{localName ?? "This device"}</span>
+        <span className="min-w-0 truncate">{localName ?? localLabel}</span>
         {hostId === null && <SelectedMark />}
-        <span className="ml-auto shrink-0 text-caption text-subtle-foreground">
-          this device
-        </span>
+        {localName && (
+          <span className="ml-auto shrink-0 text-caption text-subtle-foreground">
+            {localLabel.toLowerCase()}
+          </span>
+        )}
       </CommandItem>
       {hosts.map((host) => {
         const tone = describeStatus(statuses[host.id] ?? null, now).tone;
@@ -135,9 +143,10 @@ export function DeviceOptions({
 export function DeviceMenuFooter({ onDone }: { onDone: () => void }) {
   const hosts = useHosts();
   const setShowSettings = useUIStore((s) => s.setShowSettings);
+  const remote = isRemoteClient();
   const openDeviceSettings = () => {
     onDone();
-    if (hosts.length === 0) useAddDeviceDialogStore.getState().setOpen(true);
+    if (!remote && hosts.length === 0) useAddDeviceDialogStore.getState().setOpen(true);
     setShowSettings(true, "hosts");
   };
   return (
@@ -146,12 +155,12 @@ export function DeviceMenuFooter({ onDone }: { onDone: () => void }) {
       onClick={openDeviceSettings}
       className="flex h-7.5 w-full items-center gap-2.5 rounded-sm px-2 text-left text-body-sm text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground"
     >
-      {hosts.length === 0 ? (
+      {!remote && hosts.length === 0 ? (
         <Plus className="size-3.5" />
       ) : (
         <Settings2 className="size-3.5" />
       )}
-      {hosts.length === 0 ? "Add a device…" : "Manage devices…"}
+      {remote ? "View devices…" : hosts.length === 0 ? "Add a device…" : "Manage devices…"}
     </button>
   );
 }

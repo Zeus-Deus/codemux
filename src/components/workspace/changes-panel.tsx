@@ -1,3 +1,4 @@
+import { isRemoteClient } from "@/components/remote/is-remote-client";
 import { useState, useEffect, useCallback, useRef, useMemo, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -133,6 +134,7 @@ function FileRow({
   onOpenDiff: (filePath: string, staged: boolean) => void;
   selected: boolean;
 }) {
+  const canDiscard = !isRemoteClient();
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const confirmTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const name = fileName(file.path);
@@ -193,6 +195,7 @@ function FileRow({
         return;
       case "Delete":
       case "Backspace":
+        if (!canDiscard) return;
         e.preventDefault();
         if (confirmDiscard) handFocusOn(row);
         void discard();
@@ -220,7 +223,7 @@ function FileRow({
             confirmDiscard ? "bg-bad-soft" : selected ? "bg-sel" : "hover:bg-sel",
           )}
         >
-          <span className="flex min-w-0 flex-1 items-baseline gap-2">
+          <span data-change-path className="flex min-w-0 flex-1 items-baseline gap-2">
             <span
               className={cn(
                 "shrink-0 truncate text-body-sm text-foreground",
@@ -233,7 +236,7 @@ function FileRow({
               <span className="min-w-0 truncate text-label text-subtle-foreground">{dir}</span>
             )}
           </span>
-          <span className="flex shrink-0 items-center gap-2 transition-opacity duration-150 group-hover/file:opacity-0 group-focus-within/file:opacity-0">
+          <span data-change-stats className="flex shrink-0 items-center gap-2 transition-opacity duration-150 group-hover/file:opacity-0 group-focus-within/file:opacity-0">
             {word && (
               <span
                 className={cn(
@@ -258,22 +261,24 @@ function FileRow({
               </span>
             )}
           </span>
-          <span className="absolute right-1 hidden items-center gap-0.5 group-hover/file:flex group-focus-within/file:flex">
-            <button
-              type="button"
-              className={cn(
-                "flex size-6 items-center justify-center rounded-sm transition-colors duration-100 hover:bg-sel",
-                confirmDiscard ? "text-bad" : "text-muted-foreground hover:text-foreground",
-              )}
-              onClick={(e) => {
-                e.stopPropagation();
-                void discard();
-              }}
-              aria-label={confirmDiscard ? "Confirm discard" : "Discard changes"}
-              title={confirmDiscard ? "Click again to discard" : "Discard changes (Delete)"}
-            >
-              <Trash2 className="size-3.5" />
-            </button>
+          <span data-change-actions className="absolute right-1 hidden items-center gap-0.5 group-hover/file:flex group-focus-within/file:flex">
+            {canDiscard && (
+              <button
+                type="button"
+                className={cn(
+                  "flex size-6 items-center justify-center rounded-sm transition-colors duration-100 hover:bg-sel",
+                  confirmDiscard ? "text-bad" : "text-muted-foreground hover:text-foreground",
+                )}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void discard();
+                }}
+                aria-label={confirmDiscard ? "Confirm discard" : "Discard changes"}
+                title={confirmDiscard ? "Click again to discard" : "Discard changes (Delete)"}
+              >
+                <Trash2 className="size-3.5" />
+              </button>
+            )}
             <button
               type="button"
               className="flex size-6 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground"
@@ -440,7 +445,7 @@ export function ChangesPanel({
 
   const config = useAppStore((s) => s.appState?.config);
   const homeDir = useHomeDir();
-  const aiEnabled = config?.ai_commit_message_enabled ?? true;
+  const aiEnabled = !isRemoteClient() && (config?.ai_commit_message_enabled ?? true);
   const generation = useAiCommitStore((s) => s.getGeneration(workspace.workspace_id));
   const requestGeneration = useAiCommitStore((s) => s.requestGeneration);
   const consumeMessage = useAiCommitStore((s) => s.consumeMessage);
@@ -835,15 +840,19 @@ export function ChangesPanel({
               </p>
             )}
           </div>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={handleAbortMerge}
-            disabled={busy !== null}
-          >
-            Abort
-          </Button>
-          {conflicted.length === 0 && (
+          {isRemoteClient() ? (
+            <p className="max-w-[50%] text-label text-muted-foreground">Finish or abort the merge on the desktop.</p>
+          ) : (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={handleAbortMerge}
+              disabled={busy !== null}
+            >
+              Abort
+            </Button>
+          )}
+          {!isRemoteClient() && conflicted.length === 0 && (
             <Button
               size="sm"
               onClick={handleContinueMerge}
@@ -949,7 +958,7 @@ export function ChangesPanel({
       )}
 
       {!showNoGit && (
-      <div className="flex shrink-0 flex-col gap-2 px-2.5 pt-2 pb-2.5">
+      <div data-changes-footer className="flex shrink-0 flex-col gap-2 px-2.5 pt-2 pb-2.5">
         {showPreview && (
           <div data-testid="commit-message-preview" className="flex flex-col gap-1.5 rounded-lg bg-popover px-3.5 pt-3 pb-2.5">
             <span className="flex items-center gap-1.5 text-caption font-medium text-subtle-foreground">
@@ -1003,6 +1012,7 @@ export function ChangesPanel({
             <Textarea
               autoFocus
               aria-label="Commit message"
+              data-mobile-unsaved={!!editedMsg.trim() || undefined}
               value={editedMsg}
               onChange={(e) => setEditedMsg(e.target.value)}
               placeholder="Commit message"
@@ -1131,6 +1141,7 @@ export function SmartCommitButton({
   ahead: number;
   behind: number;
 }) {
+  const remote = isRemoteClient();
   const primary = (() => {
     if (loading) {
       return {
@@ -1144,7 +1155,7 @@ export function SmartCommitButton({
     if (hasChanges) {
       return {
         label: isGenerating ? "Writing message…" : staged > 0 ? `Commit ${staged}` : "Commit",
-        icon: isGenerating ? <Spinner className="size-3" aria-hidden /> : <Sparkles className="size-3" />,
+        icon: isGenerating ? <Spinner className="size-3" aria-hidden /> : remote ? <Pencil className="size-3" /> : <Sparkles className="size-3" />,
         action: onCommit,
         disabled: isGenerating || busy !== null,
       };
@@ -1215,17 +1226,19 @@ export function SmartCommitButton({
             <DropdownMenuGroup>
               <DropdownMenuLabel className={MENU_SECTION_LABEL}>Commit</DropdownMenuLabel>
               <DropdownMenuItem className={MENU_ROW} onClick={onCommit} disabled={isGenerating}>
-                <Sparkles />
-                Commit (AI message)
+                {remote ? <Pencil /> : <Sparkles />}
+                {remote ? "Commit" : "Commit (AI message)"}
               </DropdownMenuItem>
               <DropdownMenuItem className={MENU_ROW} onClick={onCommitAndPush} disabled={isGenerating}>
                 <Send />
                 Commit & Push
               </DropdownMenuItem>
-              <DropdownMenuItem className={MENU_ROW} onClick={onAmend}>
-                <Pencil />
-                {staged > 0 ? "Amend last commit" : "Amend with all changes"}
-              </DropdownMenuItem>
+              {!remote && (
+                <DropdownMenuItem className={MENU_ROW} onClick={onAmend}>
+                  <Pencil />
+                  {staged > 0 ? "Amend last commit" : "Amend with all changes"}
+                </DropdownMenuItem>
+              )}
             </DropdownMenuGroup>
           )}
           <DropdownMenuGroup className={hasChanges ? "mt-1.5" : undefined}>
@@ -1247,24 +1260,28 @@ export function SmartCommitButton({
               Fetch
             </DropdownMenuItem>
           </DropdownMenuGroup>
-          <DropdownMenuGroup className="mt-1.5">
-            <DropdownMenuLabel className={MENU_SECTION_LABEL}>Stash</DropdownMenuLabel>
-            <DropdownMenuItem className={MENU_ROW} onClick={onStashPush} disabled={!hasChanges}>
-              <Archive />
-              Stash changes
-            </DropdownMenuItem>
-            <DropdownMenuItem className={MENU_ROW} onClick={onStashPop}>
-              <ArchiveRestore />
-              Pop stash
-            </DropdownMenuItem>
-          </DropdownMenuGroup>
-          <DropdownMenuGroup className="mt-1.5">
-            <DropdownMenuLabel className={MENU_SECTION_LABEL}>Last commit</DropdownMenuLabel>
-            <DropdownMenuItem className={MENU_ROW} onClick={onUndoLastCommit}>
-              <Undo2 />
-              Undo last commit
-            </DropdownMenuItem>
-          </DropdownMenuGroup>
+          {!remote && (
+            <DropdownMenuGroup className="mt-1.5">
+              <DropdownMenuLabel className={MENU_SECTION_LABEL}>Stash</DropdownMenuLabel>
+              <DropdownMenuItem className={MENU_ROW} onClick={onStashPush} disabled={!hasChanges}>
+                <Archive />
+                Stash changes
+              </DropdownMenuItem>
+              <DropdownMenuItem className={MENU_ROW} onClick={onStashPop}>
+                <ArchiveRestore />
+                Pop stash
+              </DropdownMenuItem>
+            </DropdownMenuGroup>
+          )}
+          {!remote && (
+            <DropdownMenuGroup className="mt-1.5">
+              <DropdownMenuLabel className={MENU_SECTION_LABEL}>Last commit</DropdownMenuLabel>
+              <DropdownMenuItem className={MENU_ROW} onClick={onUndoLastCommit}>
+                <Undo2 />
+                Undo last commit
+              </DropdownMenuItem>
+            </DropdownMenuGroup>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
     </div>

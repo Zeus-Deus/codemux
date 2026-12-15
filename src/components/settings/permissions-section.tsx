@@ -1,3 +1,4 @@
+import { isRemoteClient } from "@/components/remote/is-remote-client";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { AlertTriangle, Check, HelpCircle, X } from "lucide-react";
@@ -123,7 +124,7 @@ function PermissionRules({ projectRoot }: Props) {
             <RuleGroup
               key={group.scope}
               group={group}
-              readOnly={list.read_only_scopes?.includes(group.scope) ?? false}
+              readOnly={isRemoteClient() || !!list.read_only_scopes?.includes(group.scope)}
               error={
                 list.scope_errors.find((entry) => entry.scope === group.scope)
                   ?.message
@@ -191,7 +192,7 @@ function RuleGroup({
         </div>
         {readOnly && group.rules.length > 0 && (
           <p className="mt-1 text-label text-muted-foreground">
-            Edit this file directly to change its rules.
+            {isRemoteClient() ? "Manage these rules on the desktop." : "Edit this file directly to change its rules."}
           </p>
         )}
       </header>

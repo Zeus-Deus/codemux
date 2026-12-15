@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { toast } from "@/lib/toast";
 import { addPrInlineComment } from "@/tauri/commands";
 import { anchorContext, indexDiffRows } from "@/lib/pr-anchor";
@@ -135,6 +136,7 @@ export function ReviewCodeTab({
   onSetResolved,
   suggestionTargetFor,
 }: Props) {
+  const mobile = useMobileLayout();
   const drafts = useLineDrafts(draftKey);
   const viewed = useViewedFiles(draftKey);
   const [layout, setLayoutState] = useState<DiffLayout>(() => getDiffLayout());
@@ -443,6 +445,7 @@ export function ReviewCodeTab({
             {rowThreads.map((thread) => (
               <CodeThread
                 key={thread.id}
+                draftKey={draftKey}
                 thread={thread}
                 resolved={resolvedOf(thread)}
                 onSendToAgent={onSendToAgent}
@@ -539,7 +542,7 @@ export function ReviewCodeTab({
 
   return (
     <div ref={rootRef} className="@container flex flex-1 flex-col">
-      <div className="relative flex items-center gap-1.5 px-3 py-1.5">
+      <div data-review-diff-controls className="relative flex items-center gap-1.5 px-3 py-1.5">
         {viewedCount > 0 && (
           <div
             role="progressbar"
@@ -686,6 +689,7 @@ export function ReviewCodeTab({
               key={file.path}
               file={file}
               layout={layout}
+              wrap={mobile}
               hideWhitespace={hideWhitespace}
               viewed={viewed.has(file.path)}
               onToggleViewed={() => {

@@ -255,7 +255,7 @@ function draftSignature(draft: FormDraft): string {
 }
 
 export interface AutomationsSectionProps {
-  frame?: (actions: React.ReactNode, body: React.ReactNode) => React.ReactNode;
+  frame?: (actions: React.ReactNode, body: React.ReactNode, backToDetail?: () => void) => React.ReactNode;
   onClose?: () => void;
 }
 
@@ -407,17 +407,25 @@ export function AutomationsSection({ frame = defaultFrame, onClose }: Automation
   }, [selectedId]);
 
   const unsaved = draft !== null && baseline !== null && draftSignature(draft) !== baseline;
+  const canDiscard = useCallback(
+    () => !unsaved || window.confirm("Discard the automation you were editing?"),
+    [unsaved],
+  );
+  const editingOnMobile = mobile && draft !== null;
+  const backToDetail = useCallback(() => {
+    if (!busy && canDiscard()) cancelForm();
+  }, [busy, canDiscard, cancelForm]);
 
   useEffect(() => {
     if (!onClose) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || escapeClaimedElsewhere(event)) return;
-      if (unsaved && !window.confirm("Discard the automation you were editing?")) return;
-      onClose();
+      if (editingOnMobile) backToDetail();
+      else if (canDiscard()) onClose();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose, unsaved]);
+  }, [onClose, canDiscard, editingOnMobile, backToDetail]);
 
   if (loading) {
     return frame(
@@ -461,26 +469,23 @@ export function AutomationsSection({ frame = defaultFrame, onClose }: Automation
   return frame(
     mobile || (draft !== null && creating) ? null : newButton,
     <div
+      key={mobile ? (draft ? "editor" : selectedId) : "desktop"}
       data-mobile-automations
+      data-mobile-unsaved={editingOnMobile && unsaved || undefined}
       className={cn(
         "thin-scrollbar flex min-h-0 flex-1 overflow-y-auto",
         mobile ? "flex-col gap-4 px-4 pb-6" : "gap-x-4",
       )}
     >
-      {mobile && (
+      {mobile && !draft && (
         <div className="flex items-center gap-2">
           <select
             aria-label="Automation"
             className="mobile-pane-picker flex-1"
-            value={draft ? "" : selectedId ?? ""}
-            onChange={(event) => {
-              setSelectedId(Number(event.target.value));
-              setDraft(null);
-            }}
+            value={selectedId ?? ""}
+            onChange={(event) => setSelectedId(Number(event.target.value))}
           >
-            <option value="" disabled>
-              {draft ? "Editing automation" : "Select automation"}
-            </option>
+            <option value="" disabled>Select automation</option>
             {automations.map((automation) => (
               <option key={automation.id} value={automation.id}>
                 {automation.name}
@@ -549,7 +554,7 @@ export function AutomationsSection({ frame = defaultFrame, onClose }: Automation
         </ul>
       </nav>
 
-      <main className="min-w-0 flex-[999_1_0%] pb-6 pl-3 pr-6 pt-1">
+      <main className={cn("min-w-0 pt-1", mobile ? "flex-none" : "flex-[999_1_0%] pb-6 pl-3 pr-6")}>
         <div className="flex w-full max-w-[720px] flex-col gap-4">
           {error && <ErrorLine message={error} />}
 
@@ -562,7 +567,7 @@ export function AutomationsSection({ frame = defaultFrame, onClose }: Automation
               busy={busy}
               creating={creating || selected === null}
               onSave={handleSave}
-              onCancel={cancelForm}
+              onCancel={mobile ? backToDetail : cancelForm}
             />
           ) : !selected ? (
             <p className="py-12 text-center text-body-sm text-subtle-foreground">
@@ -586,6 +591,7 @@ export function AutomationsSection({ frame = defaultFrame, onClose }: Automation
         </div>
       </main>
     </div>,
+    editingOnMobile ? backToDetail : undefined,
   );
 }
 
@@ -863,6 +869,7 @@ function AutomationForm({
   onSave: () => void;
   onCancel: () => void;
 }) {
+  const mobile = useMobileLayout();
   const patch = (next: Partial<FormDraft>) =>
     setDraft((prev) => (prev ? { ...prev, ...next } : prev));
   const patchBuilder = (next: Partial<BuilderState>) =>
@@ -946,7 +953,7 @@ function AutomationForm({
             value={draft.name}
             onChange={(e) => patch({ name: e.target.value })}
             placeholder="Daily issue triage"
-            autoFocus
+            autoFocus={!mobile}
           />
         </Field>
 

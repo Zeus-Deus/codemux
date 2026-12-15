@@ -8,22 +8,23 @@ import {
   Terminal,
   X,
 } from "lucide-react";
-import { AgentLauncher } from "@/components/layout/agent-launcher";
+import { launchAgentChatPane } from "@/lib/agent-chat/launch-pane";
 import { leafPanes } from "@/components/layout/mobile-pane-container";
+import { MobileSheetContent } from "./mobile-sheet";
 import {
   Sheet,
-  SheetContent,
   SheetDescription,
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
 import { getHighestPriorityStatus, STATUS_LABEL } from "@/lib/pane-status";
+import { requestCloseTab } from "@/lib/close-guard";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/stores/app-store";
 import { useEditorStore } from "@/stores/editor-store";
 import { useUIStore } from "@/stores/ui-store";
-import { activatePane, activateTab, closeTab } from "@/tauri/commands";
+import { activatePane, activateTab, createTab } from "@/tauri/commands";
 import type { PaneNodeSnapshot, WorkspaceSnapshot } from "@/tauri/types";
 
 interface Props {
@@ -55,8 +56,8 @@ export function MobileSessionSheet({
   onOpenChange,
   returnFocusRef,
 }: Props) {
-  const statuses = useAppStore((s) => s.appState?.pane_statuses);
-  const editorTabs = useEditorStore((s) => s.tabs);
+  const statuses = useAppStore((s) => open ? s.appState?.pane_statuses : undefined);
+  const editorTabs = useEditorStore((s) => open ? s.tabs : undefined);
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
   const opener = useRef<HTMLElement | null>(null);
@@ -64,16 +65,17 @@ export function MobileSessionSheet({
   useEffect(() => {
     const changed = previousTab.current !== workspace.active_tab_id;
     previousTab.current = workspace.active_tab_id;
+    // Another action can open a tab. Our own selection closes only after
+    // its awaited pane activation, rather than midway through that work.
     if (open && changed && !pending.current) onOpenChange(false);
   }, [workspace.active_tab_id, open, onOpenChange]);
 
-  const select = async (tabId: string, paneId?: string) => {
+  const openSession = async (activate: () => Promise<unknown>) => {
     if (pending.current) return;
     pending.current = true;
     setBusy(true);
     try {
-      await activateTab(workspace.workspace_id, tabId);
-      if (paneId) await activatePane(paneId);
+      await activate();
       useUIStore.getState().setRightPanelTab(workspace.workspace_id, null);
       onOpenChange(false);
     } catch (error) {
@@ -84,12 +86,21 @@ export function MobileSessionSheet({
     }
   };
 
+  const select = (tabId: string, paneId?: string) => openSession(async () => {
+    // Tab activation hydrates its surface before selecting a split leaf.
+    await activateTab(workspace.workspace_id, tabId);
+    if (paneId) await activatePane(paneId);
+  });
+
   const close = async (tabId: string) => {
     if (pending.current) return;
+    const editor = editorTabs?.[tabId];
+    if (editor?.isDirty && !editor.pendingSave &&
+        !window.confirm("Discard unsaved changes and close this file?")) return;
     pending.current = true;
     setBusy(true);
     try {
-      await closeTab(workspace.workspace_id, tabId);
+      await requestCloseTab(workspace.workspace_id, tabId);
     } catch (error) {
       toast.error("Could not close session", { description: String(error) });
     } finally {
@@ -100,9 +111,9 @@ export function MobileSessionSheet({
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent
-        side="bottom"
-        className="mobile-bottom-sheet"
+      <MobileSheetContent
+        onDismiss={() => onOpenChange(false)}
+        className="mobile-session-sheet"
         onOpenAutoFocus={() => {
           opener.current =
             document.activeElement instanceof HTMLElement
@@ -124,7 +135,7 @@ export function MobileSessionSheet({
           </SheetDescription>
         </SheetHeader>
         <div
-          className="min-h-0 overflow-y-auto px-3 pb-2"
+          className="mobile-sheet-body px-1 pb-2"
           aria-label="Workspace sessions"
           aria-busy={busy}
         >
@@ -141,7 +152,7 @@ export function MobileSessionSheet({
               leaves.map((p) => statuses?.[p.pane_id]),
             );
             const dirty =
-              tab.kind === "editor" && editorTabs[tab.tab_id]?.isDirty;
+              tab.kind === "editor" && editorTabs?.[tab.tab_id]?.isDirty;
             const row = (pane?: PaneNodeSnapshot) => {
               const paneStatus = pane
                 ? getHighestPriorityStatus([statuses?.[pane.pane_id]])
@@ -225,11 +236,32 @@ export function MobileSessionSheet({
             <p className="px-3 py-4 text-muted-foreground">No sessions yet.</p>
           )}
         </div>
-        <div className="mx-4 flex items-center justify-between border-t border-line pt-2 pb-4">
-          <span className="font-medium">Add chat, terminal or browser</span>
-          <AgentLauncher workspace={workspace} mobile />
+        <div className="mobile-session-actions" role="group" aria-label="Add session">
+          <button
+            disabled={busy}
+            onClick={() => void openSession(() => launchAgentChatPane(workspace.workspace_id, "claude", null, "new_tab"))}
+          >
+            <MessageSquare size={18} aria-hidden />
+            New chat
+          </button>
+          <button disabled={busy} onClick={() => void openSession(() => createTab(workspace.workspace_id, "terminal"))}>
+            <Terminal size={18} aria-hidden />
+            Terminal
+          </button>
+          <button
+            disabled={busy}
+            onClick={() => {
+              // Use the phone's browser tool. Creating a browser split
+              // here would change the desktop layout.
+              useUIStore.getState().setRightPanelTab(workspace.workspace_id, "browser");
+              onOpenChange(false);
+            }}
+          >
+            <Globe size={18} aria-hidden />
+            Browser
+          </button>
         </div>
-      </SheetContent>
+      </MobileSheetContent>
     </Sheet>
   );
 }

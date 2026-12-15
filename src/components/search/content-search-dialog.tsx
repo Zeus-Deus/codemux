@@ -6,6 +6,7 @@ import {
   DialogDescription,
   DIALOG_CRISP_POSITION,
 } from "@/components/ui/dialog";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { FileCode, CaseSensitive, Regex } from "lucide-react";
@@ -17,6 +18,7 @@ import { openEditorTab } from "@/lib/open-editor-tab";
 import type { SearchResult } from "@/tauri/types";
 import {
   MatchHighlight,
+  openMobileSearchResult,
   ResultCapNotice,
   SearchFooter,
   SearchQueryInput,
@@ -32,6 +34,7 @@ interface GroupedResults {
 }
 
 export function ContentSearchDialog() {
+  const mobile = useMobileLayout();
   const open = useUIStore((s) => s.showContentSearch);
   const setOpen = useUIStore((s) => s.setShowContentSearch);
   const cwd = useActiveWorkspaceCwd() ?? "";
@@ -129,7 +132,9 @@ export function ContentSearchDialog() {
         const fullPath = match.file_path.startsWith("/")
           ? match.file_path
           : `${cwd}/${match.file_path}`;
-        const tabId = await openEditorTab(ws.workspace_id, ws.tabs, fullPath);
+        const tabId = mobile
+          ? openMobileSearchResult(ws.workspace_id, fullPath)
+          : await openEditorTab(ws.workspace_id, ws.tabs, fullPath);
         useEditorStore
           .getState()
           .requestReveal(tabId, match.line_number, match.match_start + 1, match.match_end + 1);
@@ -138,10 +143,11 @@ export function ContentSearchDialog() {
       }
       setOpen(false);
     },
-    [cwd, setOpen],
+    [cwd, setOpen, mobile],
   );
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing || (mobile && e.target !== inputRef.current)) return;
     if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
       if (e.code === "KeyC") {
         e.preventDefault();
@@ -181,7 +187,7 @@ export function ContentSearchDialog() {
       <DialogContent
         className={cn(
           DIALOG_CRISP_POSITION,
-          "flex max-h-[80vh] flex-col gap-0 overflow-hidden p-0",
+          "mobile-search-dialog flex max-h-[80vh] flex-col gap-0 overflow-hidden p-0",
         )}
         showCloseButton={false}
         motion="quick"
@@ -224,6 +230,7 @@ export function ContentSearchDialog() {
         </div>
 
         <div
+          data-search-results
           ref={listRef}
           className={cn(
             "flex-1 min-h-0 overflow-y-auto px-1.5 pb-1.5",

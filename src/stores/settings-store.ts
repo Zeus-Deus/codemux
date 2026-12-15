@@ -1,4 +1,6 @@
 import { create } from "zustand";
+import { isRemoteClient } from "@/components/remote/is-remote-client";
+import { remoteViewHost } from "@/remote/client-view";
 import { dbGetAllSettings, dbSetSetting } from "@/tauri/commands";
 import { useSyncedSettingsStore } from "./synced-settings-store";
 import { setTerminalThemeMode } from "@/lib/terminal-theme-mode";
@@ -126,13 +128,42 @@ interface SettingsActions {
 
 type SettingsStore = SettingsState & SettingsActions;
 
+// Only choices made by the renderer belong in the paired browser. A hosted
+// client can connect to several desktops on the same origin. Keep their
+// overrides separate, falling back to each desktop's defaults until edited.
+const BROWSER_PREFERENCES = new Set([
+  "appearance.density", "appearance.reduce_motion", "appearance.time_format",
+  "terminal.color_theme", "sidebar.show_git_stats", "sidebar.auto_settle_days",
+  "chat.code_wrap", "chat.default_provider", "chat.default_model",
+  "chat.default_effort", "chat.default_checkout", "providers.disabled",
+  "diff.layout", "diff.hide_whitespace", "diff.file_state", "hermes.default_profile",
+]);
+
+function preferenceKey(key: string) {
+  return `codemux.remote.preference:${remoteViewHost()}:${key}`;
+}
+
+function browserPreferences() {
+  const values: Record<string, string> = {};
+  try {
+    for (const key of BROWSER_PREFERENCES) {
+      const value = localStorage.getItem(preferenceKey(key));
+      if (value !== null) values[key] = value;
+    }
+  } catch {
+    // Private browsing can disable storage. Session-only changes still work.
+  }
+  return values;
+}
+
 export const useSettingsStore = create<SettingsStore>()((setState, getState) => ({
   loaded: false,
   settings: {},
 
   load: async () => {
     try {
-      const all = await dbGetAllSettings();
+      const saved = await dbGetAllSettings();
+      const all = isRemoteClient() ? { ...saved, ...browserPreferences() } : saved;
       setTerminalThemeMode(all["terminal.color_theme"] ?? SETTINGS_DEFAULTS["terminal.color_theme"]);
       setState({ settings: all, loaded: true });
     } catch {
@@ -149,6 +180,16 @@ export const useSettingsStore = create<SettingsStore>()((setState, getState) => 
     setState((s) => ({
       settings: { ...s.settings, [key]: value },
     }));
+    if (isRemoteClient()) {
+      if (BROWSER_PREFERENCES.has(key)) {
+        try {
+          localStorage.setItem(preferenceKey(key), value);
+        } catch {
+          // The in-memory value remains usable for this visit.
+        }
+      }
+      return;
+    }
     dbSetSetting(key, value).catch(console.error);
   },
 }));

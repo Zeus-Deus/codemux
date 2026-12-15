@@ -124,7 +124,8 @@ function UpdatesRow({ canAutoUpdate }: { canAutoUpdate: boolean }) {
     case "update-available":
       description = `Version ${updateVersion ?? "?"} is available.`;
       if (isRemote) {
-        action = { label: "Update desktop", run: requestDesktopUpdate };
+        if (requestDesktopUpdate) action = { label: "Update desktop", run: requestDesktopUpdate };
+        else description += " Install it on the paired desktop.";
       } else if (canAutoUpdate) {
         action = { label: "Download update", run: startDownload };
       } else {

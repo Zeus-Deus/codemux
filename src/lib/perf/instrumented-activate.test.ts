@@ -13,6 +13,7 @@ import {
   markOpenInteraction,
 } from "./interaction-trace";
 import { selectActiveWorkspaceId, useAppStore } from "@/stores/app-store";
+import { useMobileNavigationStore } from "@/stores/mobile-navigation-store";
 import {
   useChatDraftStore,
   type ChatDraft,
@@ -149,6 +150,21 @@ describe("activateWorkspaceInteraction", () => {
 
     // Still pending — only a confirming snapshot reconciles it.
     expect(useAppStore.getState().pendingActiveWorkspaceId).toBe("ws-B");
+  });
+
+  it("restores the filtered phone list after an unsuccessful optimistic selection", async () => {
+    document.documentElement.dataset.mobile = "true";
+    useMobileNavigationStore.setState({ home: true, search: "feature", scrollTop: 140 });
+    try {
+      mockActivateWorkspace.mockRejectedValue(new Error("offline"));
+      const request = activateWorkspaceInteraction("ws-B");
+      expect(useMobileNavigationStore.getState().home).toBe(false);
+      await expect(request).rejects.toThrow("offline");
+      expect(useMobileNavigationStore.getState()).toMatchObject({ home: true, search: "feature", scrollTop: 140 });
+    } finally {
+      delete document.documentElement.dataset.mobile;
+      useMobileNavigationStore.setState({ home: true, search: "", scrollTop: 0 });
+    }
   });
 
   it("rolls the selection back and restores the dismissed draft view when the invoke rejects", async () => {

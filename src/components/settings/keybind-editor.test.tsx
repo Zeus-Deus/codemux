@@ -7,6 +7,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 import { useSyncedSettingsStore } from "@/stores/synced-settings-store";
+import { mockMobileLayout } from "@/components/mobile/test-layout";
 import { KeybindEditor } from "./keybind-editor";
 
 let updateSettingSpy: ReturnType<typeof vi.fn>;
@@ -30,6 +31,7 @@ afterEach(() => {
   cleanup();
   delete (window as { __CODEMUX_REMOTE__?: boolean }).__CODEMUX_REMOTE__;
   vi.clearAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("KeybindEditor native shortcuts", () => {
@@ -44,6 +46,20 @@ describe("KeybindEditor native shortcuts", () => {
   it("keeps rebindable shortcuts clickable", () => {
     render(<KeybindEditor />);
     expect(within(rowFor("Command palette")).getByRole("button", { name: "Ctrl+K" })).toBeInTheDocument();
+  });
+
+  it("can stop recording by touch or focus search without assigning the next typed key", () => {
+    mockMobileLayout();
+    render(<KeybindEditor />);
+    const row = within(rowFor("Command palette"));
+    fireEvent.click(row.getByRole("button", { name: "Ctrl+K" }));
+    fireEvent.click(row.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(row.getByRole("button", { name: "Ctrl+K" }));
+    const search = screen.getByRole("textbox", { name: "Search shortcuts" });
+    fireEvent.focus(search);
+    fireEvent.keyDown(search, { key: "t" });
+    expect(row.getByRole("button", { name: "Ctrl+K" })).toBeVisible();
+    expect(updateSettingSpy).not.toHaveBeenCalled();
   });
 
   it("refuses to bind another action to the native combo", () => {

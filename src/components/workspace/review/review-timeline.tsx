@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, ListFilter } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -376,7 +376,8 @@ export function TimelineFilterPicker({
             tzMetaNum,
           )}
         >
-          {value === "host" ? "Host only" : "Everything"}
+          <ListFilter className="hidden size-4" aria-hidden />
+          <span>{value === "host" ? "Host only" : "Everything"}</span>
           <ChevronDown className="size-3" aria-hidden />
         </button>
       </DropdownMenuTrigger>

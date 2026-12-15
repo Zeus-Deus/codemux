@@ -22,7 +22,7 @@ export function ThemeSettings() {
   const isCustom = customThemes.some((theme) => theme.id === activeTheme.id);
 
   return (
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
+    <div data-theme-settings className="flex flex-wrap items-center gap-x-4 gap-y-3">
       <ThemeCoins theme={activeTheme} size={30} />
       <div className="min-w-0 flex-1 space-y-0.5">
         <p className="flex items-baseline gap-2 text-body-sm font-semibold text-foreground">

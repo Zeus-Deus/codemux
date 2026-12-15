@@ -1,3 +1,4 @@
+import { useMobileBack } from "@/components/mobile/mobile-back";
 import { useNotificationLink } from "@/hooks/use-notification-link";
 import { useRemotePairingRequests } from "@/hooks/use-remote-pairing-requests";
 import { useMobileLayout, useMobileViewport } from "@/hooks/use-mobile-layout";
@@ -104,6 +105,7 @@ export function AppShell(props: { onFirstPaint?: () => void } = {}) {
 function AppShellContent({ onFirstPaint }: { onFirstPaint?: () => void } = {}) {
   const mobile = useMobileLayout();
   useMobileViewport();
+  useMobileBack(mobile);
   useNotificationLink();
   useRemotePairingRequests();
   const isLoading = useAppStore((s) => s.appState === null);

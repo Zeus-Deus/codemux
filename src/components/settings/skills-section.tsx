@@ -1,3 +1,4 @@
+import { isRemoteClient } from "@/components/remote/is-remote-client";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { ChevronDown, CircleAlert, ExternalLink, RotateCw, Search } from "lucide-react";
@@ -308,7 +309,7 @@ export function SkillsSection({ projectRoot }: Props) {
                     disabledIds={disabledIds}
                     onSetDisabled={setSkillsDisabled}
                     onView={setPendingView}
-                    onOpenFile={handleOpenFile}
+                    onOpenFile={isRemoteClient() ? undefined : handleOpenFile}
                   />
                 </li>
               ))}
@@ -372,7 +373,7 @@ function SkillEntryRow({
   disabledIds: string[];
   onSetDisabled: (ids: string[], disabled: boolean) => void;
   onView: (skill: Skill) => void;
-  onOpenFile: (skill: Skill) => void;
+  onOpenFile?: (skill: Skill) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const copies = entry.versions.flatMap((version) => version.copies);
@@ -389,7 +390,7 @@ function SkillEntryRow({
         enabled={enabled}
         onToggleEnabled={() => onSetDisabled(ids, enabled)}
         onView={multiple ? undefined : () => onView(primary)}
-        onOpenFile={multiple ? undefined : () => onOpenFile(primary)}
+        onOpenFile={multiple || !onOpenFile ? undefined : () => onOpenFile(primary)}
         sources={skillSourceLabels(copies)}
         trailing={
           multiple && (
@@ -449,7 +450,7 @@ function SkillVersionRow({
   disabledIds: string[];
   onSetDisabled: (ids: string[], disabled: boolean) => void;
   onView: (skill: Skill) => void;
-  onOpenFile: (skill: Skill) => void;
+  onOpenFile?: (skill: Skill) => void;
 }) {
   const skill = copies[0];
   const ids = preferenceIds(copies);
@@ -474,7 +475,7 @@ function SkillVersionRow({
           <Button variant="ghost" size="sm" onClick={() => onView(skill)}>
             View
           </Button>
-          {Boolean(skill.skillDir) && (
+          {onOpenFile && Boolean(skill.skillDir) && (
             <Button
               variant="ghost"
               size="sm"

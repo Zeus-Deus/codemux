@@ -559,6 +559,7 @@ function PaneNodeImpl({
       >
         <header
           className="flex h-8 shrink-0 items-center gap-2 pl-3 pr-1.5 text-label cursor-grab active:cursor-grabbing"
+          data-browser-pane-chrome
           onPointerDown={(e) => handleDragStart(e, node.pane_id)}
         >
           <span className={cn("min-w-0 flex-1 truncate", headerInk, isActive && "font-medium")}>

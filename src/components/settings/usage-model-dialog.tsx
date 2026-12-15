@@ -112,6 +112,7 @@ export function UsageModelDialog({
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent
+        data-model-usage
         className="gap-6 sm:max-w-3xl"
         onOpenAutoFocus={(event) => {
           event.preventDefault();
@@ -262,7 +263,7 @@ export function PriceEditorDialog({
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent data-model-prices className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{hasOverride ? "Edit model price" : "Set model price"}</DialogTitle>
           <DialogDescription>
@@ -291,6 +292,9 @@ export function PriceEditorDialog({
               className="font-mono"
               list={model === null ? "usage-price-known-models" : undefined}
               autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="none"
+              spellCheck={false}
             />
             {model === null && (
               <datalist id="usage-price-known-models">
@@ -375,7 +379,7 @@ export function ModelPricesDialog({
   };
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-xl">
+      <DialogContent data-model-prices className="sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>Model prices</DialogTitle>
           <DialogDescription>
@@ -388,7 +392,7 @@ export function ModelPricesDialog({
             No custom prices yet. Open an unpriced model in the breakdown, or add one here.
           </p>
         ) : (
-          <div className="flex flex-col">
+          <div data-model-price-list className="flex flex-col">
             <div className="grid grid-cols-[minmax(0,1fr)_repeat(4,4.5rem)_3.5rem] gap-x-2 pb-1.5 text-caption text-muted-foreground">
               <span>Model</span>
               {RATE_FIELDS.map((f) => (
@@ -407,6 +411,7 @@ export function ModelPricesDialog({
                 {RATE_FIELDS.map((f) => (
                   <span
                     key={f.key}
+                    data-rate-label={f.label}
                     className="text-right text-label tabular-nums text-muted-foreground"
                   >
                     {formatMoney(price[f.key])}

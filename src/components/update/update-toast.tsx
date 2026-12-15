@@ -9,7 +9,7 @@ import { manualUpdateCommand, releasePageUrl } from "@/lib/update-release";
 
 function ToastShell({ children }: { children: React.ReactNode }) {
   return (
-    <div className="w-85 rounded-lg bg-popover px-4 py-3.5 text-popover-foreground shadow-float">
+    <div className="w-85 max-w-full rounded-lg bg-popover px-4 py-3.5 text-popover-foreground shadow-float">
       {children}
     </div>
   );
@@ -103,7 +103,11 @@ export function UpdateToast() {
             <p className="text-label text-muted-foreground mb-3.5">
               Codemux v{updateVersion} is ready on the desktop
             </p>
-            {updateRequested ? (
+            {!requestDesktopUpdate ? (
+              <Button size="sm" variant="outline" className="w-full" onClick={dismiss}>
+                Dismiss
+              </Button>
+            ) : updateRequested ? (
               <p className="text-label text-muted-foreground">
                 Update requested — the desktop is restarting. This device will
                 reconnect automatically.

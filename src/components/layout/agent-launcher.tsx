@@ -236,7 +236,6 @@ function LauncherFooter({ onSelect }: { onSelect: () => void }) {
 
 interface AgentLauncherProps {
   workspace: WorkspaceSnapshot;
-  mobile?: boolean;
 }
 
 function useLauncherOpenRequest(open: () => void, enabled: boolean) {
@@ -249,19 +248,19 @@ function useLauncherOpenRequest(open: () => void, enabled: boolean) {
   }, [request, enabled, open]);
 }
 
-export function AgentLauncher({ workspace, mobile = false }: AgentLauncherProps) {
+export function AgentLauncher({ workspace }: AgentLauncherProps) {
   const [open, setOpen] = useState(false);
   const skipFocusReturn = useRef(false);
   const launcher = useRef<HTMLDivElement>(null);
   const presetStore = usePresetStore();
   const shiftHeld = useRef(false);
-  const installed = usePresetAvailability(open && !mobile);
+  const installed = usePresetAvailability(open);
 
   const handleOpenChange = (next: boolean) => {
     shiftHeld.current = false;
     setOpen(next);
   };
-  useLauncherOpenRequest(() => handleOpenChange(true), !mobile);
+  useLauncherOpenRequest(() => handleOpenChange(true), true);
 
   const workspaceId = workspace.workspace_id;
 
@@ -368,18 +367,10 @@ export function AgentLauncher({ workspace, mobile = false }: AgentLauncherProps)
           />
           <LauncherCommandList
             testId="agent-launcher"
-            onManagePresets={mobile ? undefined : managePresets}
+            onManagePresets={managePresets}
           >
             <CommandEmpty>No matches.</CommandEmpty>
-            {mobile && (
-              <CommandGroup heading="Agent">
-                <CommandItem value="new chat" onSelect={launchChat} showCheckmark={false} className={LAUNCHER_ITEM_CLASS}>
-                  <Plus className="size-4" />
-                  <span className="flex-1">New chat</span>
-                </CommandItem>
-              </CommandGroup>
-            )}
-            {!mobile && chatPresets.length > 0 && (
+            {chatPresets.length > 0 && (
               <CommandGroup heading="GUI">
                 {chatPresets.map((preset) => (
                   <CommandItem
@@ -401,7 +392,7 @@ export function AgentLauncher({ workspace, mobile = false }: AgentLauncherProps)
                 ))}
               </CommandGroup>
             )}
-            {!mobile && cliPresets.length > 0 && (
+            {cliPresets.length > 0 && (
               <CommandGroup
                 heading="CLI agents"
               >

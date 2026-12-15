@@ -15,6 +15,7 @@ vi.mock("@/lib/toast", () => ({
 }));
 
 import { ReviewThreads } from "./review-threads";
+import { _resetPrDrafts } from "./pr-drafts";
 import type {
   InlineReviewComment,
   PrReviewThread,
@@ -80,6 +81,7 @@ function deferred<T = unknown>() {
 function renderThreads(over: Partial<Parameters<typeof ReviewThreads>[0]> = {}) {
   return render(
     <ReviewThreads
+      draftKey="workspace:1"
       reviews={[]}
       inlineComments={[]}
       threads={[]}
@@ -92,6 +94,7 @@ function renderThreads(over: Partial<Parameters<typeof ReviewThreads>[0]> = {}) 
 
 beforeEach(() => {
   vi.clearAllMocks();
+  _resetPrDrafts();
 });
 
 afterEach(() => {
@@ -135,6 +138,39 @@ describe("thread rendering", () => {
 });
 
 describe("reply", () => {
+  it("restores a reply after Back only on its own pull request and thread", async () => {
+    const user = userEvent.setup();
+    const threads = [thread({ id: "T1" }), thread({ id: "T2" })];
+    const view = renderThreads({ threads });
+    await user.type(screen.getByTestId("thread-reply-input-T1"), "draft reply");
+    view.unmount();
+    const other = renderThreads({ threads, draftKey: "workspace:2" });
+    expect(screen.getByTestId("thread-reply-input-T1")).toHaveValue("");
+    other.unmount();
+    renderThreads({ threads });
+    expect(screen.getByTestId("thread-reply-input-T1")).toHaveValue("draft reply");
+    expect(screen.getByTestId("thread-reply-input-T2")).toHaveValue("");
+  });
+
+  it("keeps a pending send and any later edits across a remount", async () => {
+    const user = userEvent.setup();
+    const gate = deferred();
+    const props = { threads: [thread({ id: "T1" })], onReply: vi.fn(() => gate.promise) };
+    const view = renderThreads(props);
+    await user.type(screen.getByTestId("thread-reply-input-T1"), "first");
+    await user.click(screen.getByTestId("thread-reply-send-T1"));
+    view.unmount();
+    renderThreads(props);
+    const submit = screen.getByTestId("thread-reply-send-T1");
+    expect(submit).toBeDisabled();
+    const box = screen.getByTestId("thread-reply-input-T1");
+    await user.type(box, " and another thought");
+    gate.resolve(undefined);
+    await waitFor(() => expect(submit).toBeEnabled());
+    expect(box).toHaveValue("first and another thought");
+    expect(props.onReply).toHaveBeenCalledOnce();
+  });
+
   it("sends on ⌘↵ and clears the text only when the host accepts it", async () => {
     const user = userEvent.setup();
     const gate = deferred();

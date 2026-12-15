@@ -1,5 +1,5 @@
 import { composerFor } from "@/contrib/composer-registry";
-import { mobileLayoutAvailable } from "@/hooks/use-mobile-layout";
+import { isMobileLayout } from "@/hooks/use-mobile-layout";
 import { openExternalUrl } from "@/lib/open-url";
 import { openNotificationTarget } from "@/lib/open-notification-target";
 import { toast } from "@/lib/toast";
@@ -58,12 +58,6 @@ export function parsePlatformPageId(id: string): { installationId: string; viewI
 
 export const platformSidePanelId = (installationId: string, viewId: string) => `@${installationId}:view.${viewId}`;
 
-function phoneLayout(): boolean {
-  return (
-    mobileLayoutAvailable() && typeof window.matchMedia === "function" && window.matchMedia("(max-width: 1023px)").matches
-  );
-}
-
 function threadOnScreen(target: Pick<PluginInvocationTarget, "workspaceId" | "threadId">): boolean {
   if (selectActiveWorkspaceId(useAppStore.getState()) !== target.workspaceId) return false;
   return target.threadId === null || workspaceActiveThreadId(workspaceById(target.workspaceId)) === target.threadId;
@@ -84,7 +78,7 @@ export async function openPlatformView(
   }
   const ui = useUIStore.getState();
   if (ui.showSettings) ui.setShowSettings(false);
-  if (besideChat && workspaceId !== null && !phoneLayout()) {
+  if (besideChat && workspaceId !== null && !isMobileLayout()) {
     ui.closeUtilityPages();
     if (ui.addProjectSheet) ui.setAddProjectSheet(null);
     ui.setRightPanelTab(workspaceId, `plugin:${platformSidePanelId(target.installation.installationId, view.id)}` as never);
@@ -115,7 +109,7 @@ export function pluginPreviewUrl(raw: string): string | null {
 }
 
 export function pluginPreviewPane(target: Pick<PluginInvocationTarget, "workspaceId" | "threadId">): string | null {
-  if (target.workspaceId === null || target.threadId === null || phoneLayout()) return null;
+  if (target.workspaceId === null || target.threadId === null || isMobileLayout()) return null;
   if (selectActiveWorkspaceId(useAppStore.getState()) !== target.workspaceId) return null;
   const location = findThreadLocation(target.threadId);
   return location !== null && location.workspace.workspace_id === target.workspaceId ? location.paneId : null;
