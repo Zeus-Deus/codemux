@@ -185,7 +185,9 @@ function readRecentCommands(): string[] {
 function writeRecentCommands(ids: string[]) {
   try {
     window.localStorage.setItem(RECENT_COMMANDS_KEY, JSON.stringify(ids));
-  } catch {}
+  } catch {
+    // Storage blocked: the Recent group just stays empty.
+  }
 }
 
 interface PaletteCommand {
@@ -1079,7 +1081,9 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
 
   const openConversation = (row: AgentChatSearchResult) => {
     close();
-    void openConversationSearchResult(row).catch(() => {});
+    void openConversationSearchResult(row).catch(() => {
+      // The navigation helper already surfaces a user-facing toast.
+    });
   };
 
   const runCommand = (command: PaletteCommand) => {

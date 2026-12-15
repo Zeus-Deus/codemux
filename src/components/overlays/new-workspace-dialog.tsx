@@ -682,7 +682,9 @@ export function NewWorkspaceDialog({ open, onOpenChange }: Props) {
           const suggested = await suggestIssueBranchName(issue.number, issue.title);
           setBranchName(suggested);
           setBranchAutoFilled(true);
-        } catch {}
+        } catch {
+          // Non-blocking — user can type their own
+        }
       }
     },
     [branchName, branchAutoFilled, branchMode],
@@ -743,7 +745,9 @@ export function NewWorkspaceDialog({ open, onOpenChange }: Props) {
       try {
         const full = await getGithubIssueByPath(projectDir, linkedIssue.number);
         issueBody = full.body ?? null;
-      } catch {}
+      } catch {
+        // Non-blocking: proceed without body
+      }
       userPrompt = buildPromptWithIssueContext(
         userPrompt,
         linkedIssue,

@@ -22,7 +22,9 @@ export function suppressQueryResponses(terminal: Terminal): () => void {
     for (const disposable of disposables) {
       try {
         disposable.dispose();
-      } catch {}
+      } catch {
+        // ignore
+      }
     }
   };
 }

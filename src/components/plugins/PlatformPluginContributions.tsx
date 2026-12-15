@@ -188,11 +188,15 @@ function PluginAttentionToast() {
     let seen: string | null = null;
     try {
       seen = localStorage.getItem(SEEN_ATTENTION_KEY);
-    } catch {}
+    } catch {
+      // No storage: the toast may repeat, which is fine.
+    }
     if (seen === notice.key) return;
     try {
       localStorage.setItem(SEEN_ATTENTION_KEY, notice.key);
-    } catch {}
+    } catch {
+      // As above.
+    }
     const show = notice.tone === "error" ? toast.error : toast.warning;
     show(notice.title, {
       description: notice.description,

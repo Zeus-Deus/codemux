@@ -145,7 +145,9 @@ afterEach(() => {
   vi.clearAllMocks();
   try {
     localStorage.clear();
-  } catch {}
+  } catch {
+    /* test env may not have localStorage */
+  }
 });
 
 describe("PullToDeviceDialog", () => {
@@ -244,7 +246,9 @@ describe("PullToDeviceDialog", () => {
   it("collapses 'What this does' on subsequent pulls once the flag is set", async () => {
     try {
       localStorage.setItem("codemux.workspaces.firstPullDone.default", "1");
-    } catch {}
+    } catch {
+      // skip if localStorage unavailable
+    }
     openDialog();
     await waitFor(() =>
       expect(screen.getByText(LANDING_PATH)).toBeInTheDocument(),

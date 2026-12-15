@@ -23,7 +23,7 @@ import {
   RESEND_RATE_LIMIT_COOLDOWN_SECONDS,
 } from "./login-screen";
 import { useAuthStore } from "@/stores/auth-store";
-import { resendVerificationEmail } from "@/tauri/commands";
+import { forgotPassword, resendVerificationEmail } from "@/tauri/commands";
 
 import { useChatGptStore } from "@/stores/chatgpt-store";
 import type { ChatGptStatus } from "@/tauri/chatgpt";
@@ -156,6 +156,24 @@ describe("LoginScreen", () => {
     expect(
       screen.getByRole("button", { name: /continue with github/i }),
     ).toBeEnabled();
+  });
+
+  it.each(["success", "rejection"])("keeps account existence private on password reset (%s)", async (outcome) => {
+    if (outcome === "rejection") {
+      vi.mocked(forgotPassword).mockRejectedValueOnce(new Error("Account not found"));
+    } else {
+      vi.mocked(forgotPassword).mockResolvedValueOnce(undefined);
+    }
+    render(<LoginScreen />);
+    openEmailForm();
+    fireEvent.click(screen.getByRole("button", { name: "Forgot password?" }));
+    fireEvent.change(screen.getByPlaceholderText("Email"), { target: { value: "person@example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send reset link" }));
+
+    expect(await screen.findByText("If that email exists, we sent a reset link.")).toBeVisible();
+    expect(forgotPassword).toHaveBeenCalledWith("person@example.com");
+    expect(screen.queryByText(/account not found/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("toggles password visibility, and states the password rule and requires a name on sign-up only", () => {

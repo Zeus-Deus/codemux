@@ -1032,8 +1032,7 @@ export function SidebarInbox() {
   );
   const pagedSettled =
     forcedSettledIndex >= settledVisibleCount
-      ?
-        [...settledHead, settledRows[forcedSettledIndex]]
+      ? [...settledHead, settledRows[forcedSettledIndex]]
       : settledHead;
   const visibleSettled = settledCollapsed
     ? settledRows.filter((r) => r.workspace.workspace_id === forcedVisibleId)

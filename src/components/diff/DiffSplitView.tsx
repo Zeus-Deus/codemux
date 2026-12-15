@@ -82,6 +82,7 @@ function SplitSideLine({
         selected ? SELECTED_ROW_CLASS : style.bgClass,
       )}
     >
+      {/* External: Keep clicks on the gutter so dragging over code still selects text. */}
       <span
         data-diff-line={selectable ? `${anchorSide}:${lineNum}` : undefined}
         className={cn(
@@ -227,6 +228,7 @@ export const DiffSplitView = forwardRef<DiffViewHandle, Props>(
         });
       };
 
+    // External: Position each scroller so hunk offsetTop uses the same origin as scrollTop.
     const columnClass = flow ? "" : "relative overflow-auto";
 
     return (

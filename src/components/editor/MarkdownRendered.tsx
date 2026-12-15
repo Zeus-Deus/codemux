@@ -264,7 +264,9 @@ function scrollToFragment(link: Element, fragment: string): void {
   let name = fragment;
   try {
     name = decodeURIComponent(fragment);
-  } catch {}
+  } catch {
+    // A literal '%' rather than a URL escape.
+  }
   if (!name) return;
   const root = link.closest(".markdown-rendered");
   if (!root) return;
@@ -322,7 +324,9 @@ function MarkdownRenderedImpl({
         if (src && !isRemoteOrDataUrl(src)) {
           try {
             imagePath = decodeURIComponent(src);
-          } catch {}
+          } catch {
+            // Raw HTML can contain a literal '%' instead of a URL escape.
+          }
         }
         if (imagePath && isRemoteImageSrc(imagePath) && !isLocalAssetImageSrc(imagePath)) {
           const url = webUrl(imagePath.startsWith("//") ? `https:${imagePath}` : imagePath);
@@ -365,7 +369,9 @@ function MarkdownRenderedImpl({
               const scheme = imagePath.slice(0, imagePath.indexOf(":")).toLowerCase();
               registered = isTauri() && convertFileSrc("/__codemux_asset_probe__")
                 .toLowerCase().startsWith(`${scheme}://localhost/`);
-            } catch {}
+            } catch {
+              // No registered asset endpoint in this webview.
+            }
             if (!registered) return <InertImageReference src={imagePath} alt={label} />;
           } else if (!isLocalAssetImageSrc(imagePath)) {
             return <InertImageReference src={imagePath} alt={label} />;

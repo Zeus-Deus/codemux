@@ -459,8 +459,7 @@ export const SidebarInboxCard = memo(function SidebarInboxCard({
           "[content-visibility:auto] [contain-intrinsic-size:auto_54px]",
           leaving
             ? "max-h-0 opacity-0"
-            :
-              showDelegatedList
+            : showDelegatedList
               ? "max-h-none opacity-100"
               : "max-h-40 opacity-100",
           justUnsettled && "rise-in",

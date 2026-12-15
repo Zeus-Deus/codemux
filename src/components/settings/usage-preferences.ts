@@ -54,5 +54,7 @@ export function readUsagePreferences(): UsagePreferences {
 export function saveUsagePreferences(preferences: UsagePreferences): void {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(preferences));
-  } catch {}
+  } catch {
+    // Storage full or disabled: the choice still holds for this visit.
+  }
 }

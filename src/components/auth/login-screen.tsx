@@ -73,7 +73,9 @@ export function LoginScreen() {
     setResetLoading(true);
     try {
       await forgotPassword(email);
-    } catch {}
+    } catch {
+      // Always show success — don't leak user existence
+    }
     setResetLoading(false);
     setResetSent(true);
   };

@@ -197,6 +197,7 @@ function LauncherCommandList({
         className="thin-scrollbar max-h-[min(28rem,calc(var(--radix-popover-content-available-height,20rem)-3rem))] scroll-pt-5 scroll-pb-16"
       >
         {children}
+        {/* External: cmdk only includes items inside its list in keyboard navigation. */}
         <div className="sticky bottom-0 z-20">
           <ScrollEdgeFade
             edge="bottom"

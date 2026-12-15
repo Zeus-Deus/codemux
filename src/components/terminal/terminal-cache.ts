@@ -470,7 +470,9 @@ async function restoreScrollback(entry: CachedTerminal): Promise<void> {
         "\r\n\x1b[2m── session restored ──\x1b[0m\r\n\r\n",
       );
     }
-  } catch {}
+  } catch {
+    // Restore failed — fresh shell is still usable
+  }
 }
 
 export async function getOrCreateTerminal(

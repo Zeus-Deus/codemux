@@ -30,7 +30,9 @@ export function writePluginStartPage(
   try {
     if (value === null) storage?.removeItem(START_PAGE_KEY);
     else storage?.setItem(START_PAGE_KEY, JSON.stringify(value));
-  } catch {}
+  } catch {
+    // Storage full or blocked: the preference just doesn't stick.
+  }
 }
 
 function safeStorage(): Storage | null {

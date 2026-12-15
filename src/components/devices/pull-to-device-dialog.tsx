@@ -58,7 +58,9 @@ function hasSeenFirstPull(): boolean {
 function markFirstPullSeen() {
   try {
     localStorage.setItem(firstPullDoneKey(), "1");
-  } catch {}
+  } catch {
+    // localStorage disabled — non-fatal, just always pre-expand.
+  }
 }
 
 /**

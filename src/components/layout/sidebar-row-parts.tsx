@@ -126,8 +126,7 @@ export function RowPr({
           : prStatusTextClass(prState),
         primaryPr?.url
           ? "hover:underline hover:underline-offset-2"
-          :
-            "cursor-default",
+          : "cursor-default",
       )}
     >
       {stack ? (

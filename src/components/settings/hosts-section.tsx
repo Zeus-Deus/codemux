@@ -488,7 +488,9 @@ function AddDeviceForm({
       .then((list) => {
         if (!cancelled) setSuggestions(list);
       })
-      .catch(() => {});
+      .catch(() => {
+        // Suggestions are a convenience; typing a target still works.
+      });
     return () => {
       cancelled = true;
     };

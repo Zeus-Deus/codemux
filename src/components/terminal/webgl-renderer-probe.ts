@@ -131,7 +131,9 @@ export function probeWebglRenderer(
   } finally {
     try {
       gl.getExtension("WEBGL_lose_context")?.loseContext?.();
-    } catch {}
+    } catch {
+      // Best-effort cleanup only.
+    }
   }
 
   if (override === "webgl") {

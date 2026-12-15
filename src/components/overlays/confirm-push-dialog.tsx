@@ -64,7 +64,10 @@ export function ConfirmPushDialog({
     if (dontAskAgain) {
       try {
         localStorage.setItem(dontAskAgainKey(host.id), "1");
-      } catch {}
+      } catch {
+        // localStorage disabled — confirmation will keep prompting,
+        // which is the safe default.
+      }
     }
     onConfirm();
     onOpenChange(false);

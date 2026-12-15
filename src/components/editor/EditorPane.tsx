@@ -233,7 +233,10 @@ export function EditorPane({
       if (useEditorStore.getState().getTab(tabId)?.filePath !== path) return;
       diskSignatureRef.current = signature;
       reconcileDiskContent(disk);
-    } catch {} finally {
+    } catch {
+      // Deleted, renamed or briefly unreadable mid-write: keep the buffer
+      // as it is and look again on the next tick.
+    } finally {
       checkingDiskRef.current = false;
     }
   }, [tabId, reconcileDiskContent]);

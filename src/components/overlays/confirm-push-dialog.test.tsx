@@ -30,7 +30,9 @@ afterEach(() => {
   cleanup();
   try {
     localStorage.clear();
-  } catch {}
+  } catch {
+    /* test env may lack localStorage */
+  }
 });
 
 describe("ConfirmPushDialog", () => {

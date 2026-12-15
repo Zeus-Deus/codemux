@@ -642,7 +642,9 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
                 socket.close();
               }
             }
-          } catch {}
+          } catch {
+            // Ignore parse errors
+          }
         };
 
         socket.onerror = (ev) => {
@@ -768,7 +770,9 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
           setErrorMsg("Browser confirmation is no longer pending. Retry to reconnect.");
           setStatus("error");
         }
-      } catch {} finally {
+      } catch {
+        // The stream retry path reports backend failures to the pane.
+      } finally {
         checking = false;
       }
     };
@@ -819,7 +823,9 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
             setRetryNonce((nonce) => nonce + 1);
           }
         }
-      } catch {} finally {
+      } catch {
+        // Leave the request visible until the backend can report its state.
+      } finally {
         checking = false;
       }
     };
@@ -923,7 +929,9 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
           showPendingConfirmation(pending.sessionId, current);
           return;
         }
-      } catch {}
+      } catch {
+        // Keep the prompt visible until its backend state can be checked.
+      }
       setConfirmationError(message);
     } finally {
       if (paneIsCurrent()) {
@@ -1146,7 +1154,9 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
 
     try {
       canvas.releasePointerCapture(e.pointerId);
-    } catch {}
+    } catch {
+      // Already released.
+    }
   };
 
   const handlePointerCancel = () => {
@@ -1232,7 +1242,9 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
         if (typeof sel === "string" && sel.length > 0) {
           await navigator.clipboard.writeText(sel);
         }
-      } catch {}
+      } catch {
+        // Host clipboard unavailable — the in-page copy still happens.
+      }
     }
     sendInput(msg);
   };
@@ -1241,7 +1253,9 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
     let text = "";
     try {
       text = await navigator.clipboard.readText();
-    } catch {}
+    } catch {
+      // Clipboard read denied/unavailable — fall through to keystroke.
+    }
     const base = httpBaseRef.current;
     if (!text || !base) {
       sendInput(fallbackMsg);

@@ -70,7 +70,9 @@ export function SidebarEmptyState({ filterName }: { filterName: string | null })
   useEffect(() => {
     try {
       localStorage.setItem(LAST_PLATE_KEY, String(index));
-    } catch {}
+    } catch {
+      // Storage unavailable: an occasional repeat is harmless.
+    }
   }, [index]);
 
   const plate = PLATES[index];

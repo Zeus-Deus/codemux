@@ -130,7 +130,9 @@ async function openPluginPreview(
     try {
       await createBrowserPane(paneId, safe);
       return;
-    } catch {}
+    } catch {
+      // No browser pane here (or the pane went away): the system browser still opens it.
+    }
   }
   await openExternalUrl(safe);
 }

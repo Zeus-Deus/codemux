@@ -837,7 +837,9 @@ export function RemoteAccessSection() {
       try {
         const fresh = await webRemoteStatus();
         if (!cancelled) reconcileAfterRebind(fresh);
-      } catch {}
+      } catch {
+        /* still settling — the effect re-runs on the next connected tick */
+      }
     })();
     return () => {
       cancelled = true;

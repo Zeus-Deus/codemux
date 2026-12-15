@@ -783,7 +783,9 @@ export function pluginFailure(error: unknown): PluginFailure {
     try {
       const parsed: unknown = JSON.parse(error);
       if (typeof parsed === "object" && parsed !== null && "message" in parsed) return pluginFailure(parsed);
-    } catch {}
+    } catch {
+      // Not JSON: the string is the message, maybe after a `reason: ` prefix.
+    }
     const prefixed = /^([a-z][a-z_]{1,63}): ([\s\S]+)$/.exec(error.trim());
     if (prefixed) return { reason: prefixed[1]!, message: prefixed[2]! };
     return { reason: "operation_failed", message: error };

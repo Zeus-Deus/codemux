@@ -33,7 +33,9 @@ async function requestSizes(ids: readonly string[]): Promise<void> {
       for (const id of missing) next[id] = id in sizes ? sizes[id] : false;
       return { entries: next };
     });
-  } catch {} finally {
+  } catch {
+    // Left unknown; the next settled-set change asks again.
+  } finally {
     for (const id of missing) pending.delete(id);
   }
 }

@@ -50,6 +50,7 @@ export const DiffUnifiedView = forwardRef<DiffViewHandle, Props>(
     return (
       <div
         ref={containerRef}
+        // External: In scroll mode the positioned container makes hunk offsetTop relative to the scroller.
         className={
           flow
             ? "code-surface select-text"
@@ -108,6 +109,7 @@ export const DiffUnifiedView = forwardRef<DiffViewHandle, Props>(
                     selected ? SELECTED_ROW_CLASS : style.bgClass,
                   )}
                 >
+                  {/* External: Keep clicks on the gutter so dragging over code still selects text. */}
                   <span
                     data-diff-line={selectable ? `${side}:${lineNo}` : undefined}
                     className={cn(
