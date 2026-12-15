@@ -1,5 +1,3 @@
-//! Owner-restricted Windows named pipe for the local attention hook.
-
 use std::ffi::c_void;
 use std::io;
 use std::mem::{self, MaybeUninit};
@@ -40,14 +38,11 @@ impl Listener {
         })
     }
 
-    /// The bare name used by PowerShell's NamedPipeClientStream.
     pub(super) fn endpoint(&self) -> &str {
         &self.endpoint
     }
 
     pub(super) async fn accept(&mut self) -> io::Result<NamedPipeServer> {
-        // Retain the pending instance while awaiting so cancellation leaves
-        // its protected endpoint in place.
         self.pending.connect().await?;
         let next = create_pipe(&self.path, &self.owner_dacl, false)?;
         Ok(mem::replace(&mut self.pending, next))
@@ -128,9 +123,6 @@ fn current_user_dacl() -> io::Result<Vec<u16>> {
         slice::from_raw_parts(sid_text, length)
     };
 
-    // Set the owner explicitly because an elevated token's default owner can
-    // be an administrator group. The protected DACL grants only the current
-    // user access, including creation of subsequent server instances.
     let mut dacl: Vec<u16> = "O:".encode_utf16().collect();
     dacl.extend_from_slice(sid);
     dacl.extend("D:P(A;;GA;;;".encode_utf16());

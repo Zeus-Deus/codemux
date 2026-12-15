@@ -16,9 +16,6 @@ pub use store::TaskStore;
 
 pub use crate::remote_task_protocol::*;
 
-/// This host's own `codemux-remote mcp` for the daemon state under `root`,
-/// given to each native Claude task for its session only. The task never
-/// gets the desktop's tools, and no config file other agents read is written.
 pub(crate) fn host_mcp_server(root: &Path) -> crate::agent_provider::claude::protocol::HostMcpServer {
     let running = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("codemux-remote"));
     crate::agent_provider::claude::protocol::HostMcpServer::codemux_remote(crate::mcp_server::install_path(&running), root)
@@ -37,9 +34,6 @@ pub fn initialize_runtime() {
         );
     }
 }
-/// The Claude sidecar beside `codemux-remote`: the bundled multi-role binary
-/// (Claude is its default role) as an app bundle or dev tree stages it, the
-/// name SSH devices install it under, or an older Claude-only build.
 fn sibling_sidecar(exe: &Path) -> Option<PathBuf> {
     let parent = exe.parent()?;
     let triple = crate::agent_provider::claude::sidecar_path::target_triple();
@@ -59,11 +53,6 @@ fn sibling_sidecar(exe: &Path) -> Option<PathBuf> {
     }
     None
 }
-/// Explicit overrides come first, the Claude-specific one before the shared
-/// multi-role one, then the runtime installed beside `codemux-remote`. `None`
-/// means none of these applies. A relative override is resolved against
-/// `cwd`, this process's working directory, so the returned path still works
-/// when a child runs in the home directory or a workspace.
 fn resolve_explicit_or_sibling(
     claude_override: Option<std::ffi::OsString>,
     shared_override: Option<std::ffi::OsString>,
@@ -141,8 +130,6 @@ async fn provider_capabilities(provider: ProviderKind) -> Result<ProviderChatCap
                 claude::auth::AuthStatus::Unauthenticated {message} => return Err(message),
                 claude::auth::AuthStatus::Unknown {..} => return Err("Claude authentication could not be verified on this host; authenticate Claude Code and retry".into()),
             }
-            // This cache returns an error when both live paths fail. Never use
-            // claude_fallback_capabilities or any maintained model catalogue.
             claude::capabilities::ClaudeCapabilityCache::new()
                 .get_or_harvest()
                 .await
@@ -429,7 +416,6 @@ pub async fn run(root: &Path, id: &str) -> Result<(), String> {
     let request = store.snapshot(id)?.request;
     let setup = async {
         if store.snapshot(id)?.cancel_requested {
-            // No native session has been created by this one-shot claim.
             store.update(id, |t| {
                 t.status = TaskStatus::Cancelled;
                 t.activity = None;
@@ -535,7 +521,6 @@ mod tests {
         launch_admitted(dir.path(),&store,&request,Some(&validated),||Ok(())).unwrap();
         std::fs::remove_file(&current).unwrap(); symlink(&b,&current).unwrap();
         let provider=worker::tests::fixture(&dir,serde_json::json!([]));
-        // Exercise the actual startup path with a persisted validation epoch.
         let worker=tokio::spawn({let store=store.clone();let id=request.id.clone();async move {worker::execute(store,&id,provider,validated.workspace_id).await}});
         let trace=dir.path().join("trace.jsonl");
         let deadline=tokio::time::Instant::now()+Duration::from_secs(2);
@@ -561,8 +546,6 @@ mod tests {
             {"after":"turn/start","delay_ms":20,"emit":"notification","method":"turn/completed","params":{"threadId":"c-1","turnId":"t-1","status":"succeeded"}}
         ]));
         let wrapper=dir.path().join("codex-fixture");let original=std::fs::read_to_string(&wrapper).unwrap();
-        // This executes inside the real spawned native CLI, AFTER chdir of
-        // the provider process but BEFORE native thread/start receives cwd.
         let replacement=format!("mv '{}' '{}'\nmkdir '{}'\nprintf 'native in validated inode' > native-started\nexec '",a.display(),moved.display(),a.display());
         std::fs::write(&wrapper,original.replace("exec '",&replacement)).unwrap();
         let outcome=worker::execute(store.clone(),&request.id,provider,registered.id).await;
@@ -587,8 +570,6 @@ mod tests {
         assert!(sibling_sidecar(&executable).is_none());
         std::fs::set_permissions(&sidecar, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(sibling_sidecar(&executable), Some(sidecar));
-        // An app bundle's binaries/ folder holds the multi-role binary, which
-        // runs Claude by default; its staged name wins over older names.
         let binaries = dir.path().join("binaries");
         std::fs::create_dir(&binaries).unwrap();
         let staged = binaries.join(crate::bundled_sidecar::binary_name());
@@ -618,12 +599,9 @@ mod tests {
         assert_eq!(resolve(None, None), Some(Ok(sibling)));
         assert_eq!(resolve(None, Some(&shared)), Some(Ok(shared.clone())));
         assert_eq!(resolve(Some(&claude), Some(&shared)), Some(Ok(claude)));
-        // A broken shared override is reported, not skipped for the sibling.
         let missing = dir.path().join("missing");
         let err = resolve(None, Some(&missing)).unwrap().unwrap_err();
         assert!(err.contains(crate::bundled_sidecar::PATH_ENV), "{err}");
-        // A relative override is pinned to the launching directory, so a
-        // child started elsewhere still finds it.
         let pinned = resolve_explicit_or_sibling(
             None,
             Some("shared-sidecar".into()),

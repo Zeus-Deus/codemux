@@ -1,20 +1,3 @@
-//! Minimal PTY manager for the headless daemon.
-//!
-//! Tools that an agent calls (`terminal_write`, `terminal_read`)
-//! map to "write to this workspace's shell PTY," "drain the last N
-//! bytes the shell produced." This is intentionally narrower than
-//! the desktop's terminal subsystem (which manages tabs, focus,
-//! resize, scrollback, agent-process supervision, scroll bookmarks,
-//! etc.). The headless daemon only needs: one PTY per terminal id,
-//! interactive bytes in/out, lifecycle.
-//!
-//! Implementation uses `portable-pty` directly — already a project
-//! dependency — and keeps the reader running on a background OS
-//! thread that appends to a per-terminal ring buffer protected by
-//! a mutex. The agent polls `terminal_read` to get accumulated
-//! output; there is no streaming push path in v1 (it's not needed
-//! for stdio MCP tools and would just complicate the surface area).
-
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -24,8 +7,6 @@ use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use serde::Serialize;
 use uuid::Uuid;
 
-/// Keep the child owned through partial spawn failures and terminal teardown.
-/// `portable_pty::Child` itself does not terminate or reap on drop.
 struct PtyChild(Box<dyn portable_pty::Child + Send + Sync>);
 
 impl PtyChild {
@@ -46,22 +27,12 @@ impl Drop for PtyChild {
     }
 }
 
-/// One spawned PTY shell.
 struct PtySlot {
-    /// Keep the master handle for the terminal lifetime. The reader also
-    /// holds a cloned descriptor, so dropping this alone cannot stop a child.
     #[allow(dead_code)]
     master: Box<dyn MasterPty + Send>,
-    /// Writer half, separated because portable-pty's reader and
-    /// writer come off the master via separate calls. Lock per terminal so
-    /// input backpressure cannot block access to other slots.
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
-    /// Accumulated bytes from the child. Ring-buffered to a cap so
-    /// long-running shells don't blow memory.
     buffer: Arc<Mutex<RingBuffer>>,
-    /// Working directory the shell was launched in.
     cwd: String,
-    /// Command line used to spawn (for diagnostics).
     command: String,
     child: PtyChild,
 }
@@ -90,7 +61,7 @@ impl std::fmt::Display for PtyError {
 
 impl std::error::Error for PtyError {}
 
-const BUFFER_CAP: usize = 1 * 1024 * 1024; // 1 MiB per terminal — plenty for control plane
+const BUFFER_CAP: usize = 1 * 1024 * 1024;
 
 struct RingBuffer {
     bytes: VecDeque<u8>,
@@ -103,7 +74,6 @@ impl RingBuffer {
     }
     fn push(&mut self, chunk: &[u8]) {
         if chunk.len() >= self.cap {
-            // Single chunk bigger than the cap — keep only the tail.
             let start = chunk.len() - self.cap;
             self.bytes.clear();
             self.bytes.extend(&chunk[start..]);
@@ -128,8 +98,6 @@ impl RingBuffer {
     }
 }
 
-/// Top-level manager. Holds all PTYs by id, hands them out to
-/// callers, owns the read threads.
 pub struct PtyManager {
     slots: Mutex<HashMap<String, PtySlot>>,
 }
@@ -145,8 +113,6 @@ impl PtyManager {
         Self { slots: Mutex::new(HashMap::new()) }
     }
 
-    /// Spawn a new PTY shell at `cwd`. If `command` is `None`, runs
-    /// `$SHELL` (or `/bin/sh` if unset). Returns the new terminal id.
     pub fn spawn(&self, cwd: PathBuf, command: Option<String>) -> Result<TerminalInfo, PtyError> {
         let pty_system = native_pty_system();
         let pair = pty_system
@@ -162,10 +128,6 @@ impl PtyManager {
             std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into())
         });
         let mut builder = if resolved_command.contains(' ') {
-            // Naive but adequate for v1: shell-out via sh -c if there
-            // are spaces (likely arguments). Real shells will quote
-            // properly. Anyone needing fancier control can pass an
-            // explicit binary.
             let mut b = CommandBuilder::new("/bin/sh");
             b.arg("-c");
             b.arg(&resolved_command);
@@ -174,11 +136,7 @@ impl PtyManager {
             CommandBuilder::new(&resolved_command)
         };
         builder.cwd(&cwd);
-        // PTYs without a sensible TERM make ncurses-based tools sad.
         builder.env("TERM", "xterm-256color");
-        // Strip AppRun's loader/toolkit rewrites so commands run here resolve
-        // host libraries rather than the AppImage's bundled ones. No-op
-        // outside an AppImage.
         crate::execution::sanitize_appimage_env_pty(&mut builder);
 
         let child = PtyChild(
@@ -186,8 +144,6 @@ impl PtyManager {
                 .spawn_command(builder)
                 .map_err(|e| PtyError::Io(format!("spawn: {e}")))?,
         );
-        // Slave fd is no longer needed in this process now that the
-        // child holds it. Dropping it explicitly avoids fd leaks.
         drop(pair.slave);
 
         let master = pair.master;
@@ -206,7 +162,7 @@ impl PtyManager {
                 let mut buf = [0u8; 8192];
                 loop {
                     match reader.read(&mut buf) {
-                        Ok(0) => break, // EOF — child exited or pty closed
+                        Ok(0) => break,
                         Ok(n) => {
                             if let Ok(mut rb) = buffer_clone.lock() {
                                 rb.push(&buf[..n]);
@@ -237,9 +193,6 @@ impl PtyManager {
         Ok(info)
     }
 
-    /// Write bytes to the given PTY's stdin. The bytes are sent as-is;
-    /// callers wanting a newline-terminated command must include `\n`
-    /// (or `\r`) themselves.
     pub fn write(&self, terminal_id: &str, data: &[u8]) -> Result<(), PtyError> {
         let writer = {
             let slots = self.slots.lock().unwrap();
@@ -258,8 +211,6 @@ impl PtyManager {
         Ok(())
     }
 
-    /// Read everything in the PTY's ring buffer (capped at 1 MiB).
-    /// `max_bytes`, if `Some`, returns only the tail.
     pub fn read(&self, terminal_id: &str, max_bytes: Option<usize>) -> Result<Vec<u8>, PtyError> {
         let slots = self.slots.lock().unwrap();
         let slot = slots
@@ -285,9 +236,7 @@ impl PtyManager {
             .collect()
     }
 
-    /// Remove the terminal, then terminate and reap its child.
     pub fn close(&self, terminal_id: &str) -> Result<(), PtyError> {
-        // Release the manager lock before process termination can block.
         let mut slot = self.slots.lock().unwrap()
             .remove(terminal_id)
             .ok_or_else(|| PtyError::NotFound(terminal_id.to_string()))?;
@@ -334,7 +283,6 @@ mod tests {
     fn stub_slot(writer: Box<dyn Write + Send>) -> PtySlot {
         let mut buffer = RingBuffer::new(BUFFER_CAP);
         buffer.push(b"slot output");
-        // Own an unused PTY handle without spawning a shell or touching user terminals.
         let pair = native_pty_system().openpty(PtySize::default()).unwrap();
         PtySlot {
             master: pair.master,
@@ -356,7 +304,6 @@ mod tests {
         fn block(&mut self) {
             if let Some(entered) = self.entered.take() {
                 let _ = entered.send(());
-                // Dropping the sender also releases the writer during test cleanup.
                 let _ = self.release.recv();
             }
         }
@@ -421,7 +368,6 @@ mod tests {
             done_tx.send((output, tail, listed, remaining)).unwrap();
         });
         let result = done_rx.recv_timeout(Duration::from_secs(5));
-        // Always release and join both workers before asserting, including on main.
         drop(release_tx);
         writer.join().unwrap().unwrap();
         other.join().unwrap();
@@ -465,7 +411,6 @@ mod tests {
         let info = mgr
             .spawn(std::env::temp_dir(), Some("/bin/sh".into()))
             .expect("spawn");
-        // Write a marker the shell will echo back via printf.
         mgr.write(&info.id, b"printf 'HELLO-FROM-PTY\\n'\n").unwrap();
 
         let out = wait_for_output(&mgr, &info.id, |bytes| {
@@ -502,12 +447,10 @@ mod tests {
 
     #[cfg(unix)]
     fn assert_owned_child_reaped(close_terminal: bool) {
-        // On failure, clean up exactly the process this fixture spawned.
         struct Cleanup(u32);
         impl Drop for Cleanup {
             fn drop(&mut self) {
                 unsafe {
-                    // Do not signal a PID that close already reaped.
                     if libc::waitpid(self.0 as i32, std::ptr::null_mut(), libc::WNOHANG) == 0 {
                         libc::kill(self.0 as i32, libc::SIGKILL);
                         libc::waitpid(self.0 as i32, std::ptr::null_mut(), 0);
@@ -554,7 +497,7 @@ mod tests {
         let mut rb = RingBuffer::new(8);
         rb.push(b"abcd");
         rb.push(b"efgh");
-        rb.push(b"ijkl"); // total exceeds cap; oldest 4 drop
+        rb.push(b"ijkl");
         assert_eq!(&rb.snapshot(), b"efghijkl");
     }
 

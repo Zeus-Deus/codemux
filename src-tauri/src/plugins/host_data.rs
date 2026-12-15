@@ -55,7 +55,6 @@ fn data_name(name: &str) -> Result<(), String> {
     {
         return Err("Data file name must be one segment of letters, digits, dots, underscores or dashes, without '..'".into());
     }
-    // Windows device names remain special even with an extension.
     let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
     if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || (stem.len() == 4
@@ -114,7 +113,6 @@ fn sweep_stale_temps(dir: &Path) -> Result<(), String> {
         let Some(suffix) = name.to_str().and_then(|name| name.strip_prefix(".tmp")) else {
             continue;
         };
-        // tempfile's default writer name is .tmp plus six alphanumeric chars.
         if suffix.len() != 6 || !suffix.bytes().all(|b| b.is_ascii_alphanumeric()) {
             continue;
         }
@@ -183,8 +181,6 @@ fn read_text(path: &Path, max: Option<usize>) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| "File is not UTF-8 text".into())
 }
 fn external_path(path: &Path) -> String {
-    // Keep canonical paths for containment, but avoid Windows verbatim paths in
-    // CLI arguments when the ordinary absolute spelling is safely equivalent.
     dunce::simplified(path).to_string_lossy().into_owned()
 }
 
@@ -202,13 +198,11 @@ fn persist_with_retry(
         match persist(temp, path) {
             Ok(_) => return Ok(()),
             Err(error) => {
-                // Windows ERROR_ACCESS_DENIED / ERROR_SHARING_VIOLATION.
                 if !matches!(error.error.raw_os_error(), Some(5 | 32)) {
                     return Err(error.to_string());
                 }
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {
-                    // Dropping PersistError also removes its owned temp file.
                     return Err(format!(
                         "Cannot replace plugin data file: the file is open in another program or access is denied; close it or check permissions and try again ({})",
                         error.error
@@ -276,8 +270,6 @@ fn execute_at(app_data: &Path, plugin: &str, operation: FsOperation) -> Result<V
             temp.write_all(contents.as_bytes())
                 .map_err(|e| e.to_string())?;
             temp.as_file().sync_all().map_err(|e| e.to_string())?;
-            // Persist renames the temporary file over the destination atomically.
-            // It never opens the destination, so a link cannot redirect the write.
             data_path(&dir, &name)?;
             persist_data_file(temp, &path)?;
             Ok(json!(external_path(&path)))
@@ -412,7 +404,6 @@ mod tests {
         let original = "old policy\n".repeat(1024);
         let replacement = "new policy\n".repeat(1024);
         let path = PathBuf::from(write(&original).as_str().unwrap());
-        // Unix readers keep the old inode when its directory entry is replaced.
         let mut reader = fs::File::open(&path).unwrap();
         assert_eq!(
             write(&replacement).as_str().unwrap(),

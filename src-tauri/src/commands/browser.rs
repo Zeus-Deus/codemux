@@ -20,13 +20,11 @@ pub(crate) fn create_browser_pane_impl_with_selection<R: tauri::Runtime>(
     url: Option<String>,
     select: bool,
 ) -> Result<String, String> {
-    // Check if this workspace has a detached agent browser session to reconnect to.
     let workspace_id = state.workspace_id_for_pane(&pane_id);
     let agent_session = workspace_id
         .as_ref()
         .and_then(|wid| state.find_detached_agent_browser(wid));
 
-    // Use the agent session's URL if reconnecting and no explicit URL was given.
     let effective_url = if url.is_some() {
         url
     } else {
@@ -36,7 +34,6 @@ pub(crate) fn create_browser_pane_impl_with_selection<R: tauri::Runtime>(
     let (new_pane_id, browser_id) =
         state.create_browser_pane_with_selection(&pane_id, effective_url.as_deref(), select)?;
 
-    // Attach the agent session to the new pane for reconnection.
     if let (Some(wid), Some(_)) = (&workspace_id, &agent_session) {
         let _ = state.attach_agent_browser_to_pane(wid, &new_pane_id, &browser_id);
         eprintln!("[BROWSER] Reconnected agent browser session to new pane in workspace {wid}");
@@ -107,8 +104,6 @@ pub async fn dock_browser_in_right_panel<R: tauri::Runtime>(
 
     let (session, adopted_pane) = state.dock_agent_browser_in_right_panel(&workspace_id)?;
     if let Some(pane_id) = adopted_pane {
-        // Best-effort: the pane may already be gone (closed in the same
-        // tick). The session is docked either way.
         let _ = state.close_pane_with_selection(&pane_id.0, select.unwrap_or(true));
     }
 
@@ -116,12 +111,6 @@ pub async fn dock_browser_in_right_panel<R: tauri::Runtime>(
     Ok(session)
 }
 
-/// Remove this workspace's agent browser session from the right-panel deck.
-///
-/// Mirrors closing a browser pane: the Chromium daemon keeps running so the
-/// agent can carry on driving it headlessly, and `dismissed` (the deck tab's
-/// ×, as opposed to collapsing the whole panel) stops the agent re-surfacing
-/// it on its next command.
 #[tauri::command]
 pub fn undock_browser_from_right_panel<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -199,8 +188,6 @@ pub async fn browser_stream_bridge_endpoints<R: tauri::Runtime>(
     bridge.endpoints(app, &manager, browser_id).await
 }
 
-// ── Browser Data Management ──
-
 fn agent_browser_dir() -> PathBuf {
     dirs::home_dir()
         .unwrap_or_else(|| std::env::temp_dir())
@@ -214,8 +201,6 @@ fn agent_browser_dir() -> PathBuf {
 
 #[tauri::command]
 pub async fn get_browser_data_size() -> Result<u64, String> {
-    // No deadline: Settings waits for the real number, and the profile
-    // dir is bounded in practice. A missing dir reads as zero.
     tokio::task::spawn_blocking(|| {
         crate::fs_size::dir_size_bounded(&agent_browser_dir(), None).unwrap_or(0)
     })

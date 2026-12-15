@@ -52,17 +52,10 @@ use crate::ssh::bootstrap::{
 use crate::ssh::probe::{probe_host, ProbeOptions, ProbeOutcome};
 use crate::ssh::sidecar::RuntimeRefresh;
 
-/// Budget for one whole upgrade: the upload's own deadline (a ~20 MB binary
-/// over a slow uplink takes minutes) plus the probe, verify and service
-/// activation around it.
 const UPGRADE_BUDGET: Duration = Duration::from_secs(UPLOAD_DEADLINE.as_secs() + 3 * 60);
 
-/// How long the poller leaves a device alone after an automatic attempt on
-/// it failed, so a link too slow for the upload isn't saturated every tick.
 const RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
 
-/// Spawn the app-start pass. Must be called once during app setup. It
-/// waits a few seconds so it doesn't compete with the first paint.
 pub fn spawn<R: Runtime>(app: AppHandle<R>) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(5)).await;
@@ -70,10 +63,6 @@ pub fn spawn<R: Runtime>(app: AppHandle<R>) {
     });
 }
 
-/// Upgrade every registered device whose helper is older than this build.
-/// One device at a time, so the uplink carries one upload; a device another
-/// trigger is already upgrading is left to it. Public so tests can drive it
-/// without the spawn delay.
 pub async fn run_once<R: Runtime>(app: AppHandle<R>) {
     let hosts = match app.try_state::<DatabaseStore>() {
         Some(state) => state.list_hosts(),
@@ -89,9 +78,6 @@ pub async fn run_once<R: Runtime>(app: AppHandle<R>) {
     }
 }
 
-/// Bring one device's helper up to this build now, waiting for an upgrade
-/// already running there instead of starting a second. For flows that need
-/// the new helper, such as a thread starting on the device.
 pub(crate) async fn upgrade_host<R: Runtime>(
     app: &AppHandle<R>,
     host: &HostRecord,
@@ -100,31 +86,20 @@ pub(crate) async fn upgrade_host<R: Runtime>(
     run_upgrade(app, host, device).await
 }
 
-/// What the poller does for a device after probing it.
 #[derive(Debug)]
 pub(crate) enum AutoUpgrade {
-    /// Unreachable, or its helper is missing or broken: nothing automatic.
     Nothing,
-    /// The helper is current or newer: check the device's Claude runtime.
     Current,
-    /// The helper is older and the device is now claimed for its upgrade.
     Start(DeviceClaim),
-    /// The helper is older and an upgrade is already running.
     Running,
-    /// The helper is older, but the last attempt failed less than
-    /// [`RETRY_AFTER`] ago.
     Waiting,
 }
 
 impl AutoUpgrade {
-    /// An upgrade is under way, so the device's card can say so.
     pub(crate) fn updating(&self) -> bool {
         matches!(self, Self::Start(_) | Self::Running)
     }
 
-    /// Start the follow-up in the background. Call it after the probe's
-    /// observation is recorded, so the fresh status an upgrade ends with
-    /// lands after it.
     pub(crate) fn start<R: Runtime>(self, app: &AppHandle<R>, host: &HostRecord) {
         match self {
             Self::Start(device) => {
@@ -139,8 +114,6 @@ impl AutoUpgrade {
     }
 }
 
-/// Decide what to do after a probe of `ssh_target`, claiming the device
-/// when its helper should be upgraded now.
 pub(crate) fn auto_upgrade_for(outcome: &ProbeOutcome, ssh_target: &str) -> AutoUpgrade {
     match helper_state(outcome, env!("CARGO_PKG_VERSION")) {
         HelperState::Unusable => AutoUpgrade::Nothing,
@@ -158,10 +131,6 @@ pub(crate) fn auto_upgrade_for(outcome: &ProbeOutcome, ssh_target: &str) -> Auto
     }
 }
 
-/// Whether a device's helper is older than `ours`. A newer one already has
-/// everything this build uses, and replacing it would downgrade it under
-/// the newer desktop that installed it. A version that doesn't parse counts
-/// as older.
 pub(crate) fn is_older(device_version: &str, ours: &str) -> bool {
     match (
         semver::Version::parse(device_version.trim()),
@@ -176,7 +145,6 @@ pub(crate) fn is_older(device_version: &str, ours: &str) -> bool {
 enum HelperState {
     Current,
     Older,
-    /// Unreachable, missing or broken.
     Unusable,
 }
 
@@ -194,10 +162,6 @@ fn helper_state(outcome: &ProbeOutcome, ours: &str) -> HelperState {
     }
 }
 
-// ── one upload per device ──────────────────────────────────────────
-
-/// Held while a trigger uploads to a device, so two never upload at once.
-/// Keyed by SSH target: two device entries for one machine share it.
 pub(crate) type DeviceClaim = tokio::sync::OwnedMutexGuard<()>;
 
 static DEVICE_LOCKS: LazyLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
@@ -211,33 +175,26 @@ fn device_lock(ssh_target: &str) -> Arc<tokio::sync::Mutex<()>> {
     )
 }
 
-/// Claim a device for an upload, or `None` while another trigger has it.
 pub(crate) fn try_claim_device(ssh_target: &str) -> Option<DeviceClaim> {
     device_lock(ssh_target).try_lock_owned().ok()
 }
 
-/// Wait for the upload running on a device, if any, then claim it.
 pub(crate) async fn claim_device(ssh_target: &str) -> DeviceClaim {
     device_lock(ssh_target).lock_owned().await
 }
 
-// ── retry after a failure ──────────────────────────────────────────
-
-/// When automatic attempts on each device last failed.
 #[derive(Debug, Default)]
 struct RetryBackoff {
     failed_at: HashMap<String, Instant>,
 }
 
 impl RetryBackoff {
-    /// No failure on record, or the last one is [`RETRY_AFTER`] old.
     fn due(&self, ssh_target: &str, now: Instant) -> bool {
         self.failed_at
             .get(ssh_target)
             .is_none_or(|at| now.saturating_duration_since(*at) >= RETRY_AFTER)
     }
 
-    /// A success forgets the failure; a failure restarts the wait.
     fn record(&mut self, ssh_target: &str, succeeded: bool, now: Instant) {
         if succeeded {
             self.failed_at.remove(ssh_target);
@@ -254,23 +211,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-// ── the upgrade ────────────────────────────────────────────────────
-
-/// How an upgrade attempt ended, short of an error.
 #[derive(Debug)]
 pub(crate) enum UpgradeOutcome {
-    /// Already this build's version, or newer.
     AlreadyCurrent,
-    /// The new helper is on the device. A running `serve` daemon switches
-    /// over when it next restarts.
     Upgraded { from: String, to: String },
-    /// Nothing was tried: the device was offline, or its helper is missing
-    /// or broken, and installing one needs the user's go-ahead.
     NotAttempted { reason: String },
 }
 
-/// Run one upgrade with the device claimed, then record how it went: the
-/// poller's retry wait, the log, and a fresh status for the device's card.
 async fn run_upgrade<R: Runtime>(
     app: &AppHandle<R>,
     host: &HostRecord,
@@ -288,10 +235,6 @@ async fn run_upgrade<R: Runtime>(
             UPGRADE_BUDGET.as_secs() / 60
         )),
     };
-    // A device that was offline or was never set up hasn't failed
-    // anything, so it keeps no retry wait. Recorded before the device is
-    // released, so a poller tick can't slip in a retry straight after a
-    // failure.
     if !matches!(result, Ok(UpgradeOutcome::NotAttempted { .. })) {
         lock(&HELPER_RETRY).record(&host.ssh_target, result.is_ok(), Instant::now());
     }
@@ -309,10 +252,6 @@ async fn run_upgrade<R: Runtime>(
         }
         Err(e) => eprintln!("[hosts_upgrade] {} failed: {e}", host.name),
     }
-    // Probe again so the card drops "Updating" whatever happened: Connected
-    // after an upgrade or when another trigger got there first (that probe
-    // also refreshes the device's Claude runtime), out of date after a
-    // failure, offline if the device went away.
     tauri::async_runtime::spawn(crate::hosts_inventory::refresh_host(app.clone(), host.id));
     result
 }
@@ -322,8 +261,6 @@ async fn check_and_upgrade<R: Runtime>(
     host: &HostRecord,
     ours: &str,
 ) -> Result<UpgradeOutcome, String> {
-    // Probe even when the caller just did: another trigger may have
-    // finished the upgrade while this one waited for the device.
     let (from, uname) = match probe_host(ProbeOptions::new(&host.ssh_target)).await {
         ProbeOutcome::Reachable {
             codemux_remote_version: Some(version),
@@ -354,7 +291,6 @@ async fn check_and_upgrade<R: Runtime>(
     }
     let uname = uname.ok_or("the device didn't report its OS and CPU type")?;
 
-    // Upload beside the old binary, swap it in, verify the version.
     let to = match bootstrap_remote(BootstrapOptions::new(&host.ssh_target, &uname).with_app(app))
         .await
     {
@@ -369,19 +305,12 @@ async fn check_and_upgrade<R: Runtime>(
             return Err(format!("verify: {reason}"));
         }
     };
-    // A bundled binary older than the app (a stale dev build) would pass
-    // as a success and be uploaded again on every poll.
     if is_older(&to, ours) {
         return Err(format!(
             "this build's codemux-remote reports v{to}, older than v{ours}"
         ));
     }
 
-    // Keep the unit in sync and start a stopped service. A running daemon
-    // keeps its terminals, including any opened during this SSH call, and
-    // uses the new binary after its next restart. A separate status probe
-    // cannot safely authorize restarting it because new work may begin
-    // after the probe.
     if let Err(e) = ensure_serve_running(
         &host.ssh_target,
         "~/.local/bin/codemux-remote",
@@ -389,8 +318,6 @@ async fn check_and_upgrade<R: Runtime>(
     )
     .await
     {
-        // The binary IS current on disk; the daemon picks it up when it
-        // next restarts.
         eprintln!(
             "[hosts_upgrade] {} ensure_serve_running failed after upgrade (binary is current, \
              but the service may need to be started): {e}",
@@ -400,13 +327,6 @@ async fn check_and_upgrade<R: Runtime>(
     Ok(UpgradeOutcome::Upgraded { from, to })
 }
 
-// ── Claude runtime ─────────────────────────────────────────────────
-
-/// Refresh a device's Claude runtime in the background when an older
-/// build's runtime is installed there (see
-/// [`crate::ssh::sidecar::refresh_claude_sidecar`]). Cheap enough for every
-/// poll: a device already checked this run answers without SSH, and one
-/// whose refresh failed waits [`RETRY_AFTER`].
 pub(crate) fn refresh_claude_runtime_in_background(ssh_target: &str) {
     if !lock(&RUNTIME_RETRY).due(ssh_target, Instant::now()) {
         return;

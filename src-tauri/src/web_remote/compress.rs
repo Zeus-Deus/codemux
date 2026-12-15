@@ -41,48 +41,26 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use axum::extract::ws::Message;
 use flate2::{Compress, Compression, FlushCompress};
 
-/// Compressed wrapper around a text frame.
 pub const TAG_TEXT: u8 = 0x02;
-/// Compressed wrapper around a binary frame.
 pub const TAG_BINARY: u8 = 0x03;
 
-/// Frames with a payload smaller than this are sent as-is: below ~64 bytes the
-/// deflate block overhead eats the win, and skipping them keeps the context
-/// symmetric (see the module note).
 pub const COMPRESS_MIN_BYTES: usize = 64;
 
-/// The only compression scheme this server offers. Clients opt in with
-/// `?compress=deflate` on the `/ws` URL.
 pub const COMPRESS_TOKEN: &str = "deflate";
 
-/// Env var enabling the per-connection bandwidth summary log.
 pub const STATS_ENV: &str = "CODEMUX_WEB_REMOTE_STATS";
 
-/// Level 3: most of the ratio of level 6 at a fraction of the CPU, which is the
-/// right trade for a stream carrying interactive PTY output.
 const LEVEL: u32 = 3;
-/// Spare capacity handed to deflate per call when its output buffer fills.
 const GROW_BYTES: usize = 4096;
-/// How many consecutive zero-progress `compress_vec` calls are tolerated before
-/// [`FrameCompressor::deflate_sync`] gives up. Unreachable in practice; the
-/// bound only exists so a hypothetical stall is loud instead of an infinite
-/// loop in the writer task.
 const MAX_DEFLATE_STALLS: u32 = 64;
 
-/// Whether a `compress` query-param value opts this connection into
-/// server→client compressed frames. An unrecognised value (or none) leaves the
-/// connection uncompressed, so a future client asking for a scheme this build
-/// doesn't implement still works — it just gets plain frames.
 pub fn negotiated(param: Option<&str>) -> bool {
     param == Some(COMPRESS_TOKEN)
 }
 
-/// Whether the opt-in bandwidth summary should be logged on socket close.
 pub fn stats_enabled() -> bool {
     std::env::var(STATS_ENV).as_deref() == Ok("1")
 }
-
-// ── Frame compressor ────────────────────────────────────────────────
 
 /// One connection's server→client deflate stream. Not `Clone` and not shared:
 /// the single writer task owns it, which is what keeps the compressed message
@@ -124,8 +102,6 @@ impl FrameCompressor {
 
     /// Build `[tag][u32 BE uncompressed_len][deflate-raw bytes]`.
     fn wrap(&mut self, tag: u8, input: &[u8]) -> Vec<u8> {
-        // Compressed JSON/PTY output typically lands well under half the input;
-        // the deflate loop grows the buffer if it doesn't.
         let mut out = Vec::with_capacity(1 + 4 + input.len() / 2 + GROW_BYTES);
         out.push(tag);
         out.extend_from_slice(&(input.len() as u32).to_be_bytes());
@@ -133,24 +109,6 @@ impl FrameCompressor {
         out
     }
 
-    /// Append `input`, compressed, to `out`, ending at a `Z_SYNC_FLUSH`
-    /// boundary.
-    ///
-    /// `compress_vec` only ever writes into the vector's **spare capacity**, so
-    /// a call that fills the buffer has neither consumed all the input nor
-    /// finished draining the flush — zlib requires calling again, with more
-    /// room and the same flush mode. The single success condition is therefore
-    /// *both*: every input byte consumed AND the last call left room to spare
-    /// (`avail_out > 0`). Stopping at "all input consumed" alone is the classic
-    /// bug: it truncates the trailing `00 00 FF FF` sync marker and
-    /// desynchronises the peer's inflate context for the rest of the
-    /// connection. Returning with input still pending is the same bug wearing a
-    /// different hat — it emits a short frame the peer inflates to fewer bytes
-    /// than the header declares — so there is no such escape hatch here. A
-    /// genuinely stuck encoder (no input taken, no output made, no room gained)
-    /// is impossible for raw deflate over in-memory buffers; if it ever happens
-    /// we panic, which drops this one connection instead of silently corrupting
-    /// it.
     fn deflate_sync(&mut self, input: &[u8], out: &mut Vec<u8>) {
         let mut consumed = 0usize;
         let mut stalls = 0u32;
@@ -163,8 +121,6 @@ impl FrameCompressor {
             let before_out = self.deflate.total_out();
             self.deflate
                 .compress_vec(&input[consumed..], out, FlushCompress::Sync)
-                // Raw deflate over in-memory buffers has no failure mode short
-                // of invalid stream parameters, which are fixed constants here.
                 .expect("web-remote deflate over in-memory buffers cannot fail");
             let took = (self.deflate.total_in() - before_in) as usize;
             consumed += took;
@@ -196,28 +152,18 @@ impl Default for FrameCompressor {
     }
 }
 
-// ── Outbound byte accounting ────────────────────────────────────────
-
-/// Per-connection aggregate counters for frames the server sent. Counters
-/// only — never any payload content. Read once, on socket close, and only
-/// logged when [`STATS_ENV`] is set; the increments themselves are
-/// unconditional and cost one relaxed atomic add each.
 #[derive(Default)]
 pub struct WireStats {
     text_frames: AtomicU64,
     text_bytes: AtomicU64,
-    /// Uncompressed `[0x01]` channel frames (PTY output and friends).
     channel_frames: AtomicU64,
     channel_bytes: AtomicU64,
-    /// Frames sent as a `0x02`/`0x03` wrapper, counted both ways.
     compressed_frames: AtomicU64,
     compressed_payload_bytes: AtomicU64,
     compressed_wire_bytes: AtomicU64,
 }
 
 impl WireStats {
-    /// One line summarising everything this socket sent. Percentages are wire
-    /// bytes as a fraction of payload bytes for the compressed bucket only.
     pub fn summary(&self) -> String {
         let load = |c: &AtomicU64| c.load(Ordering::Relaxed);
         let payload = load(&self.compressed_payload_bytes);
@@ -240,11 +186,6 @@ impl WireStats {
     }
 }
 
-/// Encode one outbound frame for the wire and account for it.
-///
-/// `compressor` is `None` when the client did not negotiate compression, in
-/// which case the frame passes through untouched — but is still counted, so the
-/// stats give a like-for-like baseline against a compressed connection.
 pub fn encode_and_account(
     compressor: Option<&mut FrameCompressor>,
     stats: &WireStats,
@@ -274,8 +215,6 @@ pub fn encode_and_account(
     encoded
 }
 
-/// Payload byte length of a data frame; control frames count as zero so they
-/// stay out of the accounting entirely.
 fn frame_len(msg: &Message) -> usize {
     match msg {
         Message::Text(s) => s.len(),
@@ -284,7 +223,6 @@ fn frame_len(msg: &Message) -> usize {
     }
 }
 
-/// Whether a frame is one of our compressed wrappers.
 fn is_compressed(msg: &Message) -> bool {
     match msg {
         Message::Binary(b) => matches!(b.first(), Some(&TAG_TEXT) | Some(&TAG_BINARY)),
@@ -297,8 +235,6 @@ mod tests {
     use super::*;
     use flate2::{Decompress, FlushDecompress};
 
-    /// A streaming raw-deflate inflater mirroring the client's: one context for
-    /// the whole connection, fed each compressed message in order.
     struct Inflater {
         inflate: Decompress,
     }
@@ -310,8 +246,6 @@ mod tests {
             }
         }
 
-        /// Unwrap one `0x02`/`0x03` frame back to its original bytes, asserting
-        /// the declared length matches what inflating produced.
         fn feed(&mut self, frame: &[u8]) -> (u8, Vec<u8>) {
             let tag = frame[0];
             let declared = u32::from_be_bytes(frame[1..5].try_into().unwrap()) as usize;
@@ -328,9 +262,6 @@ mod tests {
                     .decompress_vec(&body[consumed..], &mut out, FlushDecompress::Sync)
                     .expect("inflate");
                 consumed += (self.inflate.total_in() - before_in) as usize;
-                // A frame declaring more bytes than it actually inflates to
-                // would otherwise spin here forever on empty input. Bail out and
-                // let the length assertion below name the real problem.
                 if self.inflate.total_in() == before_in && self.inflate.total_out() == before_out {
                     break;
                 }
@@ -344,17 +275,11 @@ mod tests {
     }
 
     fn text_of(len: usize) -> String {
-        // Compressible, JSON-ish filler so the ratio is meaningful.
         GOLDEN_UNIT.repeat(len.div_ceil(GOLDEN_UNIT.len()))
     }
 
-    // ── Golden fixture for the TypeScript suite ─────────────────────
-
-    /// The one repeating unit both this module and `src/remote/transport.test.ts`
-    /// build their golden payloads from. Compressible, JSON-ish filler.
     const GOLDEN_UNIT: &str =
         r#"{"t":"event","event":"app-state-changed","payload":{"workspaces":[]}}"#;
-    /// Callback id / index carried by the golden `[0x01]` channel frame.
     const GOLDEN_CB: u32 = 77;
     const GOLDEN_IDX: u64 = 9;
 
@@ -380,7 +305,6 @@ mod tests {
         GOLDEN_UNIT.repeat(1450)
     }
 
-    /// The four frames, in order, of one connection's compressed stream.
     fn golden_frames() -> Vec<Vec<u8>> {
         let mut enc = FrameCompressor::new();
         let wrap = |enc: &mut FrameCompressor, msg: Message| match enc.encode(msg) {
@@ -389,7 +313,6 @@ mod tests {
         };
         vec![
             wrap(&mut enc, Message::Text(golden_text())),
-            // Same text again: almost entirely back-references into frame 1.
             wrap(&mut enc, Message::Text(golden_text())),
             wrap(&mut enc, Message::Binary(golden_channel_frame())),
             wrap(&mut enc, Message::Text(golden_large_text())),
@@ -426,9 +349,6 @@ mod tests {
 
     #[test]
     fn golden_frames_round_trip_through_one_context() {
-        // Guards the fixture itself: whatever the generator prints must inflate,
-        // in order, through a single client-side context. If this fails the
-        // embedded TS constants are stale — regenerate them.
         let frames = golden_frames();
         let expected: Vec<(u8, Vec<u8>)> = vec![
             (TAG_TEXT, golden_text().into_bytes()),
@@ -458,11 +378,9 @@ mod tests {
             Message::Binary(b) => b,
             other => panic!("expected a binary wrapper, got {other:?}"),
         };
-        // Offset-by-offset: tag, then the u32 BE uncompressed length.
         assert_eq!(bytes[0], TAG_TEXT);
         assert_eq!(&bytes[1..5], &(original.len() as u32).to_be_bytes());
         assert!(bytes.len() < original.len(), "repetitive JSON must shrink");
-        // The sync-flush marker is part of the message, never stripped.
         assert_eq!(&bytes[bytes.len() - 4..], &[0x00, 0x00, 0xFF, 0xFF]);
 
         let (tag, inflated) = Inflater::new().feed(&bytes);
@@ -494,10 +412,6 @@ mod tests {
 
     #[test]
     fn context_takeover_makes_the_second_message_smaller() {
-        // The whole point of one stream per connection: the second copy of a
-        // payload costs almost nothing because the first is still in the
-        // dictionary. Compare against a fresh stream compressing the same
-        // message, which is what a per-message scheme would cost.
         let payload = text_of(600);
         let mut shared = FrameCompressor::new();
         let first = match shared.encode(Message::Text(payload.clone())) {
@@ -519,7 +433,6 @@ mod tests {
             fresh.len()
         );
 
-        // …and both still inflate, in order, through one client-side context.
         let mut inflater = Inflater::new();
         assert_eq!(inflater.feed(&first).1, payload.as_bytes());
         assert_eq!(inflater.feed(&second).1, payload.as_bytes());
@@ -540,8 +453,6 @@ mod tests {
             other => panic!("expected passthrough binary, got {other:?}"),
         }
 
-        // Skipping must not have advanced the context: a following large frame
-        // still inflates through a fresh peer context.
         let big = text_of(300);
         let wrapped = match enc.encode(Message::Text(big.clone())) {
             Message::Binary(b) => b,
@@ -560,9 +471,6 @@ mod tests {
 
     #[test]
     fn large_frame_needs_repeated_deflate_calls_and_still_ends_at_a_flush() {
-        // ~1 MiB of low-entropy output: the buffer-growth loop runs many times.
-        // If it stopped early the trailing sync marker would be missing and the
-        // inflate below would not produce the declared length.
         let payload = text_of(1024 * 1024);
         let mut enc = FrameCompressor::new();
         let encoded = match enc.encode(Message::Text(payload.clone())) {
@@ -577,8 +485,6 @@ mod tests {
         r#"{"t":"ok","id":1,"data":null}"#.to_string()
     }
 
-    // ── Negotiation ─────────────────────────────────────────────────
-
     #[test]
     fn only_the_deflate_token_negotiates_compression() {
         assert!(negotiated(Some("deflate")));
@@ -589,14 +495,11 @@ mod tests {
         assert!(!negotiated(Some("deflate,gzip")));
     }
 
-    // ── Stats ───────────────────────────────────────────────────────
-
     #[test]
     fn accounting_splits_text_channel_and_compressed_buckets() {
         let stats = WireStats::default();
         let mut enc = FrameCompressor::new();
 
-        // Uncompressed connection: text + channel-binary buckets only.
         encode_and_account(None, &stats, Message::Text(text_of(200)));
         encode_and_account(None, &stats, Message::Binary(vec![0x01; 200]));
         encode_and_account(None, &stats, Message::Ping(Vec::new()));
@@ -605,8 +508,6 @@ mod tests {
         assert_eq!(stats.channel_bytes.load(Ordering::Relaxed), 200);
         assert_eq!(stats.compressed_frames.load(Ordering::Relaxed), 0);
 
-        // Compressed connection: the wrapper lands in the compressed bucket
-        // with both the payload and the (smaller) wire size recorded.
         let big = text_of(400);
         encode_and_account(Some(&mut enc), &stats, Message::Text(big.clone()));
         assert_eq!(stats.compressed_frames.load(Ordering::Relaxed), 1);
@@ -618,7 +519,6 @@ mod tests {
             stats.compressed_wire_bytes.load(Ordering::Relaxed) < big.len() as u64,
             "wire bytes should be below payload bytes"
         );
-        // A sub-threshold frame on a compressed connection still counts as text.
         encode_and_account(Some(&mut enc), &stats, Message::Text(json_ok_frame()));
         assert_eq!(stats.text_frames.load(Ordering::Relaxed), 2);
 

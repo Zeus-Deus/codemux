@@ -47,34 +47,14 @@ use crate::auth::{
 };
 use crate::database::DatabaseStore;
 
-/// Environment variable accepted in place of an interactive prompt. Meant
-/// for container / CI harnesses that have no TTY; always warns, because a
-/// password in the environment is visible to anything that can read
-/// `/proc/<pid>/environ` and tends to end up in shell history.
 pub const PASSWORD_ENV: &str = "CODEMUX_PASSWORD";
 
-// ── Errors ───────────────────────────────────────────────────────
-
-/// Why a CLI sign-in failed. Kept as a small enum (rather than a bare
-/// `String`) so the *non-enumerating* mapping is testable: every
-/// server-side rejection — wrong password, unknown address, unverified
-/// address — collapses into the single [`LoginError::Credentials`]
-/// message. Mirroring the API's stance matters because `codemux login`
-/// is reachable from any shell, so a chatty error would turn the CLI
-/// into an account-existence oracle.
 #[derive(Debug)]
 pub(crate) enum LoginError {
-    /// The API was unreachable / the request never completed.
     Network(String),
-    /// The API rejected the credentials. Deliberately carries no detail.
     Credentials,
-    /// The API rejected a pasted bearer (`--token`). Like
-    /// [`LoginError::Credentials`], carries no server detail — expired and
-    /// invalid must be indistinguishable from the outside.
     Token,
-    /// The local API URL policy rejected the configured origin before a request.
     Config(String),
-    /// Something local went wrong (no TTY, derivation failure, DB write).
     Local(String),
 }
 
@@ -101,12 +81,6 @@ impl LoginError {
     }
 }
 
-/// Map a typed `auth::api` error onto a [`LoginError`].
-///
-/// Only a transport or local configuration error is safe to describe. The
-/// server's rejection message is not,
-/// because Better Auth distinguishes "email not verified" from "invalid
-/// credentials" and repeating that would leak whether an account exists.
 pub(crate) fn classify_api_error(error: AuthApiError) -> LoginError {
     match error {
         AuthApiError::Transport(detail) => LoginError::Network(detail),
@@ -123,15 +97,6 @@ pub(crate) fn classify_api_error(error: AuthApiError) -> LoginError {
     }
 }
 
-// ── Sign-in ──────────────────────────────────────────────────────
-
-/// An API-verified email session waiting for a local settings write. `connect`
-/// can hold this across its ownership check without keeping the layout lock
-/// across the network request. `revision` is the saved-session revision read
-/// before verification, so a sign-in that completes elsewhere in between is
-/// not overwritten. With an instance running, `connect` hands it to that
-/// instance inside its owner-gated request, which saves it only after the
-/// request is authorized. It holds a session token: never log it.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct VerifiedEmailSignIn {
     revision: i64,
@@ -154,8 +119,6 @@ async fn verify_email_sign_in(
             "Email and password are required.".to_string(),
         ));
     }
-    // A local URL policy error must not be classified as a server-side
-    // rejection of the user's credentials.
     api_base_url().map_err(LoginError::Config)?;
 
     let revision = db.auth_session_revision().map_err(LoginError::Local)?;
@@ -184,8 +147,6 @@ async fn verify_email_sign_in(
     })
 }
 
-/// Persist a verified session through the same path as desktop sign-in,
-/// refusing it if the saved session changed since verification began.
 fn persist_email_sign_in(db: &DatabaseStore, verified: VerifiedEmailSignIn) -> Result<AuthUser, LoginError> {
     save_auth_at_revision(
         db,
@@ -201,7 +162,6 @@ fn persist_email_sign_in(db: &DatabaseStore, verified: VerifiedEmailSignIn) -> R
     Ok(verified.user)
 }
 
-/// Sign in against `db`, persisting the same record the GUI persists.
 pub(crate) async fn sign_in(
     db: &DatabaseStore,
     email: &str,
@@ -210,22 +170,6 @@ pub(crate) async fn sign_in(
     let verified = verify_email_sign_in(db, email, password).await?;
     persist_email_sign_in(db, verified)
 }
-
-// ── Bearer-token sign-in ─────────────────────────────────────────
-//
-// The escape hatch for an account that has no password at all: a
-// GitHub-OAuth-only user cannot complete the email/password flow above,
-// and the OAuth flow itself needs a browser + a loopback callback, which
-// a headless VPS reached over SSH has neither of. `codemux login --token`
-// closes that gap — sign in on a machine that *does* have a browser, copy
-// the session bearer, and paste it at the hidden prompt (or pipe it in).
-//
-// The token is not trusted on faith: it is verified against
-// `/api/auth/desktop/verify` (the same endpoint a cold-start `refresh_session`
-// uses) before anything is written, so a typo'd or expired paste fails
-// loudly instead of leaving a session that only breaks later. The verify
-// response is also where the profile and the real expiry come from — the
-// user is never asked to supply either.
 
 /// The `GET /api/auth/desktop/verify` response. Deliberately a local
 /// shape rather than a re-export: `auth::mod`'s equivalent is private and
@@ -251,10 +195,6 @@ struct VerifySession {
     expires_at: String,
 }
 
-/// Verify a pasted bearer and return the account it belongs to plus the
-/// session's real expiry. Errors mirror [`classify_api_error`]'s stance:
-/// transport problems are echoed, a rejected token is not (the CLI must
-/// not become an oracle for which tokens are live).
 async fn verify_bearer(token: &str) -> Result<(AuthUser, String), LoginError> {
     let base = api_base_url().map_err(LoginError::Config)?;
     let url = format!("{base}/api/auth/desktop/verify");
@@ -292,9 +232,6 @@ async fn verify_bearer(token: &str) -> Result<(AuthUser, String), LoginError> {
     ))
 }
 
-/// Sign in with an already-issued bearer. Persists exactly what
-/// [`sign_in`] persists — same `save_auth` record, same cached profile —
-/// so the rest of the app cannot tell the two apart.
 pub(crate) async fn sign_in_with_token(
     db: &DatabaseStore,
     token: &str,
@@ -314,18 +251,11 @@ pub(crate) async fn sign_in_with_token(
     Ok(user)
 }
 
-// ── Status ───────────────────────────────────────────────────────
-
-/// What the cached auth record says about this machine.
 #[derive(Debug)]
 pub(crate) enum AuthStatusReport {
-    /// No stored session (or a corrupt/undecryptable one).
     SignedOut,
-    /// A session exists but its expiry has passed.
     Expired { expires_at: String },
     SignedIn {
-        /// `None` for a record written by [`crate::auth::save_token`],
-        /// which stores no profile. Rare, but possible on old records.
         user: Option<AuthUser>,
         expires_at: String,
         method: Option<String>,
@@ -349,9 +279,6 @@ pub(crate) fn auth_status(db: &DatabaseStore) -> AuthStatusReport {
     }
 }
 
-/// Render a status report for a human at a terminal. Kept separate from
-/// the printing so tests can assert on the exact text without capturing
-/// stdout.
 pub(crate) fn format_status(report: &AuthStatusReport) -> String {
     match report {
         AuthStatusReport::SignedOut => "Not signed in".to_string(),
@@ -384,8 +311,6 @@ pub(crate) fn format_status(report: &AuthStatusReport) -> String {
     }
 }
 
-/// Exit code for `codemux whoami` / `codemux login --status`: 0 only when
-/// a live session exists, so shell scripts can branch on it.
 pub(crate) fn status_exit_code(report: &AuthStatusReport) -> i32 {
     match report {
         AuthStatusReport::SignedIn { .. } => 0,
@@ -393,14 +318,6 @@ pub(crate) fn status_exit_code(report: &AuthStatusReport) -> i32 {
     }
 }
 
-// ── Sign-out ─────────────────────────────────────────────────────
-
-/// Drop the encrypted auth record, reporting whether there was one.
-///
-/// Split out from [`sign_out`] so tests can exercise the part that owns
-/// state without also deleting the *real* settings-sync cache: that path
-/// resolves through `dirs::data_dir()` with no test seam, so calling it
-/// from a unit test would clobber the running developer's cache.
 pub(crate) fn clear_session_record(db: &DatabaseStore) -> Result<bool, String> {
     clear_session_record_at(db, &crate::auth::token_file_path())
 }
@@ -414,21 +331,11 @@ fn clear_session_record_at(
     Ok(had_session)
 }
 
-/// Clear the cached session. Mirrors `commands::auth::sign_out`'s
-/// persistent half — the encrypted auth record plus the settings-sync
-/// cache. (The GUI additionally resets its in-memory `AuthState` and
-/// emits two webview events; neither exists in a CLI process, and
-/// neither is persisted.)
-///
-/// Returns `true` when there was something to clear, so the command can
-/// say "Signed out" versus "Already signed out" without a second read.
 pub(crate) fn sign_out(db: &DatabaseStore) -> Result<bool, String> {
     let had_session = clear_session_record(db)?;
     crate::settings_sync::clear_cache();
     Ok(had_session)
 }
-
-// ── Terminal input ───────────────────────────────────────────────
 
 /// Where the password came from. Surfaced so the caller can warn about
 /// the environment-variable path exactly once.
@@ -439,9 +346,6 @@ pub(crate) enum PasswordSource {
     PipedStdin,
 }
 
-/// Decide where the password should be read from, given whether the env
-/// var is set and whether stdin is a terminal. Split out from the actual
-/// reading so the precedence rules are unit-testable without a TTY.
 pub(crate) fn password_source(env_set: bool, stdin_is_tty: bool) -> PasswordSource {
     if env_set {
         PasswordSource::Env
@@ -464,8 +368,6 @@ fn read_line_from_stdin() -> Result<String, String> {
     Ok(line.trim_end_matches(['\n', '\r']).to_string())
 }
 
-/// Prompt for the email address. Prompts go to stderr so that
-/// `codemux login` can still have its stdout piped somewhere useful.
 fn prompt_email() -> Result<String, String> {
     if !std::io::stdin().is_terminal() {
         return Err(
@@ -479,8 +381,6 @@ fn prompt_email() -> Result<String, String> {
     read_line_from_stdin()
 }
 
-/// Read the password without echoing it, or take it from the environment
-/// / a pipe when there is no terminal.
 fn resolve_password() -> Result<String, String> {
     let from_env = std::env::var(PASSWORD_ENV).ok().filter(|v| !v.is_empty());
     match password_source(from_env.is_some(), std::io::stdin().is_terminal()) {
@@ -495,9 +395,6 @@ fn resolve_password() -> Result<String, String> {
         PasswordSource::Tty => {
             eprint!("Password: ");
             let _ = std::io::stderr().flush();
-            // ECHO off for the duration of the read, restored by rpassword
-            // even if the read fails. The trailing newline the user typed
-            // is not echoed either, hence the explicit one below.
             let password = rpassword::read_password()
                 .map_err(|e| format!("Could not read the password: {e}"))?;
             eprintln!();
@@ -507,18 +404,12 @@ fn resolve_password() -> Result<String, String> {
     }
 }
 
-/// The `--token` value meaning "read the token from stdin". Also what a
-/// bare `--token` parses to, so the token never has to sit in argv, where
-/// any local user can read it from `/proc/<pid>/cmdline`.
 pub(crate) const TOKEN_FROM_STDIN: &str = "-";
 
-/// A session token is a few hundred bytes; cap a mistaken pipe.
 const MAX_TOKEN_INPUT: u64 = 8 * 1024;
 
-/// Where the session token comes from.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub(crate) enum TokenSource {
-    /// A literal `--token <value>`: still accepted, with a warning.
     Argv,
     Tty,
     PipedStdin,
@@ -534,8 +425,6 @@ pub(crate) fn token_source(arg: &str, stdin_is_tty: bool) -> TokenSource {
     }
 }
 
-/// Read one line of token from piped input, capped and trimmed. An empty
-/// read fails here, before any network call.
 fn read_token_from(reader: impl std::io::Read) -> Result<String, String> {
     let mut line = String::new();
     std::io::BufReader::new(reader.take(MAX_TOKEN_INPUT))
@@ -550,8 +439,6 @@ fn read_token_from(reader: impl std::io::Read) -> Result<String, String> {
     Ok(token.to_string())
 }
 
-/// Resolve `--token`: a hidden prompt on a terminal, one line from piped
-/// stdin, or (deprecated) the literal value from argv.
 fn resolve_token(arg: String) -> Result<String, String> {
     match token_source(&arg, std::io::stdin().is_terminal()) {
         TokenSource::Argv => {
@@ -574,8 +461,6 @@ fn resolve_token(arg: String) -> Result<String, String> {
     }
 }
 
-// ── Command entry points ─────────────────────────────────────────
-
 /// Open the same SQLite store the desktop app and `codemux serve` use.
 /// Deliberately not the control socket: `login` must work with nothing
 /// else running. When an instance *is* running, SQLite's WAL mode makes
@@ -584,7 +469,6 @@ fn open_db() -> Result<DatabaseStore, String> {
     crate::database::init_database()
 }
 
-/// `codemux login [--email <addr>] [--token [-]] [--status]`.
 pub async fn run_login(
     email: Option<String>,
     token: Option<String>,
@@ -637,17 +521,13 @@ pub async fn run_login(
     Ok(())
 }
 
-/// Whether step 1 of `codemux connect` had anything to do.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum SignInOutcome {
-    /// A live session already existed; the account is named for confirmation.
     AlreadySignedIn(String),
-    /// Credentials were collected and a session was created.
     SignedIn(String),
 }
 
 impl SignInOutcome {
-    /// The account label either way — what the caller prints.
     pub(crate) fn identity(&self) -> &str {
         match self {
             SignInOutcome::AlreadySignedIn(email) | SignInOutcome::SignedIn(email) => email,
@@ -655,16 +535,12 @@ impl SignInOutcome {
     }
 }
 
-/// A `connect` sign-in prepared without changing the saved account.
 pub(crate) enum PreparedConnectSignIn {
     AlreadySignedIn,
     Verified(VerifiedEmailSignIn),
 }
 
 impl PreparedConnectSignIn {
-    /// The `session` field of a running instance's `web_remote_connect`
-    /// request: the verified session to save, or null when one already
-    /// existed.
     pub(crate) fn into_request(self) -> Result<serde_json::Value, String> {
         match self {
             Self::AlreadySignedIn => Ok(serde_json::Value::Null),
@@ -672,7 +548,6 @@ impl PreparedConnectSignIn {
         }
     }
 
-    /// The other end of [`Self::into_request`], in the running instance.
     pub(crate) fn from_request(session: serde_json::Value) -> Result<Self, String> {
         if session.is_null() {
             return Ok(Self::AlreadySignedIn);
@@ -683,15 +558,6 @@ impl PreparedConnectSignIn {
     }
 }
 
-/// Step 1 of `codemux connect`: collect and verify credentials only when no
-/// live session exists. Nothing is persisted before the caller reacquires
-/// layout ownership.
-///
-/// Takes the caller's `DatabaseStore` rather than opening its own — `connect`
-/// already holds one for the config write, and two handles to the same SQLite
-/// file for one logical operation is a needless invitation to a lock. The
-/// prompting, the `CODEMUX_PASSWORD` affordance, and the non-enumerating error
-/// mapping are all the same code `codemux login` runs.
 pub(crate) async fn prepare_connect_sign_in(
     db: &DatabaseStore,
     email: Option<String>,
@@ -718,17 +584,11 @@ pub(crate) async fn prepare_connect_sign_in(
     Ok(PreparedConnectSignIn::Verified(verified))
 }
 
-/// Finish `connect` sign-in while the caller holds layout ownership (no
-/// backend running). Re-read the account in case another login completed
-/// while credentials were checked; the save is bound to the session revision
-/// read before verification. A running instance uses
-/// [`commit_connect_sign_in_with_setting`] instead.
 pub(crate) fn commit_connect_sign_in(
     db: &DatabaseStore,
     prepared: PreparedConnectSignIn,
 ) -> Result<SignInOutcome, String> {
     if let AuthStatusReport::SignedIn { user, .. } = auth_status(db) {
-        // `save_token` may store a live session without a cached profile.
         let label = user
             .map(|u| u.email)
             .unwrap_or_else(|| "the account stored on this machine".to_string());
@@ -741,11 +601,6 @@ pub(crate) fn commit_connect_sign_in(
     Ok(SignInOutcome::SignedIn(user.email))
 }
 
-/// [`commit_connect_sign_in`] for a running instance: the verified session
-/// and the remote-access settings row (`setting`) are saved in one database
-/// transaction, at the session revision read before verification. With an
-/// account already saved, only the setting is written. On any error nothing
-/// is saved.
 pub(crate) fn commit_connect_sign_in_with_setting(
     db: &DatabaseStore,
     prepared: PreparedConnectSignIn,
@@ -775,7 +630,6 @@ pub(crate) fn commit_connect_sign_in_with_setting(
     Ok(SignInOutcome::SignedIn(verified.user.email))
 }
 
-/// `codemux logout`.
 pub fn run_logout() -> Result<(), String> {
     let db = open_db()?;
     if sign_out(&db)? {
@@ -786,8 +640,6 @@ pub fn run_logout() -> Result<(), String> {
     Ok(())
 }
 
-/// `codemux whoami`. Exits 1 (without the generic CLI error prefix) when
-/// there is no live session, so scripts can test it directly.
 pub fn run_whoami() -> Result<(), String> {
     let db = open_db()?;
     print_status(&db)
@@ -830,9 +682,6 @@ mod tests {
         .to_string()
     }
 
-    /// Point `api_base_url()` at a mock for the duration of a test and
-    /// restore whatever was there before. Callers must be `#[serial]`
-    /// (the `mockserver` group) because this mutates process env.
     struct ApiUrlGuard(Option<String>);
     impl ApiUrlGuard {
         fn set(url: &str) -> Self {
@@ -849,8 +698,6 @@ mod tests {
             }
         }
     }
-
-    // ── Persisted-state parity ───────────────────────────────────
 
     #[tokio::test]
     #[serial_test::serial(mockserver)]
@@ -874,8 +721,6 @@ mod tests {
 
         assert_eq!(user.email, email);
 
-        // Everything the GUI's `signin_email` persists, read back through
-        // the very functions `refresh_session` / `serve` use.
         let (token, expires_at) = load_token(&db).expect("token stored");
         assert_eq!(token, "cli-token-abc123");
         assert_eq!(expires_at, "2099-01-01T00:00:00Z");
@@ -930,12 +775,6 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(mockserver)]
     async fn login_sends_the_derived_secret_not_the_raw_password() {
-        // Complements the structural leak tests in `auth/api.rs` by
-        // pinning the CLI's own call path: the mock only answers a body
-        // whose `password` is exactly `derive_auth_secret(password,
-        // email)`. Sending the raw password — or deriving with the
-        // arguments swapped — leaves the request unmatched, mockito
-        // answers 501, and `sign_in` fails.
         let email = "cli-derive@example.com";
         let password = "distinctive-cli-password-9182";
         let expected = derive_auth_secret(password, email).unwrap();
@@ -965,8 +804,6 @@ mod tests {
     #[serial_test::serial(mockserver)]
     async fn rejected_credentials_do_not_reveal_whether_the_email_exists() {
         let mut server = mockito::Server::new_async().await;
-        // Deliberately the *enumerating* server message; the CLI must not
-        // pass it through.
         let mock = server
             .mock("POST", "/api/auth/desktop/signin")
             .with_status(403)
@@ -988,7 +825,6 @@ mod tests {
         assert!(!msg.contains("42"), "leaked server detail: {msg}");
         assert!(msg.starts_with("Sign-in failed."), "unexpected copy: {msg}");
 
-        // A failed sign-in must not leave a half-written session behind.
         assert!(load_token(&db).is_none());
         assert!(load_cached_user(&db).is_none());
     }
@@ -996,7 +832,6 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(mockserver)]
     async fn unreachable_api_reports_a_network_error() {
-        // Point at a closed port on loopback: connect fails immediately.
         let _guard = ApiUrlGuard::set("http://127.0.0.1:1");
         let db = test_db();
         let err = sign_in(&db, "someone@example.com", "pw".to_string())
@@ -1087,8 +922,6 @@ mod tests {
     #[tokio::test]
     async fn empty_inputs_fail_before_any_network_call() {
         let db = test_db();
-        // No ApiUrlGuard on purpose — if this hit the network it would
-        // reach the real API, so the assertion doubles as a guard.
         assert!(matches!(
             sign_in(&db, "  ", "pw".to_string()).await,
             Err(LoginError::Local(_))
@@ -1098,8 +931,6 @@ mod tests {
             Err(LoginError::Local(_))
         ));
     }
-
-    // ── Bearer-token sign-in (--token) ───────────────────────────
 
     fn verify_mock_body(email: &str) -> String {
         serde_json::json!({
@@ -1119,9 +950,6 @@ mod tests {
     async fn token_login_verifies_before_it_persists_anything() {
         let email = "oauth-only@example.com";
         let mut server = mockito::Server::new_async().await;
-        // The token must ride as a bearer on the same endpoint a cold-start
-        // `refresh_session` uses — otherwise a token this CLI accepts could still
-        // be one the app rejects on its next launch.
         let mock = server
             .mock("GET", "/api/auth/desktop/verify")
             .match_header("authorization", "Bearer sess_pasted_token")
@@ -1139,8 +967,6 @@ mod tests {
         mock.assert_async().await;
 
         assert_eq!(user.email, email);
-        // The persisted record is the one the app reads back, and the expiry
-        // comes from the server's session, never from the user.
         let (token, expires_at) = load_token(&db).expect("token stored");
         assert_eq!(token, "sess_pasted_token");
         assert_eq!(expires_at, "2099-06-07T08:09:10Z");
@@ -1149,7 +975,6 @@ mod tests {
             Some("usr_token_1")
         );
         assert_eq!(load_stored_auth_method(&db).as_deref(), Some("token"));
-        // And it reads as a live session to `whoami` / `connect`.
         assert!(matches!(
             auth_status(&db),
             AuthStatusReport::SignedIn { .. }
@@ -1205,9 +1030,6 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(mockserver)]
     async fn token_login_surrounding_whitespace_is_trimmed() {
-        // Pasting a token into a terminal routinely brings a trailing newline
-        // or a leading space; sending that verbatim would 401 for no visible
-        // reason.
         let mut server = mockito::Server::new_async().await;
         let mock = server
             .mock("GET", "/api/auth/desktop/verify")
@@ -1249,7 +1071,6 @@ mod tests {
         assert!(!msg.contains("42"), "leaked server detail: {msg}");
         assert!(!msg.contains("expired for"), "leaked server detail: {msg}");
         assert!(msg.contains("not accepted"), "unexpected copy: {msg}");
-        // No half-written session.
         assert!(load_token(&db).is_none());
         assert!(load_stored_auth_method(&db).is_none());
     }
@@ -1292,9 +1113,6 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(mockserver)]
     async fn a_malformed_verify_response_is_a_local_error_not_a_session() {
-        // A 200 whose body doesn't carry the session expiry must NOT be
-        // stored: `refresh_session` treats an unparseable expiry as expired and
-        // would silently sign the machine back out on its next launch.
         let mut server = mockito::Server::new_async().await;
         let _mock = server
             .mock("GET", "/api/auth/desktop/verify")
@@ -1315,8 +1133,6 @@ mod tests {
 
     #[tokio::test]
     async fn an_empty_token_fails_before_any_network_call() {
-        // No ApiUrlGuard: reaching the network here would hit the real API,
-        // so the assertion doubles as a guard.
         let db = test_db();
         assert!(matches!(
             sign_in_with_token(&db, "   ").await,
@@ -1339,12 +1155,8 @@ mod tests {
             .contains("Could not reach the Codemux API"));
     }
 
-    // ── connect's step 1 ─────────────────────────────────────────
-
     #[tokio::test]
     async fn connect_sign_in_is_a_no_op_when_a_session_exists() {
-        // `codemux connect` on an already-signed-in box must not prompt —
-        // it has to be safe to re-run from a script.
         let db = test_db();
         let user = AuthUser {
             id: "usr_c".to_string(),
@@ -1368,7 +1180,6 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(mockserver)]
     async fn connect_sign_in_waits_to_persist_an_expired_session_replacement() {
-        // An expired record must be treated as signed out, not reused.
         let email = "reconnect@example.com";
         let mut server = mockito::Server::new_async().await;
         server
@@ -1395,8 +1206,6 @@ mod tests {
         assert_eq!(load_token(&db).unwrap().0, "cli-token-abc123");
     }
 
-    // ── Sign-out ─────────────────────────────────────────────────
-
     #[tokio::test]
     #[serial_test::serial(mockserver)]
     async fn logout_clears_everything_login_wrote() {
@@ -1418,10 +1227,6 @@ mod tests {
         sign_in(&db, email, "pw".to_string()).await.unwrap();
         assert!(load_token(&db).is_some());
 
-        // `clear_session_record`, not `sign_out`: the latter also wipes the
-        // settings-sync cache, whose path is the real `dirs::data_dir()`
-        // with no test seam. The session record is the part that matters
-        // here — everything `codemux login` wrote.
         assert!(
             clear_session_record_at(&db, &legacy_token).unwrap(),
             "reports that a session was cleared"
@@ -1459,8 +1264,6 @@ mod tests {
         assert_eq!(load_token(&db).unwrap().0, "tok");
         assert!(legacy_token.exists());
     }
-
-    // ── Status / whoami ──────────────────────────────────────────
 
     #[test]
     fn status_is_signed_out_on_a_fresh_machine() {
@@ -1529,8 +1332,6 @@ mod tests {
         assert!(format_status(&report).contains("no cached profile"));
     }
 
-    // ── Password source precedence ───────────────────────────────
-
     #[test]
     fn password_source_precedence() {
         assert_eq!(password_source(true, true), PasswordSource::Env);
@@ -1569,7 +1370,6 @@ mod tests {
             let err = read_token_from(std::io::Cursor::new(empty)).unwrap_err();
             assert!(err.contains("No token on stdin"), "{empty:?}: {err}");
         }
-        // A runaway pipe is capped instead of read to the end.
         let huge = "x".repeat(MAX_TOKEN_INPUT as usize * 4);
         assert_eq!(
             read_token_from(std::io::Cursor::new(huge)).unwrap().len(),
@@ -1586,7 +1386,6 @@ mod tests {
             expires_at: "2099-01-01T00:00:00Z".into(),
             user: AuthUser { id: "u1".into(), email: "owner@example.com".into(), name: None, image: None },
         };
-        // A sign-out lands between verification and the instance's save.
         let stale = PreparedConnectSignIn::Verified(verified(db.auth_session_revision().unwrap())).into_request().unwrap();
         clear_token(&db).unwrap();
         let refused = commit_connect_sign_in(&db, PreparedConnectSignIn::from_request(stale).unwrap()).unwrap_err();

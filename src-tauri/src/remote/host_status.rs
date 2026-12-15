@@ -1,39 +1,12 @@
-//! Host facts that ride along in the `codemux-remote workspace list`
-//! envelope for the desktop's Devices page.
-//!
-//! The desktop's inventory poller already runs `workspace list` over
-//! SSH once per tick; adding two optional fields to that envelope costs
-//! nothing extra on the wire and means a daemon that predates them
-//! simply omits them (the desktop treats absence as "unknown").
-//!
-//! - `disk_bytes` — the sum of every workspace directory in the
-//!   daemon's registry, walked in Rust with a time budget. `null` when
-//!   the caller asked to skip the walk ([`SKIP_DISK_ENV`], which the
-//!   desktop sets on most ticks because this is the expensive part) or
-//!   when the budget ran out.
-//! - `remote_control_serving` — a Codemux Remote Control server is up on
-//!   this host, meaning the user can open it from a browser. Either
-//!   signal is enough: the server answers on its default port, or the
-//!   user unit `codemux connect` installs is active.
-
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-/// Environment variable the desktop sets on the remote command to skip
-/// the disk walk (`CODEMUX_SKIP_DISK=1`). An env prefix rather than a
-/// flag so daemons that predate it ignore it instead of rejecting the
-/// command line.
 pub const SKIP_DISK_ENV: &str = "CODEMUX_SKIP_DISK";
 
-/// Ceiling on the workspace-size walk. The desktop adds exactly this
-/// much to its inventory SSH budget on the ticks that ask for a walk,
-/// so the two must move together.
 pub const DISK_WALK_BUDGET: Duration = Duration::from_secs(6);
 
-/// How long to wait for the Remote Control health endpoint. It is a
-/// loopback request that either answers instantly or isn't there.
 const HEALTH_TIMEOUT: Duration = Duration::from_millis(1500);
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -42,14 +15,10 @@ pub struct HostStatusReport {
     pub remote_control_serving: bool,
 }
 
-/// True when the caller asked to skip the disk walk via [`SKIP_DISK_ENV`].
 pub fn skip_disk_requested() -> bool {
     std::env::var(SKIP_DISK_ENV).map(|v| v == "1").unwrap_or(false)
 }
 
-/// Gather the report for the given workspace directories. Never fails:
-/// an over-budget walk reports `disk_bytes: null` and the serving flag
-/// is still answered.
 pub fn collect(workspace_paths: Vec<PathBuf>, skip_disk: bool) -> HostStatusReport {
     let disk_bytes = if skip_disk {
         None
@@ -65,9 +34,6 @@ pub fn collect(workspace_paths: Vec<PathBuf>, skip_disk: bool) -> HostStatusRepo
     }
 }
 
-/// Either signal is enough: the server answers on its default port, or
-/// the user unit is active (it may be bound to a non-default port, or
-/// still starting).
 fn remote_control_serving() -> bool {
     health_answers(&format!(
         "http://127.0.0.1:{}/api/health",
@@ -132,7 +98,6 @@ mod tests {
 
     #[test]
     fn health_probe_against_closed_port_is_false_quickly() {
-        // Bind then drop so the port is known-free.
         let port = {
             let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             l.local_addr().unwrap().port()

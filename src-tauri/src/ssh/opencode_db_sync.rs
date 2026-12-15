@@ -67,23 +67,14 @@ use tokio::process::Command;
 use super::exec::sh_quote;
 use super::history_process::{output, ssh_command};
 
-// ── Pure helpers (unit-tested; no process / network) ──────────────────────
-
-/// Escape a string for embedding inside a single-quoted SQL string literal
-/// (`'…'`): SQLite doubles an embedded single quote.
 pub(crate) fn sql_quote(s: &str) -> String {
     s.replace('\'', "''")
 }
 
-/// POSIX single-quote a value for safe embedding in a shell script body.
 pub(crate) fn shell_sq(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// SQL that picks the newest **resumable** (root, `parent_id IS NULL`)
-/// session for a directory. Child / sub-agent sessions share a directory
-/// with their parent but aren't what `--continue` / the TUI resumes, so we
-/// exclude them and target the conversation root.
 pub(crate) fn newest_session_sql(dir: &str) -> String {
     format!(
         "SELECT id FROM session WHERE directory = '{}' AND parent_id IS NULL \
@@ -92,8 +83,6 @@ pub(crate) fn newest_session_sql(dir: &str) -> String {
     )
 }
 
-/// Pull the first `ses_…` token out of `opencode db` TSV output (which
-/// carries a header line and may be prefixed by login-shell noise).
 pub(crate) fn parse_session_id(stdout: &str) -> Option<String> {
     stdout
         .lines()
@@ -102,8 +91,6 @@ pub(crate) fn parse_session_id(stdout: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// The NUL frame keeps login banners out of the JSON bundle. A JSON string
-/// can encode a NUL with an escape sequence, never as a raw byte.
 fn remote_export_bundle(stdout: &[u8]) -> Result<Option<(&str, &[u8])>, String> {
     let mut segments = stdout.splitn(3, |&byte| byte == 0);
     segments.next();
@@ -125,8 +112,6 @@ fn remote_export_bundle(stdout: &[u8]) -> Result<Option<(&str, &[u8])>, String> 
 
 const REMOTE_TRANSFER_TIMEOUT_SECS: u64 = 60;
 
-// Keep cleanup in the parent shell. The supervisor can kill the entire
-// transfer process group without killing the shell that removes the bundle.
 const REMOTE_TRANSFER: &str = r#"run_transfer() {
     seconds=$1
     shift
@@ -189,14 +174,7 @@ opencode import "$1""#,
     )
 }
 
-/// Find the newest root session and emit its ID and export in a single
-/// frame. An empty successful response means there was no session.
 fn remote_extract_script(remote_cwd: &str, timeout_secs: u64) -> String {
-    // Build the query with the shared SQL helper (which SQL-escapes the
-    // directory) and pass it as a single shell-quoted argument. Splicing the
-    // path through a `$dir` shell variable into the SQL literal would break
-    // the query for any path containing an apostrophe (e.g. /Users/O'Brien/…),
-    // silently yielding "nothing to pull".
     remote_transfer_script(
         r#"sid=$(opencode db "$2" 2>/dev/null | grep -m1 '^ses_') || exit 0
 opencode export "$sid" > "$1" || exit $?
@@ -207,25 +185,10 @@ cat "$1" && printf '\000'"#,
     )
 }
 
-/// Resolve the local `opencode` binary the same way the chat provider does
-/// (`which`). `None` ⇒ OpenCode isn't installed locally, so there's no
-/// conversation to sync — callers treat it as a benign skip.
 fn local_opencode_bin() -> Option<PathBuf> {
     which::which("opencode").ok()
 }
 
-// ── Push direction (laptop → remote) ───────────────────────────────────────
-
-/// Export the laptop's active OpenCode session for `local_cwd` and import it
-/// into the remote's DB associated with `remote_cwd`, so a relaunch on the
-/// host (`opencode --session <id>` / `--continue`) continues the laptop's
-/// conversation.
-///
-/// Returns `Ok(Some(session_id))` when a session was synced (the id is
-/// stashed in the pane's adapter captures so the relaunch can target it),
-/// `Ok(None)` when there was nothing to sync. `Err` only on a real
-/// export/transfer/import failure — best-effort, so the caller logs and
-/// continues.
 pub async fn sync_opencode_session(
     ssh_target: &str,
     local_cwd: &Path,
@@ -262,16 +225,6 @@ pub async fn sync_opencode_session(
     Ok(Some(session_id))
 }
 
-// ── Pull direction (remote → laptop) ───────────────────────────────────────
-
-/// Symmetric to `sync_opencode_session`: export the remote's active OpenCode
-/// session for `remote_cwd` and import it back into the laptop's DB
-/// associated with `local_cwd`, so any conversation that continued on the
-/// host comes home with the workspace.
-///
-/// Like the Claude pull-back this is scoped to exactly one session id and
-/// merges (never deletes), so local-only history survives. Returns the
-/// resumed session id (when present) for the relaunch.
 pub async fn pull_opencode_session(
     ssh_target: &str,
     remote_cwd: &Path,
@@ -299,8 +252,6 @@ pub async fn pull_opencode_session(
         return Ok(None);
     };
 
-    // OpenCode imports from a path. Keep the bundle in a private directory
-    // that is also removed if the history deadline cancels this future.
     let scratch = tempfile::Builder::new()
         .permissions(std::fs::Permissions::from_mode(0o700))
         .tempdir()
@@ -318,8 +269,6 @@ pub async fn pull_opencode_session(
     );
     Ok(Some(session_id.to_owned()))
 }
-
-// ── Local opencode invocations ─────────────────────────────────────────────
 
 async fn local_newest_session_id(bin: &Path, dir: &str) -> Result<Option<String>, String> {
     let mut command = Command::new(bin);
@@ -355,8 +304,6 @@ async fn export_session_local(bin: &Path, session_id: &str) -> Result<Vec<u8>, S
 }
 
 async fn import_session_local(bin: &Path, cwd: &Path, bundle: &Path) -> Result<(), String> {
-    // `import` derives the session's directory from the process cwd, so run
-    // it from the workspace dir to associate the conversation locally.
     let mut command = Command::new(bin);
     command.current_dir(cwd).arg("import").arg(bundle);
     let out = output(&mut command, None)
@@ -371,10 +318,6 @@ async fn import_session_local(bin: &Path, cwd: &Path, bundle: &Path) -> Result<(
     Ok(())
 }
 
-// ── SSH transport helpers ──────────────────────────────────────────────────
-
-/// Run the transfer in a login shell so the user's OpenCode is on PATH.
-/// Keep stdin available for the bundle and force pipes for its raw bytes.
 async fn run_remote_login_script(
     ssh_target: &str,
     script: &str,
@@ -404,16 +347,13 @@ mod tests {
     fn newest_session_sql_targets_root_session_for_dir() {
         let sql = newest_session_sql("/home/me/.codemux/worktrees/api-1234/main");
         assert!(sql.contains("directory = '/home/me/.codemux/worktrees/api-1234/main'"));
-        // Root sessions only — children share a directory but aren't resumed.
         assert!(sql.contains("parent_id IS NULL"));
-        // Newest first, one row.
         assert!(sql.contains("ORDER BY time_updated DESC"));
         assert!(sql.contains("LIMIT 1"));
     }
 
     #[test]
     fn parse_session_id_skips_header_and_noise() {
-        // `opencode db` emits a TSV header then rows; login shells may add noise.
         let out = "Welcome to host\nid\nses_337aedd99ffevumcj5CPWLphDl\n";
         assert_eq!(
             parse_session_id(out).as_deref(),
@@ -450,7 +390,6 @@ mod tests {
 
     fn transfer_fixture(script: &str, opencode: &str) -> Command {
         let mut command = Command::new("bash");
-        // Keep the fixture's scratch files in the test runner's temporary directory.
         let fixture = format!(
             r#"mktemp() {{
     directory=$(command mktemp "$1" "${{TMPDIR:-/tmp}}/${{2##*/}}") || return 1
@@ -474,8 +413,6 @@ export -f opencode
     }
 
     fn non_gnu_timeout_with_blocked_perl_alarm(script: &str) -> String {
-        // A compatible version flag doesn't establish group-kill behavior.
-        // Programs started over SSH can also inherit a blocked SIGALRM.
         let prefix = r#"command() {
     case "$1" in
         timeout)
@@ -535,8 +472,6 @@ return 17
     #[tokio::test]
     async fn remote_export_sends_bundle_and_cleans_up_private_scratch() {
         let script = remote_extract_script("/home/me/ws", REMOTE_TRANSFER_TIMEOUT_SECS);
-        // The query is built by the shared SQL helper and passed as one
-        // shell-quoted argument (no raw $dir splice into the SQL literal).
         assert!(script.contains(&shell_sq(&newest_session_sql("/home/me/ws"))));
         let fake_opencode = r#"
 case "$1" in
@@ -614,8 +549,6 @@ esac
         .expect("export started before disconnect");
         assert!(directory.join("session.json").is_file());
 
-        // A disconnected SSH client can close the pipe without signaling
-        // the waiting shell. Leave stderr open to observe worker exit.
         drop(child.stdout.take().unwrap());
         let status = tokio::time::timeout(Duration::from_secs(15), async {
             let status = child.wait().await.unwrap();
@@ -633,9 +566,6 @@ esac
 
     #[test]
     fn remote_extract_script_sql_escapes_apostrophe_paths() {
-        // A path with an apostrophe must be SQL-escaped into the query (the
-        // apostrophe doubled), exactly like the local-side newest_session_sql —
-        // never spliced raw via a shell variable, which breaks the SQL literal.
         let cwd = "/Users/O'Brien/ws";
         let s = remote_extract_script(cwd, REMOTE_TRANSFER_TIMEOUT_SECS);
         assert!(

@@ -29,25 +29,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex as AsyncMutex;
 
-/// Globally-cached live client. Holding the mutex across initialization also
-/// makes reconnect singleflight: a daemon restart cannot make every pane spawn
-/// its own replacement connection.
 static CLIENT: AsyncMutex<Option<Arc<PtyDaemonClient>>> = AsyncMutex::const_new(None);
 
-/// Crash circuit breaker state.
-///
-/// We track the most recent `ensure_daemon` failure timestamps. If `CRASH_BUDGET`
-/// failures land within `CRASH_WINDOW`, the circuit opens and `circuit_is_open`
-/// returns true until the process restarts. The spawn paths consult this and
-/// silently fall back to the in-process PTY path so the user always gets a
-/// working terminal, even if the daemon is fundamentally broken on their
-/// system.
-///
-/// The circuit is intentionally *one-shot per process lifetime*: once tripped,
-/// it stays tripped. A user who hits this likely has a deeper environmental
-/// problem (no permissions in `$HOME`, the daemon binary is missing, etc.)
-/// and our auto-retry would just burn battery. Restarting the app gives them
-/// a fresh chance.
 const CRASH_BUDGET: usize = 3;
 const CRASH_WINDOW: Duration = Duration::from_secs(60);
 
@@ -55,25 +38,19 @@ static CIRCUIT_OPEN: AtomicBool = AtomicBool::new(false);
 static FAILURE_TIMESTAMPS: Mutex<Vec<Instant>> = Mutex::new(Vec::new());
 static TOTAL_FAILURES: AtomicU64 = AtomicU64::new(0);
 
-/// True if the crash circuit breaker has tripped this process lifetime.
 pub fn circuit_is_open() -> bool {
     CIRCUIT_OPEN.load(Ordering::Relaxed)
 }
 
-/// Total number of `ensure_daemon` failures observed this process lifetime.
-/// Used by diagnostics + tests. Cheap atomic read.
 #[allow(dead_code)]
 pub fn total_failures() -> u64 {
     TOTAL_FAILURES.load(Ordering::Relaxed)
 }
 
-/// Record a failure. Trips the circuit if we exceed the budget within the
-/// window. Returns `true` if this failure tripped the circuit.
 fn record_failure() -> bool {
     TOTAL_FAILURES.fetch_add(1, Ordering::Relaxed);
     let now = Instant::now();
     let mut guard = FAILURE_TIMESTAMPS.lock().unwrap_or_else(|e| e.into_inner());
-    // Evict failures older than the window so we only count recent ones.
     guard.retain(|t| now.duration_since(*t) <= CRASH_WINDOW);
     guard.push(now);
     if guard.len() >= CRASH_BUDGET && !CIRCUIT_OPEN.swap(true, Ordering::SeqCst) {
@@ -101,13 +78,6 @@ pub fn reset_circuit() {
     TOTAL_FAILURES.store(0, Ordering::Relaxed);
 }
 
-/// Return a connected client, spawning + adopting as needed. Cheap on the
-/// second call.
-///
-/// Errors here are counted against the crash circuit breaker. If we trip
-/// the breaker, subsequent calls **fast-fail** with a sentinel error so
-/// callers can drop to the in-process fallback without paying the spawn
-/// or socket-timeout cost again.
 pub async fn ensure_daemon() -> Result<Arc<PtyDaemonClient>, PtyDaemonError> {
     if circuit_is_open() {
         return Err(PtyDaemonError::Daemon(
@@ -128,11 +98,6 @@ pub async fn ensure_daemon() -> Result<Arc<PtyDaemonClient>, PtyDaemonError> {
     match result {
         Ok(client) => Ok(client),
         Err(failure) => {
-            // A live daemon that merely stalled on the handshake is not a
-            // crash. Counting it would open the circuit after three slow
-            // handshakes, and the circuit-open error is whitelisted as
-            // safe-to-fallback downstream — which would spawn in-process
-            // duplicates of shells the daemon still owns.
             if failure.counts_toward_circuit {
                 record_failure();
             }
@@ -141,19 +106,12 @@ pub async fn ensure_daemon() -> Result<Arc<PtyDaemonClient>, PtyDaemonError> {
     }
 }
 
-/// Why `connect_or_spawn_daemon` could not hand back a client, plus whether
-/// the crash circuit breaker should learn about it.
 struct ConnectFailure {
     error: PtyDaemonError,
-    /// `false` when a daemon process is alive and reachable but did not
-    /// answer `Hello` in time. Nothing crashed, so the breaker must not
-    /// count it; callers should simply retry later.
     counts_toward_circuit: bool,
 }
 
 impl From<PtyDaemonError> for ConnectFailure {
-    /// Spawn/connect/socket-wait errors: genuine failures to bring up a
-    /// daemon, so they count.
     fn from(error: PtyDaemonError) -> Self {
         Self {
             error,
@@ -162,28 +120,17 @@ impl From<PtyDaemonError> for ConnectFailure {
     }
 }
 
-/// Result of trying to adopt the daemon named by the manifest.
 enum AdoptOutcome {
     Adopted(Arc<PtyDaemonClient>),
-    /// Nothing usable is listening (no manifest, dead pid, refused dial,
-    /// protocol mismatch). Spawning a replacement cannot orphan live shells.
     NoUsableDaemon,
-    /// The pid is alive and its socket accepted our dial, but the handshake
-    /// never completed. The daemon still owns every shell; a replacement
-    /// would steal its socket + manifest and strand those shells forever.
     Unresponsive(PtyDaemonError),
 }
 
-/// Pure decision for a `Hello` result against a daemon whose pid is alive
-/// and whose socket accepted our connection. Split out so the policy is
-/// unit-testable without sockets.
 enum HandshakeVerdict {
     Adopt {
         version: String,
     },
-    /// Not adoptable, but definitively so: safe to spawn a replacement.
     Replace(String),
-    /// Something answered the dial but never finished the handshake.
     Unresponsive(PtyDaemonError),
 }
 
@@ -197,25 +144,13 @@ fn classify_adopt_handshake(
         Ok((_pid, _version, proto)) => HandshakeVerdict::Replace(format!(
             "adopted daemon speaks protocol {proto}, expected {PROTOCOL_VERSION}; will not adopt"
         )),
-        // `hello()` has a deadline (`DEFAULT_RPC_TIMEOUT`), so a stalled or
-        // merely slow daemon now surfaces here as `Timeout`. `Closed` after a
-        // successful connect means something accepted and then hung up —
-        // also not proof that the daemon and its shells are gone. Mirror
-        // `classify_client_acquisition_failure` in terminal/daemon_backed.rs:
-        // both are retry-only.
         Err(error @ (PtyDaemonError::Timeout | PtyDaemonError::Closed)) => {
             HandshakeVerdict::Unresponsive(error)
         }
-        // A daemon-side rejection or a malformed reply is a definitive
-        // answer from whatever is listening; keep the pre-existing
-        // "ignore and respawn" behavior.
         Err(error) => HandshakeVerdict::Replace(format!("adopt handshake failed: {error}")),
     }
 }
 
-/// Clone a cached client only while its reader is alive. `PtyDaemonClient`
-/// marks EOF before draining pending requests, so observing `is_closed` is a
-/// definitive eviction signal rather than a transient health guess.
 fn live_cached_client(slot: &mut Option<Arc<PtyDaemonClient>>) -> Option<Arc<PtyDaemonClient>> {
     if slot.as_ref().is_some_and(|client| client.is_closed()) {
         eprintln!("[codemux::pty_daemon::supervisor] cached client closed; reconnecting");
@@ -225,16 +160,9 @@ fn live_cached_client(slot: &mut Option<Arc<PtyDaemonClient>>) -> Option<Arc<Pty
 }
 
 async fn connect_or_spawn_daemon() -> Result<Arc<PtyDaemonClient>, ConnectFailure> {
-    // Try adoption first. This also handles a daemon that merely closed our
-    // old connection: reconnect to the still-live process and re-handshake.
     match try_adopt().await {
         AdoptOutcome::Adopted(client) => return Ok(client),
         AdoptOutcome::NoUsableDaemon => {}
-        // Do NOT spawn. A fresh daemon would unlink the live daemon's socket
-        // and overwrite its manifest; the old daemon keeps every shell and
-        // agent but becomes unreachable, and the new daemon's empty `List`
-        // would make hydration fresh-spawn a duplicate of each session.
-        // Surface the retry-only error instead so the caller waits it out.
         AdoptOutcome::Unresponsive(error) => {
             eprintln!(
                 "[codemux::pty_daemon::supervisor] live daemon unresponsive ({error}); \
@@ -246,7 +174,6 @@ async fn connect_or_spawn_daemon() -> Result<Arc<PtyDaemonClient>, ConnectFailur
             });
         }
     }
-    // No usable daemon; spawn one.
     Ok(spawn_daemon_detached().await?)
 }
 
@@ -304,8 +231,6 @@ async fn try_adopt() -> AdoptOutcome {
 async fn spawn_daemon_detached() -> Result<Arc<PtyDaemonClient>, PtyDaemonError> {
     let socket_path = choose_socket_path()?;
 
-    // Make sure the socket dir exists so the daemon's bind doesn't have
-    // to race to create it.
     if let Some(parent) = socket_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -327,8 +252,6 @@ async fn spawn_daemon_detached() -> Result<Arc<PtyDaemonClient>, PtyDaemonError>
                 tokio::select! {
                     connected = connect_spawned(&socket_path, pid, timeout) => return connected,
                     status = child.wait() => {
-                        // Old helpers reject the desktop option before binding.
-                        // Only a confirmed exit makes a replacement safe.
                         eprintln!("[codemux::pty_daemon] headless helper exited: {}", status?);
                     }
                 }
@@ -359,8 +282,6 @@ fn daemon_command(
     for key in crate::webview_tuning::RENDERER_ENV_VARS {
         cmd.env_remove(key);
     }
-    // User terminals are the owner: an agent identity the app inherited never
-    // reaches the daemon's shells.
     for key in crate::control_identity::AGENT_IDENTITY_ENV_VARS {
         cmd.env_remove(key);
     }
@@ -402,9 +323,6 @@ fn choose_socket_path() -> Result<PathBuf, PtyDaemonError> {
     Ok(dir.join("ptyd.sock"))
 }
 
-// A stale socket can exist throughout startup. Returning ConnectionRefused
-// here sends the next pane down the spawn path again, stranding the first
-// daemon and its shells. Wait for the new process to answer instead.
 async fn connect_spawned(
     path: &std::path::Path,
     pid: u32,
@@ -425,7 +343,6 @@ async fn connect_spawned(
                     }
                     return Ok(client);
                 }
-                // A previous, incompatible daemon still owns the path.
             }
             Err(PtyDaemonError::Io(e))
                 if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => {}
@@ -456,7 +373,6 @@ mod tests {
         let path = dir.path().join("ptyd.sock");
         drop(UnixListener::bind(&path).unwrap());
         let simulate_start = async {
-            // The previous run left a socket with no listener.
             tokio::time::sleep(Duration::from_millis(80)).await;
             std::fs::remove_file(&path).unwrap();
             let listener = UnixListener::bind(&path).unwrap();
@@ -504,9 +420,6 @@ mod tests {
             HandshakeVerdict::Replace(reason) => assert!(reason.contains("will not adopt")),
             _ => panic!("protocol mismatch must remain a replace decision"),
         }
-        // Timeout and Closed are the only variants a stalled-but-alive daemon
-        // can produce after `connect` succeeded; replacing it would orphan its
-        // shells and duplicate every session on the next hydration.
         assert!(matches!(
             classify_adopt_handshake(Err(PtyDaemonError::Timeout)),
             HandshakeVerdict::Unresponsive(PtyDaemonError::Timeout)
@@ -515,7 +428,6 @@ mod tests {
             classify_adopt_handshake(Err(PtyDaemonError::Closed)),
             HandshakeVerdict::Unresponsive(PtyDaemonError::Closed)
         ));
-        // Definitive errors still replace.
         assert!(matches!(
             classify_adopt_handshake(Err(PtyDaemonError::Daemon("nope".into()))),
             HandshakeVerdict::Replace(_)
@@ -535,10 +447,6 @@ mod tests {
         assert!(io_failure.counts_toward_circuit);
     }
 
-    /// End-to-end over a real socket pair: a peer that accepts the dial but
-    /// never answers `Hello` must classify as unresponsive, and the client
-    /// must stay open (the daemon is alive, only slow) so a retry can reuse
-    /// the same connection instead of stealing the socket.
     #[tokio::test]
     async fn stalled_hello_over_socket_is_unresponsive_and_leaves_client_open() {
         let (client_stream, _silent_daemon) = UnixStream::pair().unwrap();
@@ -567,8 +475,6 @@ mod tests {
             &disconnected,
         ));
 
-        // Simulate the daemon/socket disappearing, then wait until the client
-        // reader has observed EOF and published its liveness flag.
         drop(daemon_stream);
         tokio::time::timeout(Duration::from_secs(1), async {
             while !disconnected.is_closed() {
@@ -580,8 +486,6 @@ mod tests {
         assert!(live_cached_client(&mut slot).is_none());
         assert!(slot.is_none(), "closed cache entry must be evicted");
 
-        // A subsequent initialization installs a connection to the new server,
-        // and later callers reuse that replacement rather than the dead Arc.
         let (replacement_stream, _replacement_daemon) = UnixStream::pair().unwrap();
         let replacement =
             PtyDaemonClient::from_test_stream(replacement_stream, Duration::from_secs(1));

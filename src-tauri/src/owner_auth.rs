@@ -1,24 +1,3 @@
-//! The optional owner lock: a passphrase that a separate `codemux` process
-//! must supply before the control socket gives it the owner's write and
-//! administration access.
-//!
-//! With no passphrase set (the default) a same-user process that is not
-//! identified as an agent gets the owner's access, as it always has. Setting
-//! one closes the gap left by processes that escape agent identification (for
-//! example a Git hook that outlives Git): every external caller is then
-//! read-only unless its request carries the passphrase.
-//!
-//! Agents run as the owner's OS user and can read any file or environment
-//! variable the owner can, so the passphrase is never stored, cached, or read
-//! from a file, an argument, an environment variable or piped stdin. Only an
-//! argon2id verifier is kept, in an owner-only file. The `codemux` CLI asks
-//! for the passphrase at a hidden terminal prompt, once per command, and the
-//! server checks it per request with a throttle on failures.
-//!
-//! The running server keeps the verifier it loaded at start, and changes it
-//! only through an owner-authenticated request. Editing or deleting the file
-//! while Codemux runs does not change the lock until the next start.
-
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -29,10 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent_control::{ControlError, ErrorCode};
 
-/// The shortest passphrase accepted, in characters. An agent can read the
-/// verifier, so it must survive offline guessing at the argon2 cost below.
 pub(crate) const MIN_PASSPHRASE_CHARS: usize = 12;
-/// Bounds the argon2 input a socket peer can make the server hash.
 pub(crate) const MAX_PASSPHRASE_BYTES: usize = 1024;
 
 // argon2id at 64 MiB and 3 passes, as the account key derivation uses. The
@@ -42,16 +18,12 @@ const M_COST_KIB: u32 = 65_536;
 const T_COST: u32 = 3;
 const P_COST: u32 = 1;
 
-/// Failures before the throttle starts. After that each failure doubles the
-/// wait before the next attempt, from 1 s up to [`MAX_WAIT`].
 const FREE_FAILURES: u32 = 5;
 const MAX_WAIT: Duration = Duration::from_secs(300);
 
 const DIR_NAME: &str = "owner";
 const FILE_NAME: &str = "verifier";
 
-/// The passphrase as it travels in one control request. Never logged: its
-/// `Debug` is redacted, and nothing stores it.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct OwnerProof(String);
@@ -68,15 +40,11 @@ impl std::fmt::Debug for OwnerProof {
     }
 }
 
-// ── Verifier ─────────────────────────────────────────────────────────
-
 fn argon2() -> Argon2<'static> {
     let params = Params::new(M_COST_KIB, T_COST, P_COST, None).expect("static argon2 parameters are valid");
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
 }
 
-/// Rejects a passphrase too short to resist offline guessing, or too long to
-/// hash cheaply. Counts characters, not bytes.
 pub(crate) fn check_new_passphrase(passphrase: &str) -> Result<(), String> {
     if passphrase.len() > MAX_PASSPHRASE_BYTES {
         return Err(format!("The passphrase is longer than {MAX_PASSPHRASE_BYTES} bytes."));
@@ -89,7 +57,6 @@ pub(crate) fn check_new_passphrase(passphrase: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A salted argon2id verifier (PHC string) for `passphrase`.
 pub(crate) fn hash_passphrase(passphrase: &str) -> Result<String, String> {
     check_new_passphrase(passphrase)?;
     let mut salt = [0u8; 16];
@@ -101,7 +68,6 @@ pub(crate) fn hash_passphrase(passphrase: &str) -> Result<String, String> {
         .map_err(|error| format!("Could not hash the passphrase: {error}"))
 }
 
-/// A verifier is an argon2id PHC string with a salt and a hash.
 fn parse_verifier(verifier: &str) -> Result<PasswordHash<'_>, String> {
     let hash = PasswordHash::new(verifier.trim()).map_err(|_| "not an argon2 verifier".to_string())?;
     if hash.algorithm != Algorithm::Argon2id.ident() || hash.salt.is_none() || hash.hash.is_none() {
@@ -111,8 +77,6 @@ fn parse_verifier(verifier: &str) -> Result<PasswordHash<'_>, String> {
     Ok(hash)
 }
 
-/// A verifier a client asks the server to store must be at least as costly
-/// as one this module makes.
 fn check_new_verifier(verifier: &str) -> Result<(), String> {
     let hash = parse_verifier(verifier)?;
     let params = Params::try_from(&hash).map_err(|error| error.to_string())?;
@@ -129,16 +93,10 @@ fn matches(verifier: &str, passphrase: &str) -> bool {
     parse_verifier(verifier).is_ok_and(|hash| Argon2::default().verify_password(passphrase.as_bytes(), &hash).is_ok())
 }
 
-// ── Storage ──────────────────────────────────────────────────────────
-
-/// What the verifier file holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Stored {
-    /// No file: the lock is off.
     Off,
     Verifier(String),
-    /// A file that is not a usable owner-only verifier. The lock stays on
-    /// and nothing can unlock it until the file is replaced or removed.
     Damaged(String),
 }
 
@@ -147,13 +105,11 @@ fn data_root() -> Result<PathBuf, String> {
     dirs::data_dir().ok_or_else(|| "Could not determine the data directory".to_string())
 }
 
-/// Unit tests never touch the developer's data directory.
 #[cfg(test)]
 fn data_root() -> Result<PathBuf, String> {
     Ok(std::env::temp_dir().join(format!("codemux-test-owner-lock-{}", std::process::id())))
 }
 
-/// `<data>/<app>/owner`, created owner-only.
 fn lock_dir() -> Result<PathBuf, String> {
     let root = data_root()?;
     std::fs::create_dir_all(&root).map_err(|error| format!("Could not create {}: {error}", root.display()))?;
@@ -161,7 +117,6 @@ fn lock_dir() -> Result<PathBuf, String> {
         .map_err(|error| format!("Could not prepare the owner lock directory: {error}"))
 }
 
-/// Where the verifier lives, for messages.
 pub(crate) fn verifier_path() -> Result<PathBuf, String> {
     Ok(lock_dir()?.join(FILE_NAME))
 }
@@ -190,8 +145,6 @@ pub(crate) fn read_stored_in(dir: &Path) -> Stored {
         if meta.uid() != unsafe { libc::geteuid() } {
             return Stored::Damaged(format!("{} is owned by another user", path.display()));
         }
-        // Tighten a file whose mode was widened since it was written. One
-        // that cannot be made owner-only again is not trusted.
         if meta.mode() & 0o077 != 0 {
             if let Err(error) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)) {
                 return Stored::Damaged(format!("{} is readable by others and cannot be made owner-only: {error}", path.display()));
@@ -207,7 +160,6 @@ pub(crate) fn read_stored_in(dir: &Path) -> Stored {
     }
 }
 
-/// Replace the verifier atomically with an owner-only file.
 pub(crate) fn write_verifier_in(dir: &Path, verifier: &str) -> Result<(), String> {
     use std::io::Write;
     let mut suffix = [0u8; 8];
@@ -227,7 +179,6 @@ pub(crate) fn write_verifier_in(dir: &Path, verifier: &str) -> Result<(), String
     Ok(())
 }
 
-/// Remove the verifier. `false` when there was none.
 pub(crate) fn remove_verifier_in(dir: &Path) -> Result<bool, String> {
     match std::fs::remove_file(dir.join(FILE_NAME)) {
         Ok(()) => Ok(true),
@@ -236,28 +187,16 @@ pub(crate) fn remove_verifier_in(dir: &Path) -> Result<bool, String> {
     }
 }
 
-// ── Server state ─────────────────────────────────────────────────────
-
-/// What a request's owner access rests on, captured when the request is
-/// authorized. A lock change re-checks it under the same guard that applies
-/// the change, so authorization from a lock state that has since changed
-/// cannot overwrite or remove a newer verifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OwnerGrant {
-    /// No owner access from the lock (an agent, or no valid proof).
     None,
-    /// This app process itself, or a trusted in-process caller.
     App,
-    /// The lock was off at this generation.
     Unlocked(u64),
-    /// A proof matched the verifier of this generation.
     Proven(u64),
 }
 
-/// How a socket request stands against the lock, from one snapshot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Authorized {
-    /// The lock is on and the request carried no usable proof.
     pub(crate) unproven: bool,
     pub(crate) grant: OwnerGrant,
 }
@@ -266,7 +205,6 @@ const LOCK_CHANGED: &str = "invalid_arguments: The owner lock changed while this
 
 struct ServerLock {
     stored: Stored,
-    /// Bumped by every committed change, and by each load.
     generation: u64,
     failures: u32,
     retry_at: Option<Instant>,
@@ -277,8 +215,6 @@ impl ServerLock {
         Self { stored: read_stored(), generation, failures: 0, retry_at: None }
     }
 
-    /// Decide a request's standing from the current state: off, or a proof
-    /// checked now. A wrong or throttled proof refuses the request.
     fn authorize(&mut self, proof: Option<&OwnerProof>, now: Instant) -> Result<Authorized, ControlError> {
         if self.stored == Stored::Off {
             return Ok(Authorized { unproven: false, grant: OwnerGrant::Unlocked(self.generation) });
@@ -292,7 +228,6 @@ impl ServerLock {
         }
     }
 
-    /// Check one proof, counting failures.
     fn verify(&mut self, proof: &OwnerProof, now: Instant) -> Result<(), ControlError> {
         if let Some(retry_at) = self.retry_at.filter(|at| *at > now) {
             let wait = (retry_at - now).as_secs().max(1);
@@ -324,7 +259,6 @@ impl ServerLock {
         Err(ControlError::new(ErrorCode::OwnerProofRejected, "The owner passphrase is incorrect."))
     }
 
-    /// The grant must come from the state as it is now.
     fn check_grant(&self, grant: OwnerGrant) -> Result<(), String> {
         match grant {
             OwnerGrant::App => Ok(()),
@@ -334,8 +268,6 @@ impl ServerLock {
         }
     }
 
-    /// Write the file, then the memory, under the caller's guard: a failed
-    /// write leaves both as they were.
     fn set(&mut self, dir: &Path, verifier: &str, replace: bool, grant: OwnerGrant) -> Result<serde_json::Value, String> {
         check_new_verifier(verifier).map_err(|error| format!("invalid_arguments: {error}"))?;
         self.check_grant(grant)?;
@@ -366,7 +298,6 @@ impl ServerLock {
     }
 }
 
-/// `None` until the control server starts or first asks.
 static SERVER: Mutex<Option<ServerLock>> = Mutex::new(None);
 
 fn with_server<T>(f: impl FnOnce(&mut ServerLock) -> T) -> T {
@@ -374,27 +305,20 @@ fn with_server<T>(f: impl FnOnce(&mut ServerLock) -> T) -> T {
     f(guard.get_or_insert_with(|| ServerLock::loaded(0)))
 }
 
-/// Load the lock as the control server starts listening. Later changes to
-/// the file are not picked up until the next start.
 pub(crate) fn load_for_server() {
     let mut guard = SERVER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let generation = guard.as_ref().map_or(0, |lock| lock.generation + 1);
     *guard = Some(ServerLock::loaded(generation));
 }
 
-/// Whether the running server requires owner proof from external callers.
 pub(crate) fn lock_enabled() -> bool {
     with_server(|lock| lock.stored != Stored::Off)
 }
 
-/// A socket request's standing against the lock (blocking: argon2 runs
-/// here). Concurrent checks wait for each other, so the throttle bounds the
-/// guessing rate.
 pub(crate) fn authorize(proof: Option<&OwnerProof>) -> Result<Authorized, ControlError> {
     with_server(|lock| lock.authorize(proof, Instant::now()))
 }
 
-/// Status for `owner_lock_status`.
 pub(crate) fn server_status() -> serde_json::Value {
     with_server(|lock| match &lock.stored {
         Stored::Off => serde_json::json!({ "enabled": false }),
@@ -403,21 +327,14 @@ pub(crate) fn server_status() -> serde_json::Value {
     })
 }
 
-/// `owner_lock_set`: store a client-made verifier, if `grant` still matches
-/// the lock. Replacing needs `replace`, setting a first one must not have it.
 pub(crate) fn server_set(verifier: &str, replace: bool, grant: OwnerGrant) -> Result<serde_json::Value, String> {
     with_server(|lock| lock.set(&lock_dir()?, verifier, replace, grant))
 }
 
-/// `owner_lock_clear`: turn the lock off, if `grant` still matches it.
 pub(crate) fn server_clear(grant: OwnerGrant) -> Result<serde_json::Value, String> {
     with_server(|lock| lock.clear(&lock_dir()?, grant))
 }
 
-// ── Offline management (no backend running) ─────────────────────────
-
-/// Check `passphrase` against a stored verifier without a server, for the
-/// offline `change` and `clear` paths.
 pub(crate) fn offline_matches(stored: &Stored, passphrase: &str) -> Result<(), String> {
     match stored {
         Stored::Off => Err("No owner passphrase is set.".into()),
@@ -429,11 +346,6 @@ pub(crate) fn offline_matches(stored: &Stored, passphrase: &str) -> Result<(), S
 
 pub(crate) const OFFLINE_LOCK_CHANGED: &str = "The owner lock changed while this command ran; nothing was changed. Run it again.";
 
-/// Replace the stored verifier with `next` (or remove it with `None`), only
-/// if the file still holds exactly `expected`, the state the command checked
-/// before its prompts. The caller holds the layout lock, which every offline
-/// lock change takes, so nothing else changes the file between this read and
-/// the write.
 pub(crate) fn offline_replace(expected: &Stored, next: Option<&str>) -> Result<(), String> {
     offline_replace_in(&lock_dir()?, expected, next)
 }
@@ -448,16 +360,11 @@ fn offline_replace_in(dir: &Path, expected: &Stored, next: Option<&str>) -> Resu
     }
 }
 
-// ── Prompt ───────────────────────────────────────────────────────────
-
-/// Whether a person can answer a hidden prompt here: stdin and stderr are
-/// both a terminal. Scripts and pipes cannot supply the passphrase.
 pub(crate) fn can_prompt() -> bool {
     use std::io::IsTerminal;
     std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
 }
 
-/// Ask for the passphrase without echo. Never reads piped input.
 pub(crate) fn prompt(label: &str) -> Result<String, String> {
     if !can_prompt() {
         return Err(NO_TERMINAL.into());
@@ -467,8 +374,6 @@ pub(crate) fn prompt(label: &str) -> Result<String, String> {
 
 pub(crate) const NO_TERMINAL: &str = "The owner lock is on. This command needs the owner passphrase, which Codemux reads only at an interactive terminal prompt; run it from a terminal, not a script or pipe.";
 
-/// A cheap verifier, so tests do not spend seconds in debug argon2. The
-/// server checks a stored verifier with its own parameters.
 #[cfg(test)]
 pub(crate) fn test_weak_verifier(passphrase: &str) -> String {
     let params = Params::new(8, 1, 1, None).unwrap();
@@ -479,8 +384,6 @@ pub(crate) fn test_weak_verifier(passphrase: &str) -> String {
         .to_string()
 }
 
-/// Turn the lock on for this test process's server. Only for tests that run
-/// in their own process (`test_isolation::isolated`): the lock is global.
 #[cfg(test)]
 pub(crate) fn test_lock_with(passphrase: &str) {
     write_verifier_in(&lock_dir().unwrap(), &test_weak_verifier(passphrase)).unwrap();
@@ -573,7 +476,6 @@ mod tests {
         assert!(throttled.message.contains("Too many"), "even the right passphrase waits: {throttled}");
         lock.verify(&right, start + Duration::from_secs(1)).unwrap();
         assert_eq!(lock.failures, 0);
-        // The wait doubles while failures continue, up to the cap.
         lock.failures = FREE_FAILURES + 20;
         let _ = lock.verify(&wrong, start);
         assert_eq!(lock.retry_at, Some(start + MAX_WAIT));
@@ -594,8 +496,6 @@ mod tests {
         assert_eq!(serde_json::to_value(&proof).unwrap(), serde_json::json!("correct horse battery"));
     }
 
-    /// A verifier with production parameters that nothing needs to match:
-    /// these tests only store it.
     fn stored_verifier(salt: &str) -> String {
         format!("$argon2id$v=19$m=65536,t=3,p=1${salt}$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNoaGFzaGhhc2g")
     }
@@ -628,7 +528,6 @@ mod tests {
         assert_eq!(lost, LOCK_CHANGED);
         assert_eq!(read_stored_in(&dir), Stored::Verifier(stored_verifier("Zmlyc3RzYWx0")));
         assert_eq!(lock.stored, read_stored_in(&dir), "memory and file agree");
-        // And with the lock now on, a request without a proof gets no grant.
         let after = lock.authorize(None, Instant::now()).unwrap();
         assert!(after.unproven);
         assert_eq!(lock.set(&dir, &stored_verifier("dGhpcmQ"), true, after.grant).unwrap_err(),
@@ -669,8 +568,6 @@ mod tests {
             .map(|n| {
                 let (lock, barrier, dir) = (lock.clone(), barrier.clone(), dir.clone());
                 std::thread::spawn(move || {
-                    // Each is authorized against the same state, as eight
-                    // requests arriving together would be.
                     let grant = lock.lock().unwrap().authorize(None, Instant::now()).unwrap().grant;
                     barrier.wait();
                     let salt = format!("c2FsdC{n}");
@@ -721,7 +618,6 @@ mod tests {
         let (_root, dir) = private_dir();
         let checked = Stored::Verifier(weak_verifier(RIGHT));
         write_verifier_in(&dir, &weak_verifier(RIGHT)).unwrap();
-        // Another offline command replaces it while this one prompts.
         write_verifier_in(&dir, &weak_verifier("another horse battery")).unwrap();
         let newer = read_stored_in(&dir);
         assert_eq!(offline_replace_in(&dir, &checked, Some(&stored_verifier("bWluZQ"))).unwrap_err(), OFFLINE_LOCK_CHANGED);

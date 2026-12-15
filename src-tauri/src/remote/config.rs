@@ -27,27 +27,17 @@ pub fn default_state_dir() -> PathBuf {
     if let Some(home) = dirs::home_dir() {
         return home.join(".codemux-remote");
     }
-    // Last resort. Anyone hitting this has bigger problems than where
-    // their state directory lives.
     PathBuf::from(".codemux-remote")
 }
 
-/// Create a private state directory, or verify an existing one. An older
-/// default state directory can be tightened if other users could read but
-/// not modify it. An existing custom directory may be shared with other
-/// tools, so its mode is never changed here.
 pub fn ensure_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
     open_private_dir(dir).map(|_| ())
 }
 
-/// Verify an existing state directory without creating one. Commands that
-/// inspect an existing daemon use this before trusting a manifest from disk.
 pub fn private_dir_exists(dir: &std::path::Path) -> std::io::Result<bool> {
     open_existing_private_dir(dir).map(|opened| opened.is_some())
 }
 
-/// Open a verified state directory only when it already exists. Manifest
-/// readers keep this handle while opening the file inside it.
 pub(crate) fn open_existing_private_dir(
     dir: &std::path::Path,
 ) -> std::io::Result<Option<cap_std::fs::Dir>> {
@@ -67,8 +57,6 @@ pub(crate) fn open_existing_private_dir(
     }
 }
 
-/// Return the verified directory handle for operations that must stay inside
-/// the checked state directory even if its pathname changes afterward.
 pub(crate) fn open_private_dir(dir: &std::path::Path) -> std::io::Result<cap_std::fs::Dir> {
     open_private_dir_with_default(dir, &default_state_dir())
 }
@@ -117,16 +105,8 @@ fn verify_private_dir_with_default(
     use std::io::{Error, ErrorKind};
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-    // SQLite opens the registry and its WAL by pathname. A private leaf is
-    // insufficient if another user can replace an ancestor between this
-    // check and SQLite's open. Walk every symlink hop, including targets
-    // hidden by later symlinks, before using that pathname.
     ensure_stable_ancestors(dir)?;
 
-    // Check and, for a nonwritable known default only, chmod the opened
-    // directory.
-    // Resolve the final component relative to its parent without following
-    // a symlink, including when the supplied path has a trailing separator.
     let normalized: PathBuf = dir.components().collect();
     let name = normalized.file_name().ok_or_else(|| {
         Error::new(
@@ -157,9 +137,6 @@ fn verify_private_dir_with_default(
                 dir.display()
             )));
         }
-        // A formerly readable default root is safe to tighten when its
-        // parent is stable. A writable one could contain planted entries,
-        // so it needs user inspection before any automatic migration.
         if meta.permissions().mode() & 0o022 != 0 {
             return Err(Error::new(ErrorKind::PermissionDenied, format!(
                 "default state directory {} was writable by other users; do not reuse it. Stop the remote service through its service manager, isolate the old directory, and start with a fresh private state directory. Migrate only trusted workspace records; see https://github.com/Zeus-Deus/codemux/blob/main/docs/security/remote-state-recovery.md",
@@ -219,8 +196,6 @@ fn ensure_stable_ancestors(dir: &std::path::Path) -> std::io::Result<()> {
                 next = Some(resolved);
                 break;
             }
-            // A sticky directory protects an entry owned by this user (or
-            // root), as /tmp does for a user-owned temporary directory.
             if !components.as_path().as_os_str().is_empty()
                 && meta.is_dir()
                 && meta.mode() & 0o022 != 0
@@ -240,19 +215,14 @@ fn ensure_stable_ancestors(dir: &std::path::Path) -> std::io::Result<()> {
     Err(Error::new(ErrorKind::InvalidInput, "too many state directory symlinks"))
 }
 
-/// Manifest file inside a given state-dir.
 pub fn manifest_path(state_dir: &std::path::Path) -> PathBuf {
     state_dir.join("manifest.json")
 }
 
-/// SQLite workspace registry inside a given state-dir.
 pub fn database_path(state_dir: &std::path::Path) -> PathBuf {
     state_dir.join("codemux.db")
 }
 
-/// Worktree storage root inside a given state-dir. The daemon checks
-/// each new workspace's worktree out under
-/// `<state_dir>/workspaces/<workspace_id>/`.
 pub fn workspaces_root(state_dir: &std::path::Path) -> PathBuf {
     state_dir.join("workspaces")
 }

@@ -36,17 +36,9 @@
 use std::fmt;
 use std::time::{Duration, Instant};
 
-/// Automatic reloads allowed within [`AUTO_RELOAD_WINDOW`] before recovery
-/// falls back to the manual shortcuts.
 pub const MAX_AUTO_RELOADS: usize = 3;
-/// Sliding window the auto-reload cap is counted over.
 pub const AUTO_RELOAD_WINDOW: Duration = Duration::from_secs(60);
-/// How long a reload may take to start a new page before it counts as
-/// stalled. Until then, further reload requests are ignored, so a held-down
-/// shortcut or a crash racing a key press reloads once.
 pub const RELOAD_STALL_TIMEOUT: Duration = Duration::from_secs(5);
-/// The always-available recovery shortcut. The keyboard-shortcuts page lists
-/// it as the `reloadInterface` entry in `src/lib/keybind-registry.ts`.
 pub const RECOVERY_SHORTCUT: &str = "Ctrl+Alt+R";
 /// How long one "renderer unresponsive" report counts. WebView2 repeats the
 /// report every few seconds while the renderer stays hung but never says
@@ -55,31 +47,21 @@ pub const RECOVERY_SHORTCUT: &str = "Ctrl+Alt+R";
 /// terminal long after the renderer came back.
 pub const UNRESPONSIVE_REPORT_TTL: Duration = Duration::from_secs(10);
 
-/// Short pause before an automatic reload, so WebKit finishes tearing down
-/// the dead process before a new one is spawned.
 #[cfg(target_os = "linux")]
 const AUTO_RELOAD_DELAY: Duration = Duration::from_millis(250);
 
-/// What the app knows about the web content process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RendererHealth {
     Healthy,
-    /// Alive but not answering the app process.
     Unresponsive,
-    /// Exited; the window shows nothing until a new page loads.
     Dead,
 }
 
-/// What asked for a reload. Only used for logs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trigger {
-    /// The renderer process died and auto-reload was allowed.
     Crash,
-    /// A reload shortcut on the main window.
     Shortcut,
-    /// `codemux reload-ui` over the control socket.
     ControlCommand,
-    /// The command palette's "Reload interface" entry.
     CommandPalette,
 }
 
@@ -94,24 +76,15 @@ impl fmt::Display for Trigger {
     }
 }
 
-/// A single operation on the webview. This is the whole vocabulary recovery
-/// has: nothing here can reach the backend, the PTY daemon, or an agent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WebviewOp {
-    /// Kill the web content process. The engine starts a fresh one on the
-    /// next load.
     TerminateRenderer,
-    /// Reload the page.
     Reload,
 }
 
-/// How to reload, given the renderer's health.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReloadMethod {
-    /// Plain page reload. A dead renderer is replaced by the engine itself.
     Reload,
-    /// The renderer is alive but stuck, and a hung process cannot run a
-    /// reload. Replace it first.
     RestartRenderer,
 }
 
@@ -124,22 +97,16 @@ impl ReloadMethod {
     }
 }
 
-/// A reload that [`RecoveryState::begin_reload`] approved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReloadPlan {
-    /// Matches the reload up with its stall check.
     pub id: u64,
     pub method: ReloadMethod,
 }
 
-/// What to do after the renderer process exited.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AutoReload {
-    /// Reload now.
     Reload,
-    /// The page crashed too often recently; wait for a manual reload.
     Paused,
-    /// The app terminated the renderer itself and is already reloading.
     NotNeeded,
 }
 
@@ -149,11 +116,8 @@ struct PendingReload {
     started: Instant,
 }
 
-/// Renderer health and reload bookkeeping for one webview. Lives on the UI
-/// thread; the platform adapters call into it from engine callbacks.
 #[derive(Debug, Default)]
 pub struct RecoveryState {
-    /// True from renderer exit until a new page commits.
     renderer_dead: bool,
     /// True while the engine reports the renderer as not answering. For
     /// engines that signal both directions (WebKit).
@@ -162,9 +126,7 @@ pub struct RecoveryState {
     /// engines that never report recovery (WebView2). Counts for
     /// [`UNRESPONSIVE_REPORT_TTL`].
     unresponsive_reported: Option<Instant>,
-    /// When recent automatic reloads ran, for the loop cap.
     auto_reloads: Vec<Instant>,
-    /// A reload that has not produced a new page yet.
     pending: Option<PendingReload>,
     next_id: u64,
 }
@@ -183,20 +145,14 @@ impl RecoveryState {
         }
     }
 
-    /// The engine says the renderer stopped or started answering again.
     pub fn set_responsive(&mut self, responsive: bool) {
         self.renderer_unresponsive = !responsive;
     }
 
-    /// The engine says the renderer is not answering, with no matching
-    /// "responsive again" signal to follow. Counts as unresponsive for
-    /// [`UNRESPONSIVE_REPORT_TTL`]; an ongoing hang keeps renewing it.
     pub fn report_unresponsive(&mut self, now: Instant) {
         self.unresponsive_reported = Some(now);
     }
 
-    /// The renderer process exited. `by_app` is true when the app terminated
-    /// it on purpose as part of a reload.
     pub fn renderer_terminated(&mut self, by_app: bool, now: Instant) -> AutoReload {
         self.renderer_dead = true;
         self.renderer_unresponsive = false;
@@ -204,7 +160,6 @@ impl RecoveryState {
         if by_app {
             return AutoReload::NotNeeded;
         }
-        // Whatever reload was in flight died with the process.
         self.pending = None;
         self.auto_reloads
             .retain(|at| now.saturating_duration_since(*at) < AUTO_RELOAD_WINDOW);
@@ -215,7 +170,6 @@ impl RecoveryState {
         AutoReload::Reload
     }
 
-    /// A new page committed, so a live renderer is showing it.
     pub fn page_committed(&mut self) {
         self.renderer_dead = false;
         self.renderer_unresponsive = false;
@@ -223,8 +177,6 @@ impl RecoveryState {
         self.pending = None;
     }
 
-    /// Approve a reload, or return `None` while an earlier one is still
-    /// starting.
     pub fn begin_reload(&mut self, now: Instant) -> Option<ReloadPlan> {
         if let Some(pending) = self.pending {
             if now.saturating_duration_since(pending.started) < RELOAD_STALL_TIMEOUT {
@@ -241,10 +193,6 @@ impl RecoveryState {
         Some(ReloadPlan { id, method })
     }
 
-    /// The stall timer for reload `id` fired. Returns true when that reload
-    /// never produced a new page, in which case the caller restarts the
-    /// renderer once. Clears the pending reload either way, so a stuck load
-    /// can never block later requests.
     pub fn reload_stalled(&mut self, id: u64) -> bool {
         match self.pending {
             Some(pending) if pending.id == id => {
@@ -256,7 +204,6 @@ impl RecoveryState {
     }
 }
 
-/// The keys the reload shortcuts care about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShortcutKey {
     R,
@@ -264,7 +211,6 @@ pub enum ShortcutKey {
     Other,
 }
 
-/// A key press on the main window, as the platform reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyPress {
     pub key: ShortcutKey,
@@ -274,22 +220,16 @@ pub struct KeyPress {
     pub logo: bool,
 }
 
-/// Whether the app handles a key press or the page gets it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyAction {
-    /// Let the page (and a focused terminal) receive the key.
     PassThrough,
-    /// Consume the key and reload the webview.
     Reload,
 }
 
-/// Ctrl+Alt+R, exactly.
 pub fn is_recovery_shortcut(press: KeyPress) -> bool {
     press.key == ShortcutKey::R && press.ctrl && press.alt && !press.shift && !press.logo
 }
 
-/// Ctrl+R (with or without Shift) or F5 without Ctrl. Alt and Super combos
-/// are left alone so they never collide with window-manager or app bindings.
 pub fn is_reload_key(press: KeyPress) -> bool {
     if press.alt || press.logo {
         return false;
@@ -301,8 +241,6 @@ pub fn is_reload_key(press: KeyPress) -> bool {
     }
 }
 
-/// Decide who handles a key press. `health` is only consulted for the
-/// browser reload keys, which the page owns while it is healthy.
 pub fn route_key(press: KeyPress, health: impl FnOnce() -> RendererHealth) -> KeyAction {
     if is_recovery_shortcut(press) {
         return KeyAction::Reload;
@@ -333,9 +271,6 @@ pub fn install<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
     }
 }
 
-/// Reload the window's page from the app process. Safe to call from any
-/// thread: the work is queued onto the UI thread, and a request that arrives
-/// while an earlier reload is still starting is dropped.
 pub fn request_reload<R: tauri::Runtime>(
     window: &tauri::WebviewWindow<R>,
     trigger: Trigger,
@@ -365,8 +300,6 @@ pub fn request_reload<R: tauri::Runtime>(
     }
 }
 
-/// Reload the main window's page from the command palette. Goes through the
-/// same native path as the recovery shortcut, so only the webview reloads.
 #[tauri::command]
 pub fn reload_interface<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<(), String> {
     use tauri::Manager;
@@ -376,11 +309,6 @@ pub fn reload_interface<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<(
     request_reload(&window, Trigger::CommandPalette)
 }
 
-/// The main page is being replaced (a reload, a recovery, a dev-server
-/// reload). Its terminal and chat channels die with it, but sending on them
-/// never fails — the frames just land nowhere — so the backend would keep
-/// feeding every one of them. Drop them before the new page attaches its
-/// own. Channels a connected web-remote browser opened are kept.
 pub fn release_page_subscribers<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     use tauri::Manager;
     let remote = app
@@ -404,7 +332,6 @@ pub fn release_page_subscribers<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     }
 }
 
-/// Recovery state per webview label, owned by the UI thread.
 #[cfg(any(target_os = "linux", windows))]
 mod registry {
     use super::RecoveryState;
@@ -533,9 +460,6 @@ mod linux {
         }
     }
 
-    /// Which reload key this is. Looks at the first keyboard layout too, the
-    /// way GTK accelerators do, so Ctrl+R still works on a Cyrillic or Greek
-    /// layout.
     fn shortcut_key(event: &gdk::EventKey) -> ShortcutKey {
         let key = classify(event.keyval());
         if key != ShortcutKey::Other || event.group() == 0 {
@@ -619,7 +543,6 @@ mod webview2 {
         GetKeyState, VK_CONTROL, VK_F5, VK_LMENU, VK_LWIN, VK_RMENU, VK_RWIN, VK_SHIFT,
     };
 
-    /// Virtual-key code of the R key (letters use their ASCII capital).
     const VK_R: u32 = b'R' as u32;
 
     pub(super) fn attach(label: String, controller: ICoreWebView2Controller) -> Result<(), String> {
@@ -635,14 +558,11 @@ mod webview2 {
                 };
                 let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
                 unsafe { args.KeyEventKind(&mut kind)? };
-                // Alt combos arrive as system keys.
                 if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
                     && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
                 {
                     return Ok(());
                 }
-                // Right Alt is AltGr on many layouts, where Ctrl+Alt+<key>
-                // types a character (AltGr+R is ® on US-International).
                 if key_down(VK_RMENU) {
                     return Ok(());
                 }
@@ -948,7 +868,6 @@ mod tests {
         assert_eq!(state.begin_reload(now).unwrap().method, ReloadMethod::RestartRenderer);
         state.page_committed();
 
-        // A hang that keeps being reported stays unresponsive.
         let mut state = RecoveryState::default();
         state.report_unresponsive(now);
         let renewed = now + UNRESPONSIVE_REPORT_TTL - Duration::from_secs(1);
@@ -956,8 +875,6 @@ mod tests {
         let later = now + UNRESPONSIVE_REPORT_TTL + Duration::from_secs(1);
         assert_eq!(state.health(later), RendererHealth::Unresponsive);
 
-        // Once the reports stop, the renderer has recovered and the page
-        // gets its Ctrl+R and F5 back.
         let recovered = renewed + UNRESPONSIVE_REPORT_TTL;
         assert_eq!(state.health(recovered), RendererHealth::Healthy);
         for key in [ctrl(ShortcutKey::R), bare(ShortcutKey::F5)] {
@@ -999,7 +916,6 @@ mod tests {
         let plan = state.begin_reload(now).unwrap();
         assert_eq!(plan.method, ReloadMethod::RestartRenderer);
 
-        // Terminating the renderer ourselves fires the exit callback.
         assert_eq!(state.renderer_terminated(true, now), AutoReload::NotNeeded);
         assert_eq!(state.begin_reload(now), None, "no second reload on top");
         assert!(state.reload_stalled(plan.id));
@@ -1027,7 +943,6 @@ mod tests {
         let at = now + Duration::from_secs(MAX_AUTO_RELOADS as u64);
         assert_eq!(state.renderer_terminated(false, at), AutoReload::Paused);
 
-        // Manual recovery still works while auto-reload is paused.
         assert_eq!(route_key(ctrl(ShortcutKey::R), || state.health(now)), KeyAction::Reload);
         assert!(state.begin_reload(at).is_some());
     }

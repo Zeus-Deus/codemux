@@ -38,7 +38,6 @@ use crate::mcp::protocol::{
     Response, RpcError, ServerInfo,
 };
 
-/// What `initialize` tells the client this server is for.
 pub const INSTRUCTIONS: &str =
     "codemux-remote manages folders, git worktrees and shells on this host. \
     Workspaces you register here appear under Devices in the Codemux app. It does not run Codemux \
@@ -50,8 +49,6 @@ const SERVER: ServerInfo = ServerInfo {
     version: env!("CARGO_PKG_VERSION"),
 };
 
-/// The daemon is on loopback, so a connection that takes longer than this
-/// is not coming.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 const NOT_RUNNING: &str = "codemux-remote serve isn't running on this host. Start it with \
@@ -66,14 +63,11 @@ pub fn run_stdio(state_dir: PathBuf) -> Result<(), String> {
     )
 }
 
-/// Answer newline-delimited JSON-RPC from `input` until EOF.
 fn serve(
     mut input: impl BufRead,
     mut output: impl Write,
     daemon: &mut Daemon,
 ) -> Result<(), String> {
-    // Bytes, not `String`: one line of invalid UTF-8 is a parse error the
-    // client hears about, not the end of the session.
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -92,13 +86,11 @@ fn serve(
     }
 }
 
-/// The reply to one line, if it needs one.
 fn handle_line(line: &[u8], daemon: &mut Daemon) -> Option<Response> {
     let message: Value = match serde_json::from_slice(line) {
         Ok(message) => message,
         Err(e) => return Some(Response::error(None, RpcError::parse_error(e))),
     };
-    // An envelope error still carries the id when it is readable.
     let id = message.get("id").and_then(RequestId::from_value);
     match protocol::parse(message) {
         Ok(Incoming::Request(request)) => {
@@ -143,7 +135,6 @@ fn tools_list() -> Value {
     json!({ "tools": tools })
 }
 
-/// Turn a daemon call into an MCP tool result.
 fn tool_result(outcome: CallOutcome) -> Result<Value, RpcError> {
     let (payload, is_error) = match outcome {
         CallOutcome::Answered { status, body } => {
@@ -168,37 +159,23 @@ fn tool_result(outcome: CallOutcome) -> Result<Value, RpcError> {
     Ok(protocol::text_with_status(text, is_error))
 }
 
-/// What came of one tool call through the daemon.
 #[derive(Debug)]
 enum CallOutcome {
     /// The daemon answered, with this HTTP status and JSON body.
     Answered { status: StatusCode, body: Value },
-    /// There is no daemon to call: no manifest, a dead pid, or a daemon
-    /// that refused the connection or the secret even from a fresh
-    /// manifest.
     Unavailable(String),
-    /// The call reached the daemon but no usable answer came back, such as
-    /// a timeout. The tool may have run, so it is not retried.
     Failed(String),
 }
 
-/// How one HTTP attempt ended.
 enum Sent {
     Answered {
         status: StatusCode,
         body: Value,
     },
-    /// The request never reached a tool: the connection was refused, or the
-    /// daemon refused the secret.
     NotReached,
     Failed(String),
 }
 
-/// The local daemon as last read from its manifest. Every `serve` start
-/// picks a new port and secret, and a host upgrade restarts it under
-/// running agents, so a refused or unreachable call reads the manifest
-/// again and retries once. Only connect errors and 401s retry: the
-/// request never reached a tool.
 struct Daemon {
     manifest_path: PathBuf,
     manifest: Option<Manifest>,
@@ -210,9 +187,6 @@ impl Daemon {
         let http = reqwest::blocking::Client::builder()
             .timeout(tools::CALL_TIMEOUT)
             .connect_timeout(CONNECT_TIMEOUT)
-            // A new loopback connection per call: a pooled one could outlive
-            // a daemon restart and break mid-request, where a new one is
-            // refused cleanly and retried.
             .pool_max_idle_per_host(0)
             .build()
             .map_err(|e| format!("build http client: {e}"))?;
@@ -224,8 +198,6 @@ impl Daemon {
     }
 
     fn call_tool(&mut self, name: &str, arguments: &Value) -> CallOutcome {
-        // At most two attempts: a stale cached manifest is dropped and read
-        // again; a manifest that was just read is not.
         loop {
             let (manifest, fresh) = match self.manifest() {
                 Ok(found) => found,
@@ -244,8 +216,6 @@ impl Daemon {
         }
     }
 
-    /// The cached manifest while its daemon's pid is alive, otherwise a
-    /// fresh read; `true` marks a fresh one.
     fn manifest(&mut self) -> Result<(Manifest, bool), String> {
         let state_dir = self
             .manifest_path
@@ -335,9 +305,6 @@ mod tests {
         assert!(daemon.manifest.is_none());
     }
 
-    /// A real daemon router on its own runtime. Stopping it shuts the
-    /// runtime down, which closes the listener and every open connection,
-    /// as a `serve` exit would.
     struct TestDaemon {
         runtime: Option<tokio::runtime::Runtime>,
         manifest: Manifest,
@@ -383,13 +350,6 @@ mod tests {
             }
         }
 
-        /// Returns once the port refuses connections, as after a `serve` exit.
-        /// Dropping the listener is not enough: a process another test is
-        /// spawning at that moment holds a copy of the socket until it execs,
-        /// and a connection queued on it then is reset instead of refused.
-        /// Only a refusal proves the socket is gone: an accepted connection,
-        /// a timeout from its full accept queue, or a reset as its last copy
-        /// closes mid-handshake means it was still open, so probe again.
         fn stop(mut self) {
             self.runtime
                 .take()
@@ -420,7 +380,6 @@ mod tests {
         }
     }
 
-    /// A state dir whose manifest names `daemon`, or none when `None`.
     fn state_dir(daemon: Option<&Manifest>) -> (TempDir, PathBuf) {
         let dir = private_test_dir();
         let path = config::manifest_path(dir.path());
@@ -489,7 +448,6 @@ mod tests {
     fn initialize_negotiates_the_protocol_version() {
         let (_dir, path) = state_dir(None);
         let mut daemon = Daemon::new(path).unwrap();
-        // vexis-agent offers 2024-11-05 and still gets it back.
         for offer in protocol::SUPPORTED_PROTOCOL_VERSIONS {
             assert_eq!(
                 initialize(&mut daemon, Some(offer))["protocolVersion"],
@@ -542,8 +500,6 @@ mod tests {
             assert!(text(&result).contains("isn't running"), "{}", text(&result));
         }
 
-        // A manifest that can't be read is reported as such, still as a
-        // tool result.
         let (_dir, path) = state_dir(None);
         std::fs::write(&path, "{").unwrap();
         let mut daemon = Daemon::new(path).unwrap();
@@ -574,7 +530,6 @@ mod tests {
         assert_eq!(result["isError"], json!(false), "{result}");
         assert_eq!(host(&result), json!("host-a"));
 
-        // A restart: a new port and secret, then the old daemon goes away.
         let second = TestDaemon::start("host-b", "secret-b");
         assert_ne!(second.manifest.endpoint, first.manifest.endpoint);
         manifest::write(&path, &second.manifest).unwrap();
@@ -599,7 +554,6 @@ mod tests {
         assert_eq!(result["isError"], json!(false), "{result}");
         assert_eq!(daemon.manifest.as_ref().unwrap().secret, "current");
 
-        // A manifest that is wrong when freshly read is not retried forever.
         manifest::write(
             &path,
             &Manifest {
@@ -636,15 +590,12 @@ mod tests {
             text(&result)
         );
 
-        // Successes are pretty JSON of `data`, with `isError` stated.
         let result = call(&mut daemon, "workspace_list", json!({}));
         assert_eq!(result["isError"], json!(false));
         assert_eq!(text(&result), "{\n  \"workspaces\": []\n}");
         running.stop();
     }
 
-    /// The stdio loop answers requests in order, skips notifications and
-    /// blank lines, reports bad lines and keeps reading.
     #[test]
     fn stdio_answers_requests_and_keeps_reading_after_bad_lines() {
         let (_dir, path) = state_dir(None);

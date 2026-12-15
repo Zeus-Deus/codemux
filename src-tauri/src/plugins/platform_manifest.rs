@@ -1,4 +1,3 @@
-//! Static v1 contracts. Inspection never imports a plugin or silently drops requirements.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -177,7 +176,6 @@ impl PlatformManifest {
         {
             return Err("Plugin id, name or semantic version is invalid".into());
         }
-        // Future schemas remain inspectable. Their declarations never become executable on v1.
         if manifest.api_version != API_VERSION {
             return Ok(manifest);
         }

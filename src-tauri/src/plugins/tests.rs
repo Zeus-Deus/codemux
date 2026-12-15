@@ -111,7 +111,6 @@ fn linked_plugin_folder_is_readable_and_removal_unlinks_only() {
 
     paths::remove_plugin_dir(tmp.path(), "linked").unwrap();
     assert!(!tmp.path().join("linked").exists());
-    // The link target survives.
     assert!(checkout.path().join(ENTRY_FILE).is_file());
 }
 
@@ -187,7 +186,6 @@ fn safe_mode_follows_the_loading_marker() {
     let clean = registry::SafeMode::detect(tmp.path(), None);
     assert!(!clean.status().paused);
     clean.begin_loading().unwrap();
-    // Next launch finds the marker: paused.
     let crashed = registry::SafeMode::detect(tmp.path(), None);
     assert!(crashed.status().paused);
     assert!(crashed.status().reason.unwrap().contains("didn't finish starting"));
@@ -195,13 +193,10 @@ fn safe_mode_follows_the_loading_marker() {
     assert!(!crashed.status().paused);
     crashed.startup_ok().unwrap();
     assert!(!registry::SafeMode::detect(tmp.path(), None).status().paused);
-    // A registry error pauses too.
     let broken = registry::SafeMode::detect(tmp.path(), Some("file is not a database"));
     assert!(broken.status().reason.unwrap().contains("registry"));
 }
 
-/// The chat tap is off by default and builds no payload while off; the
-/// global flag is shared, so this one test drives the whole on/off cycle.
 #[test]
 fn chat_event_tap_emits_nothing_while_off() {
     use crate::agent_provider::{ProviderKind, ProviderRuntimeEvent, ThreadId};
@@ -233,7 +228,6 @@ fn chat_event_tap_emits_nothing_while_off() {
     tap::set_enabled(false);
     assert!(tap::payload(Some(&thread), &event).is_none());
 
-    // Emitting through a real (mock) app while off reaches no listener.
     let app = tauri::test::mock_app();
     let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let seen = hits.clone();

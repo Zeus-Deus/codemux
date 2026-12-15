@@ -1,6 +1,3 @@
-//! Tauri commands for plugins. Desktop-only: the web remote denies every
-//! `plugins_*` command before dispatch (web_remote/dispatch.rs).
-
 use super::{
     catalog::{CatalogCache, CatalogView},
     install::{self, Existing},
@@ -18,12 +15,9 @@ use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 #[derive(Default)]
 pub struct PluginsState {
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
-    /// Opened on first use; an open error is kept and puts the launch in
-    /// safe mode instead of failing every call.
     registry: OnceLock<Result<Registry, String>>,
     safe_mode: OnceLock<SafeMode>,
     catalog: CatalogCache,
-    /// One install/update/remove at a time.
     installing: tokio::sync::Mutex<()>,
 }
 
@@ -38,8 +32,6 @@ impl PluginsState {
         })
     }
 
-    /// The catalog without the network: the persisted copy from the last
-    /// fetch, else the bundled one.
     fn catalog_now(&self) -> super::catalog::Catalog {
         if let Ok(registry) = self.registry() {
             if let Ok(Some(json)) = registry.meta(CATALOG_META_KEY) {
@@ -51,11 +43,6 @@ impl PluginsState {
         self.catalog.current().catalog
     }
 
-    /// The catalog, re-fetched when due. Every caller goes through here, so
-    /// a successful fetch is always persisted, and a changed blocklist always
-    /// makes the renderer rescan, which disables a newly blocked plugin at
-    /// once (whoever triggered the fetch: Settings, install, the startup
-    /// check).
     async fn catalog_fresh<R: Runtime>(&self, app: &AppHandle<R>, force: bool) -> CatalogView {
         let before = self.catalog_now().blocked;
         let view = self.catalog.get(force).await;
@@ -101,7 +88,6 @@ pub(crate) fn root() -> Result<PathBuf, String> {
 #[serde(rename_all = "camelCase")]
 pub struct PluginsRoot {
     pub path: String,
-    /// `CODEMUX_DISABLE_PLUGINS=1`: the renderer loads nothing.
     pub disabled_by_env: bool,
 }
 
@@ -122,9 +108,6 @@ pub async fn plugins_list<R: Runtime>(
     gui(&app)?;
     let root = root()?;
     let catalog = state.catalog_now();
-    // Tidy what an interrupted install left behind, but never while an
-    // install, update or remove is running: its staging folder and backup
-    // are live then. Skipped now, it runs on a later listing.
     if let Ok(_quiet) = state.installing.try_lock() {
         let root = root.clone();
         tauri::async_runtime::spawn_blocking(move || install::recover(&root))
@@ -133,7 +116,6 @@ pub async fn plugins_list<R: Runtime>(
     }
     tauri::async_runtime::spawn_blocking(move || {
         let mut entries = super::list(&root).map_err(|e| e.to_string())?;
-        // Blocked ids or commits are disabled at load, with the reason shown.
         for entry in &mut entries {
             let sha = entry.marker.as_ref().map(|m| m.sha.as_str());
             if let Some(reason) = catalog.blocked_reason(&entry.id, sha) {
@@ -155,7 +137,6 @@ pub async fn plugins_read_source<R: Runtime>(app: AppHandle<R>, id: String) -> R
         .map_err(|e| e.to_string())?
 }
 
-/// Start the root watcher (idempotent). Emits `plugins_changed { id }`.
 #[tauri::command]
 pub fn plugins_watch<R: Runtime>(app: AppHandle<R>, state: State<'_, PluginsState>) -> Result<(), String> {
     gui(&app)?;
@@ -172,8 +153,6 @@ pub fn plugins_watch<R: Runtime>(app: AppHandle<R>, state: State<'_, PluginsStat
     })
     .map_err(|e| format!("Cannot watch the plugins folder: {e}"))?;
     *slot = Some(watcher);
-    // Re-check the catalog's blocklist in the background, never during
-    // startup. A new block makes the renderer rescan, which disables it.
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(30)).await;
@@ -183,7 +162,6 @@ pub fn plugins_watch<R: Runtime>(app: AppHandle<R>, state: State<'_, PluginsStat
     Ok(())
 }
 
-/// Open the plugins folder in the system file manager.
 #[tauri::command]
 pub fn plugins_reveal_root<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
     gui(&app)?;
@@ -200,14 +178,10 @@ pub fn plugins_get_decisions<R: Runtime>(
     gui(&app)?;
     match state.registry() {
         Ok(registry) => registry.decisions(),
-        // Safe mode reports the problem; an empty map lets bundled plugins
-        // fall back to their defaults.
         Err(_) => Ok(BTreeMap::new()),
     }
 }
 
-/// Written only by Settings → Plugins. The SDK has no verb for this, so one
-/// plugin can't switch another.
 #[tauri::command]
 pub fn plugins_set_enabled<R: Runtime>(
     app: AppHandle<R>,
@@ -228,7 +202,6 @@ pub fn plugins_safe_mode_status<R: Runtime>(
     Ok(state.safe_mode().status())
 }
 
-/// `phase`: `"loading"` before activation, `"ok"` once the app has stayed up.
 #[tauri::command]
 pub fn plugins_startup_checkpoint<R: Runtime>(
     app: AppHandle<R>,
@@ -253,8 +226,6 @@ pub fn plugins_resume<R: Runtime>(app: AppHandle<R>, state: State<'_, PluginsSta
     Ok(())
 }
 
-/// Turn the chat event tap on (first `host.chat.onEvent` subscriber) or off
-/// (last one gone). See `plugins/tap.rs`.
 #[tauri::command]
 pub fn plugins_set_event_tap<R: Runtime>(app: AppHandle<R>, on: bool) -> Result<(), String> {
     gui(&app)?;
@@ -262,10 +233,6 @@ pub fn plugins_set_event_tap<R: Runtime>(app: AppHandle<R>, on: bool) -> Result<
     Ok(())
 }
 
-// ── chat: status and compaction (host.chat) ───────────────────────────
-
-/// `host.chat.getStatus(threadId)`: what the thread's live session is doing,
-/// or `null` when it has none.
 #[tauri::command]
 pub async fn plugins_chat_status<R: Runtime>(
     app: AppHandle<R>,
@@ -283,9 +250,6 @@ pub struct CompactionRequest {
     pub reason: Option<String>,
 }
 
-/// `host.chat.requestCompaction(threadId)`: compact an idle Claude chat now.
-/// The app owns every safety rule (see `claude/idle_compaction.rs`); a
-/// refusal is a normal answer, not an error.
 #[tauri::command]
 pub async fn plugins_chat_request_compaction<R: Runtime>(
     app: AppHandle<R>,
@@ -300,9 +264,6 @@ pub async fn plugins_chat_request_compaction<R: Runtime>(
     )
 }
 
-// ── catalog, install, update, remove ──────────────────────────────────
-
-/// The catalog (bundled copy until the first fetch; re-fetched every 24 h).
 #[tauri::command]
 pub async fn plugins_catalog<R: Runtime>(
     app: AppHandle<R>,
@@ -313,7 +274,6 @@ pub async fn plugins_catalog<R: Runtime>(
     Ok(state.catalog_fresh(&app, refresh.unwrap_or(false)).await)
 }
 
-/// What the install dialog shows before anything is written.
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallPreview {
@@ -326,7 +286,6 @@ pub struct InstallPreview {
     pub sha: String,
     pub subdir: Option<String>,
     pub tier: String,
-    /// Set when this replaces an existing install (the installed commit).
     pub replaces: Option<String>,
 }
 
@@ -343,8 +302,6 @@ fn blocked_check(catalog: &super::catalog::Catalog, id: &str, sha: &str) -> Resu
     }
 }
 
-/// Adds what the user can do when the commit's origin could not be confirmed
-/// within the search limit; other errors pass through unchanged.
 fn provenance_hint(error: String, hint: &str) -> String {
     if error.starts_with(install::PROVENANCE_UNCONFIRMED) {
         format!("{error} {hint}")
@@ -420,7 +377,6 @@ fn finish_plan(
         name: Some(name.clone()),
         description: fetched.meta.description.clone(),
     };
-    // Only an update of the same plugin keeps the user's on/off decision.
     if let Some(installed) = &installed {
         install::check_replacement(&id, installed, &marker)?;
     }
@@ -443,20 +399,15 @@ fn finish_plan(
     })
 }
 
-/// Where to install from: a GitHub URL (optionally a ref) or a catalog id.
 #[derive(serde::Deserialize, Clone)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum InstallSource {
     Git { url: String, git_ref: Option<String> },
     Catalog { id: String },
-    /// The update of an installed plugin: same source, newest commit
-    /// (catalog: the catalog's pinned commit).
     Update { id: String },
 }
 
 fn plan_for(root: &std::path::Path, catalog: &super::catalog::Catalog, source: &InstallSource) -> Result<Plan, String> {
-    // Every source in this legacy installer resolves through a network Git
-    // repository, including catalog updates. Refuse before creating one.
     super::require_bounded_network_git_install()?;
     match source {
         InstallSource::Git { url, git_ref } => plan_git(root, catalog, url, git_ref.as_deref()),
@@ -488,7 +439,6 @@ fn plan_for(root: &std::path::Path, catalog: &super::catalog::Catalog, source: &
     }
 }
 
-/// Resolve the source to one commit and describe it, without writing.
 #[tauri::command]
 pub async fn plugins_preview_install<R: Runtime>(
     app: AppHandle<R>,
@@ -504,9 +454,6 @@ pub async fn plugins_preview_install<R: Runtime>(
         .map_err(|e| e.to_string())?
 }
 
-/// Install exactly the previewed commit. The plugin starts off unless
-/// `enable` (the dialog's "Install and turn on"). A different commit than the
-/// preview showed (the branch moved) is refused, so the dialog never lies.
 #[tauri::command]
 pub async fn plugins_install<R: Runtime>(
     app: AppHandle<R>,
@@ -537,8 +484,6 @@ pub async fn plugins_install<R: Runtime>(
             .await
             .map_err(|e| e.to_string())??;
     }
-    // A new install starts off (or on, from "Install and turn on"); an update
-    // keeps the user's decision.
     if let Ok(registry) = state.registry() {
         if !is_update || enable {
             registry.set_enabled(&id, enable)?;
@@ -548,8 +493,6 @@ pub async fn plugins_install<R: Runtime>(
     Ok(plan.preview)
 }
 
-/// Remove an installed or Local disk plugin. A linked folder is unlinked,
-/// never its target. Bundled plugins have no folder and can't be removed.
 #[tauri::command]
 pub async fn plugins_remove<R: Runtime>(
     app: AppHandle<R>,
@@ -635,8 +578,6 @@ mod tests {
             let error = plan(root.path(), other, repo).err().expect("another source must not be an update");
             assert!(error.contains("this install is from") && error.contains("Remove it first"), "{error}");
 
-            // Git: another repository declaring the id is refused. Catalog: the
-            // entry is the same plugin even after its repository moves.
             let moved = plan(root.path(), source, "https://github.com/fork/hello");
             if source == "git" {
                 let error = moved.err().unwrap();

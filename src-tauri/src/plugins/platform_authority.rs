@@ -1,4 +1,3 @@
-//! Callers originate at a trusted transport, independently of plugin-selected targets.
 use super::{platform_manifest::PlatformManifest, platform_store::InstallationRecord};
 use crate::agent_control::{ControlAccess, ControlCaller};
 
@@ -14,7 +13,6 @@ pub struct PlatformCaller {
     pub(crate) cancellation: Option<super::platform_runtime::RuntimeCancellation>,
 }
 impl PlatformCaller {
-    /// Must only be called with host-verified identity, never decoded from plugin arguments.
     pub fn new(
         installation_id: String,
         generation: String,
@@ -69,7 +67,6 @@ impl PlatformCaller {
     pub fn generation(&self) -> &str {
         &self.generation
     }
-    /// An agent's identity can never be replaced by a UI/context target.
     pub fn source_thread_id(&self) -> Option<&str> {
         match &self.control.identity {
             crate::agent_control::CallerPrincipal::Thread { thread_id, .. } => Some(thread_id),

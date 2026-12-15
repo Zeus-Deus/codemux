@@ -21,15 +21,11 @@ use serde_json::{json, Value};
 use super::workspace::{WorkspaceError, WorkspaceStore};
 use crate::project_identity::{canonical_remote, git_canonical_remote, remote_host_path};
 
-/// `project ensure` result. Field names are the CLI's stdout contract.
 #[derive(Debug, Clone, Serialize)]
 pub struct EnsuredProject {
-    /// Absolute path of the checkout on this host.
     pub path: String,
-    /// True when this call cloned it.
     pub cloned: bool,
     pub default_branch: Option<String>,
-    /// The branch currently checked out, `None` when HEAD is detached.
     pub branch: Option<String>,
     pub project_uid: String,
     pub canonical_remote: String,
@@ -68,7 +64,6 @@ pub fn validate_remote_url(url: &str) -> Result<(), String> {
     }
 }
 
-/// The repo name from a remote (`git@github.com:acme/App.git` → `App`).
 pub fn project_name_from_remote(url: &str) -> Option<String> {
     remote_host_path(url)?
         .rsplit('/')
@@ -77,10 +72,6 @@ pub fn project_name_from_remote(url: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// The https form of a github.com / gitlab.com remote, for one retry when
-/// the given URL fails to clone — typically an ssh URL on a device with no
-/// key for that forge. Works for public repos and for devices set up with
-/// `gh` or a credential helper. `None` for other forges and https input.
 pub fn https_fallback_url(url: &str) -> Option<String> {
     if url.to_ascii_lowercase().starts_with("https://") {
         return None;
@@ -95,13 +86,6 @@ pub fn https_fallback_url(url: &str) -> Option<String> {
     }
 }
 
-/// `project ensure`: this host's checkout of the project at `remote_url`.
-///
-/// Looks for an existing checkout whose origin is the same repo — first in
-/// the workspace registry (`store`), then under `~/.codemux/projects/` —
-/// and otherwise clones into `~/.codemux/projects/<name>-<uid8>`. A new or
-/// unregistered checkout is recorded in `store` (best-effort) so the
-/// desktop's inventory poller lists it. `home` is injected for tests.
 pub fn ensure_project(
     home: &Path,
     store: Option<&WorkspaceStore>,
@@ -112,9 +96,6 @@ pub fn ensure_project(
     validate_remote_url(url)?;
     let canonical =
         canonical_remote(url).ok_or_else(|| format!("\"{url}\" doesn't look like a git URL"))?;
-    // The desktop keys a checkout with this remote the same way
-    // (`project_uid_for(git_canonical_remote(root), root)`), so the host's
-    // copy groups with the desktop's project.
     let project_uid = crate::project_identity::project_uid(&canonical);
     let name = name
         .map(str::trim)
@@ -164,15 +145,10 @@ pub fn ensure_project(
     })
 }
 
-/// A checkout of `canonical` on disk: a repo root (`.git` directory, not a
-/// worktree's `.git` file) whose origin is that repo.
 fn is_checkout_of(path: &Path, canonical: &str) -> bool {
     path.join(".git").is_dir() && git_canonical_remote(path).as_deref() == Some(canonical)
 }
 
-/// The registry's checkout of the project, preferring its `main` (root)
-/// row over a worktree row's `project_root`. Rows are only hints: the path
-/// must still be a checkout of the same remote.
 fn find_registered_checkout(
     store: &WorkspaceStore,
     project_uid: &str,
@@ -202,9 +178,6 @@ fn find_registered_checkout(
         .find(|path| is_checkout_of(path, canonical))
 }
 
-/// A checkout of `canonical` among the folders in `projects_dir`, trying
-/// the conventional `preferred` folder first. Skips dot-folders, which are
-/// in-progress clones.
 fn find_checkout_in(projects_dir: &Path, canonical: &str, preferred: &Path) -> Option<PathBuf> {
     if is_checkout_of(preferred, canonical) {
         return Some(preferred.to_path_buf());
@@ -221,10 +194,6 @@ fn find_checkout_in(projects_dir: &Path, canonical: &str, preferred: &Path) -> O
         .find(|path| is_checkout_of(path, canonical))
 }
 
-/// Clone `url` to `target` through a sibling temp folder, so a half-done
-/// clone never sits at `target` where a later scan would take it for a
-/// checkout. Returns false when a concurrent ensure won the race and
-/// `target` is already a checkout of the same repo.
 fn clone_project(url: &str, canonical: &str, target: &Path) -> Result<bool, String> {
     let occupied = std::fs::read_dir(target)
         .map(|mut entries| entries.next().is_some())
@@ -279,11 +248,6 @@ fn clone_project(url: &str, canonical: &str, target: &Path) -> Result<bool, Stri
     }
 }
 
-/// The https URL and time left for retrying a failed clone. Both attempts
-/// share one `deadline`, so the desktop waiting on `project ensure` can
-/// outlast them. `None` when the URL has no https form, or when the first
-/// attempt used up the deadline: that was a timeout, and a slow link
-/// isn't what the retry is for.
 fn https_retry(url: &str, deadline: Instant, now: Instant) -> Option<(String, Duration)> {
     let left = deadline
         .checked_duration_since(now)
@@ -291,17 +255,12 @@ fn https_retry(url: &str, deadline: Instant, now: Instant) -> Option<(String, Du
     Some((https_fallback_url(url)?, left))
 }
 
-/// Remove temp clone folders (`<prefix><pid>`) left by an ensure that was
-/// killed mid-clone. A folder whose pid is still running belongs to a
-/// concurrent ensure and is left alone.
 fn remove_abandoned_clones(parent: &Path, prefix: &str) {
     let Ok(entries) = std::fs::read_dir(parent) else {
         return;
     };
     for entry in entries.filter_map(Result::ok) {
         let name = entry.file_name();
-        // Parsed as a positive pid_t: 0 or a negative value would make the
-        // liveness probe ask about a whole process group instead.
         let Some(pid) = name
             .to_str()
             .and_then(|n| n.strip_prefix(prefix))
@@ -316,11 +275,6 @@ fn remove_abandoned_clones(parent: &Path, prefix: &str) {
     }
 }
 
-/// Record the project root so the desktop's inventory poller lists it and
-/// the next ensure finds it without a scan. A `main` row whose folder is
-/// gone would win `create`'s one-root-per-project collapse (earliest
-/// wins), so those rows are dropped first. Registry rows only; no files
-/// are touched.
 fn register_root(
     store: &WorkspaceStore,
     project_uid: &str,
@@ -340,10 +294,6 @@ fn register_root(
     Ok(())
 }
 
-/// `worktree_create` tool arguments for `worktree create`. The branch is
-/// attached when it already exists locally or on origin (so a thread can
-/// pick up a branch pushed from another device) and created otherwise,
-/// off `base` or the repo's default branch.
 pub fn worktree_create_args(
     repo: &Path,
     branch: &str,
@@ -384,9 +334,6 @@ pub fn worktree_create_args(
     Ok(args)
 }
 
-/// Shape a `worktree_create` tool result (from the daemon or in-process)
-/// into the `worktree create` contract:
-/// `{"path","branch","repo_root","created"}`.
 pub fn worktree_create_output(data: &Value) -> Result<Value, String> {
     let missing = |field: &str| format!("worktree_create returned no {field}");
     let workspace = data.get("workspace").ok_or_else(|| missing("workspace"))?;
@@ -398,7 +345,6 @@ pub fn worktree_create_output(data: &Value) -> Result<Value, String> {
         .and_then(Value::as_str)
         .or_else(|| field("project_root"))
         .ok_or_else(|| missing("repo_root"))?;
-    // Daemons older than the `created` flag always reported a new worktree.
     let created = data.get("created").and_then(Value::as_bool).unwrap_or(true);
     Ok(json!({
         "path": path,
@@ -429,7 +375,6 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
-    /// A bare "origin" with one commit on `main`, addressed by file:// URL.
     fn bare_origin(root: &Path) -> (PathBuf, String) {
         let seed = root.join("seed");
         std::fs::create_dir_all(&seed).unwrap();
@@ -583,7 +528,6 @@ mod tests {
             "a full checkout, not --no-checkout"
         );
 
-        // Registered as the project's root, with the uid the desktop uses.
         let rows = store.list().unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].path, first.path);
@@ -604,7 +548,6 @@ mod tests {
         let store = open_store(state.path());
         let (_bare, url) = bare_origin(root.path());
 
-        // A checkout pushed earlier under a different folder name.
         let projects = home.path().join(".codemux/projects");
         std::fs::create_dir_all(&projects).unwrap();
         let existing = projects.join("my-app");
@@ -655,7 +598,6 @@ mod tests {
         let store = open_store(state.path());
         let (_bare, url) = bare_origin(root.path());
 
-        // A root registered earlier whose folder has since been deleted.
         let gone = root.path().join("gone");
         git(
             root.path(),
@@ -782,7 +724,6 @@ mod tests {
             false
         );
 
-        // Pushed from another device after this clone was made.
         git(&bare, &["branch", "from-elsewhere", "main"]);
         assert_eq!(
             worktree_create_args(&repo, "from-elsewhere", None).unwrap()["new_branch"],
@@ -820,7 +761,6 @@ mod tests {
             json!({ "path": "/h/.codemux/worktrees/app/x", "branch": "x", "repo_root": "/h/app", "created": false })
         );
 
-        // An older daemon: no repo_root / created fields.
         let old = json!({ "workspace": { "path": "/p", "branch": "b", "project_root": "/r" } });
         let out = worktree_create_output(&old).unwrap();
         assert_eq!(out["repo_root"], "/r");

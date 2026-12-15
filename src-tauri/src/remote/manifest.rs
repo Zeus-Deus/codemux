@@ -1,19 +1,3 @@
-//! Manifest file — single source of truth for the daemon's local
-//! endpoint and bearer secret.
-//!
-//! On daemon boot, `serve` writes `<state_dir>/manifest.json`
-//! containing the endpoint URL it bound, a freshly generated 32-byte
-//! bearer secret, its pid, and the host id. Every other piece of code
-//! (the MCP subcommand, the desktop's eventual `--host` SSH tunnel,
-//! `serve status`) reads this file to find out where the daemon is
-//! and what secret to present.
-//!
-//! File mode is `0600` and the containing directory is `0700` —
-//! same-user filesystem trust, matching `gh`/`ssh-agent`/`docker`
-//! conventions. On a single-user VPS this is the right level. On
-//! multi-tenant hosts the user is expected to put `<state_dir>` on
-//! a per-user-mode mount.
-
 use std::path::Path;
 
 use rand::RngCore;
@@ -21,20 +5,12 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Manifest {
-    /// e.g. `http://127.0.0.1:54231`
     pub endpoint: String,
-    /// 32-byte bearer secret encoded as URL-safe base64 (no padding).
-    /// Every HTTP request to the daemon must carry this as
-    /// `Authorization: Bearer <secret>`.
     pub secret: String,
-    /// Daemon PID. `serve status` uses this to check liveness.
     pub pid: u32,
     /// RFC 3339 UTC timestamp of when the daemon booted.
     pub started_at: String,
-    /// Stable host identifier (currently `hostname()`).
     pub host_id: String,
-    /// Owner identity if known. Always `None` in v1 — populated when
-    /// a future cloud relay forwards an authenticated user identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_id: Option<String>,
 }
@@ -52,9 +28,6 @@ impl Manifest {
     }
 }
 
-/// Write the manifest atomically to disk with mode 0600 and ensure
-/// the parent directory is mode 0700. Replaces any existing file at
-/// that path.
 pub fn write(path: &Path, manifest: &Manifest) -> Result<(), String> {
     let parent = path.parent().ok_or_else(|| {
         "manifest path has no parent directory".to_string()
@@ -68,8 +41,6 @@ pub fn write(path: &Path, manifest: &Manifest) -> Result<(), String> {
     let payload = serde_json::to_vec_pretty(manifest)
         .map_err(|e| format!("serialise manifest: {e}"))?;
 
-    // The unique 0600 file and final rename are both relative to the same
-    // verified directory handle. A stale legacy temp symlink is never opened.
     use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
     use cap_std::fs::{OpenOptions, OpenOptionsExt};
     use std::io::Write;
@@ -121,8 +92,6 @@ pub fn read(path: &Path) -> Result<Option<Manifest>, String> {
         return Ok(None);
     };
     let mut options = OpenOptions::new();
-    // Opening a FIFO for reading blocks until a writer connects. Reject it
-    // from the opened handle without letting an invalid manifest stall CLI.
     options
         .read(true)
         .follow(FollowSymlinks::No)
@@ -154,8 +123,6 @@ pub fn read(path: &Path) -> Result<Option<Manifest>, String> {
         .map_err(|e| format!("parse manifest: {e}"))
 }
 
-/// Remove the manifest if present. Used on clean shutdown so a stale
-/// manifest doesn't outlive the daemon.
 pub fn remove(path: &Path) -> Result<(), String> {
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
@@ -164,9 +131,6 @@ pub fn remove(path: &Path) -> Result<(), String> {
     }
 }
 
-/// Check whether a given pid is alive on this host. Used to decide
-/// whether an existing manifest belongs to a still-running daemon
-/// (singleton check) or is just leftover from a crash.
 pub fn pid_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
@@ -226,7 +190,6 @@ mod tests {
     fn write_read_and_remove_an_owner_only_manifest() {
         let dir = private_tempdir();
         let path = dir.path().join("manifest.json");
-        // Removing a non-existent manifest is fine.
         remove(&path).unwrap();
         let manifest = Manifest::new("http://127.0.0.1:1234".into(), "test-host".into());
         write(&path, &manifest).unwrap();
@@ -339,8 +302,6 @@ mod tests {
     #[test]
     fn pid_alive_only_for_running_processes() {
         assert!(pid_alive(std::process::id()), "our own pid must be alive");
-        // PID 0 would mean "all processes in our pgroup" to kill(0, 0); pick
-        // a value that's almost certainly not in use instead.
         assert!(!pid_alive(i32::MAX as u32 - 1));
     }
 }

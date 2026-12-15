@@ -1,6 +1,3 @@
-//! Native launch acceptance: real core receipts, temporary Git checkouts, fake agents.
-//! Register as `plugins::platform_acceptance_tests`; every test isolates process-wide paths.
-
 use super::{
     platform::PlatformService,
     platform_authority::PlatformCaller,
@@ -38,8 +35,6 @@ async fn platform_native_launcher_explicit_mode_replaces_inherited_portable_mode
     }
     let f = Fixture::new().await;
     let mut request = f.request("launcher-native-mode");
-    // Execute the shipped example's normalization, then admit its actual output
-    // through the native workflow, whose modes are mutually exclusive.
     let output = Command::new("node")
         .args([
             "--input-type=module",
@@ -147,8 +142,6 @@ impl Fixture {
         let provider = Arc::new(MockAgentProvider::new(ProviderKind::Claude));
         let (app, root, workspace, _) =
             crate::agent_control::guard_tests::fixture(provider.clone(), SOURCE).await;
-        // The shared fixture adds its workspace to AppStateStore's bootstrap
-        // terminal workspace. Keep this fixture's open-project set exact.
         let state = app.state::<AppStateStore>();
         for bootstrap in state.snapshot().workspaces {
             if bootstrap.workspace_id.0 != workspace {
@@ -260,8 +253,6 @@ impl Fixture {
         }
     }
 
-    /// Provider ACK gates prove dispatch happened. Yield only to let that same
-    /// core task persist its terminal receipt; no elapsed-time correctness assertion.
     async fn settled(&self, receipt: &Value) -> Value {
         tokio::time::timeout(Duration::from_secs(15), async {
             loop {
@@ -379,8 +370,6 @@ async fn platform_native_create_dispatches_exact_selection_and_replays_after_gen
         .consent(INSTALLATION, "package-two", updated.grants)
         .unwrap();
     f.platform = PlatformService::open(f.root.path().join("platform"));
-    // A stale caller arriving first after restart cannot poison the current
-    // generation's watch registry or force a second native admission.
     assert!(f
         .create(&original, request.clone())
         .await
@@ -807,11 +796,6 @@ async fn platform_native_launch_authority_is_checked_before_checkout_or_provider
     }
 }
 
-/// `plugin_invoke` carries an outside client's authority into the plugin's
-/// host calls. A checkout removal holds the lifecycle lock for as long as its
-/// delete takes; a worktree create queued behind it must ask for that
-/// authority again once it gets the lock, since revoking a grant does not end
-/// a plugin invocation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn platform_native_worktree_revoked_while_queued_on_the_lifecycle_lock_checks_out_nothing() {
     if isolated(
@@ -840,7 +824,6 @@ async fn platform_native_worktree_revoked_while_queued_on_the_lifecycle_lock_che
     let revoker = {
         let (app, repo, path) = (f.app.handle().clone(), f.root.path().to_path_buf(), path.clone());
         tokio::spawn(async move {
-            // The create freezes its base ref, then waits for the lock.
             tokio::time::timeout(Duration::from_secs(10), async {
                 while git(&repo, &["for-each-ref", "refs/codemux/plugin-worktrees/"]).is_empty() {
                     tokio::time::sleep(Duration::from_millis(10)).await;
@@ -870,9 +853,6 @@ async fn platform_native_worktree_revoked_while_queued_on_the_lifecycle_lock_che
     crate::agent_control::tests::connector_off(&f.app);
 }
 
-/// A plugin worktree's setup scripts run on after the invocation that made it
-/// ended, which cancels its caller. They still stop once the plugin, or the
-/// connector client that invoked it, loses its grant.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn platform_worktree_setup_outlives_the_invocation_but_not_the_grants() {
     if isolated("platform_worktree_setup_outlives_the_invocation_but_not_the_grants") {
@@ -899,7 +879,6 @@ async fn platform_worktree_setup_outlives_the_invocation_but_not_the_grants() {
         checkpoint.background().check().unwrap();
     }
 
-    // The invocation returned.
     invocation.cancel();
     for checkpoint in [&by_plugin, &by_connector] {
         assert!(checkpoint.check().unwrap_err().starts_with("cancelled:"));
@@ -915,14 +894,12 @@ async fn platform_worktree_setup_outlives_the_invocation_but_not_the_grants() {
     assert!(refusal.starts_with("grant_revoked:"), "{refusal}");
     by_plugin.background().check().unwrap();
 
-    // Disabling the plugin moves it to a new generation.
     f.platform.set_enabled(INSTALLATION, false).unwrap();
     let refusal = by_plugin.background().check().unwrap_err();
     assert!(refusal.starts_with("stale_generation:"), "{refusal}");
     crate::agent_control::tests::connector_off(&f.app);
 }
 
-/// How each setup ends, as the desktop is told: (event, payload).
 fn setup_outcomes(f: &Fixture) -> mpsc::UnboundedReceiver<(&'static str, Value)> {
     let (sender, receiver) = mpsc::unbounded_channel();
     for name in ["workspace-setup-failed", "workspace-setup-complete"] {
@@ -934,11 +911,6 @@ fn setup_outcomes(f: &Fixture) -> mpsc::UnboundedReceiver<(&'static str, Value)>
     receiver
 }
 
-/// A paired device invokes a plugin action that creates a worktree, then
-/// goes away while the new worktree's setup waits to start. A device that
-/// only disconnected leaves its setup running, as the setup outlives the
-/// call; one revoked in Settings, or Remote Access turned off, starts no
-/// setup command.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn platform_worktree_setup_stops_once_its_paired_device_is_revoked() {
     if isolated("platform_worktree_setup_stops_once_its_paired_device_is_revoked") {
@@ -975,8 +947,6 @@ async fn platform_worktree_setup_stops_once_its_paired_device_is_revoked() {
             "type":"worktree","branch":branch,"baseRef":"main","startFromOrigin":false
         });
         let path = f.worktree_path(branch);
-        // The workspace appears after the create's last check of the caller
-        // and just before its setup starts waiting.
         let gone = {
             let (app, path) = (f.app.handle().clone(), path.clone());
             tokio::spawn(async move {
@@ -1000,7 +970,6 @@ async fn platform_worktree_setup_stops_once_its_paired_device_is_revoked() {
                 }
             })
         };
-        // The call itself may then be refused: the device is gone.
         let _ = f.create(&device, request).await;
         gone.await.unwrap();
 
@@ -1021,9 +990,6 @@ async fn platform_worktree_setup_stops_once_its_paired_device_is_revoked() {
     }
 }
 
-/// A chat's plugin call creates a worktree too. Its setup runs past the
-/// chat's turn, but stops once the person narrows the chat's mode or stops
-/// the chat.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn platform_worktree_setup_outlives_the_turn_but_not_a_stop() {
     if isolated("platform_worktree_setup_outlives_the_turn_but_not_a_stop") {
@@ -1073,8 +1039,6 @@ async fn platform_native_partial_worktree_preparation_retains_unknown_receipt_an
     }
     let mut f = Fixture::new().await;
     let commit = git(f.root.path(), &["rev-parse", "HEAD"]);
-    // Git can freeze the reviewed base, but cannot create this branch. This
-    // models a partial preparation without a racing test thread or real agent.
     let lock = f.root.path().join(".git/refs/heads/plugin-partial.lock");
     std::fs::write(&lock, "test-owned branch lock").unwrap();
     let mut request = f.request("partial-preparation");

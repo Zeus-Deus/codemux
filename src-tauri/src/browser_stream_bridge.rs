@@ -1,6 +1,3 @@
-//! App-local bridge for agent-browser's origin-restricted stream endpoint.
-//! Each URL carries a random capability tied to one verified daemon lifetime.
-
 use std::{collections::HashMap, future::Future, sync::Arc};
 
 use axum::{
@@ -102,8 +99,6 @@ impl BrowserStreamBridge {
             }
         };
 
-        // Reuse one capability across overlapping panes for the same daemon,
-        // but invalidate it when that daemon's generation changes.
         let token = publish_current_token(&self.targets, &browser_id, identity, || {
             manager.verified_stream_identity(&browser_id)
         })
@@ -126,9 +121,6 @@ where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<BrowserStreamIdentity, String>>,
 {
-    // Verification and publication share the token lock. An older endpoint
-    // request must not revoke a replacement daemon's capability after it
-    // finishes waiting for bridge startup.
     let mut targets = targets.write().await;
     if verify().await? != captured {
         return Err("Browser session changed before its stream URL was issued".into());
@@ -214,9 +206,6 @@ async fn bridge_ws<R: Runtime>(
         return StatusCode::FORBIDDEN.into_response();
     };
     ws.on_upgrade(move |socket: WebSocket| async move {
-        // A daemon can exit or the capability can rotate between the HTTP
-        // handshake and the upgrade callback. Never connect that socket to a
-        // new occupant of the same port using a stale authorization decision.
         if verified_target(&state, &token, &headers)
             .await
             .is_some_and(|current| current.identity == target.identity)
@@ -392,8 +381,6 @@ mod tests {
             });
 
             let (mut stream, _) = daemon.accept().await.unwrap();
-            // The single-thread test executor parks approval before the
-            // verifier can resume the forwarding task after accept.
             manager.park_test_stream_confirmation("browser-http-pending").await;
             let mut byte = [0; 1];
             let received = tokio::time::timeout(std::time::Duration::from_secs(2), stream.read(&mut byte))
@@ -479,8 +466,6 @@ mod tests {
         .unwrap();
         assert_ne!(replacement_token, old_token);
 
-        // The first request captured `old` before the replacement, then
-        // reached token publication after the replacement request did.
         release_old.send(()).unwrap();
         let late = older_request.await.unwrap();
         assert!(late.is_err());

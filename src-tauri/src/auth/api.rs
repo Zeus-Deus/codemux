@@ -49,13 +49,6 @@ impl From<AuthApiError> for String {
     }
 }
 
-// ── Wire types ───────────────────────────────────────────────────
-//
-// These exactly match the JSON shape Better Auth's
-// `/api/auth/desktop/*` endpoints return. They're `pub(crate)` so
-// callers in `commands/auth.rs` can destructure the response
-// without re-defining the shape.
-
 #[derive(Debug, Deserialize)]
 pub(crate) struct ApiAuthResp {
     pub(crate) token: String,
@@ -82,7 +75,6 @@ pub(crate) struct ApiUserResp {
 // derivation in `auth/derivation.rs`, so by the time a value
 // reaches these builders it has already been stretched through
 // Argon2id + HKDF.
-
 pub(crate) fn build_signin_body(email: &str, secret: &AuthSecret) -> serde_json::Value {
     serde_json::json!({
         "email": email,
@@ -97,8 +89,6 @@ pub(crate) fn build_signup_body(email: &str, secret: &AuthSecret, name: &str) ->
         "name": name,
     })
 }
-
-// ── Public API ───────────────────────────────────────────────────
 
 /// POST `/api/auth/desktop/signin` with `{email, password: auth_secret}`.
 /// The `secret` parameter is an `AuthSecret` — the compiler guarantees
@@ -133,9 +123,6 @@ pub(crate) async fn login_email_api(
         .map_err(|e| AuthApiError::Parse(e.to_string()))
 }
 
-/// POST `/api/auth/desktop/signup` with `{email, password: auth_secret, name}`.
-/// Returns `()` on success — the user must verify their email before
-/// they can sign in, so no token is returned.
 pub(crate) async fn signup_email_api(
     email: &str,
     secret: &AuthSecret,
@@ -182,7 +169,6 @@ mod tests {
     // AuthSecret, the distinctive password substring will show up in
     // the body bytes and this test will fire.
     // ----------------------------------------------------------------
-
     #[test]
     fn signin_body_does_not_contain_raw_password() {
         let secret = derive_auth_secret(DISTINCTIVE_PASSWORD, DISTINCTIVE_EMAIL).unwrap();
@@ -221,7 +207,6 @@ mod tests {
     // refactor ever accidentally sends an empty string or the wrong
     // field, this test fires.
     // ----------------------------------------------------------------
-
     #[test]
     fn signin_body_sends_auth_secret_as_password_field() {
         let secret = derive_auth_secret(DISTINCTIVE_PASSWORD, DISTINCTIVE_EMAIL).unwrap();
@@ -236,7 +221,6 @@ mod tests {
             DISTINCTIVE_EMAIL,
             "signin body's email field must be the verbatim email"
         );
-        // Exactly the two fields — no stray `rawPassword` or similar.
         let obj = body.as_object().expect("body is an object");
         assert_eq!(
             obj.len(),
@@ -303,8 +287,6 @@ mod tests {
 
         let secret = derive_auth_secret(DISTINCTIVE_PASSWORD, DISTINCTIVE_EMAIL).unwrap();
 
-        // Mock server that 200-ok's the signin and returns a
-        // well-formed session response.
         let mut server = mockito::Server::new_async().await;
         let mock = server
             .mock("POST", "/api/auth/desktop/signin")
@@ -326,8 +308,6 @@ mod tests {
             .create_async()
             .await;
 
-        // Point login_email_api at the mock via the same env var the
-        // production path reads in `api_base_url()`.
         let prev_url = std::env::var("CODEMUX_API_URL").ok();
         std::env::set_var("CODEMUX_API_URL", server.url());
 
@@ -341,7 +321,6 @@ mod tests {
             .expect("read captured stderr");
         drop(buf);
 
-        // Restore env so other serial tests aren't affected.
         match prev_url {
             Some(v) => std::env::set_var("CODEMUX_API_URL", v),
             None => std::env::remove_var("CODEMUX_API_URL"),

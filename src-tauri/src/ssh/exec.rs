@@ -1,10 +1,3 @@
-//! Shared helpers for running commands on a host over the system `ssh`.
-//!
-//! Older call sites (probe, bootstrap, push, inventory) each build their own
-//! `ssh` argv. New code that runs work on a device — host-side project and
-//! worktree setup, agent-chat providers spawned over `ssh -T` — goes through
-//! these helpers so flags, `--` placement and shell quoting stay consistent.
-
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -24,9 +17,6 @@ pub use crate::ssh_policy::sh_quote;
 /// (`claude`'s native installer, npm/bun/cargo globals, Homebrew).
 pub(crate) const REMOTE_PATH_PREFIX: &str = "$HOME/.local/bin:$HOME/.claude/local:$HOME/.npm-global/bin:$HOME/.bun/bin:$HOME/.cargo/bin:/usr/local/bin:/opt/homebrew/bin";
 
-/// Reject SSH targets that `ssh` would parse as an option or that cannot be a
-/// single destination argument. Targets also arrive from account sync, so a
-/// value like `-oProxyCommand=…` must never reach an argv.
 pub fn validate_ssh_target(target: &str) -> Result<(), String> {
     if target.is_empty() {
         return Err("SSH target is empty".into());
@@ -40,7 +30,6 @@ pub fn validate_ssh_target(target: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Quote a host path, keeping a leading `~` expandable as `"$HOME"`.
 pub fn sh_path(path: &str) -> String {
     if path == "~" {
         return "\"$HOME\"".into();
@@ -51,7 +40,6 @@ pub fn sh_path(path: &str) -> String {
     }
 }
 
-/// Resolve a leading `~` in a host path against that host's `$HOME`.
 pub fn expand_remote_tilde(path: &str, home: &str) -> String {
     let home = home.trim_end_matches('/');
     if path == "~" {
@@ -69,7 +57,6 @@ fn is_env_key(key: &str) -> bool {
         && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
 }
 
-/// Verify the saved host key for unattended device commands.
 pub fn one_shot_args(connect_timeout_secs: u64) -> Vec<String> {
     let mut args: Vec<String> = verified_ssh_args().into_iter().map(String::from).collect();
     args.extend([
@@ -83,8 +70,6 @@ pub fn one_shot_args(connect_timeout_secs: u64) -> Vec<String> {
     args
 }
 
-/// Check the route to `target` and return the SSH client for it. Callers
-/// append the remote command.
 pub(crate) async fn verified_ssh_command(
     target: &str,
     connect_timeout_secs: u64,
@@ -102,13 +87,6 @@ pub(crate) fn rsync_transport() -> String {
     )
 }
 
-/// Build the remote command string that runs `program args` in `cwd` with
-/// `env` overlaid.
-///
-/// The work runs under `sh -l` so `~/.profile` can extend PATH and the
-/// script stays valid when the user's login shell is fish or another
-/// non-POSIX shell. `exec` lets the program replace the shell, so closing
-/// ssh's stdin reaches it as EOF.
 pub fn remote_exec_script(
     program: &str,
     args: &[String],
@@ -138,8 +116,6 @@ pub fn remote_exec_script(
     Ok(format!("exec sh -lc {}", sh_quote(&inner)))
 }
 
-/// An `ssh -T` provider spawn whose route has not been checked yet. Only
-/// [`StdioSpawn::checked`] yields a config that can be spawned.
 #[derive(Debug)]
 pub struct StdioSpawn(SpawnConfig);
 
@@ -152,7 +128,6 @@ impl std::ops::Deref for StdioSpawn {
 }
 
 impl StdioSpawn {
-    /// Check the route right before the spawn and pin it in the client.
     pub async fn checked(self) -> Result<SpawnConfig, String> {
         let mut config = self.0;
         let proxy_command = crate::ssh_policy::checked_proxy_command(&config.program, &config.args)
@@ -166,8 +141,6 @@ impl StdioSpawn {
     }
 }
 
-/// Turn a provider spawn into an `ssh -T` spawn that runs it on a host. The
-/// JSON-RPC stdio stream flows over the SSH channel unchanged.
 pub fn stdio_spawn_config(
     ssh_target: &str,
     program: &str,
@@ -193,10 +166,7 @@ pub fn stdio_spawn_config(
     Ok(StdioSpawn(SpawnConfig {
         program: PathBuf::from("ssh"),
         args: ssh_args,
-        // Nothing to overlay on the local ssh client; the workspace env is
-        // part of the remote script.
         env: HashMap::new(),
-        // Never the host path: it does not exist locally.
         cwd: None,
         default_timeout,
     }))
@@ -246,8 +216,6 @@ async fn remote_command(
     Ok(command)
 }
 
-/// Run `script` and parse the last JSON object line it prints. Login shells
-/// may print banners before the payload, so earlier lines are ignored.
 pub async fn run_remote_json<T: DeserializeOwned>(
     ssh_target: &str,
     script: &str,
@@ -275,7 +243,6 @@ fn home_cache() -> &'static Mutex<HashMap<String, String>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// The host's `$HOME`, cached per SSH target for the life of the process.
 pub async fn remote_home(ssh_target: &str) -> Result<String, String> {
     if let Some(home) = home_cache()
         .lock()
@@ -303,12 +270,8 @@ pub async fn remote_home(ssh_target: &str) -> Result<String, String> {
     Ok(home)
 }
 
-/// What [`env_var_set_script`] prints when the variable is set.
 const ENV_VAR_SET_MARKER: &str = "CODEMUX_ENV_VAR_SET";
 
-/// Print [`ENV_VAR_SET_MARKER`] when `name` is non-empty in the `sh -l`
-/// environment [`remote_exec_script`] starts providers in. The value itself
-/// is never printed.
 fn env_var_set_script(name: &str) -> Result<String, String> {
     if !is_env_key(name) {
         return Err(format!("invalid environment variable name {name:?}"));
@@ -317,9 +280,6 @@ fn env_var_set_script(name: &str) -> Result<String, String> {
     Ok(format!("exec sh -lc {}", sh_quote(&inner)))
 }
 
-/// Whether `name` is set to a non-empty value in the environment a provider
-/// started on the host gets. Only the answer crosses the wire, never the
-/// value; login shells may print banners, so the marker is matched by line.
 pub async fn remote_env_var_set(ssh_target: &str, name: &str) -> Result<bool, String> {
     let script = env_var_set_script(name)?;
     let stdout = run_remote(ssh_target, &script, Duration::from_secs(15)).await?;
@@ -333,7 +293,6 @@ fn program_cache() -> &'static ProgramCache {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// A bare command name that is safe to splice into a remote script.
 fn is_plain_program_name(program: &str) -> bool {
     !program.is_empty()
         && !program.starts_with('-')
@@ -342,10 +301,6 @@ fn is_plain_program_name(program: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
-/// Ask the user's own shell on the host where `program` lives. It runs as a
-/// login and interactive shell so rc files run: nvm, mise and asdf usually
-/// extend PATH only in `~/.bashrc` or `~/.zshrc`, which the `sh -l` provider
-/// launch never reads.
 fn resolve_program_script(program: &str) -> String {
     format!(
         "exec \"${{SHELL:-/bin/sh}}\" -lic {}",
@@ -353,8 +308,6 @@ fn resolve_program_script(program: &str) -> String {
     )
 }
 
-/// The last absolute path the shell printed. rc files may print banners, and
-/// `command -v` names aliases and functions without a `/`.
 fn last_absolute_path(stdout: &str) -> Option<String> {
     stdout
         .lines()
@@ -364,10 +317,6 @@ fn last_absolute_path(stdout: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// The absolute path of `program` on the host as the user's shell resolves
-/// it, or `None` when it can't. Cached per (target, program) for the life of
-/// the process, misses included, so a slow or broken rc file costs one round
-/// trip; [`forget_remote_programs`] clears a target after a failed start.
 pub async fn resolve_remote_program(ssh_target: &str, program: &str) -> Option<String> {
     if !is_plain_program_name(program) {
         return None;
@@ -394,15 +343,12 @@ pub async fn resolve_remote_program(ssh_target: &str, program: &str) -> Option<S
     resolved
 }
 
-/// Drop the resolved programs for a host, so the next start asks its shell
-/// again (the CLI was installed, moved, or the host was unreachable).
 pub fn forget_remote_programs(ssh_target: &str) {
     if let Ok(mut cache) = program_cache().lock() {
         cache.retain(|(target, _), _| target != ssh_target);
     }
 }
 
-/// Seed a lookup result, so tests elsewhere never reach a real host.
 #[cfg(test)]
 pub(crate) fn cache_remote_program(ssh_target: &str, program: &str, path: Option<&str>) {
     program_cache().lock().unwrap().insert(
@@ -419,9 +365,6 @@ pub(crate) fn is_remote_program_cached(ssh_target: &str, program: &str) -> bool 
         .contains_key(&(ssh_target.to_string(), program.to_string()))
 }
 
-/// Invoke the installed `codemux-remote` with pre-quoted `args`. The copy in
-/// `~/.local/bin` wins over PATH: it is the one bootstrap installs and the
-/// version check inspects, so an older copy elsewhere on PATH can't shadow it.
 pub fn codemux_remote_command(args: &str) -> String {
     format!(
         "if [ -x \"$HOME/.local/bin/codemux-remote\" ]; then CMR=\"$HOME/.local/bin/codemux-remote\"; \
@@ -440,7 +383,6 @@ mod tests {
         let command = remote_command("fixture", "$HOME/.local/bin/codemux-remote --version", 15)
             .await
             .unwrap();
-        // The route check pins the checked ProxyCommand ahead of any config.
         assert_eq!(command.as_std().get_program(), "ssh");
         let args: Vec<_> = command.as_std().get_args().collect();
         assert_eq!(args[0], "-o");
@@ -509,7 +451,6 @@ mod tests {
         )
         .unwrap();
         assert!(script.starts_with("exec sh -lc '"));
-        // The inner script is single-quoted once more, so inner quotes are escaped.
         assert!(script.contains("cd -- '\\''/home/u/repo'\\'' && exec env"));
         let a = script.find("A=it").unwrap();
         let b = script.find("B=two words").unwrap();
@@ -517,9 +458,6 @@ mod tests {
         assert!(script.contains("\"$HOME\"/'\\''.local/bin/sidecar'\\''"));
     }
 
-    /// Split a command line the way sshd's login shell would, for the
-    /// single-quote/backslash subset these helpers emit. `fish` also treats
-    /// `\'` and `\\` as escapes inside single quotes.
     fn tokenize(line: &str, fish: bool) -> Vec<String> {
         let mut words = Vec::new();
         let mut word = String::new();
@@ -569,8 +507,6 @@ mod tests {
         for fish in [false, true] {
             assert_eq!(tokenize(&sh_quote(tricky), fish), vec![tricky.to_string()]);
         }
-        // Two layers: the device's login shell parses the outer quoting, then
-        // `sh -lc` parses the inner script.
         let env = HashMap::from([("CODEMUX_WORKSPACE_NAME".to_string(), tricky.to_string())]);
         let script = remote_exec_script(
             "sh",
@@ -641,7 +577,6 @@ mod tests {
     async fn resolved_programs_are_cached_per_host_until_forgotten() {
         cache_remote_program("cache-a@host", "codex", Some("/opt/codex/bin/codex"));
         cache_remote_program("cache-b@host", "codex", None);
-        // Cache hits answer without reaching either (unresolvable) host.
         assert_eq!(
             resolve_remote_program("cache-a@host", "codex")
                 .await

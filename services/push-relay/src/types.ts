@@ -4,7 +4,6 @@ export type ApnsEnvironment = "sandbox" | "production";
 export const CATEGORIES = ["approval", "input", "complete", "failure", "pr", "test"] as const;
 export type Category = (typeof CATEGORIES)[number];
 
-/** A validated notification, ready for a platform sender. */
 export interface PushMessage {
   title: string;
   body: string;

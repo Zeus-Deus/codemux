@@ -1,19 +1,3 @@
-//! Native phone-app push, delivered through the Codemux push relay.
-//!
-//! APNs and FCM credentials can't ship inside a desktop app, so the relay
-//! holds them. The phone registers its native token with the relay itself
-//! and receives a handle: a `device_id` plus a `send_key` capability. It
-//! hands that handle to each paired desktop over its authenticated remote
-//! session (`web_push_native_*`, routed per session like `web_push_*`), and
-//! the desktop posts notifications to the relay with it. The desktop never
-//! sees the device token, and the relay never sees chat content beyond the
-//! short title and body it is asked to show.
-//!
-//! The relay is optional. Without one configured (`CODEMUX_PUSH_RELAY_URL`
-//! or the `mobile_push.relay_url` setting) registration is refused with a
-//! clear reason, the phone app stays live only while open, and browser Web
-//! Push keeps working exactly as before. The contract lives in
-//! `services/push-relay/README.md`.
 use super::auth::{session_status, SessionStatus};
 use crate::database::{mobile_push::MobilePushDevice, DatabaseStore};
 use serde::{Deserialize, Serialize};
@@ -30,8 +14,6 @@ fn yes() -> bool {
     true
 }
 
-/// What a phone wants to hear about. `attention` covers approvals and
-/// questions; `pr` covers PR-watch news (failed checks, reviews, conflicts).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Categories {
     #[serde(default = "yes")]
@@ -62,7 +44,6 @@ impl Categories {
     }
 }
 
-/// The relay's notification categories (its contract, not ours).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Approval,
@@ -83,7 +64,6 @@ impl Kind {
         }
     }
 
-    /// The `push.rs` category names shared with browser Web Push.
     pub fn from_web_category(category: &str) -> Option<Self> {
         match category {
             "attention" => Some(Kind::Approval),
@@ -99,15 +79,10 @@ pub struct Notice {
     pub kind: Kind,
     pub title: String,
     pub body: String,
-    /// Replaces an earlier notice with the same key on the phone.
     pub collapse_key: String,
-    /// Routing ids for the tap (workspace, pane, thread). Strings only.
     pub data: BTreeMap<String, String>,
 }
 
-/// Only an https relay, or plain http on loopback for local development.
-/// The phone supplies the handle but never the URL: the desktop posts only to
-/// the relay its owner configured, so a paired client can't aim it elsewhere.
 pub fn normalize_relay_url(raw: &str) -> Option<String> {
     let url = reqwest::Url::parse(raw.trim()).ok()?;
     let loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
@@ -131,8 +106,6 @@ pub fn relay_url(db: &DatabaseStore) -> Option<String> {
         .and_then(|raw| normalize_relay_url(&raw))
 }
 
-/// Relay ids and keys are base64url; anything else is refused before it can
-/// become part of a URL path or a header.
 fn valid_token(value: &str, min: usize, max: usize) -> bool {
     (min..=max).contains(&value.len())
         && value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
@@ -153,7 +126,6 @@ fn parse_categories(value: &Value) -> Result<Categories, String> {
     serde_json::from_value(value.clone()).map_err(|_| "Invalid notification preferences".into())
 }
 
-/// `web_push_native_*`, already bound to the caller's approved session.
 pub async fn invoke<R: Runtime>(
     app: &AppHandle<R>,
     session: &str,
@@ -207,7 +179,6 @@ pub async fn invoke<R: Runtime>(
                 created_at_ms: now,
                 updated_at_ms: now,
             })?;
-            // The desktop's device list shows which phones get push.
             super::emit_state_changed(app);
             Ok(json!(null))
         }
@@ -241,23 +212,18 @@ pub async fn invoke<R: Runtime>(
     }
 }
 
-/// The relay request for one device. Pure so the wire shape is testable.
 fn request(relay: &str, device: &MobilePushDevice, notice: &Notice) -> (String, Value) {
     let mut data: Map<String, Value> = notice
         .data
         .iter()
         .map(|(k, v)| (k.clone(), Value::String(v.clone())))
         .collect();
-    // The phone keeps one connection per desktop keyed by this session, so a
-    // tap knows which machine the workspace lives on.
     data.insert("sessionId".into(), Value::String(device.session_id.clone()));
     let url = format!("{relay}/v1/devices/{}/notifications", device.device_id);
-    // The relay counts these limits in code points too (`chars`, not UTF-16).
     let body = json!({
         "title": notice.title.chars().take(120).collect::<String>(),
         "body": notice.body.chars().take(400).collect::<String>(),
         "category": notice.kind.as_str(),
-        // The relay sends it as an HTTP header, so it only takes a safe set.
         "collapseKey": notice
             .collapse_key
             .chars()
@@ -270,8 +236,6 @@ fn request(relay: &str, device: &MobilePushDevice, notice: &Notice) -> (String, 
     (url, body)
 }
 
-/// The registration a queued send was planned against still stands and
-/// still wants this kind of notice.
 fn still_wanted(current: &MobilePushDevice, planned: &MobilePushDevice, relay: &str, kind: Kind) -> bool {
     current.relay_url == relay
         && current.device_id == planned.device_id
@@ -282,7 +246,6 @@ fn still_wanted(current: &MobilePushDevice, planned: &MobilePushDevice, relay: &
 #[derive(Debug, PartialEq, Eq)]
 enum Outcome {
     Delivered,
-    /// The relay no longer knows this handle or key: forget it.
     Gone,
     Failed,
 }
@@ -318,8 +281,6 @@ async fn send<R: Runtime>(
     if !remote_access_on(app) {
         return Err("Remote access is disabled".into());
     }
-    // Sends can queue behind slow ones: an unregister, re-pair or category
-    // change made meanwhile wins over the snapshot this send started with.
     let current = app.state::<DatabaseStore>().mobile_push_device(&device.session_id)?;
     if !current.as_ref().is_some_and(|c| still_wanted(c, device, relay, notice.kind)) {
         return Ok(());
@@ -352,8 +313,6 @@ async fn send<R: Runtime>(
     }
 }
 
-/// Fan a notice out to every registered phone that wants it. Fire and forget:
-/// a slow or missing relay never holds up the agent event that caused it.
 pub fn deliver<R: Runtime>(app: &AppHandle<R>, notice: Notice) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move { deliver_notice(&app, notice).await });
@@ -389,9 +348,6 @@ async fn deliver_notice<R: Runtime>(app: &AppHandle<R>, notice: Notice) {
     }
 }
 
-/// PR-watch news for the chat's phone owners. The sweep has already
-/// deduplicated it against what the chat was told, so this only resolves
-/// where the chat lives and respects a muted workspace.
 pub fn pr_event<R: Runtime>(
     app: &AppHandle<R>,
     watch: &crate::database::pr_watch::PrWatchRecord,
@@ -437,8 +393,6 @@ fn pr_notice(
     }
 }
 
-/// Paired sessions running the phone app with push on, for the desktop's
-/// device list. The send key never leaves the backend.
 #[tauri::command]
 pub fn web_remote_push_devices(
     db: tauri::State<'_, DatabaseStore>,
@@ -464,8 +418,6 @@ mod tests {
         }
     }
 
-    /// A local stand-in for the relay: records each request and answers
-    /// with whatever status the test sets.
     async fn fake_relay() -> (
         String,
         std::sync::Arc<std::sync::Mutex<Vec<(String, String, Value)>>>,
@@ -506,8 +458,6 @@ mod tests {
         db.set_setting(RELAY_URL_SETTING, &relay).unwrap();
         app.manage(db);
         app.manage(super::super::WebRemoteState::default());
-        // Hydrate from the (empty) settings first, as the app does on boot,
-        // so a later status read can't reset the config under the test.
         let shared = app.state::<super::super::WebRemoteState>().shared();
         super::super::ensure_config_hydrated(app.handle(), &shared);
         shared.config.lock().unwrap().enabled = true;
@@ -518,7 +468,6 @@ mod tests {
         assert_eq!(before["relay_url"], json!(relay));
         assert_eq!(before["registered"], json!(false));
 
-        // The phone can't aim the desktop at a relay of its choosing.
         let elsewhere = json!({"relayUrl": "https://evil.test", "deviceId": "AAAAAAAAAAAAAAAAAAAAAA", "sendKey": key, "platform": "ios"});
         assert!(invoke(handle, "phone", "web_push_native_register", &elsewhere).await.is_err());
 
@@ -545,12 +494,10 @@ mod tests {
             assert_eq!(body["data"]["sessionId"], "phone");
         }
 
-        // The relay forgot the phone: the desktop stops trying.
         status.store(410, std::sync::atomic::Ordering::SeqCst);
         assert!(invoke(handle, "phone", "web_push_native_test", &json!({})).await.is_err());
         assert!(app.state::<DatabaseStore>().mobile_push_device("phone").unwrap().is_none());
 
-        // A revoked session can no longer manage push at all.
         invoke(handle, "phone", "web_push_native_register", &register).await.unwrap();
         app.state::<DatabaseStore>().web_remote_revoke_session("phone").unwrap();
         assert!(super::super::push::invoke(handle, "phone", "web_push_native_status", &json!({})).await.is_err());
@@ -613,8 +560,6 @@ mod tests {
         deliver_notice(app.handle(), notice.clone()).await;
         assert_eq!(take_delivered_sessions(), ["account", "paired"]);
 
-        // An update to the current credential can expire without revoking its
-        // browser sessions. A separate sign-in below must revoke them.
         let expired_db = DatabaseStore::new_in_memory();
         crate::auth::save_auth(&expired_db, "expired-token", "2000-01-01T00:00:00Z", Some(&owner))
             .unwrap();
@@ -685,7 +630,6 @@ mod tests {
         assert!(categories.allows(Kind::Approval));
         assert!(!categories.allows(Kind::Complete));
         assert!(categories.allows(Kind::Failure));
-        // Stored before `pr` existed: on by default.
         assert!(categories.allows(Kind::Pr));
         assert!(categories.allows(Kind::Test));
         let broken = MobilePushDevice { categories: "nope".into(), ..device() };
@@ -709,7 +653,6 @@ mod tests {
         assert_eq!(body["collapseKey"].as_str().unwrap().len(), 64);
         assert!(body["collapseKey"].as_str().unwrap().starts_with("ws-1-ccc"));
         assert_eq!(body["data"], json!({"workspaceId": "ws", "sessionId": "sess"}));
-        // The capability travels only in the Authorization header.
         assert!(!body.to_string().contains(&device().send_key));
     }
 
@@ -732,9 +675,7 @@ mod tests {
         let relay = "https://relay.test/api/push";
         let planned = device();
         assert!(still_wanted(&planned, &planned, relay, Kind::Approval));
-        // Category switched off while queued.
         assert!(!still_wanted(&planned, &planned, relay, Kind::Complete));
-        // Re-registered with a new handle, or under another relay.
         let rekeyed = MobilePushDevice { send_key: "n".repeat(43), ..device() };
         assert!(!still_wanted(&rekeyed, &planned, relay, Kind::Approval));
         assert!(!still_wanted(&planned, &planned, "https://other.test", Kind::Approval));

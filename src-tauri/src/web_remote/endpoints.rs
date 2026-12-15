@@ -1,72 +1,21 @@
-//! Reachable-endpoint enumeration for the web-remote server.
-//!
-//! Produces the list of URLs a browser on another device could use to
-//! reach this desktop once the server is bound on `0.0.0.0:<port>`:
-//!
-//! - **loopback** — `127.0.0.1` (a browser secure-context origin, so
-//!   clipboard etc. keep working here).
-//! - **lan** — every non-loopback *private* IPv4 on a *real* local interface
-//!   that is not inside the tailnet CGNAT range (plus marginal addresses such
-//!   as unique-local IPv6).
-//! - **public** — a globally routable IPv4/IPv6 on a real interface. The only
-//!   way a server-class host (a VPS whose one address is a public IPv4) is
-//!   reachable at all, so it is surfaced and — absent anything better —
-//!   recommended.
-//! - **tailnet** — the addresses `tailscale status --json` reports for this
-//!   node. An interface address inside `100.64.0.0/10` that Tailscale does not
-//!   report is carrier-grade NAT or another VPN, so it is listed as `lan`.
-//! - **magicdns** — the node's MagicDNS name (`Self.DNSName`) when
-//!   Tailscale is present.
-//!
-//! Docker bridges, `veth` pairs, libvirt/VM host-only nets, Kubernetes CNI
-//! plumbing, ZeroTier, and the Tailscale tunnel are skipped by interface
-//! name — their `172.x`/`169.254.x`/etc. addresses are noise, not a place a
-//! human wants to point a browser.
-//!
-//! Each endpoint also carries a coarse `group` (`this_device` |
-//! `local_network` | `tailscale` | `public_internet` | `other`) that the
-//! settings UI renders as labelled sections, and a single `recommended` hint
-//! pointing at the best "from anywhere" option.
-//!
-//! Everything degrades gracefully: no interfaces, no `tailscale` binary,
-//! or a malformed status blob just yields fewer entries, never an error.
-
 use serde::Serialize;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-/// A single place a browser could reach this desktop.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct Endpoint {
-    /// `loopback` | `lan` | `public` | `tailnet` | `magicdns`.
     pub kind: String,
-    /// Coarse UI grouping: `this_device` | `local_network` | `tailscale` |
-    /// `public_internet` | `other`. Drives the labelled sections in the
-    /// settings panel.
     pub group: String,
-    /// IP literal or DNS hostname (no scheme, no port).
     pub host: String,
     pub port: u16,
-    /// Ready-to-copy `http://host:port` URL.
     pub url: String,
-    /// Whether a browser treats this origin as a secure context. Only
-    /// loopback qualifies over plain HTTP; LAN/tailnet need Tailscale's
-    /// HTTPS serve (or a user proxy) to become secure, which we cannot
-    /// detect here — so they report `false` and the UI surfaces the note.
     pub secure: bool,
-    /// The single best "reach from anywhere" endpoint, surfaced with a
-    /// "Recommended" chip. At most one endpoint carries this.
     pub recommended: bool,
-    /// Short human hint for the settings UI.
     pub label: String,
 }
 
 const GROUP_THIS_DEVICE: &str = "this_device";
 const GROUP_LOCAL_NETWORK: &str = "local_network";
 const GROUP_TAILSCALE: &str = "tailscale";
-/// Globally routable addresses — a VPS's public IPv4/IPv6. Kept out of
-/// `other` (which is a catch-all disclosure for marginal addresses) because on
-/// a server-class host it is *the* way in, and because the internet-exposure
-/// note deserves to be visible rather than tucked away.
 const GROUP_PUBLIC: &str = "public_internet";
 const GROUP_OTHER: &str = "other";
 /// The from-anywhere iroh transport's group. New to the UI's fixed set; the
@@ -85,7 +34,6 @@ pub fn iroh_endpoint(node_id: &str) -> Endpoint {
         kind: "iroh".to_string(),
         group: GROUP_RELAY.to_string(),
         host: node_id.to_string(),
-        // Not a TCP port — the browser dials the node_id, not host:port.
         port: 0,
         url: format!("iroh://{node_id}"),
         secure: true,
@@ -94,15 +42,6 @@ pub fn iroh_endpoint(node_id: &str) -> Endpoint {
     }
 }
 
-/// `true` if `name` looks like a virtual / container / VM / mesh interface
-/// whose addresses are not useful "reach this machine" endpoints: Docker
-/// bridges (`docker0`, `br-<hash>`), `veth` pairs, libvirt (`virbr`),
-/// Kubernetes CNI plumbing (`cni`, `flannel`, `cali`, `kube`), VirtualBox /
-/// VMware host-only nets, ZeroTier (`zt`), and the Tailscale tunnel
-/// (`tailscale0` — tailnet addresses come from the CLI instead).
-///
-/// The `br-` prefix is intentionally hyphenated so a legitimate bridge like
-/// `br0` is *not* swept up with Docker's `br-<hash>` networks.
 fn is_virtual_iface(name: &str) -> bool {
     const PREFIXES: &[&str] = &[
         "docker", "br-", "veth", "virbr", "cni", "flannel", "cali", "kube", "vboxnet", "vmnet",
@@ -112,17 +51,11 @@ fn is_virtual_iface(name: &str) -> bool {
     PREFIXES.iter().any(|p| n.starts_with(p))
 }
 
-/// `true` if `addr` is inside the tailnet CGNAT range `100.64.0.0/10`.
 fn is_tailnet_v4(addr: Ipv4Addr) -> bool {
     let o = addr.octets();
-    // /10 → first octet 100, second octet in 64..=127.
     o[0] == 100 && (0x40..=0x7f).contains(&o[1])
 }
 
-/// Whether a peer is this machine itself (directly, or through a proxy on
-/// it). Every other LAN peer may be on plain HTTP across the network: an
-/// address range, the tailnet's shared CGNAT space included, does not prove
-/// the link is encrypted.
 pub(super) fn is_local_peer(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => v4.is_loopback(),
@@ -138,13 +71,6 @@ fn is_lan_v4(addr: Ipv4Addr) -> bool {
     addr.is_private() || addr.is_link_local()
 }
 
-/// `true` if `addr` is a globally routable IPv4 — the public address of a
-/// server-class host. Everything with a special-use meaning is excluded:
-/// private/loopback/link-local/broadcast/multicast, the CGNAT range used by
-/// the tailnet, documentation ranges, `0.0.0.0/8`, `192.0.0.0/24` (IETF
-/// protocol assignments), `198.18.0.0/15` (benchmarking), and the reserved
-/// `240.0.0.0/4`. `Ipv4Addr::is_global` would say this for us, but it is
-/// still unstable, so the checks live here.
 fn is_global_v4(addr: Ipv4Addr) -> bool {
     let o = addr.octets();
     !(addr.is_private()
@@ -161,12 +87,6 @@ fn is_global_v4(addr: Ipv4Addr) -> bool {
         || o[0] >= 240)
 }
 
-/// `true` if `addr` is a globally routable IPv6. Excludes loopback, the
-/// unspecified address, multicast, link-local (`fe80::/10`), unique-local
-/// (`fc00::/7`, which covers the tailnet's `fd7a:115c:a1e0::/48`), the
-/// documentation prefix (`2001:db8::/32`), and IPv4-mapped addresses (judged
-/// by their embedded v4 instead). `Ipv6Addr::is_global` is unstable, hence the
-/// hand-rolled version.
 fn is_global_v6(addr: Ipv6Addr) -> bool {
     let s = addr.segments();
     let is_v4_mapped = s[0..5].iter().all(|x| *x == 0) && s[5] == 0xffff;
@@ -179,12 +99,8 @@ fn is_global_v6(addr: Ipv6Addr) -> bool {
         || is_v4_mapped)
 }
 
-/// The human hint attached to a globally routable address. Deliberately blunt:
-/// unlike a LAN or tailnet address this port is reachable by anyone on the
-/// internet who finds it, and it is plain HTTP (`secure: false`) either way.
 const PUBLIC_LABEL: &str = "Public address (plain HTTP — reachable from the internet)";
 
-/// Build the URL host portion, bracketing IPv6 literals.
 fn url_host(host: &str, is_v6: bool) -> String {
     if is_v6 {
         format!("[{host}]")
@@ -215,11 +131,9 @@ fn make_endpoint(
     }
 }
 
-/// Enumerate every endpoint at which a bound server on `port` is reachable.
 pub fn list(port: u16) -> Vec<Endpoint> {
     let mut out: Vec<Endpoint> = Vec::new();
 
-    // Loopback is always first — the one secure-context origin.
     out.push(make_endpoint(
         "loopback",
         GROUP_THIS_DEVICE,
@@ -237,8 +151,6 @@ pub fn list(port: u16) -> Vec<Endpoint> {
         .filter_map(|ip| ip.parse().ok())
         .collect();
 
-    // Interface IPs — skip virtual bridges by name so Docker's 172.x et al.
-    // never masquerade as a LAN endpoint.
     if let Ok(ifaces) = if_addrs::get_if_addrs() {
         let pairs: Vec<(String, IpAddr)> = ifaces
             .into_iter()
@@ -250,7 +162,6 @@ pub fn list(port: u16) -> Vec<Endpoint> {
         push_interface_endpoints(&pairs, port, &tailscale_ips, &mut out);
     }
 
-    // Tailnet IPs + MagicDNS from the Tailscale CLI, if present.
     if let Some(status) = tailscale {
         for ip in status.ips {
             if let Ok(IpAddr::V4(v4)) = ip.parse::<IpAddr>() {
@@ -304,17 +215,7 @@ pub fn list(port: u16) -> Vec<Endpoint> {
     out
 }
 
-/// The tailnet IP addresses this node is reachable at: every address
-/// `tailscale status --json` reports for this node, and nothing inferred from
-/// an address range. Reuses the exact discovery [`list`] uses,
-/// then keeps only `tailnet` entries (dropping loopback/LAN/MagicDNS) and
-/// parses their host back to an [`IpAddr`], so the addresses the server
-/// binds for the "Tailscale only" scope are precisely the "Tailscale"
-/// endpoints the Settings pane advertises. Empty when Tailscale is absent —
-/// the caller must NOT silently fall back to all interfaces.
 pub fn tailnet_ips() -> Vec<IpAddr> {
-    // The port is irrelevant here — we only read each endpoint's host — so
-    // pass a placeholder.
     list(0)
         .into_iter()
         .filter(|e| e.kind == "tailnet")
@@ -322,15 +223,6 @@ pub fn tailnet_ips() -> Vec<IpAddr> {
         .collect()
 }
 
-/// Classify each `(interface-name, ip)` pair into an endpoint, appending to
-/// `out`. Loopback, IPv6 link-local, and virtual/bridge interfaces are
-/// skipped. Pulled out of `list` so the name-skipping and group-assignment
-/// logic is unit-testable without touching the host's real interfaces.
-///
-/// `tailscale_ips` are the addresses Tailscale itself reports for this node.
-/// `100.64.0.0/10` is shared address space that carriers and other VPNs also
-/// hand out, so an address in it counts as tailnet only when it is in that
-/// list; the "Tailscale only" scope binds every `tailnet` endpoint.
 fn push_interface_endpoints(
     ifaces: &[(String, IpAddr)],
     port: u16,
@@ -377,9 +269,6 @@ fn push_interface_endpoints(
                         ),
                     );
                 } else if is_global_v4(*v4) {
-                    // A public IPv4 on a real interface — on a hosted box this
-                    // is the only address anyone can reach, so surface it
-                    // rather than dropping it and leaving only loopback.
                     push_unique(
                         out,
                         make_endpoint(
@@ -395,14 +284,9 @@ fn push_interface_endpoints(
                 }
             }
             IpAddr::V6(v6) => {
-                // Skip link-local (fe80::/10) — not routable for a peer
-                // without a scope id, which we cannot express in a URL.
                 if (v6.segments()[0] & 0xffc0) == 0xfe80 {
                     continue;
                 }
-                // A globally routable v6 is internet-reachable, exactly like a
-                // public v4; unique-local (fc00::/7) and anything else has no
-                // better class than "other". Plain HTTP either way.
                 let (kind, group, label) = if is_global_v6(*v6) {
                     ("public", GROUP_PUBLIC, PUBLIC_LABEL)
                 } else {
@@ -417,13 +301,6 @@ fn push_interface_endpoints(
     }
 }
 
-/// Mark the single best "from anywhere" endpoint as recommended: the MagicDNS
-/// name if present, else any tailnet IP, else the first local-network address,
-/// else a globally routable address. Public comes last because it is the least
-/// private option, but it must be considered — a hosted box whose only address
-/// is a public IPv4 would otherwise recommend nothing and fall back to a
-/// useless `127.0.0.1` pairing URL. Loopback-only (nowhere to reach from)
-/// still leaves nothing marked.
 pub(super) fn mark_recommended(out: &mut [Endpoint]) {
     for endpoint in out.iter_mut() {
         endpoint.recommended = false;
@@ -466,9 +343,6 @@ fn tailscale_binary() -> Option<std::path::PathBuf> {
     None
 }
 
-/// Shell out to `tailscale status --json` and pull this node's addresses.
-/// Returns `None` when the binary is absent, errors, or the output is not
-/// the expected shape — the caller then simply omits tailnet entries.
 fn tailscale_status() -> Option<TailscaleStatus> {
     let output = std::process::Command::new(tailscale_binary()?)
         .args(["status", "--json"])
@@ -505,7 +379,6 @@ mod tests {
         for ip in ["127.0.0.1", "::1", "::ffff:127.0.0.1"] {
             assert!(is_local_peer(ip.parse().unwrap()), "{ip}");
         }
-        // Shared CGNAT space and the tailnet's prefix prove no encryption.
         for ip in ["192.168.1.5", "10.0.0.2", "203.0.113.9", "fe80::1", "100.101.102.103", "fd7a:115c:a1e0::1", "::ffff:192.168.1.5"] {
             assert!(!is_local_peer(ip.parse().unwrap()), "{ip}");
         }
@@ -535,7 +408,6 @@ mod tests {
         assert!(is_global_v4("203.0.114.9".parse().unwrap()));
         assert!(is_global_v4("8.8.8.8".parse().unwrap()));
         assert!(is_global_v4("45.79.12.34".parse().unwrap()));
-        // Special-use ranges are never "public".
         for special in [
             "192.168.1.5",
             "10.0.0.7",
@@ -608,7 +480,6 @@ mod tests {
         let public = out.iter().find(|e| e.kind == "public").unwrap();
         assert_eq!(public.group, GROUP_PUBLIC);
         assert_eq!(public.url, "http://[2a01:4f8:1c1c:1::1]:4377");
-        // Unique-local v6 keeps its old "other" classification.
         let ula = out.iter().find(|e| e.host == "fd00::5").unwrap();
         assert_eq!(ula.kind, "lan");
         assert_eq!(ula.group, GROUP_OTHER);
@@ -661,7 +532,6 @@ mod tests {
         ];
         let mut out = Vec::new();
         push_interface_endpoints(&ifaces, 4377, &[], &mut out);
-        // Only the real LAN address survives; the 172.x Docker bridges are gone.
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].host, "192.168.1.50");
         assert_eq!(out[0].group, GROUP_LOCAL_NETWORK);
@@ -687,11 +557,8 @@ mod tests {
                 .map(|e| e.group.as_str())
         };
         assert_eq!(group_of("192.168.68.58"), Some(GROUP_LOCAL_NETWORK));
-        // Shared 100.64/10 space is not a tailnet unless Tailscale reports it.
         assert_eq!(group_of("100.119.27.64"), Some(GROUP_OTHER));
-        // Link-local v4 is surfaced but demoted to "other".
         assert_eq!(group_of("169.254.5.5"), Some(GROUP_OTHER));
-        // Unique-local v6 lands in "other" too, with a bracketed URL.
         assert_eq!(group_of("fd00::5"), Some(GROUP_OTHER));
         assert_eq!(
             out.iter().find(|e| e.host == "fd00::5").unwrap().url,
@@ -710,18 +577,11 @@ mod tests {
         push_interface_endpoints(&ifaces, 4377, &reported, &mut out);
         let kind_of = |host: &str| out.iter().find(|e| e.host == host).map(|e| e.kind.as_str());
         assert_eq!(kind_of("100.64.0.2"), Some("tailnet"));
-        // A carrier or other-VPN address must never be bound by the
-        // "Tailscale only" scope, which takes every `tailnet` endpoint.
         assert_eq!(kind_of("100.72.1.9"), Some("lan"));
     }
 
     #[test]
     fn exactly_one_endpoint_is_recommended_by_reachability() {
-        // MagicDNS beats a tailnet IP, which beats the local network, which
-        // beats a public address. A public address is still recommended when
-        // it is the only way in (a hosted box: without that fallback the
-        // pairing URL was 127.0.0.1). A marginal "other" address (link-local,
-        // ULA) never wins, and loopback alone recommends nothing.
         let loopback = ("loopback", GROUP_THIS_DEVICE, "127.0.0.1");
         let lan = ("lan", GROUP_LOCAL_NETWORK, "192.168.1.5");
         let tailnet = ("tailnet", GROUP_TAILSCALE, "100.64.0.1");
@@ -752,9 +612,6 @@ mod tests {
 
     #[test]
     fn public_only_host_yields_a_public_pairing_endpoint_end_to_end() {
-        // The full `list`-shaped path for a public-IPv4-only host: loopback
-        // first (so `.first()` is loopback), the public address recommended —
-        // which is what `control_pair_from` turns into the pairing URL.
         let mut out = vec![make_endpoint(
             "loopback",
             GROUP_THIS_DEVICE,
@@ -786,11 +643,9 @@ mod tests {
         assert_eq!(eps[0].group, GROUP_THIS_DEVICE);
         assert!(eps[0].secure, "loopback must be a secure context");
         assert_eq!(eps[0].url, "http://127.0.0.1:4377");
-        // Non-loopback endpoints are never marked secure (plain HTTP).
         for ep in eps.iter().filter(|e| e.kind != "loopback") {
             assert!(!ep.secure, "{} should not be secure over HTTP", ep.host);
         }
-        // At most one recommendation, whatever the host's real interfaces are.
         assert!(eps.iter().filter(|e| e.recommended).count() <= 1);
     }
 }

@@ -18,23 +18,18 @@ import {
 } from "./types";
 
 export interface PushRelayLimits {
-  /** Device registrations per client IP per hour. Default 20. */
   registrationsPerHour?: number;
-  /** Notifications per device per hour. Default 120. */
   sendsPerHour?: number;
 }
 
 export interface PushRelayOptions {
-  /** Mount prefix stripped before routing, e.g. "/api/push". */
   basePath?: string;
   store?: PushRelayStore;
   rateLimiter?: RateLimiter;
   apns?: ApnsOptions;
   fcm?: FcmOptions;
-  /** APNs topics (bundle ids) and Android package names accepted at registration. */
   allowedApps: { ios: string[]; android: string[] };
   now?: () => number;
-  /** Required for registration. Use server peer metadata or a trusted ingress proxy. */
   getClientIp?: (request: Request) => string | null | undefined;
   limits?: PushRelayLimits;
 }
@@ -44,14 +39,12 @@ export interface PushRelay {
 }
 
 const MAX_BODY_BYTES = 16 * 1024;
-// Keeps the final APNs/FCM payload (with envelope overhead) under the 4 KiB provider limit.
 const MAX_CONTENT_BYTES = 3072;
 const HOUR_MS = 60 * 60 * 1000;
 const DEVICE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const IOS_TOKEN_RE = /^[0-9a-fA-F]{64,200}$/;
 const COLLAPSE_KEY_RE = /^[A-Za-z0-9._:-]{1,64}$/;
 const DATA_KEY_RE = /^[A-Za-z][A-Za-z0-9_]{0,31}$/;
-// FCM rejects these data keys; "category" is set by the relay itself.
 const RESERVED_DATA_KEYS = new Set(["from", "notification", "message_type", "collapse_key", "category"]);
 
 class HttpError extends Error {
@@ -77,7 +70,6 @@ function json(status: number, body: unknown, headers: Record<string, string> = {
 
 const noContent = () => new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
 
-/** Explicitly share one registration bucket when ingress already limits requests. */
 export function defaultClientIp(_request: Request): string {
   return "unknown";
 }
@@ -101,8 +93,6 @@ export function createPushRelay(options: PushRelayOptions): PushRelay {
     }
   }
 
-  /** `send` is the key desktops hold; `manage` is the phone's own. A
-   *  desktop must never be able to redirect the device to another token. */
   async function authorize(request: Request, deviceId: string, key: "send" | "manage"): Promise<DeviceRecord> {
     const match = /^Bearer\s+(\S+)\s*$/i.exec(request.headers.get("authorization") ?? "");
     if (!match) throw unauthorized();
@@ -150,14 +140,12 @@ export function createPushRelay(options: PushRelayOptions): PushRelay {
     return json(201, { deviceId, sendKey, manageKey });
   }
 
-  /** Token rotation and/or muted categories; either may be omitted. */
   async function rotate(request: Request, deviceId: string): Promise<Response> {
     const device = await authorize(request, deviceId, "manage");
     const body = asObject(await readJson(request));
     if (body.token === undefined && body.mutedCategories === undefined && body.apnsEnvironment === undefined) {
       throw invalid("token, apnsEnvironment or mutedCategories is required");
     }
-    // Validate everything before writing anything.
     const muted = body.mutedCategories === undefined ? undefined : parseMuted(body.mutedCategories);
     const token = body.token === undefined ? undefined : parseToken(device.platform, body.token);
     const apnsEnvironment = parseApnsEnvironment(device.platform, body.apnsEnvironment);
@@ -180,7 +168,6 @@ export function createPushRelay(options: PushRelayOptions): PushRelay {
     if (!deliver) throw new HttpError(503, { error: "platform_unavailable" });
     await enforce(`send:${device.deviceId}`, sendsPerHour);
     const message = parseNotification(await readJson(request));
-    // Muted by the phone: accepted, not delivered. A test always goes out.
     if (message.category !== "test" && device.mutedCategories.includes(message.category)) {
       return json(202, { delivered: false });
     }
@@ -193,8 +180,6 @@ export function createPushRelay(options: PushRelayOptions): PushRelay {
     }
     if (result.ok) return json(202, { delivered: true });
     if (result.gone) {
-      // The phone may have rotated its token while this send was in flight;
-      // the fresh token stays, and the desktop keeps its handle.
       if (await store.deleteIfToken(device.deviceId, device.token)) {
         throw new HttpError(410, { error: "gone" });
       }
@@ -319,7 +304,6 @@ function parseMuted(value: unknown): Category[] {
   return [...new Set(value as Category[])];
 }
 
-/** Length in Unicode code points, the unit the desktop clips text by. */
 function codePoints(value: string): number {
   return [...value].length;
 }
@@ -370,7 +354,6 @@ function parseNotification(value: unknown): PushMessage {
     ttlSeconds,
   };
   if (body.collapseKey !== undefined) message.collapseKey = body.collapseKey as string;
-  // APNs repeats data.workspaceId as aps.thread-id, so it counts twice.
   const contentBytes = new TextEncoder().encode(
     JSON.stringify([message.title, message.body, data, data.workspaceId ?? ""]),
   ).byteLength;

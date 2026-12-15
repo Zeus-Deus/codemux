@@ -23,9 +23,6 @@ use serde_json::json;
 use super::identity::Identity;
 use super::server::SharedState;
 
-/// Axum middleware that enforces the bearer-token header and
-/// attaches an [`Identity`] extension to the request before handing
-/// it off to the inner handler.
 pub async fn require_bearer(
     State(state): State<SharedState>,
     mut req: Request<Body>,
@@ -49,10 +46,6 @@ pub async fn require_bearer(
         return unauthorized("invalid bearer token");
     }
 
-    // v1: every authenticated caller is Identity::Local. A future
-    // relay layer would override this by validating a forwarded
-    // identity header *before* this middleware sees the request,
-    // and constructing Identity::Cloud { … } instead.
     req.extensions_mut().insert(Identity::local());
 
     next.run(req).await

@@ -1,8 +1,3 @@
-//! The plugin catalog: `catalog/plugins/catalog-v1.json` in this repo,
-//! published at codemux.org and re-checked every 24 hours. Entries are added
-//! by pull request and the owner sets each tier. The `blocked` list refuses
-//! an id or commit at install and disables it at load.
-
 use serde::{Deserialize, Serialize};
 use std::{
     sync::Mutex,
@@ -31,7 +26,6 @@ pub struct CatalogPlugin {
     pub name: String,
     #[serde(default)]
     pub description: String,
-    /// `"official"` or `"unverified"`.
     pub tier: String,
     pub repo: String,
     pub sha: String,
@@ -58,8 +52,6 @@ pub fn is_sha(value: &str) -> bool {
 }
 
 impl Catalog {
-    /// Parse and validate. A catalog with a bad entry is refused whole, so a
-    /// typo can't publish a half-valid list.
     pub fn parse(bytes: &[u8]) -> Result<Self, String> {
         let catalog: Catalog =
             serde_json::from_slice(bytes).map_err(|e| format!("The plugin catalog is not valid: {e}"))?;
@@ -96,7 +88,6 @@ impl Catalog {
         Ok(catalog)
     }
 
-    /// The reason an id or commit is blocked, if it is.
     pub fn blocked_reason(&self, id: &str, sha: Option<&str>) -> Option<String> {
         self.blocked
             .iter()
@@ -112,9 +103,6 @@ impl Catalog {
     }
 }
 
-/// The bundled copy of the catalog: the app works offline and before the
-/// first fetch, and a fetched catalog only replaces it if its revision is not
-/// older.
 pub fn bundled() -> Catalog {
     Catalog::parse(include_bytes!("../../../catalog/plugins/catalog-v1.json"))
         .expect("the bundled plugin catalog is valid")
@@ -124,7 +112,6 @@ pub fn bundled() -> Catalog {
 #[serde(rename_all = "camelCase")]
 pub struct CatalogView {
     pub catalog: Catalog,
-    /// Seconds since the Unix epoch of the last successful fetch, if any.
     pub fetched_at: Option<u64>,
     pub error: Option<String>,
 }
@@ -132,9 +119,6 @@ pub struct CatalogView {
 #[derive(Default)]
 pub struct CatalogCache {
     state: Mutex<Option<(Catalog, Option<u64>, Option<String>)>>,
-    /// One fetch at a time: overlapping refreshes (Settings, install
-    /// preview, the startup check) wait for the one in flight and reuse its
-    /// result, so an older response can never overwrite a newer one.
     fetching: tokio::sync::Mutex<()>,
     #[cfg(test)]
     pub fetcher: Mutex<Option<Box<dyn Fn() -> Result<Vec<u8>, String> + Send + Sync>>>,
@@ -148,7 +132,6 @@ fn now() -> u64 {
 }
 
 impl CatalogCache {
-    /// The current catalog without touching the network.
     pub fn current(&self) -> CatalogView {
         let guard = self.state.lock().unwrap();
         match guard.as_ref() {
@@ -170,7 +153,6 @@ impl CatalogCache {
         }
     }
 
-    /// The last successfully fetched catalog, for persisting.
     pub fn fetched(&self) -> Option<(Catalog, u64)> {
         match self.state.lock().unwrap().as_ref() {
             Some((catalog, Some(at), None)) => Some((catalog.clone(), *at)),
@@ -179,7 +161,6 @@ impl CatalogCache {
     }
 
     fn due(&self) -> bool {
-        // A development catalog file is re-read every time.
         #[cfg(debug_assertions)]
         if std::env::var_os("CODEMUX_PLUGIN_CATALOG").is_some() {
             return true;
@@ -195,8 +176,6 @@ impl CatalogCache {
         if let Some(fetch) = self.fetcher.lock().unwrap().as_ref() {
             return fetch();
         }
-        // Development builds can point at a local catalog file to try entries
-        // and blocklists before they are published.
         #[cfg(debug_assertions)]
         if let Some(path) = std::env::var_os("CODEMUX_PLUGIN_CATALOG") {
             return std::fs::read(&path).map_err(|e| format!("Cannot read CODEMUX_PLUGIN_CATALOG: {e}"));
@@ -225,16 +204,12 @@ impl CatalogCache {
         Ok(bytes)
     }
 
-    /// The catalog, re-fetched when the last fetch is older than 24 hours
-    /// (or `force`). A failed fetch keeps the previous catalog and reports
-    /// the error beside it.
     pub async fn get(&self, force: bool) -> CatalogView {
         if !(force || self.due()) {
             return self.current();
         }
         let started = self.generation();
         let _one = self.fetching.lock().await;
-        // Someone else fetched while we waited: use their result.
         if self.generation() != started && !self.due_ignoring_dev_override() {
             return self.current();
         }
@@ -246,9 +221,6 @@ impl CatalogCache {
         self.current()
     }
 
-    /// Merge a fetch result into the cache under its lock, against what is
-    /// there NOW: never roll back to an older revision, and a failure keeps
-    /// the current catalog and only records the error.
     pub(super) fn accept(&self, result: Result<Catalog, String>) {
         let mut guard = self.state.lock().unwrap();
         let (current, fetched_at) = match guard.take() {
@@ -262,7 +234,6 @@ impl CatalogCache {
         });
     }
 
-    /// Changes whenever a fetch lands (its time or catalog).
     fn generation(&self) -> (Option<u64>, u64) {
         let view = self.current();
         (view.fetched_at, view.catalog.revision)

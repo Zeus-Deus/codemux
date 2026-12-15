@@ -1,4 +1,3 @@
-//! Project-scoped plugin operations over the same durable domain services used by native control.
 use super::{
     platform::{string_field, PlatformService},
     platform_authority::{self, PlatformCaller},
@@ -290,7 +289,6 @@ pub async fn dispatch<R: Runtime>(
             let db = app.state::<DatabaseStore>();
             let mut rows = Vec::new();
             let mut cut = None;
-            // The DB owns pagination over persisted rows, including closed/cursorless chats.
             while rows.len() <= cursor + limit {
                 let ids = db.control_project_thread_ids(&workspace_ids, cut.as_deref(), 200)?;
                 for id in &ids {
@@ -370,8 +368,6 @@ pub async fn dispatch<R: Runtime>(
                         })
                 })
                 .or_else(|| {
-                    // A crash can occur after core admission and before the plugin result
-                    // write. Membership still derives from its durable command binding.
                     record
                         .receipts
                         .values()
@@ -896,9 +892,6 @@ async fn mutate<R: Runtime>(
             Ok(result) => return Ok(result),
             Err(error) if error.starts_with("outcome_unknown:") => {
                 if let (Some(tool), Some(args)) = (&receipt.core_tool, &receipt.core_args) {
-                    // Core admission is atomic and precedes every provider effect. The
-                    // in-process lease excludes a concurrent still-uncommitted admission.
-                    // Therefore absence of its durable receipt permits this same command.
                     platform.authorize(app, caller, method, Some(&project))?;
                     return dispatch_core_effect(
                         platform,
@@ -1018,7 +1011,6 @@ async fn mutate<R: Runtime>(
             workspace.worktree_path = None;
             root_preparation = Some(workspace.clone());
         }
-        // Context targets may supply inheritance only when the plugin can actually read them.
         let source = caller
             .source_thread_id()
             .and_then(|thread| target(app, thread).ok())
@@ -1161,8 +1153,6 @@ async fn mutate<R: Runtime>(
             let id = state
                 .create_empty_workspace_at_path_with_selection(root.cwd.clone().into(), false)
                 .0;
-            // The root shell is background-only and has no terminals or setup scripts.
-            // Keep its authoritative project identity aligned with the open worktree.
             state.set_workspace_project_root(&id, root.cwd.clone());
             state.set_workspace_project_identity(&id, Some(project.clone()), None);
             crate::state::emit_app_state(app);
@@ -1261,8 +1251,6 @@ async fn prepare_worktree<R: Runtime>(
         .commit;
     let base = format!("refs/codemux/plugin-worktrees/{command}");
     platform.authorize(app, caller, "worktrees.create", Some(project))?;
-    // An absolute retained ref freezes the reviewed commit, without the shared
-    // workspace helper's implicit best-effort origin fetch for a local base.
     super::platform_package::git_run_bounded(
         repo_path,
         &["update-ref", &base, &commit, ""],
@@ -1270,10 +1258,6 @@ async fn prepare_worktree<R: Runtime>(
         false,
     )
     .await?;
-    // The create may queue behind a checkout removal on the lifecycle lock.
-    // It asks for the caller's and the plugin's authority again once it holds
-    // the lock and once the checkout exists, so a grant withdrawn meanwhile
-    // gets no checkout, terminals or setup scripts.
     let checkpoint = platform.checkpoint(app, caller, "worktrees.create", project);
     let created = crate::commands::workspace::create_worktree_checked(
         app.clone(),
@@ -1297,9 +1281,6 @@ async fn prepare_worktree<R: Runtime>(
             "conflict: Checkout was claimed concurrently; no plugin prompt was sent".into(),
         );
     }
-    // The native helper recomputes identity from today's origin URL. The
-    // admitted project may predate that remote or carry a synced identity;
-    // its new checkout must stay in the project whose grant admitted it.
     app.state::<AppStateStore>().set_workspace_project_identity(
         &created.workspace_id,
         Some(project.into()),
@@ -1335,8 +1316,6 @@ mod platform_policy_tests {
         )
         .is_err());
         assert!(native_mode(ProviderKind::Grok, None, Some("plan"), None, None).is_err());
-        // Antigravity's Plan launch maps to its native mode and passes the
-        // same validation a launch runs, though its picker lists Ask/Full.
         let antigravity = native_mode(ProviderKind::Antigravity, None, Some("plan"), None, None).unwrap();
         assert_eq!(antigravity.as_deref(), Some("plan"));
         let caps = crate::agent_provider::ProviderChatCapabilities {

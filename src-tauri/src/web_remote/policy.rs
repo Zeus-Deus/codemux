@@ -1,11 +1,3 @@
-//! Web clients get an explicit development surface, not the desktop IPC registry.
-//! New commands are denied until reviewed here. This is not a sandbox: paired
-//! clients can run agents and terminals, but cannot accidentally invoke desktop
-//! administration, dev fixtures or account changes, or lose work through Git:
-//! force delete, branch deletion and archived-worktree deletion stay on the
-//! desktop. A clean worktree may be removed; the backend refuses one with
-//! uncommitted or unpushed work.
-
 use serde_json::{Map, Value};
 
 /// Argument flags that make an allowed command destroy work. A paired client
@@ -29,10 +21,7 @@ pub(super) fn refused_flag(cmd: &str, args: &Map<String, Value>) -> Option<&'sta
 fn reviewed_flag(cmd: &str, flag: &str) -> bool {
     matches!(
         (cmd, flag),
-        // The merge sheet offers this by default; the pull request is merged.
         ("merge_pull_request", "deleteBranch")
-        // The backend refuses a worktree with uncommitted or unpushed work
-        // before removing anything, and the branch stays.
         | ("close_workspace_with_worktree", "removeWorktree")
     )
 }
@@ -48,8 +37,6 @@ fn refusal(flag: &str) -> &'static str {
     }
 }
 
-/// Invokes that can change the saved workspace tree, pane bindings, or
-/// selection. They hold shutdown admission until the command responds.
 pub(super) fn affects_workspace_layout(cmd: &str) -> bool {
     matches!(
         cmd,
@@ -109,13 +96,9 @@ pub(super) fn allowed(cmd: &str) -> bool {
             | "submit_pr_review"
             | "add_pr_inline_comment"
             | "submit_pr_review_with_comments"
-            // A paired client can already run the chat; watching only
-            // schedules turns that chat would get anyway.
             | "pr_watch_start"
             | "pr_watch_stop"
             | "pr_watch_status"
-            // The card for a secret a chat on this computer asked for; the
-            // value goes to a private file, never back to the client.
             | "agent_secret_requests"
             | "agent_secret_request_answer"
             | "create_preset"
@@ -123,13 +106,7 @@ pub(super) fn allowed(cmd: &str) -> bool {
             | "delete_preset"
             | "set_preset_pinned"
             | "agent_chat_provider_health"
-            // Read-only harness flag; always false in release builds.
             | "web_remote_e2e_local_mode"
-            // Settings → Updates from a paired browser or phone. Each command
-            // only picks a provider or a configured device; the executable
-            // and installer are resolved on the machine that owns the CLI.
-            // The chat notice's commands stay desktop-only: they accept a
-            // Hermes executable path.
             | "provider_updates_local"
             | "provider_update_local"
             | "provider_updates_device"
@@ -190,7 +167,6 @@ pub(super) fn allowed(cmd: &str) -> bool {
             | "agent_chat_list_sessions"
             | "agent_chat_list_turn_checkpoints"
             | "agent_chat_get_turn_diff"
-            // The editable, saved follow-up queue; the same reach as send/cancel.
             | "agent_chat_delivery_attention"
             | "agent_chat_acknowledge_delivery"
             | "agent_chat_retry_delivery"
@@ -322,15 +298,9 @@ pub(super) fn allowed(cmd: &str) -> bool {
             | "terminal_session_cwds"
             | "uncache_terminal_scrollback"
             | "usage_summary"
-            // Usage → Limits and model prices. Reading limits runs the same
-            // Claude/Codex CLIs paired clients already drive through agents;
-            // a model price only changes how this host displays cost.
             | "usage_refresh_quota"
             | "usage_price_overrides"
             | "usage_set_price_override"
-            // Provider accounts: paired clients see the accounts and move a
-            // chat between them. Adding, removing, signing in, and defaults
-            // stay on the desktop with the account folders.
             | "provider_accounts_list"
             | "provider_accounts_refresh"
             | "provider_account_thread"
@@ -346,8 +316,6 @@ pub(super) fn allowed(cmd: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// Every native connector command. Paired clients must never manage who
-    /// can reach this machine, so a new one is added here, not to `allowed`.
     const CONNECTOR_ADMIN_COMMANDS: [&str; 7] = [
         "agent_connector_status",
         "agent_connector_set_config",
@@ -415,10 +383,6 @@ mod tests {
     }
     #[test]
     fn hermes_remote_profile_workflow_is_explicitly_allowed() {
-        // Paired clients already run and configure agent chats. Hermes exposes
-        // profile identity/catalog/binding metadata and runtime disconnect only;
-        // authentication remains in the official Hermes runtime. The executable
-        // always comes from host settings, never from the caller's profile.
         for cmd in [
             "hermes_profiles",
             "hermes_catalog",
@@ -478,8 +442,6 @@ mod tests {
 
     #[test]
     fn workspace_naming_commands_are_explicitly_allowed() {
-        // Paired clients create workspaces too, so they need the same branch
-        // and title naming as the desktop; both run on the Utility model.
         for cmd in [
             "generate_branch_name",
             "generate_random_branch_name",
@@ -571,16 +533,12 @@ mod tests {
             "set_workspace_host",
             "plugin:shell|execute",
             "future_command",
-            // Webhook URL tokens, signing setup and the secret store stay on
-            // the desktop: a paired browser never reads or enters them.
             "automations_webhook_credentials",
             "automations_rotate_webhook_token",
             "automations_set_webhook_signature",
             "secrets_store",
             "secrets_list",
             "secrets_delete",
-            // Approving a project's own MCP servers runs repository
-            // commands, so it stays on the desktop.
             "approve_mcp_server",
         ] {
             assert!(!allowed(cmd), "{cmd}");

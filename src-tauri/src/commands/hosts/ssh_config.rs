@@ -6,13 +6,8 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-/// OpenSSH's own nesting limit for `Include`.
 const MAX_INCLUDE_DEPTH: usize = 16;
 
-/// Concrete `Host` aliases from `<home>/.ssh/config` and the files it
-/// includes for every destination, deduplicated in the order they
-/// appear. Patterns with `*`, `?` or `!` name no single machine and are
-/// skipped. A missing or unreadable file contributes nothing.
 pub fn config_hosts(home: &Path) -> Vec<String> {
     let mut collector = Collector {
         home,
@@ -26,7 +21,6 @@ pub fn config_hosts(home: &Path) -> Vec<String> {
 
 struct Collector<'a> {
     home: &'a Path,
-    /// Files already read, so an `Include` cycle ends at once.
     visited: HashSet<PathBuf>,
     seen: HashSet<String>,
     hosts: Vec<String>,
@@ -47,12 +41,6 @@ impl Collector<'_> {
     }
 
     fn parse(&mut self, text: &str, depth: usize) {
-        // Options under `Match`, or under a `Host` that doesn't match
-        // every destination, apply only to some destinations. ssh reads
-        // an `Include` there only for those, and the `Host` lines it
-        // pulls in are matched against that same destination, so their
-        // aliases never resolve under their own names: such Includes are
-        // skipped. A block runs until the next `Host` or `Match`.
         let mut conditional = false;
         for line in text.lines() {
             let Some((keyword, args)) = split_line(line) else {
@@ -80,9 +68,6 @@ impl Collector<'_> {
         }
     }
 
-    /// Resolve one `Include` argument the way ssh does for the user
-    /// config: `~` is the home directory, a relative path is relative to
-    /// `~/.ssh`, and globs expand in sorted order.
     fn include_paths(&self, arg: &str) -> Vec<PathBuf> {
         let (base, rest) = if arg == "~" {
             (Some(self.home.to_path_buf()), "")
@@ -93,8 +78,6 @@ impl Collector<'_> {
         } else {
             (Some(self.home.join(".ssh")), arg)
         };
-        // The fixed prefix is escaped so a home path containing `[` or
-        // `*` can't turn into a pattern; only the user's part globs.
         let pattern = match base {
             Some(base) => {
                 let base = PathBuf::from(glob::Pattern::escape(&base.to_string_lossy()));
@@ -113,9 +96,6 @@ impl Collector<'_> {
     }
 }
 
-/// Split a config line into its keyword and arguments. `Keyword value`,
-/// `Keyword=value` and `Keyword = value` are all valid, and arguments may
-/// be double-quoted. Blank lines and comments yield `None`.
 fn split_line(line: &str) -> Option<(&str, Vec<String>)> {
     let line = line.trim();
     if line.is_empty() || line.starts_with('#') {
@@ -138,7 +118,6 @@ fn split_args(text: &str) -> Vec<String> {
         let Some(&first) = chars.peek() else {
             break;
         };
-        // A trailing comment ends the line.
         if first == '#' {
             break;
         }
@@ -170,7 +149,6 @@ mod tests {
     use super::*;
     use std::fs;
 
-    /// A fake home with `.ssh/config` holding `config`.
     fn home_with(config: &str) -> tempfile::TempDir {
         let home = tempfile::tempdir().unwrap();
         fs::create_dir_all(home.path().join(".ssh")).unwrap();
@@ -243,8 +221,6 @@ mod tests {
 
     #[test]
     fn includes_under_a_specific_host_are_skipped() {
-        // ssh reads these only when connecting to `work-bastion`, so
-        // `build01` would never resolve as a target of its own.
         let home = home_with(
             "Host work-bastion\n\
              \x20 Include work.d/*\n\

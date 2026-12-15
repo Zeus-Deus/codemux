@@ -1,5 +1,3 @@
-//! Encrypted Web Push, owned by an approved remote session. The desktop sends
-//! directly to the browser's push service; no open phone socket is required.
 use super::auth::{session_status, SessionStatus};
 use crate::{
     database::DatabaseStore,
@@ -108,7 +106,6 @@ fn write_store(store: &Store) -> Result<(), String> {
         .map_err(|_| "Cannot save push configuration")?;
     std::fs::rename(temp, path).map_err(|_| "Cannot save push configuration".into())
 }
-/// A subscription must never turn the desktop into an arbitrary HTTP client.
 fn valid_endpoint(endpoint: &str) -> bool {
     let Ok(url) = reqwest::Url::parse(endpoint) else {
         return false;
@@ -135,7 +132,6 @@ fn valid_subscription(sub: &SubscriptionInfo) -> bool {
             .is_ok_and(|v| v.len() == 65 && v[0] == 4)
 }
 
-/// Import the base64url-encoded P-256 scalar already stored by Codemux.
 fn vapid_key(encoded: &str) -> Result<EcKey<Private>, &'static str> {
     let bytes = URL_SAFE_NO_PAD
         .decode(encoded)
@@ -378,7 +374,6 @@ fn matching_pane(node: &PaneNodeSnapshot, source: &str) -> Option<String> {
         _ => None,
     }
 }
-/// Called before desktop-focused Review→Idle suppression, for CLI and GUI agents.
 pub fn agent_status<R: Runtime>(app: &AppHandle<R>, source: &str, status: PaneStatus) {
     let category = match status {
         PaneStatus::Permission => "attention",
@@ -396,7 +391,6 @@ fn should_deliver(
     source: &str,
     category: &str,
 ) -> bool {
-    // Bound the table when hosts run many short-lived sessions.
     if last.len() >= 4096 && !last.contains_key(source) {
         if let Some(oldest) = last
             .iter()
@@ -406,8 +400,6 @@ fn should_deliver(
             last.remove(&oldest);
         }
     }
-    // A failed turn can subsequently settle to Review; only a new working
-    // transition starts another successful run.
     if category == "complete" && last.get(source).is_some_and(|(c, _)| c == "failure") {
         return false;
     }
@@ -422,8 +414,6 @@ fn should_deliver(
     true
 }
 fn agent_event<R: Runtime>(app: &AppHandle<R>, source: &str, category: &'static str) {
-    // A delegated child's own finish is not news yet: the chat that started
-    // it reviews the report and notifies in turn. Its questions still do.
     if matches!(category, "complete" | "failure")
         && crate::commands::delegation::is_delegated_child(app, source)
     {
@@ -475,7 +465,6 @@ fn agent_event<R: Runtime>(app: &AppHandle<R>, source: &str, category: &'static 
     tauri::async_runtime::spawn(async move {
         let subscribers = {
             let _lock = STORE_LOCK.lock().unwrap();
-            // Don't create a key or file until a user actually enables push.
             if !store_path().is_ok_and(|p| p.exists()) {
                 return;
             }
@@ -519,7 +508,6 @@ mod tests {
 
     #[test]
     fn stored_vapid_scalar_keeps_the_public_key_and_signs_for_the_push_origin() {
-        // The scalar 1 has the P-256 generator as its public key.
         let stored = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE";
         let public = "BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU";
         let key = vapid_key(stored).unwrap();

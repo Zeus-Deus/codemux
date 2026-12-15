@@ -28,8 +28,6 @@
 #[cfg(target_os = "linux")]
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Routes the final compositor buffer handoff through shared memory while
-/// leaving accelerated compositing (and therefore threaded scrolling) on.
 pub const FORCE_SHM_ENV: &str = "WEBKIT_DMABUF_RENDERER_FORCE_SHM";
 /// Legacy compatibility flag: disables the DMA-BUF renderer entirely.
 pub const DISABLE_DMABUF_ENV: &str = "WEBKIT_DISABLE_DMABUF_RENDERER";
@@ -63,9 +61,6 @@ const APPDIR_ENV: &str = "APPDIR";
 pub const RENDERER_ENV_VARS: [&str; 3] =
     [FORCE_SHM_ENV, DISABLE_DMABUF_ENV, DISABLE_COMPOSITING_ENV];
 
-/// Marker every Codemux-spawned terminal carries. Its presence means this
-/// process was started from inside another Codemux, so renderer vars in the
-/// environment are inherited rather than user intent.
 #[cfg(target_os = "linux")]
 const CODEMUX_ENV: &str = "CODEMUX";
 
@@ -95,7 +90,6 @@ const RENDERER_POLICY_REVISION: u32 = 2;
 #[cfg(target_os = "linux")]
 const FORCE_SHM_MIN_WEBKIT: (u32, u32) = (2, 40);
 
-/// File name of the crash sentinel, stored under the app data dir.
 #[cfg(target_os = "linux")]
 const SENTINEL_FILE: &str = "webview-renderer.sentinel";
 
@@ -124,16 +118,11 @@ impl Default for RendererSentinel {
     }
 }
 
-/// Parse sentinel JSON, treating anything unreadable as "no failures". A
-/// corrupt sentinel must never be able to keep the app on the slow renderer.
 #[cfg(target_os = "linux")]
 pub fn parse_sentinel(raw: &str) -> RendererSentinel {
     serde_json::from_str(raw).unwrap_or_default()
 }
 
-/// Migrate sentinel state from an older renderer policy. A policy change is
-/// a one-time retry opportunity, not permission to ignore repeated crashes:
-/// once written at the current revision, the normal sticky fallback applies.
 #[cfg(target_os = "linux")]
 pub fn normalize_sentinel(state: RendererSentinel) -> RendererSentinel {
     if state.policy_revision == RENDERER_POLICY_REVISION {
@@ -165,10 +154,6 @@ pub fn preferred_gdk_backend(
     }
 }
 
-/// Select a native display backend before any GTK/Tauri initialization.
-/// `wayland,x11` tries native Wayland first and retains X11 as a portable
-/// fallback. `CODEMUX_GDK_BACKEND` is the explicit escape hatch and always
-/// wins, including inside an AppImage.
 #[cfg(target_os = "linux")]
 pub fn configure_gdk_backend_env() {
     if let Some(value) = std::env::var_os(GDK_BACKEND_OVERRIDE_ENV) {
@@ -229,12 +214,6 @@ fn write_sentinel(state: RendererSentinel) {
 #[cfg(target_os = "linux")]
 static SENTINEL_OWNED: AtomicBool = AtomicBool::new(false);
 
-/// True when this process ended up on the legacy CPU renderer — either
-/// through `CODEMUX_WEBKIT_COMPAT=1`, the crash-sentinel fallback, or a
-/// genuine user override that disables compositing. Read by
-/// [`get_renderer_mode`] so the UI can drop effects that are only free on a
-/// composited webview (the transcript edge-fade mask costs ~2x frame time
-/// without compositing).
 #[cfg(target_os = "linux")]
 static COMPAT_MODE: AtomicBool = AtomicBool::new(false);
 
@@ -389,8 +368,6 @@ fn enable_compatibility_renderer() {
 /// the desktop instance and is about to create its first webview.
 #[cfg(target_os = "linux")]
 pub fn configure_renderer_env() -> bool {
-    // Unambiguous opt-in to the legacy renderer. Checked first and never
-    // scrubbed: only a human sets this.
     if std::env::var(COMPAT_MODE_ENV).as_deref() == Ok("1") {
         crate::diagnostics::stderr_line(&format!(
             "[codemux::webview] {COMPAT_MODE_ENV}=1 — using the legacy compatibility renderer \
@@ -401,10 +378,8 @@ pub fn configure_renderer_env() -> bool {
         return false;
     }
 
-    // Renderer vars inherited from a parent Codemux are not user intent.
     scrub_inherited_renderer_env();
 
-    // Explicit user configuration wins outright — no sentinel bookkeeping.
     if RENDERER_ENV_VARS
         .iter()
         .any(|key| std::env::var_os(key).is_some())
@@ -457,12 +432,8 @@ pub fn configure_renderer_env() -> bool {
     true
 }
 
-/// Record the accelerated renderer attempt after duplicate routing and
-/// layout ownership checks, immediately before starting the webview.
 #[cfg(target_os = "linux")]
 pub(crate) fn arm_renderer_startup() {
-    // The previous owner may have cleared its count since we chose the
-    // renderer environment. Use the count visible under our ownership.
     let sentinel = normalize_sentinel(read_sentinel());
     write_sentinel(RendererSentinel {
         consecutive_failures: sentinel.consecutive_failures.saturating_add(1),
@@ -541,9 +512,6 @@ pub fn get_renderer_mode() -> Result<String, String> {
     }
 }
 
-/// Configure precise input and disable WebKit's native wheel animation.
-/// The frontend owns the glide; enabling both animations delays rapid input.
-/// Apply per webview so newly created windows and reloads share that policy.
 #[allow(unused_variables)]
 pub fn apply_to_webview<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
     #[cfg(target_os = "linux")]
@@ -558,15 +526,11 @@ pub fn apply_to_webview<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
     }
 }
 
-/// Whether the Linux native wheel path preserves Wayland fractional notches.
-/// Other backends retain their existing input handling.
 #[tauri::command]
 #[allow(unused_variables)]
 pub async fn get_precise_wheel_available<R: tauri::Runtime>(window: tauri::WebviewWindow<R>) -> bool {
     #[cfg(target_os = "linux")]
     {
-        // Page effects may run before the finished-load hook. Initialize on
-        // GTK's thread before answering this one-time frontend query.
         let (send, receive) = tokio::sync::oneshot::channel();
         if window
             .with_webview(move |platform| {
@@ -585,7 +549,6 @@ pub async fn get_precise_wheel_available<R: tauri::Runtime>(window: tauri::Webvi
     }
 }
 
-/// Apply the default wheel policy to windows already present during setup.
 #[allow(unused_variables)]
 pub fn refresh_all<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     #[cfg(target_os = "linux")]
@@ -674,7 +637,6 @@ mod tests {
 
     #[test]
     fn keeps_renderer_vars_when_codemux_is_not_set() {
-        // No parent Codemux ⇒ whatever is in the environment is user intent.
         for key in RENDERER_ENV_VARS {
             assert!(!scrub_decision(false, key, "1"), "{key}");
         }
@@ -706,7 +668,6 @@ mod tests {
         // process must not be reported as CPU-rendered.
         assert!(!env_value_disables(None));
         assert!(!env_value_disables(Some(OsStr::new("0"))));
-        // Any other present value disables at the WebKit level.
         assert!(env_value_disables(Some(OsStr::new("1"))));
         assert!(env_value_disables(Some(OsStr::new("true"))));
         assert!(env_value_disables(Some(OsStr::new(""))));
@@ -724,9 +685,6 @@ mod tests {
 
     #[test]
     fn clean_exit_disarms_an_owned_sentinel() {
-        // The process armed the sentinel this run, so a graceful exit clears
-        // the increment — an interrupted-but-clean startup is not a renderer
-        // crash and must not count toward the CPU fallback threshold.
         assert_eq!(
             disarm_sentinel_update(true),
             Some(RendererSentinel::default())

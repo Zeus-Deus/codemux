@@ -3,9 +3,7 @@ import type { Deliver } from "./types";
 
 export interface FcmOptions {
   projectId: string;
-  /** `client_email` from the Firebase service-account JSON. */
   clientEmail: string;
-  /** `private_key` from the service-account JSON (PKCS8 RSA PEM). */
   privateKeyPem: string;
   fetch?: typeof fetch;
 }
@@ -53,7 +51,6 @@ export function createFcmSender(options: FcmOptions, now: () => number = Date.no
 
   return async (target, message) => {
     const android: Record<string, unknown> = {
-      // Only the allowlisted package may receive it, whatever the token.
       restricted_package_name: target.appId,
       priority: "HIGH",
       ttl: `${message.ttlSeconds}s`,
@@ -99,8 +96,6 @@ function parseErrorCode(body: string): string | undefined {
       const code = (detail as { errorCode?: unknown } | null)?.errorCode;
       if (typeof code === "string") return code;
     }
-  } catch {
-    // Non-JSON error body; fall through.
-  }
+  } catch {}
   return undefined;
 }

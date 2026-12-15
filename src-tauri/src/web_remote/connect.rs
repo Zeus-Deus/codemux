@@ -1,56 +1,3 @@
-//! `codemux connect` — the one-command remote-access bootstrap.
-//!
-//! The flagship path for a fresh headless box: one command takes a machine
-//! from "nothing configured" to "reachable from anywhere, and still reachable
-//! after the SSH session closes". It is deliberately a *composition* of paths
-//! that already exist rather than a new mechanism:
-//!
-//! | step | what it does | reuses |
-//! |------|--------------|--------|
-//! | 1 | verify sign-in, then save it (under layout ownership when nothing runs) | [`crate::auth::cli_login::prepare_connect_sign_in`] |
-//! | 2 | persist `enabled` + `relay_mode_enabled` | [`super::update_config_headless`] / the owner-gated `web_remote_connect` control command, which also saves the verified account |
-//! | 3 | keep it running across logout/reboot | a systemd **user** unit running `codemux serve` |
-//!
-//! ## Why step 3 branches on a running instance
-//!
-//! `codemux serve` refuses to start when a GUI or another `serve` already
-//! holds this machine's control endpoint (they would fight over the DB, the
-//! PTY daemon, and the web-remote port). Installing a unit next to a running
-//! desktop app would therefore produce a service that fails on every start.
-//! So when something IS running we drive it over the control socket instead —
-//! and because the running instance persists `enabled` / `relay_mode_enabled`,
-//! `restore_on_boot` brings the same state back on its next launch. Those are
-//! owner administration requests: agent processes are refused them, and with
-//! the owner lock on the CLI asks for the owner passphrase.
-//!
-//! ## Why the config write is split the same way
-//!
-//! A running instance owns the config in memory and re-persists it on every
-//! change; a direct settings-row write would be silently clobbered by the next
-//! toggle. With nothing running there is no such owner, so the headless
-//! load-modify-save in [`super::update_config_headless`] is the only way to
-//! configure a box *before* anything is up. `connect` checks layout ownership
-//! before login, then reacquires it to save both the account and relay config.
-//! `connect off` stops an active managed service when systemd is available, then takes the
-//! same lock before using that local write path, so a unit left installed
-//! cannot restart with relay on. Without a user bus, it still disables relay
-//! once ownership is clear and reports the unit left installed. A desktop or
-//! manually started instance is asked over the socket instead.
-//!
-//! ## Relay is config-driven, not flag-driven
-//!
-//! The installed unit runs a bare `codemux serve` — no `--relay`. That is
-//! correct rather than incidental: `serve` → `control_enable` → `enable_core`
-//! starts the iroh endpoint and device registration whenever the *persisted*
-//! `relay_mode_enabled` is set, and `restore_on_boot` does the same for the
-//! GUI. Step 2 persists that flag, so the unit stays generic and a later
-//! `codemux connect off` (or the Settings switch) changes behaviour without
-//! rewriting the unit file.
-//!
-//! Every external command goes through the [`ServiceHost`] seam so the
-//! install/rollback sequences are unit-tested against scripted failures
-//! instead of a real service manager.
-
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -60,30 +7,13 @@ use super::{WebRemoteConfig, DEFAULT_PORT};
 use crate::auth::cli_login;
 use crate::control::{send_control_request, ControlRequest};
 
-/// Where a browser signed into the same account manages this device. Printed
-/// as the closing line of a successful `codemux connect`.
 pub const MANAGE_URL: &str = "https://app.codemux.org";
 
-/// The systemd **user** unit `codemux connect` installs.
-///
-/// Deliberately distinct from the two units in `automations/service.rs`
-/// (`codemux-remote.service`, `codemux-scheduler.service`): those run the slim
-/// `codemux-remote` binary provisioned on a *managed host* by the SSH
-/// bootstrap. This one runs the full Codemux binary on the machine the user is
-/// sitting on (or SSH'd into), so it takes the product's own name.
 pub const UNIT_NAME: &str = "codemux.service";
 
-/// How many times `systemctl --user is-active` is polled before the install is
-/// treated as failed. `serve` boots the whole backend (DB, PTY warmup, bind),
-/// so "not active yet" on the first poll is normal, not a failure.
 const ACTIVE_POLL_ATTEMPTS: usize = 10;
-/// Delay between `is-active` polls.
 const ACTIVE_POLL_INTERVAL: Duration = Duration::from_millis(500);
 
-// ── Unit file ────────────────────────────────────────────────────────
-
-/// Quote the executable for `ExecStart=`. systemd paths are Unix-style even
-/// when this generator is tested on Windows.
 fn unit_exec_path(path: &str) -> Result<String, String> {
     if !path.starts_with('/')
         || path.chars().any(char::is_control)
@@ -123,8 +53,6 @@ pub fn systemd_unit(exec_path: &str, api_url: Option<&str>) -> Result<String, St
     let environment = match api_url {
         Some(url) if !url.trim().is_empty() => {
             let url = crate::auth::validate_api_base_url(url)?;
-            // systemd expands `%` specifiers even in Environment=. Quote the
-            // assignment and preserve the accepted URL literally for serve.
             let escaped = url
                 .replace('\\', "\\\\")
                 .replace('"', "\\\"")
@@ -154,15 +82,6 @@ pub fn systemd_unit(exec_path: &str, api_url: Option<&str>) -> Result<String, St
     ))
 }
 
-// ── What the unit should exec ────────────────────────────────────────
-
-/// True for paths that live on an AppImage's throwaway mount.
-///
-/// The AppImage runtime mounts its payload at `$TMPDIR/.mount_XXXXXX` and
-/// unmounts it when the process exits, so any such path is dead the moment the
-/// app closes. A unit file is long-lived by definition; baking one of these
-/// into `ExecStart` produces a service that is permanently broken from the
-/// first reboot on, which is why every candidate is filtered through here.
 fn is_ephemeral_mount_path(path: &std::path::Path) -> bool {
     path.components().any(|component| {
         matches!(component, std::path::Component::Normal(name)
@@ -218,22 +137,12 @@ fn service_exec_path(
 ) -> Result<PathBuf, String> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     match appdir {
-        // Not an AppImage of any shape: the running binary is the whole story.
         None => candidates.push(current_exe.to_path_buf()),
         Some(dir) => {
-            // Prefer the wrapper the user's own shell resolves — it is the
-            // supported entry point and survives an in-place upgrade of the
-            // payload. Skipped when it resolves to the binary we are already
-            // running, since exec'ing that skips AppRun a second time.
             if let Some(path) = on_path.filter(|path| path != current_exe) {
                 candidates.push(path);
             }
-            // No wrapper on PATH (someone ran the inner binary directly, or
-            // PATH is unusual): exec AppRun itself. Durable for an extracted
-            // install, ephemeral for a raw `.AppImage` run.
             candidates.push(dir.join("AppRun"));
-            // A raw `.AppImage` run: the mount is throwaway but the file the
-            // user double-clicked is not, and re-running it re-mounts.
             if let Some(image) = appimage_file {
                 candidates.push(image);
             }
@@ -287,13 +196,9 @@ fn is_executable_file(path: &std::path::Path) -> bool {
     true
 }
 
-/// The absolute command line the installed unit should run.
 fn resolve_exec_path() -> Result<PathBuf, String> {
     let current = std::env::current_exe()
         .map_err(|e| format!("could not resolve the codemux binary path: {e}"))?;
-    // `$APPDIR` is only a hint here: it is absent in any process Codemux
-    // spawned (setup scripts, terminal panes), so the layout probe is what
-    // makes the answer the same whichever shell ran the command.
     let appdir = std::env::var("APPDIR")
         .ok()
         .map(|dir| dir.trim().to_string())
@@ -315,9 +220,6 @@ fn resolve_exec_path() -> Result<PathBuf, String> {
     )
 }
 
-// ── Service-manager seam ─────────────────────────────────────────────
-
-/// The outcome of one external command.
 #[derive(Debug, Clone)]
 pub struct CmdOutcome {
     pub success: bool,
@@ -326,8 +228,6 @@ pub struct CmdOutcome {
 }
 
 impl CmdOutcome {
-    /// The most useful line to show a user: stderr if the tool wrote one,
-    /// otherwise stdout, otherwise a generic note.
     fn message(&self) -> String {
         let stderr = self.stderr.trim();
         if !stderr.is_empty() {
@@ -346,25 +246,19 @@ impl CmdOutcome {
 /// against scripted failures without a service manager, a real unit file, or
 /// a half-second-per-poll wall clock.
 pub trait ServiceHost {
-    /// Absolute path of the unit file this host installs to.
     fn unit_path(&self) -> PathBuf;
     fn unit_exists(&self) -> bool;
     fn write_unit(&self, contents: &str) -> Result<(), String>;
-    /// Remove the unit file. Missing file is success (idempotent teardown).
     fn remove_unit(&self) -> Result<(), String>;
-    /// Run a command to completion. `Err` means the binary could not be
-    /// executed at all; a non-zero exit is `Ok` with `success: false`.
     fn run(&self, program: &str, args: &[&str]) -> Result<CmdOutcome, String>;
     fn sleep(&self, duration: Duration);
 }
 
-/// The real host: `~/.config/systemd/user/<unit>` plus `std::process::Command`.
 pub struct SystemdUserHost {
     unit_path: PathBuf,
 }
 
 impl SystemdUserHost {
-    /// `None` when the platform has no home/config directory to install into.
     pub fn new() -> Option<Self> {
         let dir = dirs::config_dir()?.join("systemd").join("user");
         Some(Self {
@@ -431,17 +325,12 @@ pub fn systemd_user_available(host: &dyn ServiceHost) -> bool {
     )
 }
 
-/// Whether `loginctl enable-linger` succeeded. Never fatal: linger is what
-/// keeps the service alive after logout, but plenty of hosts (containers,
-/// some managed environments) refuse it, and the service still runs for the
-/// duration of a session there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LingerOutcome {
     Enabled,
     Refused(String),
 }
 
-/// What [`install_service`] achieved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstallReport {
     pub unit_path: String,
@@ -461,8 +350,6 @@ pub fn install_service(host: &dyn ServiceHost, unit_contents: &str) -> Result<In
 
     let reload = host.run("systemctl", &["--user", "daemon-reload"])?;
     if !reload.success {
-        // Nothing has been enabled yet, but drop the file we just wrote so the
-        // next attempt starts from a clean slate.
         let _ = host.remove_unit();
         return Err(format!(
             "`systemctl --user daemon-reload` failed: {}",
@@ -480,10 +367,6 @@ pub fn install_service(host: &dyn ServiceHost, unit_contents: &str) -> Result<In
     }
 
     if !wait_until_active(host) {
-        // Enabled and started, but it never reached `active` — usually `serve`
-        // exiting immediately because another instance holds the control
-        // endpoint, or a port clash. Tear it down rather than leave a unit that
-        // restart-loops, and point at the journal for the real reason.
         rollback_service(host);
         return Err(format!(
             "{UNIT_NAME} was installed but never became active — it has been removed again. \
@@ -499,8 +382,6 @@ pub fn install_service(host: &dyn ServiceHost, unit_contents: &str) -> Result<In
     })
 }
 
-/// Poll `is-active` until the service is up or the attempts run out. `serve`
-/// boots the full backend, so the first poll is expected to miss.
 fn wait_until_active(host: &dyn ServiceHost) -> bool {
     for attempt in 0..ACTIVE_POLL_ATTEMPTS {
         if let Ok(outcome) = host.run("systemctl", &["--user", "is-active", UNIT_NAME]) {
@@ -520,9 +401,6 @@ fn wait_until_active(host: &dyn ServiceHost) -> bool {
     false
 }
 
-/// Ask logind to keep this user's services running with no login session —
-/// the difference between "reachable while I'm SSH'd in" and "reachable after
-/// I log out", which is the whole point of the command.
 fn enable_linger(host: &dyn ServiceHost) -> LingerOutcome {
     let user = std::env::var("USER").unwrap_or_default();
     let args: Vec<&str> = if user.is_empty() {
@@ -537,17 +415,12 @@ fn enable_linger(host: &dyn ServiceHost) -> LingerOutcome {
     }
 }
 
-/// Undo a partial install. Best-effort by construction: each step is
-/// independently skippable, and the caller already has the error to report.
 fn rollback_service(host: &dyn ServiceHost) {
     let _ = host.run("systemctl", &["--user", "disable", "--now", UNIT_NAME]);
     let _ = host.remove_unit();
     let _ = host.run("systemctl", &["--user", "daemon-reload"]);
 }
 
-/// Stop, disable, and remove the unit. `Ok(false)` when there was nothing
-/// installed, so the caller can say so instead of claiming it removed
-/// something.
 pub fn uninstall_service(host: &dyn ServiceHost) -> Result<bool, String> {
     if !host.unit_exists() {
         return Ok(false);
@@ -558,8 +431,6 @@ pub fn uninstall_service(host: &dyn ServiceHost) -> Result<bool, String> {
     host.remove_unit()?;
     let _ = host.run("systemctl", &["--user", "daemon-reload"]);
     if !disable.success {
-        // The file is gone either way — report the detail without failing, so
-        // `codemux connect off` is idempotent on a half-broken install.
         eprintln!(
             "[codemux connect] `systemctl --user disable --now {UNIT_NAME}` reported: {}",
             disable.message()
@@ -568,19 +439,15 @@ pub fn uninstall_service(host: &dyn ServiceHost) -> Result<bool, String> {
     Ok(true)
 }
 
-/// The unit name without its `.service` suffix — what `systemctl`/`journalctl`
-/// print in hints.
 fn unit_stem() -> &'static str {
     UNIT_NAME.strip_suffix(".service").unwrap_or(UNIT_NAME)
 }
 
-/// Live service-manager state, for `codemux connect status`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ServiceState {
     pub installed: bool,
     pub active: bool,
     pub enabled: bool,
-    /// `None` when logind could not be asked (no linger support here).
     pub lingering: Option<bool>,
 }
 
@@ -617,20 +484,6 @@ pub fn service_state(host: &dyn ServiceHost) -> ServiceState {
     }
 }
 
-// ── Config mutation ──────────────────────────────────────────────────
-
-/// Fold a `codemux connect` request into the persisted config: remote access
-/// on, relay mode on, plus any explicit scope/port.
-///
-/// `connect` is about the relay, so a saved LAN-off choice stays off — even
-/// after the relay or kill switch was off — unless a `--scope` / `--port` flag
-/// asks for the listener. A fresh config gets the listener too (see
-/// [`super::keeps_lan_disabled`], decided before relay mode is forced on).
-///
-/// Rejects an unknown scope before touching anything — the caller persists
-/// only on `Ok`, so a typo can never leave a config the bind logic refuses to
-/// honour. Scope/port are left alone when not passed, which is what makes a
-/// re-run of `codemux connect` non-destructive to a tuned setup.
 pub fn apply_connect_request(
     cfg: &mut WebRemoteConfig,
     scope: Option<String>,
@@ -649,11 +502,6 @@ pub fn apply_connect_request(
     Ok(())
 }
 
-/// Turn the from-anywhere transport off while leaving the local server's
-/// configuration (scope, port, and whether it binds at all) untouched. Record
-/// a legacy relay-only LAN-off choice before clearing the relay switch so a
-/// retained unit's next bare `serve` cannot mistake it for a first run.
-/// Sign-in state is likewise untouched — `codemux connect off` is not a sign-out.
 pub fn apply_disconnect_request(cfg: &mut WebRemoteConfig) {
     if cfg.relay_mode_enabled && !cfg.lan_enabled {
         cfg.lan_explicitly_disabled = true;
@@ -661,42 +509,28 @@ pub fn apply_disconnect_request(cfg: &mut WebRemoteConfig) {
     cfg.relay_mode_enabled = false;
 }
 
-/// A managed unit runs a bare `serve` and may remain installed if removal
-/// fails. Save an explicit LAN-off choice so that restart cannot restore a
-/// listener that was on before `connect off`.
 pub fn apply_managed_disconnect_request(cfg: &mut WebRemoteConfig) {
     apply_disconnect_request(cfg);
     cfg.lan_enabled = false;
     cfg.lan_explicitly_disabled = true;
 }
 
-// ── Reports (pure formatting) ────────────────────────────────────────
-
-/// How step 3 was satisfied.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServiceReport {
-    /// A background unit was installed and is running.
     Installed(InstallReport),
-    /// A GUI / `serve` instance was already running and was driven over the
-    /// control socket instead.
     RunningInstance,
-    /// No supported service manager here; steps 1–2 still succeeded.
     Unsupported { reason: String, fallback: String },
 }
 
-/// Everything a successful `codemux connect` should tell the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectReport {
     pub identity: String,
     pub scope: String,
     pub port: u16,
-    /// Whether the LAN listener is switched on (`false` for relay-only).
     pub lan_enabled: bool,
     pub service: ServiceReport,
 }
 
-/// Render the report. Pure so the exact copy is pinned by tests instead of
-/// drifting every time a branch is touched.
 pub fn format_connect_report(report: &ConnectReport) -> String {
     let mut out = String::new();
     out.push_str(&format!("✓ Signed in as {}\n", report.identity));
@@ -742,10 +576,8 @@ pub fn format_connect_report(report: &ConnectReport) -> String {
     out
 }
 
-/// Everything `codemux connect status` reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectStatus {
-    /// `None` when signed out.
     pub identity: Option<String>,
     pub enabled: bool,
     pub relay_mode_enabled: bool,
@@ -756,15 +588,9 @@ pub struct ConnectStatus {
     pub instance_running: bool,
     pub device_name: String,
     pub device_id: Option<String>,
-    /// What the running instance is actually doing, when one is running.
-    /// `None` when nothing is running (then only the persisted config is
-    /// known). The config alone can read "enabled, relay on" while nothing is
-    /// listening — the gap #404 fell into.
     pub live: Option<LiveRemoteState>,
 }
 
-/// The live remote-access runtime of a running instance, from its
-/// `web_remote_status` control command.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LiveRemoteState {
     pub enabled: bool,
@@ -776,9 +602,6 @@ pub struct LiveRemoteState {
     pub registration_error: Option<String>,
 }
 
-/// Parse the `web_remote_status` control response. Missing fields read as
-/// "not running" so an older instance can never be reported healthier than
-/// it is.
 fn live_state_from_status(v: &Value) -> LiveRemoteState {
     let opt_str = |key: &str| v[key].as_str().map(str::to_string);
     LiveRemoteState {
@@ -792,7 +615,6 @@ fn live_state_from_status(v: &Value) -> LiveRemoteState {
     }
 }
 
-/// Human-readable gloss for a bind scope, matching the CLI's existing copy.
 fn scope_note(scope: &str) -> &'static str {
     match scope {
         super::BIND_SCOPE_TAILSCALE => "tailnet + loopback only",
@@ -896,18 +718,13 @@ pub fn format_connect_status(status: &ConnectStatus) -> String {
     out
 }
 
-/// What `codemux connect off` actually did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DisconnectReport {
     pub service_removed: bool,
     pub service_supported: bool,
     pub relay_turned_off: bool,
-    /// A running desktop or manually started instance applied the change.
     pub instance_running: bool,
-    /// What the managed service reported while it stopped itself, when its
-    /// teardown was not clean.
     pub stop_note: Option<String>,
-    /// `None` when signed out.
     pub identity: Option<String>,
 }
 
@@ -946,9 +763,6 @@ pub fn format_disconnect_report(report: &DisconnectReport) -> String {
     out
 }
 
-// ── Command entry points ─────────────────────────────────────────────
-
-/// Options parsed from `codemux connect [--email …] [--scope …] [--port N]`.
 #[derive(Debug, Clone, Default)]
 pub struct ConnectOptions {
     pub email: Option<String>,
@@ -956,9 +770,6 @@ pub struct ConnectOptions {
     pub port: Option<u16>,
 }
 
-/// The manual fallback text for a machine with no per-user systemd. Steps 1–2
-/// have already succeeded at this point, so the message is about keeping the
-/// process alive, not about remote access being unavailable.
 fn manual_fallback() -> String {
     if cfg!(target_os = "linux") {
         "Start it yourself with `codemux serve` (inside tmux/screen, or from your \
@@ -985,7 +796,6 @@ fn prepare_service_unit(exec: &std::path::Path, api_url: Option<&str>) -> Result
     systemd_unit(exec, api_url)
 }
 
-/// Why no unit could be installed on this machine, when that is the case.
 fn unsupported_reason(host: Option<&dyn ServiceHost>) -> Option<String> {
     match host {
         None => Some("this platform has no systemd user services".to_string()),
@@ -996,8 +806,6 @@ fn unsupported_reason(host: Option<&dyn ServiceHost>) -> Option<String> {
     }
 }
 
-/// The real service host on Linux; `None` everywhere else. Split out so the
-/// entry points read the same on every platform.
 fn default_host() -> Option<SystemdUserHost> {
     if cfg!(target_os = "linux") {
         SystemdUserHost::new()
@@ -1006,16 +814,11 @@ fn default_host() -> Option<SystemdUserHost> {
     }
 }
 
-/// `codemux connect [--email …] [--scope …] [--port N]`.
 pub async fn run_connect(opts: ConnectOptions) -> Result<(), String> {
     let api_url = crate::auth::api_base_url_override()?;
     if crate::control::control_server_reachable() {
         return run_connect_live(opts).await;
     }
-    // Do not prompt for credentials when a backend owns this layout but has
-    // not yet opened its control socket. Credential verification can take long
-    // enough for a backend to start, so save nothing until ownership is checked
-    // again. Never hold the blocking layout lock across the API await.
     let db = {
         let _layout_lock = require_stopped_connect_owner()?;
         crate::database::init_database()?
@@ -1024,20 +827,14 @@ pub async fn run_connect(opts: ConnectOptions) -> Result<(), String> {
     let host = default_host();
     let host_ref = host.as_ref().map(|host| host as &dyn ServiceHost);
     let unsupported = unsupported_reason(host_ref);
-    // Validate the service unit before changing remote-access settings. A
-    // path the unit cannot represent must leave the previous config intact.
     let prepared_unit = if unsupported.is_none() {
         Some(prepare_service_unit(&resolve_exec_path()?, api_url.as_deref())?)
     } else {
         None
     };
 
-    // Step 1 — verify the account without writing it yet. Everything
-    // downstream (relay registration, browser discovery) is account-scoped.
     let prepared_sign_in = cli_login::prepare_connect_sign_in(&db, opts.email).await?;
 
-    // Step 2 — save the account and configuration under one ownership hold.
-    // A backend that appeared during verification is handled in Settings.
     let (identity, cfg) = {
         let _layout_lock = require_stopped_connect_owner()?;
         let identity = cli_login::commit_connect_sign_in(&db, prepared_sign_in)?
@@ -1049,7 +846,6 @@ pub async fn run_connect(opts: ConnectOptions) -> Result<(), String> {
         (identity, cfg)
     };
 
-    // Step 3 — keep it running.
     let service = match unsupported {
         Some(reason) => ServiceReport::Unsupported {
             reason,
@@ -1064,8 +860,6 @@ pub async fn run_connect(opts: ConnectOptions) -> Result<(), String> {
         }
     };
 
-    // A blank line separates the report from whatever the sign-in prompt (or
-    // the DB's own startup chatter) left on the terminal.
     println!();
     print!(
         "{}",
@@ -1082,24 +876,6 @@ pub async fn run_connect(opts: ConnectOptions) -> Result<(), String> {
 
 const CONNECT_RUNNING_BACKEND_GUIDANCE: &str = "A Codemux instance owns this configuration (it may still be starting). Run `codemux connect` again once it answers, and it will configure that instance.";
 
-/// `codemux connect` with an instance already running: drive it over the
-/// control socket instead of installing a service (two backends on one
-/// machine would fight over the port and the database). The running instance
-/// persists `enabled` / `relay_mode_enabled`, so `restore_on_boot` brings the
-/// same state back on its next launch.
-///
-/// The CLI only verifies the credentials. The session, still unsaved, goes to
-/// the instance inside one owner-gated `web_remote_connect` request, which
-/// saves it (bound to the session revision read before verification) and
-/// configures remote access only after the request is authorized. A refused
-/// request (an agent, or the owner lock without the passphrase) changes
-/// neither the saved account nor the remote settings. The instance decides
-/// from its own saved switches whether the LAN listener stays off.
-///
-/// Before any credential prompt, the instance is asked whether this caller
-/// may run `connect` there at all, so an agent or an older instance is turned
-/// away without collecting a password. With the owner lock on, that check is
-/// where the passphrase is asked for, once for the command.
 async fn run_connect_live(opts: ConnectOptions) -> Result<(), String> {
     ensure_live_connect_allowed().await?;
     let db = crate::database::init_database()?;
@@ -1118,7 +894,6 @@ async fn run_connect_live(opts: ConnectOptions) -> Result<(), String> {
             .unwrap_or_else(|| "the running Codemux instance refused to set up remote access".into()));
     }
     let data = response.data.unwrap_or(json!({}));
-    // Decided by this `connect`'s own relay transition on the instance.
     let relay_note = live_connect_relay(&data)?;
     let identity = data["account"].as_str().unwrap_or("the account stored on this machine").to_owned();
     let cfg = config_from_enable_status(&data["enable"]["status"]);
@@ -1130,8 +905,6 @@ async fn run_connect_live(opts: ConnectOptions) -> Result<(), String> {
             scope: cfg.bind_scope.clone(),
             port: cfg.port,
             lan_enabled: cfg.lan_enabled,
-            // `serve` refuses to start alongside another instance, so a unit
-            // here would fail on every start.
             service: ServiceReport::RunningInstance,
         })
     );
@@ -1141,10 +914,6 @@ async fn run_connect_live(opts: ConnectOptions) -> Result<(), String> {
     Ok(())
 }
 
-/// What a live `connect` says about its relay, from the reply's
-/// `relay_outcome`: nothing more when it started, a note when it is still
-/// starting, and a failure when a change saved meanwhile turned relay off
-/// again, or when the instance is too old to say.
 pub(crate) fn live_connect_relay(data: &Value) -> Result<Option<String>, String> {
     match data.get("relay_outcome").and_then(Value::as_str) {
         Some("started") => Ok(None),
@@ -1158,9 +927,6 @@ const CONNECT_SUPERSEDED: &str = "A newer `codemux connect off` (or Settings) tu
 
 const CONNECT_OUTCOME_UNKNOWN: &str = "Your sign-in and remote-access settings are saved, but the running Codemux is older than this `codemux` command and can't say whether relay started. Restart the running Codemux with the updated version, then check `codemux connect status`.";
 
-/// What a live `connect` says when its reply shows the relay transport not
-/// running yet: the settings are saved, but the device can't be reached
-/// from anywhere until it starts.
 pub(crate) fn relay_starting_note(status: &Value) -> String {
     match status["registration_error"].as_str() {
         Some(error) => format!("⚠ The relay transport is not running yet ({error}). Codemux keeps retrying; check with `codemux connect status`."),
@@ -1170,10 +936,6 @@ pub(crate) fn relay_starting_note(status: &Value) -> String {
 
 const LIVE_CONNECT_UNSUPPORTED: &str = "The running Codemux is older than this `codemux` command and can't set up remote access from the command line. Restart it with the updated version, then run `codemux connect` again.";
 
-/// Ask the running instance, changing nothing, whether this caller may run
-/// `connect` there. An instance older than `web_remote_connect` answers
-/// "Unknown control command"; then nothing is attempted, and in particular
-/// the account is never saved outside the instance's authorization.
 async fn ensure_live_connect_allowed() -> Result<(), String> {
     let response = send_control_request(ControlRequest {
         command: "web_remote_connect".into(),
@@ -1195,7 +957,6 @@ fn live_connect_refusal(error: String) -> String {
     }
 }
 
-/// The post-change config from a `ControlEnableResult`'s status.
 fn config_from_enable_status(status: &Value) -> WebRemoteConfig {
     WebRemoteConfig {
         enabled: status["enabled"].as_bool().unwrap_or(true),
@@ -1213,10 +974,6 @@ fn config_from_enable_status(status: &Value) -> WebRemoteConfig {
     }
 }
 
-/// The layout lock covers backends that have not opened a control socket yet.
-/// Check the socket while holding it for older backends using another layout.
-/// A managed unit that is starting but not yet answering also owns the
-/// configuration: the offline path never writes under it.
 fn require_stopped_connect_owner() -> Result<std::fs::File, String> {
     let lock = crate::state::acquire_layout_lock().map_err(|error| {
         format!("Cannot safely configure From-anywhere access: {error} {CONNECT_RUNNING_BACKEND_GUIDANCE}")
@@ -1227,16 +984,11 @@ fn require_stopped_connect_owner() -> Result<std::fs::File, String> {
     Ok(lock)
 }
 
-/// Whether this machine's managed `codemux.service` is anything but stopped.
-/// Offline changes call it under the layout lock and refuse when it is, so a
-/// service that started without answering yet is never changed behind its
-/// back.
 pub(crate) fn managed_service_running() -> Result<bool, String> {
     let host = default_host();
     managed_unit_active(host.as_ref().map(|host| host as &dyn ServiceHost))
 }
 
-/// `codemux connect status`.
 pub async fn run_connect_status() -> Result<(), String> {
     let db = crate::database::init_database()?;
     let identity = match cli_login::auth_status(&db) {
@@ -1254,8 +1006,6 @@ pub async fn run_connect_status() -> Result<(), String> {
         _ => ServiceState::default(),
     };
 
-    // A running instance owns the config in memory and knows what is actually
-    // bound, so ask it. A failed query degrades to the persisted view.
     let instance_running = crate::control::control_server_reachable();
     let live = if instance_running {
         match send_control_request(ControlRequest {
@@ -1292,8 +1042,6 @@ pub async fn run_connect_status() -> Result<(), String> {
             service,
             service_supported,
             instance_running,
-            // The registry keys on these two; both are local facts, readable
-            // whether or not anything is running.
             device_name: super::registration::device_name(),
             device_id: super::registration::persisted_device_id(&db),
             live,
@@ -1302,7 +1050,6 @@ pub async fn run_connect_status() -> Result<(), String> {
     Ok(())
 }
 
-/// `codemux connect off`.
 pub async fn run_connect_off() -> Result<(), String> {
     let db = crate::database::init_database()?;
     let host = default_host();
@@ -1338,20 +1085,11 @@ pub async fn run_connect_off() -> Result<(), String> {
     Ok(())
 }
 
-/// The only ways `connect off` goes. With a backend running, the change is
-/// owner-gated by that backend; with none, it is the offline write.
 #[derive(Debug, PartialEq, Eq)]
 enum DisconnectRoute {
-    /// A desktop or manually started instance: it turns relay off itself.
     Live,
-    /// The managed unit runs: its own run, named by systemd's invocation
-    /// id, is asked to save remote access off and stop itself; the request
-    /// is owner-gated there. Then the unit is removed offline.
     Managed,
-    /// The managed unit is active but its backend does not answer, so the
-    /// caller cannot be authorized: change nothing.
     ManagedUnreachable,
-    /// Nothing runs.
     Offline,
 }
 
@@ -1368,10 +1106,6 @@ const MANAGED_UNREACHABLE: &str = "codemux.service is running, but its control e
 
 const MANAGED_DISCONNECT_UNSUPPORTED: &str = "The running codemux.service is older than this `codemux` command and cannot check who may turn it off. Nothing was changed. Stop it with `systemctl --user stop codemux.service`, then run `codemux connect off` again.";
 
-/// Route `connect off`, then carry it out. For the managed unit,
-/// `shutdown` asks that unit's current run, by invocation id, to save remote
-/// access off and stop itself; a refusal changes nothing. It returns whether
-/// relay was on.
 async fn connect_off_with<G, S, L>(
     db: &crate::database::DatabaseStore,
     host: Option<&dyn ServiceHost>,
@@ -1390,17 +1124,11 @@ where
         DisconnectRoute::ManagedUnreachable => Err(MANAGED_UNREACHABLE.into()),
         DisconnectRoute::Managed => {
             let Some(host) = host else { return Err(MANAGED_UNREACHABLE.into()) };
-            // The request names the run to stop, and only that run acts on
-            // it, on itself: another backend answering the socket (the desktop
-            // app, a manual `serve`) refuses, and nothing stops a replacement
-            // run by the unit's name.
             let Some(run) = unit_invocation(host)? else {
                 return Err(MANAGED_STARTING.into());
             };
             let relay_turned_off = shutdown(run.clone()).await?;
             wait_for_run_to_end(host, &run)?;
-            // The off settings are saved; finish the removal either way, and
-            // pass on a teardown problem the stopped run logged.
             let mut report = offline_disconnect(db, Some(host), backend_reachable, acquire_layout_lock)?;
             report.relay_turned_off = relay_turned_off;
             report.stop_note = managed_stop_note(host, &run);
@@ -1414,8 +1142,6 @@ const MANAGED_STARTING: &str = "codemux.service is starting and has no run to as
 
 const OTHER_BACKEND_ANSWERED: &str = "codemux.service is running, but another Codemux instance (the desktop app or a manually started `codemux serve`) answered its control endpoint, and only the service itself can approve stopping it. Nothing was changed. Stop that instance or wait for codemux.service to answer, then run `codemux connect off` again.";
 
-/// The managed unit's current run: systemd's `InvocationID`, empty when it
-/// has none.
 fn unit_invocation(host: &dyn ServiceHost) -> Result<Option<String>, String> {
     let out = host.run("systemctl", &["--user", "show", "-p", "InvocationID", "--value", UNIT_NAME])?;
     if !out.success {
@@ -1425,9 +1151,6 @@ fn unit_invocation(host: &dyn ServiceHost) -> Result<Option<String>, String> {
     Ok((!id.is_empty()).then(|| id.to_string()))
 }
 
-/// Ask the managed service's run `run` to save relay and LAN off and stop
-/// itself. Owner-gated there: agents are refused, and with the owner lock on
-/// this is where the passphrase is asked for. Returns whether relay was on.
 async fn request_managed_shutdown(run: String) -> Result<bool, String> {
     let response = send_control_request(ControlRequest {
         command: "web_remote_managed_shutdown".into(),
@@ -1452,27 +1175,14 @@ fn managed_shutdown_refusal(error: String) -> String {
     }
 }
 
-/// Polls while the managed service stops itself: up to 120 s. The server's
-/// bounded teardown is at most about 76 s: the reply delay (0.25 s), the
-/// request drain (20 s), the relay (5 s, never queued behind a relay
-/// change), plugin transport (3 s), OpenCode (40 s lock + 5 s), and SSH
-/// tunnels (3 s). Joining delegation owners has no time bound; if the run
-/// outlasts this wait, `connect off` says it is still stopping, with relay
-/// and LAN already saved off.
 const SHUTDOWN_POLL_ATTEMPTS: usize = 240;
 
 const MANAGED_REPLACED: &str = "codemux.service turned remote access off and stopped, but a new run of it started before the unit was removed. That run was left installed and running. Run `codemux connect off` again to turn it off.";
 
 const MANAGED_STILL_STOPPING: &str = "codemux.service saved remote access as off and is stopping, but has not stopped yet. Nothing else was changed. Run `codemux connect off` again once it has stopped to remove the unit.";
 
-/// How many of the stopped run's last journal lines are searched for the note.
 const STOP_NOTE_LINES: &str = "200";
 
-/// The teardown problem `serve` logged for run `run`, if any: only its own
-/// marker line from that run's journal, nothing else. Best effort and
-/// bounded: the run's last few hundred entries, read for at most 5 s
-/// (`--grep` is not used because journald can be built without it). No note
-/// is reported when the journal cannot be read.
 fn managed_stop_note(host: &dyn ServiceHost, run: &str) -> Option<String> {
     let filter = format!("_SYSTEMD_INVOCATION_ID={run}");
     let journal = host
@@ -1484,8 +1194,6 @@ fn managed_stop_note(host: &dyn ServiceHost, run: &str) -> Option<String> {
     })
 }
 
-/// Wait until the run that agreed to stop has ended. A different run
-/// meanwhile is a replacement: refuse, and leave it alone.
 fn wait_for_run_to_end(host: &dyn ServiceHost, run: &str) -> Result<(), String> {
     for attempt in 0..SHUTDOWN_POLL_ATTEMPTS {
         if !unit_running(host)? {
@@ -1501,7 +1209,6 @@ fn wait_for_run_to_end(host: &dyn ServiceHost, run: &str) -> Result<(), String> 
     Err(MANAGED_STILL_STOPPING.into())
 }
 
-/// Whether the managed `codemux.service` is the backend that is running.
 fn managed_unit_active(host: Option<&dyn ServiceHost>) -> Result<bool, String> {
     let Some(host) = host.filter(|host| unsupported_reason(Some(*host)).is_none() && host.unit_exists()) else {
         return Ok(false);
@@ -1509,17 +1216,11 @@ fn managed_unit_active(host: Option<&dyn ServiceHost>) -> Result<bool, String> {
     unit_running(host)
 }
 
-/// Anything but stopped counts as running (`active`, `activating`,
-/// `deactivating`, `reloading`, …), so an unknown state never lets a path
-/// that must not stop the unit go ahead.
 fn unit_running(host: &dyn ServiceHost) -> Result<bool, String> {
     let state = host.run("systemctl", &["--user", "is-active", UNIT_NAME])?;
     Ok(!matches!(state.stdout.trim(), "inactive" | "failed"))
 }
 
-/// Unlink and delete the unit without stopping it: `disable` without
-/// `--now`. For paths that may not stop a unit; they check it is not running
-/// first.
 fn remove_service_unit(host: &dyn ServiceHost) -> Result<bool, String> {
     if !host.unit_exists() {
         return Ok(false);
@@ -1528,8 +1229,6 @@ fn remove_service_unit(host: &dyn ServiceHost) -> Result<bool, String> {
     let disable = host.run("systemctl", &["--user", "disable", UNIT_NAME])?;
     host.remove_unit()?;
     let reload = host.run("systemctl", &["--user", "daemon-reload"]);
-    // The file is gone either way; report the detail without failing, so
-    // `codemux connect off` is idempotent on a half-broken install.
     if !disable.success {
         eprintln!("[codemux connect] `systemctl --user disable {UNIT_NAME}` reported: {}", disable.message());
     }
@@ -1541,9 +1240,6 @@ fn remove_service_unit(host: &dyn ServiceHost) -> Result<bool, String> {
     Ok(true)
 }
 
-/// `connect off` against a running desktop or manually started instance:
-/// turn relay off through it (with the owner lock on, after the passphrase),
-/// then remove an installed but idle unit.
 async fn disconnect_live(
     db: &crate::database::DatabaseStore,
     host: Option<&dyn ServiceHost>,
@@ -1561,8 +1257,6 @@ async fn disconnect_live(
     }
     relay_off_confirmed(&resp.data.unwrap_or(Value::Null))?;
     let service_supported = unsupported_reason(host).is_none();
-    // The unit was idle when routed here. Never stop one that started since:
-    // that needs its own authorized `connect off`.
     let service_removed = match (service_supported, host) {
         (true, Some(host)) if unit_running(host)? => {
             return Err(format!("From-anywhere access is off, but {UNIT_NAME} started meanwhile and was left as it is. {MANAGED_RERUN}"));
@@ -1580,11 +1274,6 @@ async fn disconnect_live(
     })
 }
 
-/// Success for a live relay-off is the instance confirming the stop, which
-/// it does only once the relay is fully stopped under its transition lock,
-/// not readiness inferred from the status. An older instance sends no
-/// confirmation, so it is never taken as one; running `connect off` against
-/// it again cannot succeed, so it is told to restart.
 pub(crate) fn relay_off_confirmed(status: &Value) -> Result<(), String> {
     match status.get("relay_stop_confirmed").and_then(Value::as_bool) {
         None => Err(RELAY_OFF_UNCONFIRMABLE.into()),
@@ -1601,12 +1290,6 @@ const RUNNING_BACKEND_GUIDANCE: &str = "A Codemux instance still owns this confi
 
 const MANAGED_RERUN: &str = "Wait until it has started and run `codemux connect off` again, or stop it yourself with `systemctl --user stop codemux.service` and then run `codemux connect off`.";
 
-/// Turn remote access off with nothing running. It never stops a unit: it
-/// takes the same layout lock as `serve` and the desktop, then, under it,
-/// refuses if a backend answers or the managed unit is anything but stopped
-/// (one may have started since the route was chosen), and holds the lock
-/// through the config write and the unit's removal. No socket request is
-/// sent.
 fn offline_disconnect<G>(
     db: &crate::database::DatabaseStore,
     host: Option<&dyn ServiceHost>,
@@ -1675,8 +1358,6 @@ mod tests {
         ] {
             assert_eq!(relay_off_confirmed(&reply).unwrap_err(), RELAY_NOT_CONFIRMED_OFF, "{reply}");
         }
-        // An older instance sends no confirmation: not running is not a
-        // confirmed stop, and the fix is restarting it.
         for reply in [json!({"relay_mode_enabled": false, "relay_running": false}), Value::Null] {
             assert_eq!(relay_off_confirmed(&reply).unwrap_err(), RELAY_OFF_UNCONFIRMABLE, "{reply}");
         }
@@ -1696,38 +1377,28 @@ mod tests {
         assert!(starting.contains("still starting"), "{starting}");
         let failed = reply(Some("starting"), json!({"relay_running": false, "registration_error": "relay transport couldn't start: no network"})).unwrap().unwrap();
         assert!(failed.contains("not running yet") && failed.contains("no network"), "{failed}");
-        // Off again before this `connect` took effect: a failure, never the
-        // "still starting" note, whatever the status snapshot says.
         assert_eq!(reply(Some("superseded"), json!({"relay_running": false})), Err(CONNECT_SUPERSEDED.into()));
-        // An older instance can't say: restart it.
         for outcome in [None, Some("unknown")] {
             assert_eq!(reply(outcome, json!({"relay_running": true})), Err(CONNECT_OUTCOME_UNKNOWN.into()), "{outcome:?}");
         }
     }
 
-    // ── Unit file ────────────────────────────────────────────────
-
     #[test]
     fn unit_runs_the_serve_subcommand_from_the_current_binary() {
         let unit = systemd_unit("/usr/bin/codemux", None).unwrap();
         assert!(unit.contains("ExecStart=\"/usr/bin/codemux\" serve"));
-        // No `--relay`: relay mode rides the persisted config, so the unit
-        // never has to be rewritten when the toggle changes.
         assert!(!unit.contains("--relay"), "unit must stay config-driven:\n{unit}");
         assert!(unit.contains("Restart=on-failure"));
         assert!(unit.contains("RestartSec=5s"));
         assert!(unit.contains("Wants=network-online.target"));
         assert!(unit.contains("After=network-online.target"));
         assert!(unit.contains("WantedBy=default.target"));
-        // Diagnostics are tailable; the pairing token on stdout is not logged.
         assert!(unit.contains("StandardError=journal"));
         assert!(unit.contains("StandardOutput=null"));
     }
 
     #[test]
     fn unit_name_does_not_collide_with_the_managed_host_units() {
-        // `codemux-remote.service` / `codemux-scheduler.service` are installed
-        // on managed hosts by the SSH bootstrap and run a different binary.
         assert_eq!(UNIT_NAME, "codemux.service");
         assert_ne!(UNIT_NAME, crate::automations::service::SERVE_SYSTEMD_UNIT_NAME);
         assert_ne!(UNIT_NAME, crate::automations::service::SYSTEMD_UNIT_NAME);
@@ -1741,13 +1412,11 @@ mod tests {
 
         let custom = systemd_unit("/usr/bin/codemux", Some("https://api.example.test")).unwrap();
         assert!(custom.contains("Environment=\"CODEMUX_API_URL=https://api.example.test\"\n"));
-        // Still a well-formed unit: the env line sits inside [Service].
         let service_idx = custom.find("[Service]").unwrap();
         let install_idx = custom.find("[Install]").unwrap();
         let env_idx = custom.find("Environment=").unwrap();
         assert!(service_idx < env_idx && env_idx < install_idx);
 
-        // An empty value is treated as unset rather than written as a blank.
         assert!(!systemd_unit("/usr/bin/codemux", Some("  "))
             .unwrap()
             .contains("Environment="));
@@ -1802,7 +1471,6 @@ mod tests {
         let exec = std::path::Path::new(std::ffi::OsStr::from_bytes(b"/opt/code\xffmux"));
         let error = prepare_service_unit(exec, None).unwrap_err();
         assert!(error.contains("not valid UTF-8"), "{error}");
-        // A UTF-8 path still renders through the same preflight.
         assert!(prepare_service_unit(std::path::Path::new("/usr/bin/codemux"), None)
             .unwrap()
             .contains("ExecStart=\"/usr/bin/codemux\" serve"));
@@ -1851,11 +1519,8 @@ mod tests {
         }
     }
 
-    // ── Which binary the unit execs ──────────────────────────────
-
     #[test]
     fn a_packaged_install_execs_the_binary_it_is_running_as() {
-        // .deb / .rpm / AUR: a plain binary, no AppRun in sight.
         let exe = PathBuf::from("/usr/bin/codemux");
         assert_eq!(
             service_exec_path(&exe, None, Some(PathBuf::from("/usr/bin/codemux")), None),
@@ -1866,10 +1531,6 @@ mod tests {
 
     #[test]
     fn an_appimage_install_execs_the_wrapper_not_the_inner_binary() {
-        // The installer's fallback shape: `codemux` on PATH is a wrapper that
-        // execs AppRun, and AppRun is what exports the bundled-library
-        // environment. `current_exe()` is the inner binary, which would start
-        // without that environment.
         let inner = PathBuf::from("/usr/local/lib/codemux/usr/bin/codemux");
         let wrapper = PathBuf::from("/usr/local/bin/codemux");
         assert_eq!(
@@ -1891,27 +1552,20 @@ mod tests {
             service_exec_path(&inner, Some(appdir), None, None),
             Ok(PathBuf::from("/opt/codemux.AppDir/AppRun"))
         );
-        // Same when PATH resolves to the very binary we are already running:
-        // exec'ing it again would skip AppRun a second time.
         assert_eq!(
             service_exec_path(&inner, Some(appdir), Some(inner.clone()), None),
             Ok(PathBuf::from("/opt/codemux.AppDir/AppRun"))
         );
     }
 
-    // ── Ephemeral AppImage mounts never reach the unit ───────────
-
     #[test]
     fn the_appdir_is_recovered_from_the_binary_layout() {
-        // The fact that makes this whole path independent of `$APPDIR`, which
-        // Codemux strips from every child process it spawns.
         let inner = Path::new("/tmp/.mount_codemuXXXXXX/usr/bin/codemux");
         assert_eq!(
             appdir_from_layout(inner, |path| path
                 == Path::new("/tmp/.mount_codemuXXXXXX/AppRun")),
             Some(PathBuf::from("/tmp/.mount_codemuXXXXXX"))
         );
-        // A plain packaged binary has no AppRun above it, so no AppDir.
         assert_eq!(
             appdir_from_layout(Path::new("/usr/bin/codemux"), |_| false),
             None
@@ -1920,9 +1574,6 @@ mod tests {
 
     #[test]
     fn a_raw_appimage_run_execs_the_appimage_file_not_the_mount() {
-        // `/tmp/.mount_*` is unmounted the moment the app exits, so neither the
-        // inner binary nor AppRun may be written into a unit — the `.AppImage`
-        // the user launched is the durable thing.
         let inner = PathBuf::from("/tmp/.mount_codemuXXXXXX/usr/bin/codemux");
         let image = PathBuf::from("/home/user/Downloads/codemux.AppImage");
         assert_eq!(
@@ -1958,8 +1609,6 @@ mod tests {
             "unhelpful error: {error}"
         );
 
-        // An installed wrapper on PATH is durable, so the same stripped
-        // environment resolves cleanly.
         let wrapper = PathBuf::from("/usr/local/bin/codemux");
         assert_eq!(
             service_exec_path(&inner, Some(&appdir), Some(wrapper.clone()), None),
@@ -1969,8 +1618,6 @@ mod tests {
 
     #[test]
     fn an_ephemeral_wrapper_on_path_is_skipped() {
-        // A `codemux` resolved from an AppDir bin dir still on PATH is just as
-        // throwaway as the inner binary.
         let inner = PathBuf::from("/tmp/.mount_codemuXXXXXX/usr/bin/codemux");
         let image = PathBuf::from("/home/user/Downloads/codemux.AppImage");
         assert_eq!(
@@ -2005,19 +1652,10 @@ mod tests {
         assert!(find_on_path("codemux-definitely-not-installed").is_none());
     }
 
-    // ── Fake service host ────────────────────────────────────────
-
-    /// Records every call and answers from a scripted table, so the install
-    /// sequence — including each rollback branch — is exercised without a
-    /// service manager.
     struct FakeHost {
         calls: RefCell<Vec<String>>,
-        /// `(command-prefix, outcome)`; first prefix match wins.
         scripted: Vec<(String, CmdOutcome)>,
-        /// Successive `is-active` answers, consumed in order; the last one
-        /// repeats.
         active_sequence: RefCell<Vec<String>>,
-        /// Successive `InvocationID` answers, like `active_sequence`.
         invocation_sequence: RefCell<Vec<String>>,
         unit: RefCell<Option<String>>,
         write_fails: bool,
@@ -2140,8 +1778,6 @@ mod tests {
         }
     }
 
-    // ── Install: happy path ──────────────────────────────────────
-
     #[test]
     fn install_writes_reloads_enables_and_verifies_in_order() {
         let host = FakeHost::new();
@@ -2160,15 +1796,11 @@ mod tests {
 
     #[test]
     fn install_waits_out_a_slow_start_instead_of_failing() {
-        // `serve` boots the whole backend, so `activating` on the first polls
-        // is normal — failing there would make the command flaky on slow boxes.
         let host = FakeHost::new().active_after(&["activating", "activating", "active"]);
         install_service(&host, "unit-body").expect("a slow start still succeeds");
         assert!(host.ran("sleep"), "polls are spaced out");
         assert!(!host.ran("disable --now"), "no rollback on a slow start");
     }
-
-    // ── Install: rollback ────────────────────────────────────────
 
     #[test]
     fn a_failed_daemon_reload_removes_the_unit_it_wrote() {
@@ -2226,12 +1858,8 @@ mod tests {
         );
     }
 
-    // ── Linger ───────────────────────────────────────────────────
-
     #[test]
     fn a_refused_linger_still_reports_a_successful_install() {
-        // Containers and some managed hosts refuse lingering; the service
-        // still runs, so this is a warning rather than a failed connect.
         let host = FakeHost::new().script("enable-linger", fail("Operation not permitted"));
         let report = install_service(&host, "unit-body").expect("linger is best-effort");
         assert_eq!(
@@ -2240,8 +1868,6 @@ mod tests {
         );
         assert!(host.unit_exists(), "the service is left installed and running");
     }
-
-    // ── Uninstall ────────────────────────────────────────────────
 
     #[test]
     fn uninstall_stops_disables_and_removes() {
@@ -2290,8 +1916,6 @@ mod tests {
         super::super::save_config_to_db(db, &config).unwrap();
     }
 
-    /// The control endpoint answers while `connect off` is routed, and has
-    /// gone once the service stopped itself.
     fn reachable_only_at_first() -> impl Fn() -> bool {
         let calls = Cell::new(0);
         move || {
@@ -2300,8 +1924,6 @@ mod tests {
         }
     }
 
-    /// What the managed service does when it accepts the request: save
-    /// remote access off itself, as `web_remote_managed_shutdown` does.
     fn service_saves_off(db: &crate::database::DatabaseStore) -> bool {
         let before = super::super::load_config_from_db(db).relay_mode_enabled;
         super::super::update_config_headless(db, |cfg| {
@@ -2374,7 +1996,6 @@ mod tests {
     async fn an_approved_managed_disconnect_never_stops_the_unit_by_name() {
         let db = crate::database::init_test_database();
         relay_and_lan_on(&db);
-        // The service agrees, stops itself, and the unit goes inactive.
         let host = FakeHost::new()
             .with_unit_installed()
             .active_after(&["active", "deactivating", "inactive"])
@@ -2447,7 +2068,6 @@ mod tests {
     async fn a_run_that_replaces_the_stopping_one_is_left_alone() {
         let db = crate::database::init_test_database();
         relay_and_lan_on(&db);
-        // Run 1 agrees and stops; before it is seen inactive, run 2 is up.
         let host = FakeHost::new().with_unit_installed().active_after(&["active"]).runs(&["run-1", "run-2"]);
         let error = connect_off_with(
             &db,
@@ -2463,7 +2083,6 @@ mod tests {
         assert_eq!(error, MANAGED_REPLACED);
         assert!(!host.ran(" stop ") && !host.ran("disable"), "run 2 keeps running and stays installed");
         assert!(host.unit_exists());
-        // On disk, what run 1 saved before it stopped; the CLI wrote nothing.
         let config = super::super::load_config_from_db(&db);
         assert!(!config.relay_mode_enabled && !config.lan_enabled && config.lan_explicitly_disabled);
     }
@@ -2597,7 +2216,6 @@ mod tests {
             .active_after(&["inactive"]);
         host.remove_fails = true;
 
-        // The service already stopped; the offline cleanup keeps LAN off.
         let error = offline_disconnect(&db, Some(&host), || false, || {
             let before = super::super::load_config_from_db(&db);
             assert!(before.relay_mode_enabled && before.lan_enabled);
@@ -2625,8 +2243,6 @@ mod tests {
     async fn the_offline_route_never_stops_a_unit_that_started_after_routing() {
         let db = crate::database::init_test_database();
         relay_and_lan_on(&db);
-        // The route's probe sees the unit stopped; by the time the layout lock
-        // is held, it is starting.
         let host = FakeHost::new().with_unit_installed().active_after(&["inactive", "activating"]);
         let managed_active = managed_unit_active(Some(&host)).unwrap();
         assert!(!managed_active);
@@ -2682,8 +2298,6 @@ mod tests {
         assert!(!persisted.lan_explicitly_disabled);
     }
 
-    // ── Availability probe ───────────────────────────────────────
-
     #[test]
     fn systemd_availability_follows_the_user_bus_probe() {
         assert!(systemd_user_available(&FakeHost::new()));
@@ -2694,8 +2308,6 @@ mod tests {
         assert!(unsupported_reason(None).is_some());
         assert!(unsupported_reason(Some(&FakeHost::new())).is_none());
     }
-
-    // ── Service state ────────────────────────────────────────────
 
     #[test]
     fn service_state_reports_nothing_when_no_unit_is_installed() {
@@ -2714,8 +2326,6 @@ mod tests {
         assert!(state.active);
         assert!(state.enabled);
     }
-
-    // ── Config mutation ──────────────────────────────────────────
 
     #[test]
     fn connect_turns_remote_access_and_relay_mode_on() {
@@ -2740,7 +2350,6 @@ mod tests {
         assert_eq!(cfg.bind_scope, super::super::BIND_SCOPE_TAILSCALE);
         assert_eq!(cfg.port, 5100);
 
-        // A re-run with no flags must not reset a tuned setup.
         apply_connect_request(&mut cfg, None, None).unwrap();
         assert_eq!(cfg.bind_scope, super::super::BIND_SCOPE_TAILSCALE);
         assert_eq!(cfg.port, 5100);
@@ -2756,8 +2365,6 @@ mod tests {
 
     #[test]
     fn connect_keeps_a_relay_only_setup_relay_only() {
-        // The user switched "On my network" off. Re-running `connect` (or its
-        // service restarting) must not put the machine back on the LAN.
         let relay_only = WebRemoteConfig {
             enabled: true,
             lan_enabled: false,
@@ -2769,13 +2376,10 @@ mod tests {
         assert!(cfg.enabled && cfg.relay_mode_enabled);
         assert!(!cfg.lan_enabled, "nothing listens on the network");
 
-        // An explicit LAN flag is a request for the listener.
         let mut cfg = relay_only.clone();
         apply_connect_request(&mut cfg, None, Some(5100)).unwrap();
         assert!(cfg.lan_enabled && cfg.port == 5100);
 
-        // Relay-only set up, then remote access switched off: still the
-        // user's choice, so re-running connect keeps it off the network.
         let mut cfg = WebRemoteConfig {
             enabled: false,
             ..relay_only.clone()
@@ -2784,14 +2388,11 @@ mod tests {
         assert!(cfg.enabled && cfg.relay_mode_enabled);
         assert!(!cfg.lan_enabled, "the kill switch off doesn't make it a first run");
 
-        // A retained service may restart after `connect off` cleared relay.
         let mut cfg = relay_only.clone();
         apply_disconnect_request(&mut cfg);
         apply_connect_request(&mut cfg, None, None).unwrap();
         assert!(cfg.relay_mode_enabled && !cfg.lan_enabled);
 
-        // Neither way in (whatever the kill switch says) is not relay-only:
-        // connect adds the listener along with the relay, as on a fresh config.
         let mut cfg = WebRemoteConfig {
             enabled: true,
             lan_enabled: false,
@@ -2836,8 +2437,6 @@ mod tests {
 
     #[test]
     fn headless_config_round_trips_through_the_settings_store() {
-        // The write path a fresh box uses: no app, no running instance — the
-        // config must still land where `restore_on_boot` reads it.
         let db = crate::database::init_test_database();
         let cfg = super::super::update_config_headless(&db, |cfg| {
             apply_connect_request(cfg, Some(super::super::BIND_SCOPE_LOOPBACK.to_string()), Some(4400))
@@ -2863,8 +2462,6 @@ mod tests {
         assert!(!read_back.enabled, "nothing was persisted");
         assert!(!read_back.relay_mode_enabled);
     }
-
-    // ── Output copy ──────────────────────────────────────────────
 
     fn installed_report() -> ConnectReport {
         ConnectReport {
@@ -2989,8 +2586,6 @@ mod tests {
 
     #[test]
     fn status_reports_a_dead_listener_and_why_registration_failed() {
-        // The #404 machine: config says enabled + relay on, but the listener
-        // never bound. Status must say so instead of just "Enabled: yes".
         let live = live_state_from_status(&json!({
             "enabled": true,
             "relay_mode_enabled": true,
@@ -3023,7 +2618,6 @@ mod tests {
 
     #[test]
     fn live_state_from_an_older_instance_never_reads_healthier() {
-        // An instance predating these fields: nothing is claimed as running.
         let live = live_state_from_status(&json!({ "enabled": true, "running": true }));
         assert!(live.listening);
         assert!(!live.relay_running);

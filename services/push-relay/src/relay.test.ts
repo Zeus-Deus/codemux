@@ -137,7 +137,6 @@ describe("health and routing", () => {
     const t = setup();
     const res = await t.call("POST", "/v1/devices", { platform: "ios", token: IOS_TOKEN, appId: APP_ID, pad: "x".repeat(17_000) });
     expect(res.status).toBe(413);
-    // Streamed body without a content-length header is capped too.
     const streamed = new ReadableStream<Uint8Array>({
       start(controller) {
         for (let i = 0; i < 5; i++) controller.enqueue(new Uint8Array(4096).fill(32));
@@ -279,8 +278,6 @@ describe("notification validation", () => {
   });
 
   it("counts text limits in Unicode code points, as the desktop clips them", async () => {
-    // Emoji take two UTF-16 units each, so these sit over the limits in
-    // JavaScript's `length` but exactly at them in code points.
     const t = setup();
     const device = await t.register();
     const res = await t.notify(device, {
@@ -488,7 +485,6 @@ describe("FCM delivery", () => {
         notification: { title: "Input needed", body: "Pick a branch" },
         data: { category: "input", workspaceId: "ws-2" },
         android: {
-          // FCM refuses delivery when the token belongs to another package.
           restricted_package_name: APP_ID,
           priority: "HIGH",
           ttl: "120s",
@@ -573,7 +569,6 @@ describe("device management", () => {
     const device = await t.register("ios");
     const newToken = "cd".repeat(40);
     const auth = { authorization: `Bearer ${device.manageKey}` };
-    // A desktop's send key can't redirect the phone's notifications.
     const asDesktop = { authorization: `Bearer ${device.sendKey}` };
     expect((await t.call("PUT", `/v1/devices/${device.deviceId}`, { token: newToken }, asDesktop)).status).toBe(401);
     t.advance(1000);
@@ -611,11 +606,9 @@ describe("device management", () => {
     const auth = { authorization: `Bearer ${device.manageKey}` };
     expect((await t.call("PUT", path, { apnsEnvironment: "sandbox" }, auth)).status).toBe(204);
     expect(await t.store.get(device.deviceId)).toMatchObject({ token: IOS_TOKEN, apnsEnvironment: "sandbox" });
-    // Alongside preferences, both apply.
     const both = { apnsEnvironment: "production", mutedCategories: ["pr"] };
     expect((await t.call("PUT", path, both, auth)).status).toBe(204);
     expect(await t.store.get(device.deviceId)).toMatchObject({ apnsEnvironment: "production", mutedCategories: ["pr"] });
-    // A bad field rejects the whole update.
     expect((await t.call("PUT", path, { apnsEnvironment: "nope", mutedCategories: [] }, auth)).status).toBe(400);
     expect((await t.store.get(device.deviceId))?.mutedCategories).toEqual(["pr"]);
   });

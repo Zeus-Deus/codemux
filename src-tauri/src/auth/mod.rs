@@ -9,7 +9,6 @@ use tauri::Manager;
 use crate::commands::SyncStatus;
 use crate::database::DatabaseStore;
 
-// fs is used by machine_id() and token_file_path() (migration support)
 use std::fs;
 
 use aes_gcm::aead::{Aead, KeyInit, OsRng};
@@ -18,25 +17,12 @@ use rand::RngCore;
 use sha2::{Digest, Sha256};
 use tauri::Emitter;
 
-// ── Submodules ───────────────────────────────────────────────────
-
 pub mod api;
-/// Headless sign-in/out for the `codemux` CLI (`login` / `logout` /
-/// `whoami`). Lives beside the storage helpers it drives so the CLI and
-/// the GUI's Tauri commands persist the identical auth record.
 pub mod cli_login;
 pub mod derivation;
 
-// Re-export the zero-knowledge auth derivation + API client at the
-// module root so command handlers can write
-// `crate::auth::{derive_auth_secret, login_email_api}` alongside the
-// other auth helpers. API client helpers are `pub(crate)` — they're
-// only meant for use inside this crate's Tauri commands and
-// intentionally don't leak to consumers linking against codemux_lib.
 pub(crate) use api::{login_email_api, signup_email_api, AuthApiError};
 pub use derivation::{derive_auth_secret, AuthSecret};
-
-// ── Types ────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuthUser {
@@ -63,7 +49,6 @@ pub struct AuthStatePayload {
     pub pending_verification: Option<bool>,
 }
 
-/// What the API returns from /desktop/verify
 #[derive(Debug, Deserialize)]
 struct VerifyResponse {
     user: ApiUser,
@@ -86,7 +71,6 @@ struct ApiSession {
     expires_at: String,
 }
 
-/// Stored on disk (encrypted)
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct StoredAuth {
     pub(crate) token: String,
@@ -105,7 +89,6 @@ pub(crate) struct StoredAuth {
     pub(crate) auth_method: Option<String>,
 }
 
-/// One persisted session and the exact bytes needed to conditionally update it.
 pub(crate) struct AuthRecord {
     encrypted: Vec<u8>,
     pub(crate) stored: StoredAuth,
@@ -153,8 +136,6 @@ impl AuthRecord {
     }
 }
 
-// ── Auth State (managed by Tauri) ────────────────────────────────
-
 pub(crate) const SIGN_IN_SESSION_CHANGED: &str =
     "Authentication changed during sign-in. Try signing in again.";
 
@@ -184,9 +165,6 @@ pub struct AuthState {
     /// Cleared on `sign_out`. Mirrors Vexis's `AuthStatus.authMethod`
     /// which drives the Settings → Sync section's UI fork.
     auth_method: Mutex<Option<String>>,
-    /// Serializes local session replacement against after-paint verification.
-    /// A remote response may arrive after sign-out or another account signs
-    /// in; its generation must then be unable to rewrite that newer session.
     session_generation: Mutex<u64>,
     #[cfg(test)]
     test_settings_cache_dir: Option<PathBuf>,
@@ -229,8 +207,6 @@ impl AuthState {
             revision: db.auth_session_revision()?,
         };
         let mut states = self.csrf_states.lock().unwrap();
-        // Clean up expired entries (older than 10 minutes). See the
-        // csrf_states field comment for why this uses SystemTime.
         let cutoff = SystemTime::now() - std::time::Duration::from_secs(600);
         states.retain(|_, (created_at, _)| *created_at > cutoff);
         states.insert(state.clone(), (SystemTime::now(), launch));
@@ -243,7 +219,6 @@ impl AuthState {
         self.consume_csrf_state(state).is_some()
     }
 
-    /// Consume an OAuth state token and recover the version observed at launch.
     fn consume_csrf_state(&self, state: &str) -> Option<OAuthLaunch> {
         let mut states = self.csrf_states.lock().unwrap();
         let cutoff = SystemTime::now() - std::time::Duration::from_secs(600);
@@ -262,7 +237,6 @@ impl AuthState {
             let record =
                 save_auth_at_revision(db, launch.revision, token, expires_at, None, "github")?;
             if let Some(record) = &record {
-                // Hide the previous account's settings pending identity verification.
                 self.set_local_session(Some(&record.stored));
             }
             Ok(record)
@@ -277,15 +251,11 @@ impl AuthState {
         self.auth_method.lock().unwrap().clone()
     }
 
-    /// Read session-backed state and its generation atomically with respect to
-    /// [`Self::replace_session`] and [`Self::commit_if_session_current`].
     pub fn session_snapshot<T>(&self, read: impl FnOnce() -> T) -> (u64, T) {
         let generation = self.session_generation.lock().unwrap();
         (*generation, read())
     }
 
-    /// Commit a remote result only while the session that launched it remains
-    /// current. The closure runs under the same guard used by sign-in/out.
     pub fn commit_if_session_current<T>(
         &self,
         expected_generation: u64,
@@ -295,15 +265,10 @@ impl AuthState {
         (*generation == expected_generation).then(commit)
     }
 
-    /// Install or clear an account as one ordered local session replacement.
     pub fn replace_session<T>(&self, replace: impl FnOnce() -> T) -> T {
         self.replace_session_with_generation(replace).1
     }
 
-    /// Install or clear an account and return the generation assigned to that
-    /// replacement. Callers that launch follow-up remote work must carry this
-    /// exact generation rather than taking a later snapshot: a sign-out can
-    /// otherwise land in the gap and make stale work look current again.
     pub fn replace_session_with_generation<T>(&self, replace: impl FnOnce() -> T) -> (u64, T) {
         let mut generation = self.session_generation.lock().unwrap();
         *generation = generation.saturating_add(1);
@@ -311,7 +276,6 @@ impl AuthState {
         (assigned_generation, replace())
     }
 
-    /// Advance the generation only once the local replacement has succeeded.
     pub(crate) fn try_replace_session<T>(
         &self,
         replace: impl FnOnce() -> Result<T, String>,
@@ -322,7 +286,6 @@ impl AuthState {
         Ok(result)
     }
 
-    /// Advance the generation only if the expected session was replaced.
     pub(crate) fn replace_session_if_current<T>(
         &self,
         expected_generation: u64,
@@ -389,8 +352,6 @@ impl AuthState {
     }
 }
 
-// ── API base URL ─────────────────────────────────────────────────
-
 pub(crate) fn validate_api_base_url(raw: &str) -> Result<String, String> {
     if raw.chars().any(char::is_whitespace)
         || raw.chars().any(char::is_control)
@@ -423,13 +384,10 @@ pub(crate) fn validate_api_base_url(raw: &str) -> Result<String, String> {
     Ok(url.as_str().trim_end_matches('/').to_string())
 }
 
-/// Resolve the credential-bearing API origin before building any request.
 pub fn api_base_url() -> Result<String, String> {
     Ok(api_base_url_override()?.unwrap_or_else(|| "https://api.codemux.org".into()))
 }
 
-/// Capture an explicit API override once so a caller can validate it before
-/// side effects and pass the exact accepted value to a child process.
 pub(crate) fn api_base_url_override() -> Result<Option<String>, String> {
     match std::env::var("CODEMUX_API_URL") {
         Ok(raw) => validate_api_base_url(&raw).map(Some),
@@ -464,10 +422,6 @@ fn api_transport(base: &str) -> Result<ApiTransport, String> {
     }
 }
 
-/// Build a client for account credentials and bearer tokens. Loopback HTTP
-/// must connect directly: an inherited proxy could otherwise see the secret.
-/// Pin `localhost` to loopback addresses so name resolution cannot change that.
-/// Redirects are disabled because a later hop has not passed the URL policy.
 pub(crate) fn api_client(base: &str) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
     match api_transport(base)? {
@@ -497,8 +451,6 @@ fn blocking_api_client(base: &str) -> Result<reqwest::blocking::Client, String> 
     builder.build().map_err(|e| format!("HTTP client: {e}"))
 }
 
-// ── Encrypted token storage ──────────────────────────────────────
-
 const SALT_LEN: usize = 16;
 const NONCE_LEN: usize = 12;
 // AES-GCM tag is appended by the aes-gcm crate inside the ciphertext
@@ -509,8 +461,6 @@ pub(crate) fn token_file_path() -> PathBuf {
     data_dir.join(crate::APP_DIR_NAME).join("auth-token.enc")
 }
 
-/// The database transaction revokes account browser sessions and marks the
-/// legacy import handled. A failed cleanup must not leave sign-out incomplete.
 pub(crate) fn clear_token_for_sign_out(db: &DatabaseStore) -> Result<(), String> {
     clear_token_for_sign_out_at(db, &token_file_path())
 }
@@ -538,7 +488,6 @@ fn machine_id() -> &'static [u8] {
 }
 
 fn read_machine_id() -> Vec<u8> {
-    // Try /etc/machine-id (Linux), then fallback to hostname
     if let Ok(id) = fs::read_to_string("/etc/machine-id") {
         return id.trim().as_bytes().to_vec();
     }
@@ -557,7 +506,6 @@ fn read_machine_id() -> Vec<u8> {
                 .to_vec();
         }
     }
-    // Last resort: hostname
     hostname::get()
         .map(|h| h.to_string_lossy().as_bytes().to_vec())
         .unwrap_or_else(|_| b"codemux-fallback-key".to_vec())
@@ -570,10 +518,6 @@ fn derive_key(salt: &[u8]) -> [u8; 32] {
     hasher.finalize().into()
 }
 
-/// Machine-guarded symmetric encryption (AES-256-GCM, key derived from the
-/// machine id + a random per-blob salt). Used for the encrypted auth-token
-/// blob and reused by `web_remote::iroh` to seal the desktop's stable iroh
-/// identity key at rest, so both device secrets share one machine-guard.
 pub(crate) fn encrypt_data(plaintext: &[u8]) -> Result<Vec<u8>, String> {
     let mut salt = [0u8; SALT_LEN];
     OsRng.fill_bytes(&mut salt);
@@ -589,7 +533,6 @@ pub(crate) fn encrypt_data(plaintext: &[u8]) -> Result<Vec<u8>, String> {
         .encrypt(nonce, plaintext)
         .map_err(|e| format!("encrypt: {e}"))?;
 
-    // Format: salt (16) + nonce (12) + ciphertext (includes 16-byte tag)
     let mut out = Vec::with_capacity(SALT_LEN + NONCE_LEN + ciphertext.len());
     out.extend_from_slice(&salt);
     out.extend_from_slice(&nonce_bytes);
@@ -598,7 +541,7 @@ pub(crate) fn encrypt_data(plaintext: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 pub(crate) fn decrypt_data(data: &[u8]) -> Result<Vec<u8>, String> {
-    let min_len = SALT_LEN + NONCE_LEN + 16 + 1; // salt + nonce + tag + at least 1 byte
+    let min_len = SALT_LEN + NONCE_LEN + 16 + 1;
     if data.len() < min_len {
         return Err("data too short".into());
     }
@@ -659,9 +602,6 @@ pub(crate) fn save_auth_at_revision(
     Ok(saved.then_some(record))
 }
 
-/// [`save_auth_at_revision`] that also writes one settings row in the same
-/// database transaction, so the session and that setting land together or
-/// not at all.
 pub(crate) fn save_auth_and_setting_at_revision(
     db: &DatabaseStore,
     expected_revision: i64,
@@ -693,17 +633,6 @@ pub(crate) fn load_auth_record(db: &DatabaseStore) -> Option<AuthRecord> {
     Some(AuthRecord { encrypted, stored })
 }
 
-/// Dev/test-only: seed an offline auth session so an automated end-to-end
-/// harness can drive the app without a real Codemux account or any network
-/// access.
-///
-/// Compiled **only into debug builds** (the `debug_assertions` gate) and, even
-/// there, dormant unless `CODEMUX_DEV_OFFLINE_LOGIN=1` is set — so it can never
-/// affect a shipped release. It writes a cached local user via the normal
-/// [`save_auth`] path; combined with pointing `CODEMUX_API_URL` at an
-/// unreachable endpoint, `refresh_session` returns this user through its existing
-/// offline/network-error fallback branch (`Ok(load_cached_user(..))`). No-ops
-/// when a real session is already stored so it never clobbers a genuine login.
 #[cfg(debug_assertions)]
 pub fn seed_dev_offline_login(db: &DatabaseStore) {
     if std::env::var("CODEMUX_DEV_OFFLINE_LOGIN").ok().as_deref() != Some("1") {
@@ -725,7 +654,6 @@ pub fn seed_dev_offline_login(db: &DatabaseStore) {
     }
 }
 
-/// Update the sign-in method without modifying a concurrent replacement.
 pub fn save_stored_auth_method(db: &DatabaseStore, method: Option<&str>) -> Result<(), String> {
     let mut record = load_auth_record(db).ok_or_else(|| "No stored session".to_string())?;
     record.stored.auth_method = method.map(str::to_owned);
@@ -746,7 +674,6 @@ pub fn load_cached_user(db: &DatabaseStore) -> Option<AuthUser> {
     load_auth_record(db)?.stored.user
 }
 
-/// Identity eligible to admit account-based remote sessions.
 pub(crate) fn active_account_id_from_record(record: &[u8]) -> Option<String> {
     let stored = decode_record(record)?;
     (!is_token_expired(&stored.expires_at)).then_some(stored.user?.id)
@@ -766,8 +693,6 @@ pub fn is_token_expired(expires_at: &str) -> bool {
         .unwrap_or(true)
 }
 
-// ── Localhost callback server ────────────────────────────────────
-
 pub fn start_callback_server<R: tauri::Runtime>(
     app_handle: tauri::AppHandle<R>,
 ) -> Result<u16, String> {
@@ -777,7 +702,6 @@ pub fn start_callback_server<R: tauri::Runtime>(
     let handle_clone = app_handle.clone();
 
     std::thread::spawn(move || {
-        // Accept one connection (or timeout after 5 minutes)
         listener
             .set_nonblocking(false)
             .expect("set_nonblocking failed");
@@ -821,7 +745,6 @@ pub fn start_callback_server<R: tauri::Runtime>(
                     };
                     let request = String::from_utf8_lossy(&buf[..n]);
 
-                    // Parse GET /auth/callback?token=...&expiresAt=...&state=...
                     let first_line = request.lines().next().unwrap_or("");
                     if !first_line.starts_with("GET /auth/callback?") {
                         let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
@@ -894,7 +817,7 @@ pub fn start_callback_server<R: tauri::Runtime>(
                             body.len(),
                         );
                         let _ = stream.write_all(resp.as_bytes());
-                        break; // The one-time callback has been consumed.
+                        break;
                     } else {
                         let body = r#"{"error":"Missing auth params"}"#;
                         let resp = format!(
@@ -906,11 +829,9 @@ pub fn start_callback_server<R: tauri::Runtime>(
                     }
                 }
                 Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    // Timeout — loop and check deadline
                     continue;
                 }
                 Err(_) => {
-                    // Accept error — loop
                     continue;
                 }
             }
@@ -1004,7 +925,6 @@ fn emit_auth_state<R: tauri::Runtime>(
     session_generation: u64,
 ) -> CallbackCompletion {
     let token = &record.stored.token;
-    // Fetch user data from API to populate the event
     let outcome = match api_base_url() {
         Ok(base) => {
             let url = format!("{base}/api/auth/desktop/verify");
@@ -1052,8 +972,6 @@ fn complete_callback_verification<R: tauri::Runtime>(
     let auth_state: tauri::State<'_, AuthState> = app.state();
     let db: tauri::State<'_, DatabaseStore> = app.state();
 
-    // The generation orders callbacks and sign-out in this process. SQLite
-    // also checks the record so CLI changes invalidate outstanding callbacks.
     match outcome {
         CallbackVerifyOutcome::Verified(user) => auth_state
             .commit_if_session_current(session_generation, || {
@@ -1106,7 +1024,6 @@ fn complete_callback_verification<R: tauri::Runtime>(
                 if !record.is_current(&db) {
                     return false;
                 }
-                // Report pending identity so the frontend can retry remotely.
                 auth_state.set_local_session(Some(&record.stored));
                 emit_callback_auth_state(app, None, record.stored.auth_method, true);
                 true
@@ -1146,8 +1063,6 @@ p{opacity:.6;font-size:.9rem}
 // `EncryptionKey`, `derive_login_credentials`, the cross-product
 // hex pin tests — was relocated when this branch absorbed main's
 // `auth.rs` → `auth/{api,derivation,mod}.rs` refactor.
-
-// ── Tests ────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
@@ -1538,7 +1453,6 @@ mod tests {
     #[test]
     fn token_save_load_roundtrip() {
         let db = test_db();
-        // Empty database — no token stored.
         assert!(load_token(&db).is_none());
         assert!(load_cached_user(&db).is_none());
 
@@ -1578,7 +1492,6 @@ mod tests {
         save_stored_auth_method(&db, Some("email")).unwrap();
         assert_eq!(load_stored_auth_method(&db).as_deref(), Some("email"));
 
-        // Clearing the token wipes everything including auth_method.
         clear_token(&db).unwrap();
         assert!(load_stored_auth_method(&db).is_none());
     }
@@ -1679,7 +1592,6 @@ mod tests {
 
         let (csrf, _) = state.generate_csrf_state(&desktop).unwrap();
         let launch = state.consume_csrf_state(&csrf).unwrap();
-        // In-place verification may update ciphertext while OAuth is pending.
         let verified = replacement
             .save_verified_user(&cli, &user)
             .unwrap()
@@ -1715,8 +1627,6 @@ mod tests {
         let launch_revision = db.auth_session_revision().unwrap();
         assert_eq!(launch_revision, old_revision);
         assert!(db.load_raw_auth_token().unwrap().is_none());
-        // A retry that already observed the old row cannot clear a later
-        // callback's new session once this cleanup has committed.
         assert!(!db.clear_auth_token_if_current(old.encrypted()).unwrap());
         assert_eq!(db.auth_session_revision().unwrap(), launch_revision);
 
@@ -1837,10 +1747,6 @@ mod tests {
         let state = AuthState::default();
         {
             let mut states = state.csrf_states.lock().unwrap();
-            // 660s > the 600s cutoff used by validate_csrf_state, so this
-            // entry must be treated as expired. SystemTime subtraction is
-            // safe here because current wall-clock time is ~56 years past
-            // the Unix epoch — 660s subtraction never underflows.
             let expired = SystemTime::now() - std::time::Duration::from_secs(660);
             states.insert(
                 "expired-state".into(),
@@ -1903,7 +1809,6 @@ mod tests {
     fn corrupted_data_returns_none_gracefully() {
         let db = test_db();
 
-        // Write garbage bytes directly into SQLite
         let garbage: Vec<u8> = (0u32..300).map(|i| (i.wrapping_mul(0xDE)) as u8).collect();
         db.save_auth_token(&garbage).unwrap();
 

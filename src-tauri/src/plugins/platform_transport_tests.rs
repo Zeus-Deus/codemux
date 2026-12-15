@@ -294,7 +294,6 @@ async fn platform_transport_event_queue_backpressure_retries_without_pausing_or_
                 .invoke(input, host.clone(), RuntimeCancellation::default())
         }));
         tokio::pin!(queued);
-        // Poll every admission once, filling all running-plus-queued permits.
         assert!(futures_util::poll!(&mut queued).is_pending());
         assert_eq!(
             platform
@@ -316,7 +315,6 @@ async fn platform_transport_event_queue_backpressure_retries_without_pausing_or_
                 .await
                 .is_err());
         }
-        // Neither local retry nor exhaustion requires a durable recovery decision.
         let persisted = PlatformService::open(platform.service.store.root().into());
         let held = persisted.store.read(id).unwrap();
         assert_eq!(
@@ -326,7 +324,6 @@ async fn platform_transport_event_queue_backpressure_retries_without_pausing_or_
         release.add_permits(8);
         let resume = async {
             if exhaust_retries {
-                // The next automatic sweep uses the same retained delivery.
                 drain_events(app.handle(), &platform).await;
             } else {
                 drain.await;

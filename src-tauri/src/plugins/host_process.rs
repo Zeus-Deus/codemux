@@ -70,8 +70,6 @@ fn path_value(env: &HashMap<String, Option<String>>, key: &str) -> Option<std::f
 
 #[cfg(any(windows, test))]
 fn windows_candidate(attributes: u32) -> bool {
-    // App Execution Aliases are zero-byte reparse points. CreateProcess owns
-    // their interpretation; only directory candidates are excluded here.
     attributes & 0x10 == 0 // FILE_ATTRIBUTE_DIRECTORY
 }
 
@@ -164,7 +162,6 @@ fn validate_program(program: &Path, windows: bool) -> Result<(), String> {
     if !windows {
         return Ok(());
     }
-    // Win32 normalises these suffixes before interpreting the file name.
     let name = program
         .file_name()
         .and_then(|s| s.to_str())
@@ -197,8 +194,6 @@ impl Process {
     fn kill(&mut self) -> Result<(), String> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(group) = self.group {
-            // Check ownership before signalling. WNOWAIT leaves the leader
-            // unreaped, so neither its PID nor process-group id can be reused.
             let observed = observe_leader(group);
             if observed
                 .as_ref()
@@ -214,7 +209,6 @@ impl Process {
                     return Err(error.to_string());
                 }
             }
-            // Other observation errors must not skip the kill attempt.
             return observed.map(|_| ()).map_err(|e| e.to_string());
         }
         self.child.start_kill().map_err(|e| e.to_string())
@@ -275,8 +269,6 @@ struct Captures {
 }
 impl Drop for Captures {
     fn drop(&mut self) {
-        // Detached children can inherit the pipes. Keep draining until EOF,
-        // including on errors, without retaining output or a plugin permit.
         self.stdout.lock().unwrap().take();
         self.stderr.lock().unwrap().take();
     }
@@ -323,8 +315,6 @@ async fn capture<R: AsyncRead + Unpin>(
 }
 fn output(mut bytes: Vec<u8>, capped: bool) -> String {
     if capped {
-        // Only a sequence cut by the raw-byte cap is omitted. Complete invalid
-        // bytes still expand to replacement characters without losing a tail.
         let mut offset = 0;
         while let Err(error) = std::str::from_utf8(&bytes[offset..]) {
             offset += error.valid_up_to();
@@ -391,8 +381,6 @@ async fn run_with_resolver(
         });
     }
 
-    // A dead PATH mount or cwd lookup must not occupy an async worker or
-    // postpone the deadline. This task only resolves; it can never spawn.
     let mut preflight = tokio::task::spawn_blocking(move || {
         let cwd = match input.cwd.as_deref() {
             Some(path) => super::data::absolute_path(path)?,
@@ -410,8 +398,6 @@ async fn run_with_resolver(
         result = &mut preflight => result.map_err(|e| e.to_string())??,
     };
 
-    // OS process creation can block too. If it has already begun when the
-    // deadline fires, a supervisor retains ownership and reaps any late child.
     let launch_cancel = cancel.clone();
     let mut launch = tokio::task::spawn_blocking(move || {
         if *launch_cancel.borrow() || tokio::time::Instant::now() >= deadline {
@@ -477,8 +463,6 @@ async fn cleanup_launch(
     _permit: RunPermit,
 ) {
     if let Ok(Ok(Some(mut process))) = launch.await {
-        // A late launcher may already have detached a child with inherited
-        // pipes. Keep those readers alive just as for a normal completed run.
         if let Some(mut stdout) = process.child.stdout.take() {
             tokio::spawn(async move {
                 let _ = tokio::io::copy(&mut stdout, &mut tokio::io::sink()).await;
@@ -557,8 +541,6 @@ async fn supervise(
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if matches!(ended, End::Exited) {
-        // Keep the exited leader unreaped, reserving its group ID while a
-        // daemon-style child has the drain window to create its own session.
         tokio::time::sleep_until(drain_deadline).await;
         process.kill()?;
     }
@@ -872,7 +854,6 @@ mod tests {
             .env
             .insert("PLUGIN_HOST_OVERRIDE".into(), Some("override".into()));
         request.env.insert("PLUGIN_HOST_REMOVED".into(), None);
-        // Remove an actually inherited variable without mutating the test process.
         request.env.insert("HOME".into(), None);
         let result = run(request, permit(&host)).await.unwrap();
         let value: serde_json::Value = serde_json::from_str(result.stdout.trim()).unwrap();
@@ -959,8 +940,6 @@ mod tests {
         assert!(!result.truncated);
         wait_for(&heartbeat).await;
         host.release("demo", "test").await;
-        // Measured after the release, so any growth proves the child outlived
-        // it. A loaded runner can starve the child well past a few beats.
         let before = std::fs::metadata(&heartbeat).unwrap().len();
         tokio::time::timeout(Duration::from_secs(10), async {
             while std::fs::metadata(&heartbeat).unwrap().len() <= before {
@@ -969,7 +948,6 @@ mod tests {
         })
         .await
         .expect("the detached child stopped beating after the release");
-        // Only this fixture's deliberately detached process is ours to stop.
         let pid: u32 = std::fs::read_to_string(heartbeat.with_extension("pid"))
             .unwrap()
             .parse()

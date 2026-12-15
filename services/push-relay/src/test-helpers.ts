@@ -1,5 +1,3 @@
-// Shared fixtures for the push-relay tests (not exported from the package).
-
 export async function toPkcs8Pem(key: CryptoKey): Promise<string> {
   const der = await crypto.subtle.exportKey("pkcs8", key);
   const b64 = Buffer.from(der).toString("base64");

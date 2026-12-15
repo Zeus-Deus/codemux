@@ -1,10 +1,3 @@
-//! Who is calling over the control socket: client names, requested access
-//! and whether the process runs under an agent Codemux started.
-//!
-//! Everything a client says about itself is self-asserted. A name attributes
-//! and an access level narrows; neither isolates same-user processes from
-//! each other.
-
 use crate::agent_control::{Access, CallerView, ClientName, ControlAccess, ControlCaller, ControlError, ErrorCode};
 use crate::owner_auth::OwnerGrant;
 use serde::{Deserialize, Serialize};
@@ -12,8 +5,6 @@ use serde_json::Value;
 use std::ffi::OsString;
 use std::sync::OnceLock;
 
-/// Authenticate the OS account on the other end of a local Unix socket.
-/// The socket path and a client's claimed identity carry no such proof.
 #[cfg(unix)]
 pub(crate) fn local_peer_credentials(
     stream: &tokio::net::UnixStream,
@@ -29,19 +20,10 @@ pub(crate) fn local_peer_credentials(
     Ok(peer)
 }
 
-/// Present (any value, even empty) on every process Codemux starts for an
-/// agent, and inherited by everything that process starts.
 pub const AGENT_PROCESS_ENV: &str = "CODEMUX_AGENT_PROCESS";
 
-/// Set by `.mcp.json` entries older Codemux builds wrote into workspace
-/// folders. Nothing sets it any more; a `codemux mcp` that still sees it
-/// without [`AGENT_PROCESS_ENV`] was started from such a stale file and
-/// serves nothing (see `mcp_server`). Kept in the scrub lists so it never
-/// passes from an old process into a new terminal.
 pub const LEGACY_PROVIDER_ORIGIN_ENV: &str = "CODEMUX_MCP_PROVIDER_ORIGIN";
 
-/// Env that carries an agent's identity. An app or `codemux serve` instance
-/// drops it at startup and no user terminal ever inherits it.
 pub const AGENT_IDENTITY_ENV_VARS: [&str; 4] = [
     AGENT_PROCESS_ENV,
     crate::mcp::gateway::BRIDGE_URL_ENV,
@@ -49,33 +31,20 @@ pub const AGENT_IDENTITY_ENV_VARS: [&str; 4] = [
     LEGACY_PROVIDER_ORIGIN_ENV,
 ];
 
-/// A client's own defaults for `--client` and `--access`. They describe the
-/// process that reads them, so an app or `codemux serve` instance drops them
-/// at startup: what its launcher exported must not name or narrow the in-app
-/// chats' `codemux mcp` or the terminals it starts.
 pub const CLIENT_DEFAULT_ENV_VARS: [&str; 2] = [crate::cli::args::CLIENT_ENV, crate::cli::args::ACCESS_ENV];
 
-/// What a requesting process says about itself on the control socket.
-///
-/// No `deny_unknown_fields`: a newer CLI may add fields an older app ignores.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ControlClient {
-    /// Stable client label (`--client`, or MCP `clientInfo.name`). Becomes `local:<slug>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// Requested ceiling. It can only narrow what the socket would otherwise grant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access: Option<ControlAccess>,
-    /// Present when the process runs under an agent that Codemux started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<AgentProcess>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentProcess {
-    /// What started it (`1` for provider runtimes, `opencode`, `automation`,
-    /// `resolver`, `mcp`, ...). Diagnostic only, never used to authorize; at
-    /// most 32 bytes.
     pub kind: String,
 }
 
@@ -92,45 +61,31 @@ impl AgentProcess {
     }
 }
 
-// One process has one control identity: the CLI and `codemux mcp` set it once
-// and every socket call from the process picks it up.
 static CLIENT_NAME: OnceLock<String> = OnceLock::new();
 static CLIENT_ACCESS: OnceLock<ControlAccess> = OnceLock::new();
 
-/// Names this process's client. The first usable name wins, so `--client`
-/// (set at startup) beats a later MCP `clientInfo.name`. Returns whether this
-/// call set it.
 pub fn set_client_name(raw: &str) -> bool {
     adopt_name(&CLIENT_NAME, raw)
 }
 
-/// [`set_client_name`]'s rule for any slot, so tests keep a private one.
 pub(crate) fn adopt_name(slot: &OnceLock<String>, raw: &str) -> bool {
     let raw = raw.trim();
-    // A name with nothing left of its slug ("---", "") would resolve to the
-    // owner on the server, so it does not claim the slot either.
     ClientName::parse(raw).is_some() && slot.set(raw.to_owned()).is_ok()
 }
 
-/// Narrows this process's access. The first call wins.
 pub fn set_client_access(access: ControlAccess) {
     let _ = CLIENT_ACCESS.set(access);
 }
 
-/// The access this process asked for, if it narrowed itself.
 pub(crate) fn client_access() -> Option<ControlAccess> {
     CLIENT_ACCESS.get().copied()
 }
 
 impl ControlClient {
-    /// This process's claim, or `None` when it has nothing to say. The server
-    /// still decides whether the peer has owner authority.
     pub fn current() -> Option<Self> {
         Self::from_parts(|key| std::env::var_os(key), CLIENT_NAME.get().map(String::as_str), CLIENT_ACCESS.get().copied())
     }
 
-    /// Pure core of [`current`](Self::current): `var` stands in for the
-    /// process env, so tests never read it.
     pub(crate) fn from_parts(
         var: impl Fn(&str) -> Option<OsString>,
         name: Option<&str>,
@@ -142,10 +97,6 @@ impl ControlClient {
         (client != Self::default()).then_some(client)
     }
 
-    /// Whether this client asks for less than full access. Such a client must
-    /// not talk to a server that would ignore the request (`server_too_old`).
-    /// An agent marker sent to an older app keeps that app's behaviour; an
-    /// old server cannot be fixed from the client.
     pub(crate) fn narrows(&self) -> bool {
         self.agent.is_none() && matches!(self.access, Some(ControlAccess::ReadOnly | ControlAccess::Supervised))
     }
@@ -168,22 +119,10 @@ pub fn scrub_inherited_agent_identity() {
     crate::claude_plugin::scrub_inherited_plugin_dirs();
 }
 
-/// What [`scrub_inherited_agent_identity`] drops.
 fn inherited_identity_vars() -> impl Iterator<Item = &'static str> {
     AGENT_IDENTITY_ENV_VARS.into_iter().chain(CLIENT_DEFAULT_ENV_VARS)
 }
 
-// ---------------------------------------------------------------------------
-// Agent process ancestry
-// ---------------------------------------------------------------------------
-
-/// Records a process Codemux just started for an agent (a provider runtime,
-/// OpenCode's server, an automation run). The socket
-/// then treats it and every descendant as an agent process, even when an MCP
-/// client cleared the env marker on the way.
-///
-/// Any new code that starts a model with tools outside `JsonRpcChild` must
-/// call this and set [`AGENT_PROCESS_ENV`].
 pub(crate) fn register_agent_process(pid: u32) {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     ancestry::register(pid);
@@ -191,11 +130,6 @@ pub(crate) fn register_agent_process(pid: u32) {
     let _ = pid;
 }
 
-/// Records this app's own `codemux-self` MCP child, which relays in-app
-/// chats' Codemux tools to the socket after the registry applied each chat's
-/// ceiling (`native_relay_allowed`). Only that exact process is a relay; its
-/// descendants stay ordinary agent processes. Call it for nothing else: a
-/// relay may run Machine-class commands at its own access.
 pub(crate) fn register_relay_process(pid: u32) {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     relay::register(pid);
@@ -214,7 +148,6 @@ mod relay {
     pub(super) fn register(pid: u32) {
         let Some(start) = super::ancestry::start(pid) else { return };
         let mut relays = RELAYS.lock().unwrap_or_else(PoisonError::into_inner);
-        // A relay is restarted, not multiplied: drop the ones that exited.
         relays.retain(|pid, start| super::ancestry::start(*pid) == Some(*start));
         relays.insert(pid, start);
     }
@@ -230,53 +163,33 @@ mod relay {
     }
 }
 
-/// What a socket peer's live process ancestry says about it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PeerAncestry {
-    /// This app's registered `codemux-self` relay process itself.
     Relay,
-    /// A registered agent process or one of its descendants.
     Agent,
-    /// A live Git, gh or glab ancestor carries the agent marker (or hides its
-    /// environment): a repository hook or helper that may have cleared its
-    /// own marker. Never the owner; the marker cannot grant writes either.
     SourceControlMarked,
-    /// The whole chain to this app, init or the system process was walked and
-    /// nothing marks it.
     NotAgent,
-    /// The chain could not be walked completely: no or a foreign pid, an
-    /// exited or reused ancestor, or excessive depth.
     Unattested,
 }
 
 impl PeerAncestry {
-    /// Whether owner proof may lift this peer to owner access. Identified
-    /// agent processes never get it, whatever they send.
     fn may_prove(self) -> bool {
         matches!(self, Self::NotAgent | Self::Unattested)
     }
 }
 
-/// Whether `pid` is a registered agent process or descends from one.
 #[cfg(test)]
 pub(crate) fn is_agent_descendant(pid: u32) -> bool {
     peer_ancestry(pid) == PeerAncestry::Agent
 }
 
-/// Classifies a socket peer by its live ancestry (blocking: reads the OS
-/// process table).
 pub(crate) fn peer_ancestry(pid: u32) -> PeerAncestry {
-    // A relay is also a registered agent root, so it is checked first.
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     { if relay::is(pid) { PeerAncestry::Relay } else { ancestry::status(pid) } }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     { let _ = pid; PeerAncestry::Unattested }
 }
 
-/// Git, gh and glab can run repository-controlled hooks or helpers. Their
-/// launch helpers add the agent marker, but `Command::output()` hides their
-/// pid from registration. The marker on a live ancestor can rule out owner
-/// access; it is self-asserted and cannot grant agent write access.
 fn source_control_process(name: &str) -> bool {
     matches!(name.trim().to_ascii_lowercase().as_str(), "git" | "git.exe" | "gh" | "gh.exe" | "glab" | "glab.exe")
 }
@@ -294,30 +207,23 @@ mod ancestry {
     /// A soft bound. Past it, a registration first prunes dead entries; it
     /// never drops or refuses a live one, because that would fail open.
     pub(super) const PRUNE_AT: usize = 4096;
-    /// Deeper process trees than this are not walked.
     const MAX_HOPS: usize = 64;
 
     /// Registered agent processes: pid to start time. The start time keeps a
     /// reused pid from inheriting the mark.
     static ROOTS: Mutex<BTreeMap<u32, u64>> = Mutex::new(BTreeMap::new());
 
-    /// `(parent pid, start time in clock ticks)` from `/proc/<pid>/stat`.
     pub(super) fn stat(pid: u32) -> Option<(u32, u64)> {
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-        // The command name (field 2) may contain spaces and parentheses, so
-        // fields are counted after its closing ')': state (3), ppid (4), ...,
-        // starttime (22).
         let fields: Vec<&str> = stat[stat.rfind(')')? + 1..].split_whitespace().collect();
         Some((fields.get(1)?.parse().ok()?, fields.get(19)?.parse().ok()?))
     }
 
-    /// A live process's start time.
     pub(super) fn start(pid: u32) -> Option<u64> {
         stat(pid).map(|(_, start)| start)
     }
 
     pub(super) fn register(pid: u32) {
-        // A process that is already gone has no descendants left to mark.
         if let Some((_, start)) = stat(pid) {
             insert(pid, start);
         }
@@ -333,10 +239,6 @@ mod ancestry {
 
     pub(super) fn status(pid: u32) -> PeerAncestry {
         if pid == 0 { return PeerAncestry::Unattested; }
-        // Walk up to init or to this app (whose own children are not agents
-        // unless registered), reading /proc outside the lock. A broken walk
-        // still checks the part it read, so a marked Git ancestor or a
-        // registered root below the break is not missed.
         let own = std::process::id();
         let mut chain = Vec::new();
         let mut complete = true;
@@ -361,8 +263,6 @@ mod ancestry {
         if complete { PeerAncestry::NotAgent } else { PeerAncestry::Unattested }
     }
 
-    /// `Some(true)` for a Git, gh or glab process with the agent marker or an
-    /// unreadable environment; `None` when the process vanished.
     fn source_control_marker(pid: u32) -> Option<bool> {
         let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
         if !super::source_control_process(name.trim_end()) { return Some(false); }
@@ -425,7 +325,6 @@ mod ancestry {
         system
     }
 
-    /// A live process's start time.
     pub(super) fn start(pid: u32) -> Option<u64> {
         let pid = Pid::from_u32(pid);
         let mut system = System::new();
@@ -452,10 +351,8 @@ mod ancestry {
         let mut current = pid;
         let mut child_start = None;
         let mut marked_source_control = false;
-        // A walk that ends early keeps what it already found below the break.
         let unattested = |marked: bool| if marked { PeerAncestry::SourceControlMarked } else { PeerAncestry::Unattested };
         for _ in 0..MAX_HOPS {
-            // pid 1 is launchd on macOS; pid 4 is System on Windows.
             if current == own || current == 1 || (cfg!(windows) && current == 4) {
                 return if marked_source_control { PeerAncestry::SourceControlMarked } else { PeerAncestry::NotAgent };
             }
@@ -487,7 +384,6 @@ mod ancestry {
             child_start = Some(start);
             current = parent;
         }
-        // Excessive depth or an incomplete process snapshot is unattested.
         unattested(marked_source_control)
     }
 
@@ -502,17 +398,8 @@ mod ancestry {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Classification
-// ---------------------------------------------------------------------------
-
-/// Declares each socket command's access class once. `CLASSIFIED` and the
-/// lookup are built from the same list, so a command cannot be named in one
-/// and missing from the other.
 macro_rules! socket_commands {
     ($($access:ident => [$($name:literal),+ $(,)?]),+ $(,)?) => {
-        /// Every control-socket command with a declared access class. A
-        /// source-scan test checks that each `control.rs` dispatch arm is here.
         #[cfg(test)]
         pub(crate) const CLASSIFIED: &[&str] = &[$($($name),+),+];
 
@@ -533,7 +420,6 @@ socket_commands! {
         "search_index", "list_github_issues", "get_github_issue", "automation_list", "automation_get",
         "automation_runs", "web_remote_status", "delegation_local_context", "delegation_host_info",
         "delegation_grants", "delegation_list", "delegation_read", "owner_lock_status",
-        // Registry routes: the registry applies each tool's own access class.
         "tool_call", "tools_list",
     ],
     Write => [
@@ -542,14 +428,10 @@ socket_commands! {
         "update_project_memory", "add_project_memory_entry", "rebuild_index", "link_workspace_issue",
         "reload_ui", "delegate_task", "delegation_cancel", "delegation_deliver",
     ],
-    // Runs repository setup or teardown scripts, or removes files. Closing
-    // and archiving run a worktree's teardown also when the worktree stays.
     Machine => [
         "create_workspace", "create_worktree_workspace", "unarchive_workspace", "rerun_setup", "close_workspace",
         "archive_workspace",
     ],
-    // Changes who can reach or control Codemux, schedules unattended work,
-    // answers on the person's behalf, or runs arbitrary input as the owner.
     Admin => [
         "apply_preset", "write_terminal", "automation_create", "automation_update",
         "automation_set_enabled", "automation_delete", "web_remote_pair", "web_remote_enable",
@@ -557,9 +439,7 @@ socket_commands! {
         "agent_connector_set_config", "agent_connector_approve", "agent_connector_deny",
         "agent_connector_revoke", "agent_connector_issue", "agent_connector_revoke_all",
         "delegation_authorize", "delegation_revoke", "delegation_respond",
-        // Lets a repository's MCP server definitions run as the person.
         "mcp_project_approval",
-        // Decides whether separate processes need the owner passphrase.
         "owner_lock_set", "owner_lock_clear",
     ],
 }
@@ -568,8 +448,6 @@ socket_commands! {
 /// fail closed for everyone but the owner (who then gets "Unknown control
 /// command").
 pub fn command_access(command: &str, params: &Value) -> Access {
-    // The bare tool aliases are registry tools; the registry gates them with
-    // each tool's own class and the caller's access, as it does `tool_call`.
     if crate::agent_control::registry::is_socket_alias(command) {
         return Access::Read;
     }
@@ -580,9 +458,6 @@ pub fn command_access(command: &str, params: &Value) -> Access {
     }
 }
 
-/// The access a legacy stdio MCP tool needs, from the socket command it
-/// becomes (or, for tools that run inside `codemux mcp`, from what they do).
-/// `None` for names that are not legacy tools.
 pub fn mcp_tool_access(tool: &str, arguments: &Value) -> Option<Access> {
     Some(match tool {
         "browser_snapshot" | "browser_accessibility_snapshot" | "browser_screenshot" | "browser_console_logs"
@@ -597,7 +472,6 @@ pub fn mcp_tool_access(tool: &str, arguments: &Value) -> Option<Access> {
         | "pane_close" | "notify" | "git_stage" | "git_commit" | "git_push" | "issue_link_workspace"
         | "delegate_remote_task" | "task_cancel" => Access::Write,
         "worktree_create" if launches_an_agent(arguments) => Access::Admin,
-        // These run repository setup or teardown scripts, as their socket commands do.
         "workspace_create" | "worktree_create" | "workspace_unarchive" | "workspace_close" | "workspace_archive" => {
             Access::Machine
         }
@@ -607,9 +481,6 @@ pub fn mcp_tool_access(tool: &str, arguments: &Value) -> Option<Access> {
     })
 }
 
-/// The stdio-side gate for a narrowed `codemux mcp`. It matters for the
-/// tools that never reach the socket (local git, `html_render`); the socket
-/// stays authoritative for everything else.
 pub fn stdio_permits(tool: &str, arguments: &Value, access: ControlAccess) -> Result<(), ControlError> {
     match mcp_tool_access(tool, arguments) {
         Some(required) => narrowed(tool, required, access),
@@ -617,10 +488,7 @@ pub fn stdio_permits(tool: &str, arguments: &Value, access: ControlAccess) -> Re
     }
 }
 
-/// `browser_automation` reads only for actions that inspect the page,
-/// including the DOM snapshot that `browser_snapshot` runs as an `eval`.
 fn browser_action_access(action: &Value) -> Access {
-    // The handler's own default action is `open_url`.
     let kind = action.get("kind").and_then(Value::as_str).unwrap_or("open_url");
     let reads = matches!(
         kind,
@@ -635,14 +503,10 @@ fn browser_action_access(action: &Value) -> Access {
     }
 }
 
-/// A worktree that starts a preset CLI agent is `apply_preset` by another
-/// name. `initial_prompt` only goes to that preset; without one the handler
-/// drops it and nothing launches.
 fn launches_an_agent(params: &Value) -> bool {
     params.get("agent_preset_id").is_some_and(|value| !value.is_null())
 }
 
-/// The gate for a caller whose only limit is the access it asked for.
 fn narrowed(command: &str, required: Access, access: ControlAccess) -> Result<(), ControlError> {
     required.check(&CallerView::outside(access)).map_err(|_| {
         let needs = if required.minimum() == ControlAccess::FullAccess { "full access" } else { "write access" };
@@ -651,27 +515,11 @@ fn narrowed(command: &str, required: Access, access: ControlAccess) -> Result<()
     })
 }
 
-// ---------------------------------------------------------------------------
-// Server side
-// ---------------------------------------------------------------------------
-
-/// One socket request's caller, as far as the socket can establish it.
 #[derive(Debug, Clone)]
 pub(crate) enum SocketCaller {
-    /// The owner (principal `local`) or a named local client (`local:<slug>`):
-    /// this app process, a peer with owner proof, or — with the owner lock
-    /// off — a same-user peer not identified as an agent.
     Local(ControlCaller),
-    /// The owner lock is on and this external peer sent no owner proof. It
-    /// can read; anything more needs the passphrase.
     OwnerLocked,
-    /// An external peer that proof cannot help: a hook or helper under a
-    /// marked Git, gh or glab, or a self-declared agent while the lock is on.
-    /// It can read through the socket but cannot assume an owner principal.
     Unverified,
-    /// An agent process: registered ancestry or, with the lock off, the
-    /// agent marker. Never `CallerKind::Agent`: the socket cannot know the
-    /// chat's ceiling, so it rank-compares the process's own `access`.
     Agent {
         kind: String,
         access: ControlAccess,
@@ -687,19 +535,13 @@ pub(crate) enum SocketCaller {
 }
 
 impl SocketCaller {
-    /// What a request with no client resolves to. Socket requests always
-    /// resolve their caller; tests run commands as the owner with this.
     #[cfg(test)]
     pub(crate) fn owner() -> Self {
         Self::Local(ControlCaller::trusted())
     }
 
-    /// The gate every socket command passes before its handler runs.
     pub(crate) fn permits(&self, command: &str, required: Access) -> Result<(), ControlError> {
         match self {
-            // The owner's gate (`Access::check` with `CallerKind::Owner`): an
-            // unnamed or named local caller is limited only by the access it
-            // asked for.
             Self::Local(caller) => narrowed(command, required, caller.access),
             Self::Agent { .. } if required == Access::Admin => Err(ControlError::new(
                 ErrorCode::AdminRefused,
@@ -725,15 +567,12 @@ impl SocketCaller {
                      or ask the person."
                 ),
             )),
-            // Machine-class legacy commands reach full-access chats through
-            // the codemux-self relay, which checked the chat's ceiling.
             Self::Agent { access, .. } => narrowed(command, required, *access),
             Self::OwnerLocked | Self::Unverified => narrowed(command, required, ControlAccess::ReadOnly),
         }
     }
 }
 
-/// The refusal that tells the `codemux` CLI to ask for the passphrase.
 pub(crate) fn owner_proof_required(command: &str) -> ControlError {
     ControlError::new(
         ErrorCode::OwnerProofRequired,
@@ -744,23 +583,13 @@ pub(crate) fn owner_proof_required(command: &str) -> ControlError {
     )
 }
 
-/// Whether the running server's owner lock is on, and what the request proved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OwnerCheck {
-    /// No passphrase is set: same-user peers not identified as agents are the owner.
     Unlocked,
-    /// The lock is on and this request carried the correct passphrase.
     Proven,
-    /// The lock is on and this request carried no usable proof.
     Unproven,
 }
 
-/// Resolves who sent a socket request (blocking: reads the process table and
-/// may run argon2), with the [`OwnerGrant`] its owner access rests on. A
-/// proof is checked only for a peer it could help, so an identified agent
-/// cannot spend the owner's failed-attempt budget. A wrong or throttled
-/// proof refuses the request outright. The lock state is read once, under
-/// the same guard that checks the proof.
 pub(crate) fn resolve_socket_request(
     client: Option<ControlClient>,
     peer_pid: Option<u32>,
@@ -784,22 +613,15 @@ pub(crate) fn resolve_socket_request(
     Ok((caller, grant))
 }
 
-/// [`resolve_socket_request`] for a known lock state.
 #[cfg(test)]
 pub(crate) fn resolve_socket_caller(client: Option<ControlClient>, peer_pid: Option<u32>, owner: OwnerCheck) -> SocketCaller {
     let ancestry = peer_pid.map_or(PeerAncestry::Unattested, peer_ancestry);
     classify(client, peer_pid, ancestry, owner)
 }
 
-/// The registered relay and registered agent ancestry win over any claim,
-/// then a marked Git ancestor.
-/// This app process is the owner. Any other peer is the owner only with the
-/// lock off, or with the lock on and a valid proof; then an agent marker or
-/// a name can still only narrow it.
 fn classify(client: Option<ControlClient>, peer_pid: Option<u32>, ancestry: PeerAncestry, owner: OwnerCheck) -> SocketCaller {
     let client = client.unwrap_or_default();
     let access = client.access.unwrap_or(ControlAccess::FullAccess);
-    // The kind is only logged; bound what an arbitrary client may send.
     let marker = client.agent.map(|agent| AgentProcess::from_marker(&agent.kind).kind);
     match ancestry {
         PeerAncestry::Relay => {
@@ -808,15 +630,11 @@ fn classify(client: Option<ControlClient>, peer_pid: Option<u32>, ancestry: Peer
         PeerAncestry::Agent => {
             return SocketCaller::Agent { kind: marker.unwrap_or_else(|| "process-tree".to_owned()), access, machine: false };
         }
-        // A marked hook can outlive Git and lose its live ancestry; while the
-        // ancestor lives, it is never the owner and the marker cannot grant
-        // writes, with or without the lock.
         PeerAncestry::SourceControlMarked => return SocketCaller::Unverified,
         PeerAncestry::NotAgent | PeerAncestry::Unattested => {}
     }
     let from_app = peer_pid == Some(std::process::id());
     if !from_app && owner == OwnerCheck::Unproven {
-        // A self-declared agent is not offered the passphrase prompt.
         return if marker.is_some() { SocketCaller::Unverified } else { SocketCaller::OwnerLocked };
     }
     if let Some(kind) = marker {
@@ -858,8 +676,6 @@ mod tests {
         assert_eq!(marked.agent, Some(AgentProcess { kind: "agent".into() }), "presence alone marks an agent");
         let terminal = ControlClient::from_parts(env(&[(AGENT_PROCESS_ENV, "terminal")]), None, None).unwrap();
         assert_eq!(terminal.agent, Some(AgentProcess { kind: "terminal".into() }));
-        // The legacy marker is no proof of a current agent session: a stale
-        // file's `codemux mcp` refuses every call before it reaches the app.
         assert_eq!(ControlClient::from_parts(env(&[(LEGACY_PROVIDER_ORIGIN_ENV, "1")]), None, None), None);
         let both = ControlClient::from_parts(
             env(&[(AGENT_PROCESS_ENV, "opencode"), (LEGACY_PROVIDER_ORIGIN_ENV, "1")]),
@@ -895,9 +711,6 @@ mod tests {
         }
     }
 
-    /// The GUI and `codemux serve` drop an inherited identity before anything
-    /// else runs. `pty_shell_is_the_owner` stays green while either this scrub
-    /// or the PTY strip holds, so each one is pinned on its own.
     #[test]
     fn app_and_serve_scrub_an_inherited_identity_first() {
         for (file, source, signature) in [
@@ -1003,8 +816,6 @@ mod tests {
         assert_eq!(command_access("close_workspace", &json!({"delete_worktree": false})), Access::Machine);
     }
 
-    /// Closing and archiving run the worktree's teardown scripts, which run
-    /// any command as the person, also when the worktree stays on disk.
     #[test]
     fn closing_or_archiving_needs_full_access_on_both_routes() {
         let arguments = json!({ "workspace_id": "w" });
@@ -1067,7 +878,6 @@ mod tests {
         let read_only_agent = SocketCaller::Agent { kind: "1".into(), access: ReadOnly, machine: true };
         let unverified = SocketCaller::Unverified;
         let locked = SocketCaller::OwnerLocked;
-        // (caller, the classes it may run: Read, Write, StartsThreads, Machine, Admin)
         let table: [(&SocketCaller, [bool; 5]); 10] = [
             (&owner, [true, true, true, true, true]),
             (&supervised, [true, true, true, false, false]),
@@ -1124,7 +934,6 @@ mod tests {
 
     #[test]
     fn socket_clients_resolve_to_local_principals() {
-        // This app process is the owner whatever the lock says.
         let own_pid = Some(std::process::id());
         for lock in [Unlocked, Unproven] {
             let owner = local_caller(resolve_socket_caller(None, own_pid, lock));
@@ -1145,8 +954,6 @@ mod tests {
     #[test]
     fn unattested_peer_is_the_owner_only_while_unlocked_or_proven() {
         for peer_pid in [None, Some(0), Some(u32::MAX)] {
-            // Lock off: as before the lock existed, an unidentified same-user
-            // peer is the owner.
             let caller = resolve_socket_caller(client(Some("owner"), Some(FullAccess), None), peer_pid, Unlocked);
             assert!(caller.permits("notify", Access::Write).is_ok(), "{caller:?}");
             assert!(caller.permits("web_remote_enable", Access::Admin).is_ok(), "{caller:?}");
@@ -1164,13 +971,11 @@ mod tests {
 
     #[test]
     fn identified_agents_never_get_admin_whatever_the_lock() {
-        // A marked Git ancestor: read-only in every mode, proof or not.
         for owner in [Unlocked, Unproven, Proven] {
             let caller = classify(client(Some("owner"), Some(FullAccess), None), Some(u32::MAX), PeerAncestry::SourceControlMarked, owner);
             assert!(matches!(&caller, SocketCaller::Unverified), "{owner:?}: {caller:?}");
             assert_eq!(caller.permits("notify", Access::Write).unwrap_err().code, ErrorCode::AccessDenied);
             assert_eq!(caller.permits("owner_lock_set", Access::Admin).unwrap_err().code, ErrorCode::AdminRefused);
-            // A registered agent tree keeps its own level but never Admin.
             let caller = classify(None, Some(u32::MAX), PeerAncestry::Agent, owner);
             assert!(matches!(&caller, SocketCaller::Agent { kind, .. } if kind == "process-tree"), "{caller:?}");
             assert!(caller.permits("notify", Access::Write).is_ok());
@@ -1192,7 +997,6 @@ mod tests {
                         assert_eq!(command_access(command, &json!({})), Access::Machine, "{command}");
                         assert_eq!(caller.permits(command, Access::Machine).unwrap_err().code, ErrorCode::AccessDenied, "{command}");
                     }
-                    // The relay keeps them at its own access.
                     let relay = classify(client(None, asked, marker), Some(u32::MAX), PeerAncestry::Relay, owner);
                     assert!(matches!(&relay, SocketCaller::Agent { machine: true, .. }), "{relay:?}");
                     assert_eq!(relay.permits("rerun_setup", Access::Machine).is_ok(), asked != Some(Supervised), "{relay:?}");
@@ -1234,8 +1038,6 @@ mod tests {
             let default_access = resolve_socket_caller(client(None, None, Some("1")), own_pid, lock);
             assert!(matches!(default_access, SocketCaller::Agent { access: FullAccess, .. }));
         }
-        // An external marked peer: an agent with the lock off; with it on the
-        // self-declared marker cannot write and is not offered the prompt.
         let external = resolve_socket_caller(client(None, Some(FullAccess), Some("1")), None, Unlocked);
         assert!(matches!(external, SocketCaller::Agent { .. }), "{external:?}");
         let external = resolve_socket_caller(client(None, Some(FullAccess), Some("1")), None, Unproven);
@@ -1258,7 +1060,6 @@ mod tests {
         use std::io::BufRead;
         use std::process::{Child, Command, Stdio};
 
-        /// Stops a test-started process by its pid.
         struct Started(Child);
         impl Drop for Started {
             fn drop(&mut self) {
@@ -1353,8 +1154,6 @@ mod tests {
             let mut line = String::new();
             std::io::BufReader::new(shell.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
             let child_pid: u32 = line.trim().parse().unwrap();
-            // As the registry's spawn does: every child is an agent root, the
-            // built-in server is also a relay.
             register_agent_process(shell.0.id());
             register_relay_process(shell.0.id());
             assert_eq!(peer_ancestry(shell.0.id()), PeerAncestry::Relay);
@@ -1377,7 +1176,6 @@ mod tests {
             assert!(!is_agent_descendant(unregistered.0.id()));
             let reused = sleeper();
             let (_, start) = ancestry::stat(reused.0.id()).unwrap();
-            // An earlier process with this pid, which started at another time.
             ancestry::insert(reused.0.id(), start + 1);
             assert!(!is_agent_descendant(reused.0.id()), "a reused pid does not inherit the mark");
             register_agent_process(reused.0.id());
@@ -1388,7 +1186,6 @@ mod tests {
         fn registrations_past_the_bound_keep_live_processes() {
             let live = sleeper();
             register_agent_process(live.0.id());
-            // Dead entries: pids above the kernel's pid_max never exist.
             for pid in 0..ancestry::PRUNE_AT as u32 {
                 ancestry::insert(u32::MAX - pid, 1);
             }
@@ -1403,7 +1200,6 @@ mod tests {
         fn proc_stat_parses_names_with_parentheses() {
             let (parent, start) = ancestry::stat(std::process::id()).unwrap();
             assert!(parent > 0 && start > 0);
-            // The kernel names a process after the path it was started from.
             let dir = tempfile::tempdir().unwrap();
             let odd = dir.path().join("odd ) name (");
             std::os::unix::fs::symlink(which::which("sleep").unwrap(), &odd).unwrap();
@@ -1553,7 +1349,6 @@ mod tests {
         assert!(status.success(), "launcher failed");
         let pid: u32 = std::fs::read_to_string(pid_path).unwrap().trim().parse().unwrap();
         let peer = Started { pid, start: ancestry::test_start(pid).expect("launched peer remains alive") };
-        // The launcher is gone, so the ancestry cannot be walked to the top.
         assert_ne!(peer_ancestry(peer.pid), PeerAncestry::Agent);
         let caller = resolve_socket_caller(client(Some("owner"), Some(FullAccess), None), Some(peer.pid), Unproven);
         assert!(matches!(caller, SocketCaller::OwnerLocked));

@@ -26,8 +26,6 @@ pub(super) async fn execute_claimed(
 ) -> Result<(), String> {
     let task = store.snapshot(id)?;
     let thread = ThreadId(task.child_thread_id.clone());
-    // Subscribe before either native operation. Drain concurrently even while
-    // RPC startup/send awaits, so early completed/approval events are not lost.
     let mut stream = provider.event_stream();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let pump = tokio::spawn(async move {
@@ -77,8 +75,6 @@ pub(super) async fn execute_claimed(
                     let snapshot=store.snapshot(id)?;
                     if snapshot.cancel_requested {return Ok((TaskStatus::Cancelled,None));}
                     while let Some(response) = store.take_responses(id)?.into_iter().next() {
-                        // Native callbacks are process-local. Each durable response
-                        // is attempted once; transport ambiguity is never retried.
                         let callback=tokio::time::timeout(Duration::from_secs(15),provider.respond_to_request(thread.clone(),crate::agent_provider::RequestId(response.request_id.clone()),response.decision));
                         let cancelled=async {
                             loop {
@@ -108,10 +104,6 @@ pub(super) async fn execute_claimed(
     let (mut status, mut error) = match operation {
         Ok(end) => end,
         Err(error) => (
-            // ProviderError erases the RPC transport outcome. Once a native
-            // startup/send was invoked, conservatively retain uncertainty for
-            // every uncorrelated failure (including malformed/late acks).
-            // Successful teardown cannot disprove earlier checkout side effects.
             if startup_attempted {
                 TaskStatus::Interrupted
             } else {
@@ -120,8 +112,6 @@ pub(super) async fn execute_claimed(
             Some(error),
         ),
     };
-    // Never expose Cancelled (or Completed) while an owned provider is still
-    // alive. Ok from stop_session acknowledges teardown of its own subprocess.
     let stop = if startup_attempted {
         tokio::time::timeout(Duration::from_secs(15), provider.stop_session(thread)).await
     } else {
@@ -143,7 +133,6 @@ pub(super) async fn execute_claimed(
             );
         }
     }
-    // Include final lifecycle/response events already observed during teardown.
     tokio::task::yield_now().await;
     let mut drain_error = None;
     while let Ok(event) = rx.try_recv() {
@@ -152,7 +141,6 @@ pub(super) async fn execute_claimed(
             break;
         }
     }
-    // Cleanup must run even when the journal cannot accept the final event.
     pump.abort();
     let _ = pump.await;
     if let Some(failure) = drain_error {
@@ -308,8 +296,6 @@ fn apply_event(
             status: SessionStatus::Error { message },
             ..
         } => {
-            // A session-only error has no native turn outcome. This branch is
-            // consumed only after startup/send; teardown cannot disprove effects.
             return Some((TaskStatus::Interrupted, Some(message.clone())))
         },
         ProviderRuntimeEvent::SessionStateChanged {
@@ -607,8 +593,6 @@ child.stdin.close();child.wait()
         let dir = tempfile::TempDir::new().unwrap();
         let (store, id) = task(&dir);
         let provider = fixture(&dir, json!([]));
-        // The fixture wrapper is task-owned. Exit only this child after its
-        // accepted send to exercise the actual adapter's crash watchdog.
         let wrapper = dir.path().join("codex-fixture");
         let original = std::fs::read_to_string(&wrapper).unwrap();
         std::fs::write(
@@ -761,8 +745,6 @@ child.stdin.close();child.wait()
         if crate::test_isolation::isolated("remote::tasks::worker::tests::claude_native_adapter_executes_one_fresh_run_and_reaps_sidecar") {
             return;
         }
-        // The isolated process runs only this test, and no other thread has
-        // started yet.
         let data = dirs::data_dir().unwrap();
         let inherited = format!(
             "{}:/work/plugins/codemux/claude-plugin:/u/mine:{}",
@@ -848,8 +830,6 @@ child.stdin.close();child.wait()
                 .unwrap();
         assert_eq!(call["params"]["permissionMode"], "default");
         assert!(call["params"].get("resume").is_none() || call["params"]["resume"].is_null());
-        // The task's own host server, per launch: no desktop tools, and no
-        // global or project config needed on the host.
         let host = &call["params"]["hostMcpServer"];
         assert_eq!(host["args"], json!(["mcp", "--state-dir", dir.path().display().to_string()]), "{call}");
         assert!(host["command"].as_str().is_some_and(|command| !command.is_empty()));

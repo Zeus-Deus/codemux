@@ -1,4 +1,3 @@
-//! Supervised plugin subprocesses. This is a reliability/authority boundary, not an OS sandbox.
 use super::platform_manifest::{safe_package_path, valid_identifier};
 use futures_util::{stream::FuturesUnordered, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -114,7 +113,6 @@ pub struct PluginHostCall {
     pub context: Option<Value>,
     pub method: String,
     pub input: Value,
-    /// Check again at the effect boundary; spawned work must not outlive this signal.
     pub cancellation: RuntimeCancellation,
 }
 pub type PluginHostCallback = Arc<
@@ -124,11 +122,7 @@ pub type PluginHostCallback = Arc<
 #[derive(Clone, Debug)]
 pub struct PluginRuntimeConfig {
     pub executable: Option<PathBuf>,
-    /// Leading arguments; for the bundled sidecar they select the plugin
-    /// host role and must stay first.
     pub args: Vec<String>,
-    /// Set on top of the minimal inherited allowlist; for the bundled
-    /// sidecar, the role its re-executions fall back to.
     pub env: Vec<(String, String)>,
     pub startup_timeout: Duration,
     pub invocation_timeout: Duration,
@@ -142,7 +136,6 @@ impl Default for PluginRuntimeConfig {
     }
 }
 impl PluginRuntimeConfig {
-    /// Default limits, launching the plugin host resolved from `resources`.
     pub fn with_plugin_host(resources: Option<&Path>) -> Self {
         let (executable, args, env) = match resolve_plugin_host(resources) {
             Some(command) => (Some(command.program), command.args, command.env),
@@ -160,10 +153,6 @@ impl PluginRuntimeConfig {
         }
     }
 }
-/// The plugin host role of the bundled sidecar; see
-/// [`bundled_sidecar::resolve_command`] for the search order. A
-/// `SidecarRole::PluginHost.path_env()` override is launched without the role argument
-/// or environment, as before the sidecars shared a binary.
 pub fn resolve_plugin_host(resources: Option<&Path>) -> Option<bundled_sidecar::SidecarCommand> {
     bundled_sidecar::resolve_command(SidecarRole::PluginHost, resources)
 }
@@ -291,7 +280,6 @@ impl PluginSupervisor {
             _=slot.revoked.cancelled()=>return Err(PluginRuntimeError::new("stale_generation","Plugin generation was revoked")),
             guard=slot.process.lock()=>guard,
         };
-        // Dropping the caller future must also kill a spinning worker, not merely release its lock.
         let mut process = WorkerLease {
             guard,
             completed: false,
@@ -343,7 +331,6 @@ impl PluginSupervisor {
                 ))
             })
         };
-        // This also bounds a host-service future; dropping it revokes its invocation signal.
         let outcome = tokio::select! {biased;
             _=cancel.cancelled()=>Err(PluginRuntimeError::new("cancelled","Plugin invocation was cancelled")),
             _=slot.revoked.cancelled()=>Err(PluginRuntimeError::new("stale_generation","Plugin generation was revoked")),
@@ -351,7 +338,6 @@ impl PluginSupervisor {
         };
         invocation_cancel.cancel();
         if let Err(error) = &outcome {
-            // A normal handler error does not poison process health. Protocol/crash/deadline faults do.
             if ["crashed", "start_failed", "invalid_result", "timeout"]
                 .contains(&error.reason.as_str())
             {
@@ -366,7 +352,6 @@ impl PluginSupervisor {
         process.completed = true;
         outcome
     }
-    /// Revokes authority immediately, then stops/reaps only this installation's owned process.
     pub async fn stop(&self, installation_id: &str) {
         let slot = self
             .slots
@@ -497,8 +482,6 @@ impl WorkerProcess {
         let (sender, messages) = mpsc::channel(32);
         let reader = tokio::spawn(async move {
             let mut reader = BufReader::new(stdout);
-            // Backpressure bounds idle/background output. Invocation budgets belong to the
-            // consumer so retaining a healthy worker does not exhaust a lifetime allowance.
             loop {
                 let message = read_message(&mut reader).await;
                 let failed = message.is_err();
@@ -507,7 +490,6 @@ impl WorkerProcess {
                 }
             }
         });
-        // Drain rather than accumulate; a chatty stderr cannot hold a pipe or allocate host memory.
         let stderr = tokio::spawn(async move {
             let mut buffer = [0u8; 8192];
             while let Ok(n) = stderr_pipe.read(&mut buffer).await {
@@ -547,7 +529,6 @@ impl WorkerProcess {
                     Some("log") if valid_log(&message) && logs < 100 => {
                         logs += 1;
                     }
-                    // No host API is admitted at import/activation or without a live invocation.
                     _ => {
                         return Err(PluginRuntimeError::new(
                             "start_failed",
@@ -602,8 +583,6 @@ impl WorkerProcess {
         type HostResponse = Pin<Box<dyn Future<Output = (String, Result<Value>)> + Send>>;
         let mut pending: FuturesUnordered<HostResponse> = FuturesUnordered::new();
         loop {
-            // Keep reading results while host calls run. A forgotten promise must lose authority
-            // when its handler returns, rather than keeping a host service alive until deadline.
             let message = tokio::select! {biased;
                 message=self.next()=>message?,
                 Some((call_id,result))=pending.next(),if !pending.is_empty()=>{
@@ -908,7 +887,6 @@ fn validate_result(value: &Value) -> Result<()> {
             "Invalid unsupported intent count",
         ));
     }
-    // Domain/client validators additionally check declared view IDs, tree membership and image bytes.
     Ok(())
 }
 
@@ -1140,7 +1118,6 @@ return {data:{status:r.status,stdout:r.stdout}};});}"#,
             })
         };
         let mut pids = HashSet::new();
-        // Three valid invocations emit 12,291 frames, excluding startup and host replies.
         for _ in 0..3 {
             let output = supervisor
                 .invoke(

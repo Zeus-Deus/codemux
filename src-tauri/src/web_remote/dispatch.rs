@@ -59,38 +59,19 @@ use tauri::{AppHandle, Manager, Runtime};
 
 use super::server::OutboundTx;
 
-/// The `@tauri-apps/api` `Channel` serialisation marker.
 const CHANNEL_PREFIX: &str = "__CHANNEL__:";
 
-/// Commands whose channel carries a genuine raw byte stream, so their
-/// JSON-number-array bodies are worth re-encoding onto the compact `[0x01]`
-/// binary frame (see the module note on binary PTY framing).
-///
-/// Only `attach_pty_output` qualifies: it is the app's single
-/// `Channel<Vec<u8>>` command. The other channel-taking command,
-/// `attach_agent_chat_output`, sends a structured `AgentChatEventPayload`
-/// object — JSON is its natural encoding, not an expansion of bytes.
 fn is_raw_byte_stream(cmd: &str) -> bool {
     matches!(cmd, "attach_pty_output")
 }
 
-/// Where the interceptor sends a given server-side channel's frames.
 struct ChannelRoute {
-    /// The callback id the browser's shim expects on its frames.
     client_cb: u32,
-    /// Writer for the owning WS connection.
     out: OutboundTx,
-    /// Owning connection — used to drop all of a socket's routes on close.
     conn_id: u64,
-    /// Whether the owning command is one of [`is_raw_byte_stream`], i.e. its
-    /// JSON bodies are byte arrays to be re-encoded as binary frames.
     raw_bytes: bool,
 }
 
-/// Maps server-allocated channel ids to their destination WS. Shared
-/// between the dispatcher (which registers routes) and the channel
-/// interceptor (which consumes them). One instance lives for the whole
-/// app; the interceptor closure in `lib.rs` holds a clone.
 #[derive(Default)]
 pub struct ChannelRouter {
     routes: Mutex<HashMap<u32, ChannelRoute>>,
@@ -103,20 +84,11 @@ pub struct ChannelRouter {
 }
 
 impl ChannelRouter {
-    /// Allocate a fresh server-side channel id bound to a browser
-    /// callback id on a specific connection. `raw_bytes` tags the route for
-    /// binary re-encoding (see [`is_raw_byte_stream`]).
     fn alloc(&self, client_cb: u32, conn_id: u64, out: OutboundTx, raw_bytes: bool) -> Option<u32> {
         let mut routes = self.routes.lock().unwrap();
-        // Teardown trips the close signal before removing routes. Check it
-        // under the route lock so a racing invoke cannot add a route afterward.
         if out.is_closed() {
             return None;
         }
-        // Start high to keep server ids clustered away from the low ids a
-        // freshly booted desktop webview tends to mint first. (Collisions
-        // are still only possible against a *currently live* server id and
-        // are astronomically unlikely — see the module deviation note.)
         let server_cb = 0x4000_0000u32.wrapping_add(self.next.fetch_add(1, Ordering::SeqCst));
         routes.insert(
             server_cb,
@@ -135,7 +107,6 @@ impl ChannelRouter {
     /// ours (frame consumed and forwarded to its WS), `false` otherwise
     /// (a genuine desktop-webview channel — let Tauri deliver it).
     pub fn route(&self, server_cb: u32, idx: usize, body: &InvokeResponseBody) -> bool {
-        // Fast path: no web channels open → never ours, don't touch the lock.
         if self.active.load(Ordering::Relaxed) == 0 {
             return false;
         }
@@ -144,16 +115,9 @@ impl ChannelRouter {
             return false;
         };
         let msg = match body {
-            // Raw channel bodies (e.g. a command that sends
-            // `tauri::ipc::Response` bytes) → compact binary frame.
             InvokeResponseBody::Raw(bytes) => {
                 Message::Binary(binary_channel_frame(route.client_cb, idx, bytes))
             }
-            // JSON channel bodies. For a route tagged as a raw byte stream the
-            // JSON is a number array Tauri produced from a `Channel<Vec<u8>>`,
-            // so decode it back to bytes and ship the binary frame; anything
-            // else (and any body that isn't actually a byte array) keeps the
-            // JSON `chan` frame.
             InvokeResponseBody::Json(s) => route
                 .raw_bytes
                 .then(|| serde_json::from_str::<Vec<u8>>(s).ok())
@@ -165,13 +129,10 @@ impl ChannelRouter {
         true
     }
 
-    /// Ids of every channel currently routed to a connected browser.
     pub fn routed_ids(&self) -> std::collections::HashSet<u32> {
         self.routes.lock().unwrap().keys().copied().collect()
     }
 
-    /// Drop every route owned by a connection. Called when its WS closes —
-    /// "channels die with their WS connection".
     pub fn remove_conn(&self, conn_id: u64) {
         let mut routes = self.routes.lock().unwrap();
         routes.retain(|_, r| r.conn_id != conn_id);
@@ -192,7 +153,6 @@ fn binary_channel_frame(client_cb: u32, idx: usize, payload: &[u8]) -> Vec<u8> {
     framed
 }
 
-/// `{"t":"chan","ch":<callbackId>,"idx":<n>,"data":<json>}` from a JSON body.
 fn json_channel_frame(client_cb: u32, idx: usize, body: &str) -> Message {
     let data: Value = serde_json::from_str(body).unwrap_or(Value::Null);
     let frame = json!({
@@ -204,11 +164,6 @@ fn json_channel_frame(client_cb: u32, idx: usize, body: &str) -> Message {
     Message::Text(frame.to_string())
 }
 
-/// Recursively rewrite every `__CHANNEL__:<id>` string in `value` to a
-/// server-side id and register its route. Handles top-level channel args
-/// and channels nested inside object/array args alike. `raw_bytes` comes from
-/// [`is_raw_byte_stream`] for the command being dispatched and tags every route
-/// it opens.
 fn rewrite_channel_markers(
     value: &mut Value,
     router: &Arc<ChannelRouter>,
@@ -240,7 +195,6 @@ fn rewrite_channel_markers(
     }
 }
 
-/// Drive one invoke to completion and emit its response frame on `out`.
 pub async fn dispatch_invoke<R: Runtime>(
     app: &AppHandle<R>,
     router: &Arc<ChannelRouter>,
@@ -285,7 +239,6 @@ pub async fn dispatch_invoke<R: Runtime>(
         let _=out.send(frame);
         return;
     }
-    // Deny before channel rewriting or native invocation.
     if cmd.starts_with("plugins_") || plugin_mcp_command(&cmd, &args) {
         let _ = out.send(err_text(id, "REMOTE_UNSUPPORTED: plugins require the desktop app"));
         return;
@@ -293,8 +246,6 @@ pub async fn dispatch_invoke<R: Runtime>(
     if cmd == "set_mcp_disabled_ids" {
         if let Some(registry) = app.try_state::<crate::mcp::registry::McpRegistry>() {
             if let Some(ids) = args.get_mut("ids").and_then(Value::as_array_mut) {
-                // Remote Settings owns only non-plugin switches. A full-set
-                // update must preserve desktop-only disabled registrations.
                 ids.extend(
                     registry
                         .disabled_plugin_ids()
@@ -318,7 +269,6 @@ pub async fn dispatch_invoke<R: Runtime>(
         let _ = out.send(frame);
         return;
     }
-    // Apply the same transport policy even if the client skipped the probe.
     if cmd == "agent_secret_request_answer"
         && args.pointer("/answer/type").and_then(Value::as_str) != Some("decline")
         && !app.state::<super::WebRemoteState>().shared().connections.allows_secret_submission(conn_id)
@@ -331,9 +281,6 @@ pub async fn dispatch_invoke<R: Runtime>(
         return;
     }
     if crate::delegation::commands::is_command(&cmd) {
-        // Socket invokes are detached; conn_id alone does not revoke a job
-        // already queued across disconnect. Do not mint durable authority
-        // until connection-owned admission and cancellation are qualified.
         let _ = out.send(err_text(id, "REMOTE_UNSUPPORTED: delegation requires the desktop app"));
         return;
     }
@@ -345,20 +292,14 @@ pub async fn dispatch_invoke<R: Runtime>(
         let _ = out.send(err_text(id, reason));
         return;
     }
-    // Identity is diagnostic, never authority; the server-issued connection id
-    // disambiguates even clients that supply the same label. Never log args.
     let client = args_map
         .remove("__remoteClientId")
         .and_then(|v| v.as_str().map(str::to_owned))
         .filter(|v| v.len() <= 64 && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
         .unwrap_or_else(|| "legacy".to_string());
     eprintln!("[web-remote] client={client} connection={conn_id} invoke={id} command={cmd}");
-    // The bridge owns this option. A browser cannot opt back into selecting
-    // the desktop workspace through a creation or pane-focus command.
     args_map.insert("select".into(), Value::Bool(false));
 
-    // Route any channels this command opens back to *this* browser, tagging
-    // them with whether this command's channel carries raw bytes.
     rewrite_channel_markers(&mut args, router, conn_id, out, is_raw_byte_stream(&cmd));
 
     let webview = match app.get_webview_window("main") {
@@ -400,15 +341,9 @@ pub async fn dispatch_invoke<R: Runtime>(
     };
 
     let (tx, rx) = tokio::sync::oneshot::channel();
-    // Drive on_message off the async workers: a synchronous command runs
-    // inline on this blocking thread, an async command is handed to
-    // Tauri's runtime and resolves the responder later. Either way the
-    // oneshot carries the result back.
     let worker_app = app.clone();
     let worker_out = out.clone();
     let _ = tokio::task::spawn_blocking(move || {
-        // A detached worker may have waited for a blocking slot after the
-        // dispatcher admitted it. Recheck before starting native work.
         if !worker_out.can_invoke(&worker_app) {
             return;
         }
@@ -446,8 +381,6 @@ pub async fn dispatch_invoke<R: Runtime>(
     let _ = out.send(frame);
 }
 
-/// A remote connection can identify a phone layout, but cannot impersonate
-/// the desktop transport through its input payload.
 fn remote_input_source(args: &Value) -> &'static str {
     if args["input"]["input_source"] == "phone" { "phone" } else { "web" }
 }
@@ -484,8 +417,6 @@ pub(super) fn plugin_mcp_row(row: &Value) -> bool {
         .is_some_and(|sources| sources.iter().any(|source| source == "plugin"))
 }
 
-/// A runtime row as paired devices see it. Approval details stay on the
-/// host, where Settings or `codemux mcp-approve` can show them.
 pub(super) fn redact_remote_mcp_row(row: &mut Value) {
     if let Some(status) = row.get_mut("status").and_then(Value::as_object_mut) {
         if status.get("kind").and_then(Value::as_str) == Some("needsApproval") {
@@ -495,9 +426,6 @@ pub(super) fn redact_remote_mcp_row(row: &mut Value) {
     }
 }
 
-/// The host's redacted config still carries pass-through `raw` fields from
-/// provider files. Send only fields the paired UI needs, and hide the entire
-/// command rather than trying to recognize every secret-bearing argument.
 fn redact_remote_mcp_config(row: &mut Value) {
     if let Some(config) = row.as_object_mut() {
         config.retain(|key, _| {
@@ -534,25 +462,18 @@ fn remote_mcp_response(command: &str, body: InvokeResponseBody) -> InvokeRespons
     body
 }
 
-/// `{"t":"ok","id":…,"data":…}` from a resolved [`InvokeResponseBody`].
 fn ok_frame(id: u64, body: InvokeResponseBody) -> Message {
     let data = match body {
         InvokeResponseBody::Json(s) => serde_json::from_str(&s).unwrap_or(Value::Null),
-        // No app command returns a raw invoke body today; forward the bytes
-        // as a JSON array so the shim can still reconstruct them if one ever
-        // does. (Channel payloads — the real raw path — never come through
-        // here; they go via the interceptor above.)
         InvokeResponseBody::Raw(bytes) => Value::Array(bytes.into_iter().map(|b| json!(b)).collect()),
     };
     Message::Text(json!({ "t": "ok", "id": id, "data": data }).to_string())
 }
 
-/// `{"t":"err","id":…,"error":<value>}` from a command rejection.
 fn err_value(id: u64, error: Value) -> Message {
     Message::Text(json!({ "t": "err", "id": id, "error": error }).to_string())
 }
 
-/// `{"t":"err","id":…,"error":"<message>"}` for transport-level failures.
 fn err_text(id: u64, message: &str) -> Message {
     Message::Text(json!({ "t": "err", "id": id, "error": message }).to_string())
 }
@@ -662,8 +583,6 @@ mod tests {
             let (out, mut frames) = server::outbound_channel(close, guard.account_session_id());
             let router = Arc::new(ChannelRouter::default());
 
-            // Occupy the only blocking worker until dispatch has queued the
-            // native invoke and the sign-out transaction has committed.
             let (release, wait) = std::sync::mpsc::channel::<()>();
             let (entered, ready) = tokio::sync::oneshot::channel();
             let blocker = tokio::task::spawn_blocking(move || {
@@ -746,8 +665,6 @@ mod tests {
         let app_handle = app.handle().clone();
         tauri::ipc::with_remote_admission(
             move || {
-                // The first check happens in on_message. Hold the next one on
-                // Tauri's async runtime until sign-out commits in this test.
                 if !first_check.swap(false, Ordering::SeqCst) {
                     entered.lock().unwrap().take().unwrap().send(()).unwrap();
                     wait.lock()
@@ -796,8 +713,6 @@ mod tests {
         assert!(ASYNC_BODY_STARTED.load(Ordering::SeqCst));
     }
 
-    /// Register one route the way the dispatcher does and hand back the
-    /// server-side id the interceptor would be called with.
     fn register_route(
         router: &Arc<ChannelRouter>,
         out: &OutboundTx,
@@ -822,11 +737,9 @@ mod tests {
         let mut args = json!({ "channel": "__CHANNEL__:7", "sessionId": "s1" });
         rewrite_channel_markers(&mut args, &router, 1, &tx, false);
 
-        // The marker was rewritten to a server id (not the original 7).
         let rewritten = args["channel"].as_str().unwrap();
         assert!(rewritten.starts_with(CHANNEL_PREFIX));
         assert_ne!(rewritten, "__CHANNEL__:7");
-        // Non-channel args are untouched.
         assert_eq!(args["sessionId"], json!("s1"));
         assert_eq!(router.routes.lock().unwrap().len(), 1);
 
@@ -837,13 +750,10 @@ mod tests {
 
     #[test]
     fn route_json_body_emits_chan_frame_with_client_id_and_idx() {
-        // Untagged commands keep the JSON `chan` frame even for a byte-array
-        // body — the raw-byte-stream tag is the only thing that changes it.
         let router = Arc::new(ChannelRouter::default());
         let (tx, mut rx) = crate::web_remote::server::test_outbound();
         let server_cb = register_route(&router, &tx, 42, false);
 
-        // Simulate a channel send (as the interceptor would).
         let body = InvokeResponseBody::Json("[27,91,65]".to_string());
         assert!(router.route(server_cb, 5, &body));
 
@@ -869,8 +779,8 @@ mod tests {
         match rx.try_recv().expect("a frame") {
             Message::Binary(bytes) => {
                 assert_eq!(bytes[0], 0x01);
-                assert_eq!(&bytes[1..5], &1u32.to_be_bytes()); // client cb id
-                assert_eq!(&bytes[5..13], &2u64.to_be_bytes()); // idx
+                assert_eq!(&bytes[1..5], &1u32.to_be_bytes());
+                assert_eq!(&bytes[5..13], &2u64.to_be_bytes());
                 assert_eq!(&bytes[13..], &[0xde, 0xad]);
             }
             other => panic!("expected binary frame, got {other:?}"),
@@ -879,10 +789,7 @@ mod tests {
 
     #[test]
     fn only_pty_output_is_tagged_as_a_raw_byte_stream() {
-        // `attach_pty_output` is the app's single `Channel<Vec<u8>>` command.
         assert!(is_raw_byte_stream("attach_pty_output"));
-        // The other channel-taking command sends a structured payload, so its
-        // JSON body must keep the `chan` frame.
         assert!(!is_raw_byte_stream("attach_agent_chat_output"));
         assert!(!is_raw_byte_stream("get_app_state"));
         assert!(!is_raw_byte_stream(""));
@@ -914,8 +821,6 @@ mod tests {
 
     #[test]
     fn tagged_route_falls_back_to_chan_frame_for_non_byte_array_json() {
-        // Defensive: if a tagged command's channel body shape ever changes (an
-        // object, or numbers outside 0..=255), the JSON frame still goes out.
         let router = Arc::new(ChannelRouter::default());
         let (tx, mut rx) = crate::web_remote::server::test_outbound();
         let server_cb = register_route(&router, &tx, 9, true);
@@ -974,7 +879,6 @@ mod delegation_boundary_tests {
             assert!(frame.contains("REMOTE_UNSUPPORTED"), "paired invocation reached native delegation without revocable authority: {command}: {frame}");
             assert!(router.routes.lock().unwrap().is_empty());
         }
-        // Desktop's scoped dispatcher remains enabled.
         assert_eq!(crate::delegation::app::invoke(app.handle(), "delegation_grants", json!({"paneId":pane.0})).await.unwrap(), json!([]));
     }
 }
@@ -1188,7 +1092,6 @@ mod destructive_flag_tests {
                 panic!("Expected a reply");
             };
             assert!(!frame.contains("only available in the Codemux desktop app"), "{command}: {frame}");
-            // The channel was rewritten, so dispatch went past the guard.
             assert_eq!(router.routes.lock().unwrap().len(), 1, "{command}: {frame}");
         }
     }
@@ -1235,15 +1138,12 @@ mod platform_transport_remote_tests {
             };
             let (result,_) = tokio::join!(invoke,revoke);
             let error = result.unwrap_err();
-            // An uncaught worker host-call error retains the native denial message;
-            // the supervisor classifies the handler's failure as operation_failed.
             assert!(error.contains("stale_caller") || error.contains("remote client disconnected or its session was revoked"), "{error}");
             if disconnect {
                 let (close,_) = tokio::sync::watch::channel(false);
                 let (out,_frames) = crate::web_remote::server::outbound_channel(close.clone(), None);
                 shared.connections.register("remote",crate::web_remote::server::Transport::Lan,out,close);
             } else {
-                // A new authenticated session may inspect the same host-owned storage.
                 db.web_remote_insert_session("fresh",None,None,"fresh-hash",true).unwrap();
                 let (close,_) = tokio::sync::watch::channel(false);
                 let (out,_frames) = crate::web_remote::server::outbound_channel(close.clone(), None);

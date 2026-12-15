@@ -22,33 +22,18 @@
 //! This module is the pure verify-and-mint core; the HTTP surface (origin
 //! check, rate limit, request parsing, and the error → status mapping) lives in
 //! [`super::server`].
-
 use std::sync::Arc;
 
 use super::Shared;
 use crate::database::DatabaseStore;
 
-/// Why an account-pairing attempt was refused. [`super::server`] maps each
-/// variant onto an HTTP response; kept free of axum types so the core logic
-/// stays unit-testable without a running server.
 #[derive(Debug)]
 pub(crate) enum AccountPairError {
-    /// The account-mode master toggle is off (`account_mode_enabled = false`).
-    /// → 403. Account compromise must never reach a device that never opted in.
     Disabled,
-    /// The desktop is not signed into any Codemux account, so there is no
-    /// "same account" to verify against. → 403 with a clear, actionable message.
     DesktopSignedOut,
-    /// The presented credentials did not authenticate against `api.codemux.org`
-    /// (bad password / unverified email / network error). → 401, non-enumerating
-    /// (never reveals whether the email exists).
     AuthFailed,
-    /// The credentials authenticated, but to a *different* account than the one
-    /// the desktop is signed into. → 403.
     Mismatch,
-    /// The desktop account session changed during verification. → 409.
     SessionChanged,
-    /// An internal failure minting the session row. → 500.
     Internal(String),
 }
 
@@ -61,7 +46,6 @@ pub(crate) struct AccountPairOutcome {
     /// Plaintext bearer token — returned to the browser once, only its SHA-256
     /// is persisted.
     pub session_token: String,
-    /// Whether the session is admitted immediately or starts pending approval.
     pub approved: bool,
 }
 
@@ -93,12 +77,10 @@ pub(crate) async fn verify_and_mint(
     device_name: Option<String>,
     user_agent: Option<String>,
 ) -> Result<AccountPairOutcome, AccountPairError> {
-    // 1. Master toggle. Off → refuse before touching the account at all.
     if !shared.config.lock().unwrap().account_mode_enabled {
         return Err(AccountPairError::Disabled);
     }
 
-    // 2. Bind verification to the desktop session that started it.
     let auth_record = db
         .load_auth_token()
         .ok_or(AccountPairError::DesktopSignedOut)?;
@@ -113,7 +95,6 @@ pub(crate) async fn verify_and_mint(
         .await
         .map_err(|_| AccountPairError::AuthFailed)?;
 
-    // 4. Use the current admission policy after the verification request.
     let cfg = shared.config.lock().unwrap();
     if !cfg.account_mode_enabled {
         return Err(AccountPairError::Disabled);
@@ -123,8 +104,6 @@ pub(crate) async fn verify_and_mint(
     }
     let approved = super::account_session_approved(&cfg);
 
-    // 5. Compare the original auth record and mint in one database operation.
-    //    A sign-out followed by sign-in to the same account changes the record.
     let session_id = uuid::Uuid::new_v4().to_string();
     let session_token = super::auth::random_token();
     let token_hash = super::auth::sha256_hex(&session_token);
@@ -158,10 +137,6 @@ mod tests {
     use crate::database::init_test_database;
     use crate::web_remote::auth::{authenticate, sha256_hex};
 
-    // Every test here mocks `api.codemux.org` via `mockito` + `CODEMUX_API_URL`
-    // and NEVER hits the real API. The `mockserver` serial group serializes the
-    // env-var mutation with the auth-api tests that share the same technique.
-
     fn seed_cached_user(db: &DatabaseStore, id: &str) {
         let user = AuthUser {
             id: id.to_string(),
@@ -179,8 +154,6 @@ mod tests {
             cfg.enabled = true;
             cfg.account_mode_enabled = enabled;
             cfg.trust_account_browsers = trust;
-            // Pairing-path approval is off; account sessions must still pend
-            // unless `trust_account_browsers` is set — that's the whole point.
             cfg.require_approval = false;
         }
         shared
@@ -195,7 +168,6 @@ mod tests {
         .to_string()
     }
 
-    /// Mock `POST /api/auth/desktop/signin` to succeed and resolve to `user_id`.
     async fn mock_signin_ok(server: &mut mockito::Server, user_id: &str) -> mockito::Mock {
         server
             .mock("POST", "/api/auth/desktop/signin")
@@ -244,11 +216,8 @@ mod tests {
             .expect("same-account pairing mints a session");
 
         mock.assert_async().await;
-        // Pending by default (approval on for account sessions).
         assert!(!outcome.approved, "account session pends until approved");
 
-        // The row is tagged as an account session, records the verified account
-        // user id (equal to the desktop's own), and its token authenticates.
         let row = db.web_remote_get_session(&outcome.session_id).unwrap();
         assert_eq!(row.source, "account");
         assert_eq!(row.account_user_id.as_deref(), Some("user-match-1"));
@@ -264,7 +233,7 @@ mod tests {
     async fn trusted_account_browser_is_approved_immediately() {
         let db = init_test_database();
         seed_cached_user(&db, "user-trust");
-        let shared = shared_with_account_mode(true, true); // trust opt-out ON
+        let shared = shared_with_account_mode(true, true);
 
         let mut server = mockito::Server::new_async().await;
         let _mock = mock_signin_ok(&mut server, "user-trust").await;
@@ -286,7 +255,6 @@ mod tests {
         let shared = shared_with_account_mode(true, false);
 
         let mut server = mockito::Server::new_async().await;
-        // Credentials authenticate, but to a DIFFERENT account.
         let _mock = mock_signin_ok(&mut server, "some-other-account").await;
         let url = server.url();
 
@@ -294,7 +262,6 @@ mod tests {
             .await
             .expect_err("a different account must be rejected");
         assert!(matches!(err, AccountPairError::Mismatch));
-        // No session was minted for the mismatched account.
         assert!(
             db.web_remote_list_sessions().is_empty(),
             "no session row on mismatch"
@@ -336,9 +303,8 @@ mod tests {
     async fn refuses_when_account_mode_disabled() {
         let db = init_test_database();
         seed_cached_user(&db, "user-x");
-        let shared = shared_with_account_mode(false, false); // account mode OFF
+        let shared = shared_with_account_mode(false, false);
 
-        // No mock needed — the toggle short-circuits before any network call.
         let err = verify_and_mint(&db, &shared, "x@example.com", "derived".into(), None, None)
             .await
             .expect_err("account mode off must refuse");
@@ -349,7 +315,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(mockserver)]
     async fn errors_when_desktop_signed_out() {
-        let db = init_test_database(); // no cached user
+        let db = init_test_database();
         let shared = shared_with_account_mode(true, false);
 
         let err = verify_and_mint(&db, &shared, "x@example.com", "derived".into(), None, None)
@@ -382,9 +348,6 @@ mod tests {
         assert!(db.web_remote_list_sessions().is_empty());
     }
 
-    // Small async env-var helper. `login_email_api` reads `CODEMUX_API_URL`
-    // synchronously at call time, so setting it immediately before the await
-    // (all within one serialized test) is sufficient; we restore it after.
     async fn run_verify(
         api_url: &str,
         db: &DatabaseStore,

@@ -313,8 +313,6 @@ enum ServeSubcommand {
 
 #[cfg(unix)]
 fn main() -> ExitCode {
-    // It starts Claude sidecars and the PTY daemon's shells; before any
-    // thread or child starts (see the function).
     codemux_lib::bundled_sidecar::scrub_inherited_role();
     let cli = Cli::parse();
     // Started from a Codemux terminal, this process inherits that terminal's
@@ -350,7 +348,6 @@ fn main() -> ExitCode {
         }
         Some(Command::Scheduler) => run_scheduler(),
         Some(Command::Serve(args)) => {
-            // Subcommand short-circuits: `serve status`, `serve stop`.
             if let Some(sub) = args.subcommand {
                 return match sub {
                     ServeSubcommand::Status { state_dir } => run_serve_status(state_dir),
@@ -407,8 +404,6 @@ fn main() -> ExitCode {
 #[cfg(unix)]
 fn run_providers(command: ProvidersSubcommand) -> ExitCode {
     use codemux_lib::commands::provider_updates as updates;
-    // The Claude runtime the desktop uploads beside this binary reads the
-    // version the same way the desktop does; without it, `--version`.
     codemux_lib::remote::tasks::initialize_runtime();
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -464,8 +459,6 @@ fn run_pty_daemon(socket: PathBuf, desktop: bool) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    // The desktop passes its own plugin with each shell. Only SSH hosts
-    // need the headless plugin pointing at this binary.
     if !desktop {
         let running = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("codemux-remote"));
         let codemux_remote = codemux_lib::mcp_server::install_path(&running);
@@ -609,8 +602,6 @@ fn read_scheduler_file(name: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-// ─── New: `serve` / `mcp` subcommands ────────────────────────────
-
 #[cfg(unix)]
 fn resolve_state_dir(arg: Option<PathBuf>) -> PathBuf {
     arg.unwrap_or_else(codemux_lib::remote::config::default_state_dir)
@@ -635,9 +626,6 @@ fn run_serve(port: Option<u16>, state_dir_arg: Option<PathBuf>) -> ExitCode {
         return ExitCode::from(2);
     }
 
-    // Singleton check: if a live daemon already owns the manifest,
-    // refuse to start a second one. A stale manifest (pid not alive)
-    // is overwritten.
     let manifest_path = codemux_lib::remote::config::manifest_path(&state_dir);
     if let Ok(Some(existing)) = codemux_lib::remote::manifest::read(&manifest_path) {
         if codemux_lib::remote::manifest::pid_alive(existing.pid) {
@@ -682,7 +670,6 @@ async fn run_serve_async(port: Option<u16>, state_dir: PathBuf) -> Result<(), St
 
     config::ensure_private_dir(&state_dir).map_err(|e| format!("create state dir: {e}"))?;
 
-    // Bind first so we know what port to write into the manifest.
     let listener = server::bind_listener(port).await?;
     let local_addr = listener.local_addr().map_err(|e| format!("local_addr: {e}"))?;
     let endpoint = format!("http://{}", local_addr);
@@ -695,18 +682,12 @@ async fn run_serve_async(port: Option<u16>, state_dir: PathBuf) -> Result<(), St
     )
     .map_err(|e| format!("workspace store: {e}"))?;
 
-    // Idempotent: backfill first-class project identity (project_uid /
-    // name / kind / remote) onto any rows registered before those
-    // columns existed. Does real work only once, right after an
-    // upgrade; a no-op on every subsequent boot.
     match workspaces.sweep_backfill_identity() {
         Ok(0) => {}
         Ok(n) => eprintln!("[codemux-remote] backfilled project identity for {n} workspace(s)"),
         Err(e) => eprintln!("[codemux-remote] project-identity backfill skipped: {e}"),
     }
 
-    // Collapse any duplicate `main` rows an agent may have registered for the
-    // same project — one repo root per project, per host. Idempotent.
     match workspaces.normalize_main_workspaces() {
         Ok(0) => {}
         Ok(n) => eprintln!("[codemux-remote] collapsed {n} duplicate main workspace row(s)"),
@@ -798,11 +779,6 @@ fn run_serve_status(state_dir_arg: Option<PathBuf>) -> ExitCode {
         Ok(None) => report_serve_status_unknown(&manifest_path),
         Ok(Some(m)) => {
             let alive = codemux_lib::remote::manifest::pid_alive(m.pid);
-            // The installed binary can be newer than a running daemon after
-            // a session-safe upgrade. Ask the daemon for its own version so
-            // Settings can keep showing that restart requirement after a
-            // desktop relaunch. A failed probe reports null, never the
-            // installed version as though it were running.
             let running = if alive {
                 probe_running_status(&m.endpoint, &m.secret)
             } else {
@@ -987,7 +963,6 @@ fn run_workspace_register(
         }
     };
 
-    // POST workspace_create.
     let url = format!("{}/tools/call", manifest.endpoint);
     let mut args = serde_json::Map::new();
     args.insert("path".into(), serde_json::Value::String(path));
@@ -1031,8 +1006,6 @@ fn run_workspace_register(
         );
         return ExitCode::from(1);
     }
-    // Echo the workspace JSON to stdout so the desktop can parse +
-    // record the new id.
     let workspace = payload
         .get("data")
         .and_then(|d| d.get("workspace"))
@@ -1081,10 +1054,6 @@ fn run_workspace_list(state_dir_arg: Option<PathBuf>) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    // Host facts for the desktop's Devices page ride in the same
-    // envelope so one SSH session serves both. The disk walk is the
-    // expensive part; the desktop sets `CODEMUX_SKIP_DISK=1` on the
-    // ticks that don't need a fresh figure.
     let facts = host_status::collect(
         workspaces.iter().map(|w| PathBuf::from(&w.path)).collect(),
         host_status::skip_disk_requested(),
@@ -1161,8 +1130,6 @@ fn run_project_ensure(
         return fail_one_line("couldn't find the home folder on this device");
     };
     let state_dir = resolve_state_dir(state_dir_arg);
-    // Without the registry the ensure still works: it scans for a
-    // checkout instead and skips recording the result.
     let store = WorkspaceStore::open(
         &config::database_path(&state_dir),
         manifest::current_host_id(),
@@ -1193,7 +1160,6 @@ fn run_worktree_create(
         Err(e) => return fail_one_line(e),
     };
     let state_dir = resolve_state_dir(state_dir_arg);
-    // Use this binary's lifecycle policy even if an older daemon is running.
     match create_worktree_in_process(&state_dir, &args)
         .and_then(|data| checkout::worktree_create_output(&data))
     {
