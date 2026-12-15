@@ -225,7 +225,6 @@ fn mint_request_id() -> RequestId {
 /// Configuration for spawning the `codex app-server` subprocess.
 #[derive(Clone)]
 pub struct CodexSpawnConfig {
-    /// None leaves the app-server’s own compaction settings untouched.
     pub background_compaction: Option<bool>,
     /// Path to the `codex` binary.
     pub codex_binary: PathBuf,
@@ -2811,8 +2810,6 @@ fn validate_managed_codex_thread(response: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// Older servers may not know this key. An explicit choice must reach the
-/// thread even when a server-wide default happens to match it.
 async fn supports_background_compaction(child: &JsonRpcChild) -> bool {
     let Ok(report) = child
         .request_with_timeout(
@@ -2849,8 +2846,6 @@ async fn request_thread(
         let mut configured = params.clone();
         configured["config"]["features.async_compaction"] = json!(enabled);
         match child.request(method, configured).await {
-            // Retry only an explicit rejection of our override. An unknown
-            // outcome could have created a thread already.
             Err(RpcChildError::RpcError(error))
                 if error.code == -32602 && error.message.contains("async_compaction") => {}
             result => return result,

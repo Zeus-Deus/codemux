@@ -377,8 +377,6 @@ async fn spawn_local_sidecar(
     })
 }
 
-/// Keep the SDK's settings cascade intact unless this device explicitly
-/// overrides preparation. Claude still owns auto-compact and eligibility.
 fn session_settings(extra: &Value, local_chat: bool) -> Option<Value> {
     let mut settings = extra.get("settings").cloned();
     if local_chat {

@@ -1191,7 +1191,6 @@ pub async fn agent_chat_start_session<R: Runtime>(
     agent_chat_start_session_guarded(app, pane_id, provider, input, expected_thread, None).await
 }
 
-// A client or saved chat cannot opt the device into extra token usage.
 fn apply_background_compaction(db: &DatabaseStore, provider: ProviderKind, extra: &mut serde_json::Value) {
     if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
         return;

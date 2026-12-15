@@ -138,8 +138,6 @@ pub struct OpenCodeServerManager {
     /// a second `ensure_running()` racing with the first observes
     /// the server already populated and returns the cached handle.
     server: Arc<Mutex<Option<OpenCodeServer>>>,
-    // Also used for discovery before a chat exists. A preference change
-    // must not interrupt chats sharing the current server.
     background_compaction: std::sync::Mutex<Option<bool>>,
     idle_grace: Duration,
     /// Terminal admission fence, published before waiting for the lifecycle

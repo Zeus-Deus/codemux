@@ -333,10 +333,10 @@ tokio::task_local! {
     pub(crate) static SHUTDOWN_GATE: (std::sync::Arc<tokio::sync::Notify>, std::sync::Arc<tokio::sync::Notify>);
 }
 
+const BACKGROUND_COMPACTION_MIN_VERSION: semver::Version = semver::Version::new(2, 3, 1);
+
 fn config_content(version: &semver::Version, preference: Option<bool>) -> String {
-    // Older versions reject unknown config keys. Only override background
-    // preparation, preserving auto-compaction policy and our tool permissions.
-    if let Some(enabled) = preference.filter(|_| *version >= semver::Version::new(2, 3, 1)) {
+    if let Some(enabled) = preference.filter(|_| *version >= BACKGROUND_COMPACTION_MIN_VERSION) {
         let mut config: serde_json::Value = serde_json::from_str(CONFIG_CONTENT)
             .expect("valid built-in OpenCode configuration");
         config["compaction"]["background"] = serde_json::Value::Bool(enabled);
@@ -1001,7 +1001,7 @@ mod tests {
 
     #[test]
     fn background_compaction_only_overrides_supported_opencode_servers() {
-        let supported = semver::Version::new(2, 3, 1);
+        let supported = BACKGROUND_COMPACTION_MIN_VERSION;
         assert_eq!(config_content(&supported, None), CONFIG_CONTENT);
         for enabled in [true, false] {
             assert_eq!(config_content(&semver::Version::new(2, 3, 0), Some(enabled)), CONFIG_CONTENT);
