@@ -1,6 +1,3 @@
-// Role selection for the bundled `codemux-sidecar` executable. Kept apart from
-// the entry point so tests can exercise it without starting a program.
-
 export const ROLE_ARG_PREFIX = "--codemux-role=";
 export const ROLE_ENV = "CODEMUX_SIDECAR_ROLE";
 export const DEFAULT_ROLE = "claude";

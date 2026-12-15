@@ -1,5 +1,3 @@
-//! Local CLI maintenance for agent chat. Never accepts commands from the renderer.
-//! Detection precedes every update; an unknown owner is deliberately manual-only.
 use crate::agent_provider::{claude, ProviderKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -27,7 +25,6 @@ pub struct ProviderUpdate {
 struct Installation {
     binary: PathBuf,
     manager: String,
-    // All arguments are built here, never shell-interpolated or supplied by IPC.
     command: Option<(PathBuf, Vec<String>)>,
     mise_tool: Option<String>,
     mise_request: Option<String>,
@@ -35,7 +32,6 @@ struct Installation {
 
 const NOT_INSTALLED: &str = "Provider CLI is not installed";
 
-// Serialize package-manager mutations across providers and coalesce checks across panes.
 static MAINTENANCE: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 type Cache = HashMap<(ProviderKind, Option<String>), (Instant, ProviderUpdate)>;
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -165,7 +161,6 @@ fn args(values: &[&str]) -> Vec<String> {
     values.iter().map(|s| (*s).into()).collect()
 }
 
-// Match ownership using the actual resolved install, never just the OS or presence of mise.
 fn mise_owner<'a>(data: &'a Value, binary: &Path) -> Option<(&'a str, &'a Value)> {
     data.as_object()?.iter().find_map(|(tool, versions)| {
         versions
@@ -191,7 +186,6 @@ fn is_provider_tool(provider: ProviderKind, tool: &str) -> bool {
                 tool,
                 "github:anomalyco/opencode" | "aqua:anomalyco/opencode"
             ),
-            // Omarchy installs Hermes through mise's pipx backend.
             ProviderKind::Hermes => {
                 tool == "github:NousResearch/hermes-agent" || tool.starts_with("pipx:hermes-agent")
             }
@@ -199,19 +193,15 @@ fn is_provider_tool(provider: ProviderKind, tool: &str) -> bool {
         }
 }
 
-// Omarchy installs shell wrappers, not symlinks. Recognize both its original
-// and locked wrappers without executing `mise use` during a passive version check.
 fn wrapper_tool(provider: ProviderKind, script: &str) -> Option<String> {
     if !script.starts_with("#!/") || !script.contains("mise use -g") {
         return None;
     }
     script.lines().find_map(|line| {
-        // Official wrappers quote these fixed identifiers; no shell evaluation.
         let words: Vec<_> = line
             .split_whitespace()
             .map(|word| word.trim_matches(|c| c == '"' || c == '\''))
             .collect();
-        // `exec mise x <tool> -- …`, or the same behind `exec env -u VAR`.
         if words.first() != Some(&"exec") {
             return None;
         }
@@ -248,18 +238,12 @@ async fn detect(
     let wrapper = read_wrapper(provider, &binary);
     if let Ok(mise) = which::which("mise") {
         if let Some(tool) = &wrapper {
-            // Omarchy writes a wrapper for every tool it offers; mise installs
-            // the tool on first run. Until then there is nothing to update.
-            // Only a successful answer with nothing installed means "not
-            // installed"; a failed query must still show the agent's row.
             let raw = run(&mise, &args(&["ls", "--installed", "--json", tool]), 15, true)
                 .await
                 .map_err(|e| format!("Could not ask mise about this installation: {e}"))?;
             if !raw.contains("install_path") {
                 return Err(NOT_INSTALLED.into());
             }
-            // mise answers through its `installs/<tool>/latest` alias; the
-            // ownership match below compares against the versioned directory.
             resolved = canonical(Path::new(
                 &run(
                     &mise,
@@ -270,7 +254,6 @@ async fn detect(
                 .await?,
             ));
         }
-        // A shim resolves to mise itself; ask mise for its actual selected executable.
         if binary.parent().is_some_and(|p| p.ends_with("shims")) {
             resolved = canonical(Path::new(
                 &run(&mise, &args(&["which", binary_name(provider)]), 15, true).await?,
@@ -314,7 +297,6 @@ async fn detect(
             }
         }
     }
-    // System package ownership takes precedence over a familiar install path.
     if cfg!(target_os = "linux") {
         if let Ok(pacman) = which::which("pacman") {
             if run(
@@ -397,7 +379,6 @@ fn path_recipe(
         ProviderKind::OpenCode if p.contains("/.opencode/bin/") => {
             ("OpenCode updater", Some(("native", args(&["upgrade"]))))
         }
-        // Hermes owns its admission checks (source, package, Docker and Nix) and channel.
         ProviderKind::Hermes => (
             "Hermes updater",
             Some(("native", args(&["update", "--yes"]))),
@@ -429,8 +410,6 @@ fn cursor_version(text: &str) -> Option<&str> {
     })
 }
 async fn installed_version(provider: ProviderKind, binary: &Path) -> Result<String, String> {
-    // A device without the Claude runtime still reports its version; the
-    // binary here is already resolved past any mise wrapper.
     if let (ProviderKind::Claude, Ok(sidecar)) =
         (provider, claude::sidecar_path::resolve_sidecar_path())
     {
@@ -487,7 +466,6 @@ async fn check(provider: ProviderKind, install: &Installation) -> Result<Provide
         }
         ("Configured channel".into(), available)
     } else if provider == ProviderKind::Cursor {
-        // Read the official installer as metadata only; never execute downloaded text.
         let script = fetch("https://cursor.com/install").await?;
         let latest = script
             .split("https://downloads.cursor.com/lab/")
@@ -537,8 +515,6 @@ fn cursor_newer(current: &str, latest: &str) -> bool {
     matches!((cursor_version(current), cursor_version(latest)), (Some(a), Some(b)) if b[..10] >= a[..10] && b != a)
 }
 
-/// Providers a machine-wide check covers, in display order. Custom ACP
-/// executables are managed by whoever configured them.
 pub const MAINTAINED: [ProviderKind; 6] = [
     ProviderKind::Claude,
     ProviderKind::Codex,
@@ -548,12 +524,10 @@ pub const MAINTAINED: [ProviderKind; 6] = [
     ProviderKind::Hermes,
 ];
 
-/// Whether the provider's CLI resolves on PATH. Presence only: nothing runs.
 pub fn is_installed(provider: ProviderKind) -> bool {
     provider != ProviderKind::Acp && which::which(binary_name(provider)).is_ok()
 }
 
-/// One provider's update status, from the hourly cache unless `force`.
 pub async fn check_provider(
     provider: ProviderKind,
     installation: Option<String>,
@@ -572,7 +546,6 @@ pub async fn check_provider(
         Ok(install) => check(provider, &install).await,
         Err(error) => Err(error),
     };
-    // Cache failures as unknown, never as "up to date"; avoid repeated offline probes.
     let result = result.unwrap_or_else(|message| ProviderUpdate {
         provider,
         installed_version: None,
@@ -589,14 +562,10 @@ pub async fn check_provider(
     result
 }
 
-/// Every installed provider on this machine. Checks run one at a time
-/// under the maintenance lock, so they never overlap an update.
 pub async fn check_installed(force: bool) -> Vec<ProviderUpdate> {
     let mut reports = Vec::new();
     for provider in MAINTAINED.into_iter().filter(|p| is_installed(*p)) {
         let report = check_provider(provider, None, force).await;
-        // A wrapper on PATH whose tool was never installed is not an agent
-        // this machine has.
         if report.message.as_deref() != Some(NOT_INSTALLED) {
             reports.push(report);
         }
@@ -604,7 +573,6 @@ pub async fn check_installed(force: bool) -> Vec<ProviderUpdate> {
     reports
 }
 
-/// Update one provider through the installer that owns it, then verify.
 pub async fn update_provider(
     provider: ProviderKind,
     installation: Option<String>,
@@ -636,15 +604,11 @@ pub async fn agent_chat_provider_update(
     update_provider(provider, installation).await
 }
 
-/// Settings → Updates: every installed provider on this computer.
 #[tauri::command]
 pub async fn provider_updates_local(force: Option<bool>) -> Vec<ProviderUpdate> {
     check_installed(force.unwrap_or(false)).await
 }
 
-/// Settings → Updates: update one provider on this computer. Unlike the
-/// chat notice's command it takes no executable path, so a paired browser
-/// can only name a provider; the CLI is the one this machine resolves.
 #[tauri::command]
 pub async fn provider_update_local(provider: ProviderKind) -> Result<ProviderUpdate, String> {
     if !MAINTAINED.contains(&provider) {
@@ -653,35 +617,20 @@ pub async fn provider_update_local(provider: ProviderKind) -> Result<ProviderUpd
     update_provider(provider, None).await
 }
 
-// ── Devices ─────────────────────────────────────────────────────────
-//
-// A device's providers are checked and updated by its own `codemux-remote
-// providers`, so detection (mise/Omarchy wrappers, npm prefixes, pacman
-// ownership) runs against that machine's real installs. The desktop only
-// picks which provider; it never sends a command line.
-
-/// What one device reported.
 #[derive(Clone, Debug, Serialize)]
 pub struct DeviceProviders {
     pub host_id: i64,
-    /// The installed `codemux-remote` version, or None when unreachable.
     pub helper_version: Option<String>,
-    /// Version reported by the running headless service, if it answered.
     pub running_version: Option<String>,
-    /// Whether `serve status` found a live daemon. None for older helpers.
     pub serve_alive: Option<bool>,
-    /// This desktop's version: the helper is current when not older.
     pub app_version: String,
-    /// None when the helper predates `providers` or the device is offline.
     pub providers: Option<Vec<ProviderUpdate>>,
     pub error: Option<String>,
 }
 
-/// How a device's helper update went.
 #[derive(Clone, Debug, Serialize)]
 pub struct DeviceHelperUpdate {
     pub host_id: i64,
-    /// `current`, `upgraded` or `skipped`.
     pub status: String,
     pub from: Option<String>,
     pub to: Option<String>,
@@ -691,8 +640,6 @@ pub struct DeviceHelperUpdate {
 #[cfg(unix)]
 fn device_script(subcommand: &str) -> String {
     use crate::ssh::exec::{codemux_remote_command, sh_quote, REMOTE_PATH_PREFIX};
-    // A login shell, as provider spawns use, so ~/.profile's PATH and mise
-    // shims resolve the same CLIs a thread on the device would run.
     let inner = format!(
         "PATH=\"{REMOTE_PATH_PREFIX}:$HOME/.local/share/mise/shims:$PATH\"; export PATH; {}",
         codemux_remote_command(subcommand)
@@ -746,7 +693,6 @@ fn parse_device_report(host_id: i64, stdout: &str) -> DeviceProviders {
     report
 }
 
-/// Settings → Updates: a device's helper version and installed providers.
 #[tauri::command]
 pub async fn provider_updates_device<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -757,7 +703,6 @@ pub async fn provider_updates_device<R: tauri::Runtime>(
     {
         let host = find_host(&app, host_id)?;
         let force = if force.unwrap_or(false) { " --force" } else { "" };
-        // An older helper has no `providers`; report its version anyway.
         let script = device_script(&format!(
             "version; \"$CMR\" serve status 2>/dev/null || true; \"$CMR\" providers check{force} 2>/dev/null || true"
         ));
@@ -783,8 +728,6 @@ pub async fn provider_updates_device<R: tauri::Runtime>(
     }
 }
 
-/// Update one provider on a device. The helper is brought up to this
-/// build first, since older helpers have no `providers update`.
 #[tauri::command]
 pub async fn provider_update_device<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -815,8 +758,6 @@ pub async fn provider_update_device<R: tauri::Runtime>(
     }
 }
 
-/// Bring a device's `codemux-remote` up to this build. Same gentle path as
-/// the background upgrader: a running `serve` daemon is not restarted.
 #[tauri::command]
 pub async fn device_helper_update<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -880,7 +821,6 @@ async fn apply_update(
     let mut updated = install.clone();
     if install.mise_tool.is_some() {
         run(program, &args(&["reshim"]), 30, true).await?;
-        // The GUI's inherited PATH may still name the previous mise install.
         updated.binary = canonical(Path::new(
             &run(
                 program,
@@ -929,8 +869,6 @@ mod tests {
         );
         assert!(mise_owner(&data, Path::new("/usr/bin/grok")).is_none());
 
-        // mise reports `installs/<tool>/latest/...`, a symlink to the active
-        // versioned directory: ownership must follow it.
         let dir = tempfile::tempdir().unwrap();
         let versioned = dir.path().join("codex/0.162.1");
         std::fs::create_dir_all(versioned.join("bin")).unwrap();
@@ -1085,7 +1023,6 @@ mod tests {
             Some("npm:@xai-official/grok")
         );
         assert!(wrapper_tool(ProviderKind::Codex, locked).is_none());
-        // Hermes' wrapper strips a build-time variable before handing over.
         let hermes = "#!/bin/bash\nmise use -g --quiet --force 'pipx:hermes-agent[extras=all]' || exit 1\nexec env -u UV_PYTHON mise x 'pipx:hermes-agent[extras=all]' -- hermes \"$@\"";
         assert_eq!(
             wrapper_tool(ProviderKind::Hermes, hermes).as_deref(),
@@ -1118,8 +1055,6 @@ mod tests {
         assert_eq!(providers[0].provider, ProviderKind::Codex);
         assert!(providers[0].available && report.error.is_none());
 
-        // A helper without `providers` still reports its version, and asks
-        // for an update instead of claiming the device has no agents.
         let old = parse_device_report(7, "{\"name\":\"codemux-remote\",\"version\":\"0.20.0\"}\n");
         assert_eq!(old.helper_version.as_deref(), Some("0.20.0"));
         assert_eq!(old.running_version, None);
@@ -1154,7 +1089,6 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("fake-mise");
-        // All fixture paths are derived from $0, never injected into shell source.
         let script = r#"#!/bin/sh
 root=$(dirname "$0")
 printf '%s\n' "$*" >> "$root/log"

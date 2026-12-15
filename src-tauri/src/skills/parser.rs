@@ -1,11 +1,3 @@
-// SKILL.md frontmatter parser.
-//
-// SKILL.md follows the Agent Skills convention shared by Claude, Codex, and
-// OpenCode: an optional `---`-delimited YAML block at the top of the file,
-// then markdown body. We extract the YAML as a generic JSON value so callers
-// can introspect provider-specific fields (allowed-tools, version, license,
-// metadata.short-description, ...) without us having to model each one.
-
 use serde_json::Value as JsonValue;
 use serde_yaml::Value as YamlValue;
 
@@ -14,13 +6,7 @@ pub struct ParsedSkillFile {
     pub body: String,
 }
 
-/// Splits a SKILL.md into frontmatter + body. If the file has no frontmatter
-/// the entire file is the body. Returns `Err` only when the frontmatter
-/// region is present but cannot be parsed as YAML — caller decides whether
-/// to skip the skill or surface the error.
 pub fn parse_skill_file(content: &str) -> Result<ParsedSkillFile, String> {
-    // Be tolerant of BOMs and leading blank lines so user-written skills
-    // that came from a Windows editor still parse.
     let trimmed = content.trim_start_matches('\u{feff}');
 
     let after_first_delim = match strip_opening_delim(trimmed) {
@@ -52,8 +38,6 @@ pub fn parse_skill_file(content: &str) -> Result<ParsedSkillFile, String> {
 }
 
 fn strip_opening_delim(text: &str) -> Option<&str> {
-    // Accept `---` followed by newline. Reject `----` etc. by requiring the
-    // line to be exactly the delimiter.
     let mut lines = text.splitn(2, '\n');
     let first = lines.next()?.trim_end_matches('\r');
     if first.trim() != "---" {
@@ -63,8 +47,6 @@ fn strip_opening_delim(text: &str) -> Option<&str> {
 }
 
 fn split_at_closing_delim(text: &str) -> Option<(&str, &str)> {
-    // Find a line that is exactly `---` (or `...`, an alternate YAML
-    // end-of-document marker, just in case).
     let mut cursor = 0usize;
     for line in text.split_inclusive('\n') {
         let trimmed = line.trim_end_matches('\n').trim_end_matches('\r');
@@ -120,10 +102,6 @@ fn yaml_to_json(value: YamlValue) -> JsonValue {
     }
 }
 
-/// Pull the user-facing name + description out of parsed frontmatter,
-/// falling back to the directory name when frontmatter is missing or empty.
-/// Codex skills sometimes nest the short description under
-/// `metadata.short-description`; we accept that as a secondary source.
 pub fn extract_name_description(
     frontmatter: &JsonValue,
     fallback_name: &str,
@@ -153,8 +131,6 @@ pub fn extract_name_description(
     (name, description)
 }
 
-/// Agent Skills baseline: 1-64 lowercase alphanumeric/hyphen characters,
-/// beginning and ending with an alphanumeric character.
 pub fn validate_skill_name(name: &str) -> Result<(), String> {
     if name.is_empty() || name.len() > 64 {
         return Err("skill name must be between 1 and 64 bytes".into());
@@ -207,7 +183,6 @@ mod tests {
         let content = "---\nname: omarchy\ndescription: >\n  REQUIRED for\n  end-user customization\n  of Linux desktop\n---\nBody.";
         let parsed = parse_skill_file(content).unwrap();
         let desc = parsed.frontmatter["description"].as_str().unwrap();
-        // Folded scalar collapses newlines into spaces.
         assert!(desc.contains("REQUIRED for end-user customization of Linux desktop"));
     }
 

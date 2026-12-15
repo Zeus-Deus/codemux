@@ -1,19 +1,7 @@
-// Hardcoded entry for Codemux's own MCP server.
-//
-// Step 9 keeps the always-on Codemux MCP infrastructure separate from the
-// user-toggleable list. The Settings UI pins this row to the top with an
-// "always on" badge and no toggle. The runtime (Stage 2) treats it just
-// like any other entry except `disabled` is locked to `false`.
-
 use std::collections::HashMap;
 
 use super::{McpConfigSource, McpServerConfig, McpTransport};
 
-/// Build the descriptor for Codemux's own MCP server: `<current_exe> mcp`
-/// with no env of its own. Every registry child starts with
-/// `CODEMUX_AGENT_PROCESS` (`JsonRpcChild`), so this process serves the
-/// agent tools and refuses trusted native-controller tools; the registry
-/// tags each call with the calling chat's workspace.
 pub fn codemux_self_config() -> McpServerConfig {
     let command = std::env::current_exe()
         .map(|p| p.display().to_string())
@@ -26,8 +14,6 @@ pub fn codemux_self_config() -> McpServerConfig {
         command,
         args: vec!["mcp".to_string()],
         env: HashMap::new(),
-        // Always-on. Toggling is suppressed in the UI; the field is here
-        // only to keep the type uniform with user-installed entries.
         disabled: false,
         transport: McpTransport::Stdio,
         raw: serde_json::Value::Null,
@@ -44,7 +30,6 @@ mod tests {
     fn review_s1_injected_self_process_is_marked_as_an_agent_by_its_spawner() {
         let config = codemux_self_config();
         assert!(config.env.is_empty(), "the obsolete provider-origin marker is never written");
-        // The restriction comes from the marker every registry child gets.
         assert!(include_str!("../json_rpc_child/mod.rs").contains("cmd.env(crate::control_identity::AGENT_PROCESS_ENV, \"1\");"));
     }
 
@@ -58,8 +43,6 @@ mod tests {
         assert!(cfg.env.is_empty());
         assert!(!cfg.disabled);
         assert!(matches!(cfg.transport, McpTransport::Stdio));
-        // The command is non-empty even when current_exe fails (falls back
-        // to the literal "codemux").
         assert!(!cfg.command.is_empty());
     }
 

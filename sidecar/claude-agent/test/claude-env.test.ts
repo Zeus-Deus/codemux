@@ -1,7 +1,3 @@
-// The env every SDK query() starts Claude Code with: labelled `codemux`,
-// detached from a launching Claude Code session, and overridable from
-// Claude's settings `env`.
-
 import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -56,7 +52,6 @@ test("drops the launching Claude Code session's variables", () => {
   host.CLAUDE_CODE_SHELL = "/bin/zsh";
   const env = claudeProcessEnv({ base: host, platform: "linux" });
   for (const name of CLAUDE_HOST_SESSION_ENV_VARS) expect(env[name]).toBeUndefined();
-  // User configuration still reaches Claude.
   expect(env.ANTHROPIC_BASE_URL).toBe("http://proxy.invalid");
   expect(env.CLAUDE_CODE_SHELL).toBe("/bin/zsh");
 });

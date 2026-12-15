@@ -3,8 +3,6 @@ use super::*;
 use crate::agent_provider::AgentProvider;
 use std::os::unix::fs::PermissionsExt;
 
-/// Fake `codex app-server` that records every client message and completes
-/// each turn as soon as it starts.
 fn fixture_binary(root: &std::path::Path) -> PathBuf {
     let source = r#"#!/usr/bin/python3
 import sys,json
@@ -60,7 +58,6 @@ fn start_input(root: &std::path::Path, thread: &ThreadId) -> crate::agent_provid
     .unwrap()
 }
 
-/// Send one turn and wait until it settles, so the next send starts a turn.
 async fn send(provider: &CodexAgentProvider, thread: &ThreadId, mode: Option<&str>) {
     let mut turn = super::tests::queued("turn").input;
     turn.thread_id = thread.clone();
@@ -76,7 +73,6 @@ async fn send(provider: &CodexAgentProvider, thread: &ThreadId, mode: Option<&st
     .expect("turn should settle");
 }
 
-/// Answer a question asked by a turn that has since ended, which starts a turn.
 async fn answer(provider: &CodexAgentProvider, thread: &ThreadId, mode: Option<&str>) {
     let question = serde_json::from_value(json!({
         "id": "q1", "target": "fixture-thread", "source_item_id": "i1",
@@ -103,7 +99,6 @@ async fn answer(provider: &CodexAgentProvider, thread: &ThreadId, mode: Option<&
     .expect("turn should settle");
 }
 
-/// `(method, collaboration mode)` per request, in wire order.
 fn wire(root: &std::path::Path) -> Vec<(String, Option<String>)> {
     std::fs::read_to_string(root.join("wire.jsonl"))
         .unwrap()
@@ -131,13 +126,9 @@ async fn the_plan_pill_on_each_send_picks_the_turns_collaboration_mode() {
     send(&provider, &thread, Some("plan")).await;
     assert!(crate::delegation::authority::NativeAuthority::effective_ceiling(&thread.0).unwrap().unwrap().plan);
     send(&provider, &thread, Some("plan")).await;
-    // A send that names no mode (e.g. a question answer) keeps Plan.
     send(&provider, &thread, None).await;
-    // With the pill off the composer names the thread's own mode.
     send(&provider, &thread, Some("danger-full-access")).await;
     assert!(!crate::delegation::authority::NativeAuthority::effective_ceiling(&thread.0).unwrap().unwrap().plan);
-    // A restart or rebuild cannot drop Plan: the next send names it again,
-    // and so does an answer that starts a turn.
     provider.stop_session(thread.clone()).await.unwrap();
     provider.start_session(start_input(dir.path(), &thread)).await.unwrap();
     answer(&provider, &thread, Some("plan")).await;
@@ -158,8 +149,6 @@ async fn the_plan_pill_on_each_send_picks_the_turns_collaboration_mode() {
             turn("plan"),
         ]
     );
-    // Each accepted turn reports the mode it runs in, in turn order, so a
-    // restart can resume it in that mode.
     let mut reported = Vec::new();
     while let Ok(event) = events.try_recv() {
         if let ProviderRuntimeEvent::TurnModeSelected { mode, .. } = event {
@@ -167,7 +156,6 @@ async fn the_plan_pill_on_each_send_picks_the_turns_collaboration_mode() {
         }
     }
     assert_eq!(reported, ["plan", "plan", "plan", "default", "plan", "plan"]);
-    // Plan is per turn, never a session permission change.
     assert!(provider
         .set_permission_mode(thread.clone(), "plan".into())
         .await
@@ -250,8 +238,6 @@ async fn a_resumed_plan_thread_continues_in_plan_until_a_send_names_a_mode() {
     });
     let thread = ThreadId("resumed".into());
     let mut input = start_input(dir.path(), &thread);
-    // Restart auto-resume reopens the thread, which Codex reports in Plan, and
-    // sends its continuation without a mode.
     input.resume_cursor = Some(json!({"threadId": "fixture-thread", "toolCatalogKey": codex_tool_catalog_key(dir.path(), None)}));
     provider.start_session(input).await.unwrap();
     send(&provider, &thread, None).await;
@@ -403,9 +389,7 @@ async fn a_required_original_thread_with_a_stale_tool_catalog_is_rejected() {
 #[tokio::test]
 async fn a_server_that_reports_no_mode_resumes_in_the_recorded_one() {
     for (server, recorded, expected) in [
-        // Older server: the mode Codemux recorded for the last turn.
         ("older-server", "plan", "plan"),
-        // A server that reports the mode is the truth, over a stale record.
         ("reports-plan", "default", "plan"),
         ("reports-default", "plan", "default"),
     ] {
@@ -432,7 +416,6 @@ async fn a_server_that_reports_no_mode_resumes_in_the_recorded_one() {
     }
 }
 
-/// The permission mode a host tool called from turn `turn` sees.
 async fn host_call_mode(provider: &CodexAgentProvider, thread: &ThreadId, turn: Option<&str>) -> Option<String> {
     let session = provider.sessions.read().await.get(thread).cloned().unwrap();
     session.host_caller_for_call(turn).permission_mode
@@ -450,16 +433,13 @@ async fn host_tools_called_from_a_plan_turn_see_plan_mode() {
 
     send(&provider, &thread, Some("plan")).await;
     assert_eq!(host_call_mode(&provider, &thread, Some("turn-1")).await.as_deref(), Some("plan"));
-    // Naming the next turn's mode leaves the started turn's alone.
     let session = provider.sessions.read().await.get(&thread).cloned().unwrap();
     session.select_collaboration_mode(Some("danger-full-access"));
     assert_eq!(host_call_mode(&provider, &thread, Some("turn-1")).await.as_deref(), Some("plan"));
 
     send(&provider, &thread, Some("danger-full-access")).await;
     assert_eq!(host_call_mode(&provider, &thread, Some("turn-2")).await.as_deref(), Some("danger-full-access"));
-    // A call from the Plan turn that arrives after it was replaced keeps Plan.
     assert_eq!(host_call_mode(&provider, &thread, Some("turn-1")).await.as_deref(), Some("plan"));
-    // A turn this session did not start (or forgot) may be in Plan.
     assert_eq!(host_call_mode(&provider, &thread, Some("turn-9")).await.as_deref(), Some("plan"));
     let _ = provider.stop_session(thread).await;
 }
@@ -482,7 +462,6 @@ async fn a_resumed_thread_calls_host_tools_in_its_resumed_mode() {
         input.resume_cursor = Some(json!({"threadId": "fixture-thread", "toolCatalogKey": codex_tool_catalog_key(dir.path(), None)}));
         input.extra = json!({ "turnMode": recorded });
         provider.start_session(input).await.unwrap();
-        // Its continuation names no mode, so it runs in the resumed one.
         send(&provider, &thread, None).await;
         assert_eq!(host_call_mode(&provider, &thread, Some("turn-1")).await.as_deref(), Some(expected), "{server}");
         let _ = provider.stop_session(thread).await;
@@ -492,27 +471,20 @@ async fn a_resumed_thread_calls_host_tools_in_its_resumed_mode() {
 #[test]
 fn turn_modes_answer_plan_whenever_a_turns_mode_is_uncertain() {
     let mut modes = TurnModes::default();
-    // A confirmed turn keeps its own mode after later turns start.
     let plan = modes.begin(Some(true), false);
     modes.confirm("t1", plan);
     let plan = modes.begin(Some(false), false);
-    // An unknown id during a pending start may be a late call from a turn
-    // whose start was never confirmed.
     assert!(modes.is_plan(Some("unknown")));
     modes.confirm("t2", plan);
     assert!(modes.is_plan(Some("t1")));
     assert!(!modes.is_plan(Some("t2")));
-    // Idle, an unknown turn (a review, a failed start, a forgotten one) is Plan.
     assert!(modes.is_plan(Some("unknown")) && modes.is_plan(None));
 
-    // A start that names no mode keeps the thread's.
     assert!(!modes.begin(None, false));
     assert!(modes.is_plan(Some("pending")), "unconfirmed, so not trusted yet");
     modes.confirm("t3", false);
     assert!(!modes.is_plan(Some("t3")));
 
-    // A rejected Default start leaves an inherited Plan alone, so a later
-    // start that names no mode is still Plan.
     let mut modes = TurnModes { inherited: true, ..Default::default() };
     modes.begin(Some(false), false);
     modes.fail();
@@ -520,8 +492,6 @@ fn turn_modes_answer_plan_whenever_a_turns_mode_is_uncertain() {
     modes.confirm("t4", true);
     assert!(modes.is_plan(Some("t4")));
 
-    // A Plan start whose answer was lost may have run: the thread counts as
-    // Plan until a start is confirmed.
     let mut modes = TurnModes::default();
     modes.begin(Some(true), false);
     modes.fail();
@@ -532,11 +502,9 @@ fn turn_modes_answer_plan_whenever_a_turns_mode_is_uncertain() {
     modes.confirm("t5", plan);
     assert!(!modes.is_plan(Some("t5")));
     assert!(modes.is_plan(Some("lost-plan-turn")));
-    // ...and while yet another Default start is pending.
     modes.begin(Some(false), false);
     assert!(modes.is_plan(Some("lost-plan-turn")));
 
-    // Old turns are forgotten, and then read as Plan.
     let mut modes = TurnModes::default();
     for turn in 0..=RECENT_TURN_MODES {
         let plan = modes.begin(Some(false), false);

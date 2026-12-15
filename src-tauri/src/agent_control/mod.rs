@@ -1,4 +1,3 @@
-//! Typed control of application-owned native threads.
 pub mod catalog;
 mod types;
 pub(crate) mod access;
@@ -25,8 +24,6 @@ pub use error::{ControlError, ErrorCode};
 pub use types::{CallerPrincipal, ClientName, ControlAccess, ControlCaller};
 pub use catalog::INSTRUCTIONS;
 
-/// Runs a registry tool on the explicit-argument route: the socket aliases,
-/// HTTP and in-process callers such as the plugin platform.
 pub async fn execute<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     caller: &ControlCaller,

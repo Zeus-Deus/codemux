@@ -1,52 +1,28 @@
-//! Provider error taxonomy.
-//!
-//! [`ProviderError`] is the error type returned from every fallible method on
-//! [`AgentProvider`](super::AgentProvider). It is deliberately not
-//! `Serialize` so callers are forced to think about which fields belong on
-//! the wire; use [`ProviderError::to_serializable`] when a JSON-friendly
-//! form is needed.
-
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
 use super::types::{ProviderKind, RequestId, ThreadId};
 
-/// All ways an [`AgentProvider`](super::AgentProvider) call can fail.
 #[derive(Debug)]
 pub enum ProviderError {
-    /// The underlying CLI is not installed on the user's machine.
     NotInstalled {
         provider: ProviderKind,
-        /// User-visible hint describing how to install the CLI.
         hint: String,
     },
-    /// The CLI is installed but the user is not logged in.
     NotAuthenticated {
         provider: ProviderKind,
         hint: String,
     },
-    /// The referenced thread has no live session binding.
     SessionNotFound { thread_id: ThreadId },
-    /// The session existed but has already been closed.
     SessionClosed { thread_id: ThreadId },
-    /// The provider no longer has a live callback for a request that the
-    /// persisted transcript still considers open. Pending approval/input
-    /// callbacks are generally process-local and cannot be reconstructed by
-    /// resuming conversation history after an app or provider restart.
     RequestNotPending { request_id: RequestId },
-    /// Inputs failed adapter-level validation (missing required fields,
-    /// unsupported mode, etc.).
     ValidationError { message: String },
-    /// Subprocess-level failure (spawn, pipe, exit).
     ProcessError {
         message: String,
-        /// Optional stringified underlying error for diagnostics.
         source: Option<String>,
     },
-    /// RPC-layer failure (malformed response, protocol violation, ...).
     RpcError { message: String },
-    /// An operation exceeded its deadline.
     Timeout { operation: String, elapsed_ms: u64 },
 }
 
@@ -86,10 +62,6 @@ impl fmt::Display for ProviderError {
 
 impl std::error::Error for ProviderError {}
 
-/// JSON-friendly projection of [`ProviderError`] for IPC / logging.
-///
-/// Mirrors the tags in [`ProviderError`] but carries only plain serializable
-/// fields — notably, error-chain pointers are flattened into a string.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SerializableProviderError {
@@ -127,8 +99,6 @@ pub enum SerializableProviderError {
 }
 
 impl ProviderError {
-    /// Produce a JSON-safe copy of this error suitable for transport across
-    /// an IPC surface.
     pub fn to_serializable(&self) -> SerializableProviderError {
         match self {
             Self::NotInstalled { provider, hint } => SerializableProviderError::NotInstalled {

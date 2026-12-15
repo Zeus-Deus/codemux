@@ -5,15 +5,12 @@ import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { object } from "./contract";
 
-/** Exercise the shipped native assets without creating an agent or model run. */
 export async function probeCursorNatives(): Promise<void> {
   const owned = await mkdtemp(join(tmpdir(), "codemux-cursor-native-probe-"));
   let release: (() => Promise<void>) | undefined;
   try {
     const nativeName = `@cursor/sdk-${process.platform}-${process.arch}`;
     let nativeDir: string | undefined;
-    // These are the same executable/argv ancestor roots used by SDK 1.0.39's
-    // vendored-helper resolver. The probe's workspace is outside those roots.
     for (const entry of [process.argv[1], process.execPath]) {
       if (!entry) continue;
       let current = dirname(resolve(entry));
@@ -52,7 +49,6 @@ export async function probeCursorNatives(): Promise<void> {
 
     const platform = await createAgentPlatform({ localStore: new JsonlLocalAgentStore(join(owned, "store")), workspaceRef: owned });
     release = await platform.prewarmLocalWorkspace({
-      // Explicitly empty; prewarm does not use the SDK's saved-auth fallback.
       apiKey: "", tools: ["mcp"], disallowedTools: ["task"], agents: {}, mcpServers: {},
       local: { cwd: owned, settingSources: [], enableAgentRetries: false },
     });

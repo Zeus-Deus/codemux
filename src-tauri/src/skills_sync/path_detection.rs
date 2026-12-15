@@ -1,37 +1,5 @@
-// Skills sync — provider + scope detection from a filesystem path.
-//
-// The sync engine syncs **user-authored skills only**, never plugin or
-// project skills. This module is the source of truth for "is this
-// path syncable?" — the push pipeline calls `detect_skill_path` and
-// skips anything that comes back `is_syncable=false`.
-//
-// Locked decision: the canonical local destination after pull is
-// always `~/.codemux/skills/<name>/SKILL.md`, regardless of which
-// provider's path the skill originally came from. The original
-// provider stays as plaintext metadata server-side and in the local
-// mapping table, but the file lives at one well-known place on the
-// receiving device. `destination_path_after_pull` enforces this.
-
 use std::path::{Path, PathBuf};
 
-/// Outcome of a path classification.
-///
-/// `provider` is the lowercase provider tag the wire format uses
-/// (mirrors `crate::skills::SkillProvider::serialize` output). It is
-/// preserved verbatim across the sync boundary so a skill that
-/// originated in Claude on one device shows up tagged as `"claude"`
-/// on every other device, even after the file ends up at the
-/// canonical `~/.codemux/skills/` location.
-///
-/// `scope` mirrors `crate::skills::SkillScope` and is currently
-/// always `"user"` for syncable paths. The `"project"` scope is
-/// reserved for Step 10.5 (project-scoped sync); v1 leaves the field
-/// in place so the schema doesn't need a breaking migration when
-/// 10.5 lands.
-///
-/// `is_syncable=false` is the kill switch — the push pipeline drops
-/// these paths silently. It covers plugin skills, project skills (for
-/// now), and anything that doesn't match a known provider layout.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillPathInfo {
     pub provider: String,
@@ -39,28 +7,15 @@ pub struct SkillPathInfo {
     pub is_syncable: bool,
 }
 
-/// Classify a SKILL.md path. Returns `None` if the path doesn't fit
-/// any known skill layout (not under any provider's user-skill
-/// directory and not in a project's `.codemux/skills/`). `None` is
-/// **not** the same as `is_syncable=false`: a `None` path is unknown
-/// and gets dropped by the caller, while a `Some(_, false)` path is
-/// recognized but deliberately excluded from sync.
 pub fn detect_skill_path(path: &Path, home: &Path) -> Option<SkillPathInfo> {
     detect_with_project_root(path, home, None)
 }
 
-/// Variant that lets the caller indicate which directory is the
-/// active project root. Useful for tests and for when the sync
-/// engine's owner already knows the workspace folder.
 pub fn detect_with_project_root(
     path: &Path,
     home: &Path,
     project_root: Option<&Path>,
 ) -> Option<SkillPathInfo> {
-    // Each known user-scope provider has a fixed directory under
-    // `$HOME`. The path is syncable iff it's underneath one of those
-    // AND the relative remainder looks like `<name>/SKILL.md` (the
-    // standard skill layout).
     for (subdir, provider) in USER_SCOPE_PROVIDERS {
         let root = home.join(subdir);
         if let Ok(rel) = path.strip_prefix(&root) {
@@ -74,8 +29,6 @@ pub fn detect_with_project_root(
         }
     }
 
-    // Project-scope: deferred to Step 10.5. Recognize the layout but
-    // mark non-syncable so the v1 pipeline skips cleanly.
     if let Some(root) = project_root {
         for subdir in PROJECT_SCOPE_SUBDIRS {
             let project_skills_root = root.join(subdir);
@@ -91,31 +44,13 @@ pub fn detect_with_project_root(
         }
     }
 
-    // Plugin skills live wherever the host installed them — we can't
-    // enumerate them by path prefix the way we do for user/project.
-    // The sync engine's caller already filters by enumeration source
-    // (only `enumerate_scan_paths().user_paths` are walked for sync),
-    // so reaching this branch means the path is genuinely unknown to
-    // us. Return `None` so the caller drops it.
     None
 }
 
-/// Where a freshly-pulled skill lives on disk. Always
-/// `~/.codemux/skills/<name>/SKILL.md`, regardless of which
-/// provider's path the skill originated from. The pull pipeline
-/// uses this to write decrypted skills; the file watcher's
-/// "currently-writing" guard uses it to avoid an echo loop.
-///
-/// Callers check [`is_skill_dir_name`] first: the name comes from the
-/// server, and joining a `../x` or an absolute path here would write
-/// outside the skills root.
 pub fn destination_path_after_pull(name: &str, home: &Path) -> PathBuf {
     home.join(".codemux/skills").join(name).join("SKILL.md")
 }
 
-/// The user-scope skill root (`~/.claude/skills`, `~/.codemux/skills`, …)
-/// that `path` is a `<name>/SKILL.md` under, if any. Remote writes are
-/// confined to it.
 pub fn user_skill_root_for(path: &Path, home: &Path) -> Option<PathBuf> {
     USER_SCOPE_PROVIDERS.iter().find_map(|(subdir, _)| {
         let root = home.join(subdir);
@@ -124,11 +59,6 @@ pub fn user_skill_root_for(path: &Path, home: &Path) -> Option<PathBuf> {
     })
 }
 
-/// Whether `name` can name a skill's own directory: exactly one ordinary
-/// path component, so it can never climb out of, or replace, the skills
-/// root. Names otherwise stay as free-form as the directories they come
-/// from (other tools allow capitals, `_`, spaces), within what every
-/// platform's file system accepts.
 pub fn is_skill_dir_name(name: &str) -> bool {
     use std::path::Component;
     // The name must work as a folder on every device the account syncs to,
@@ -146,8 +76,6 @@ pub fn is_skill_dir_name(name: &str) -> bool {
     matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
 }
 
-/// `CON`, `nul.txt`, `COM1`, `LPT²` and the like, which Windows reserves
-/// whatever the extension or case.
 fn is_windows_device_name(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or(name).trim_end().to_ascii_uppercase();
     if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
@@ -159,9 +87,6 @@ fn is_windows_device_name(name: &str) -> bool {
     let mut chars = digit.chars();
     matches!((chars.next(), chars.next()), (Some('1'..='9' | '¹' | '²' | '³'), None))
 }
-
-// ────────────────────────────────────────────────────────────────
-// Internal lookup tables.
 
 /// User-scope skill roots. Order matters only for diagnostic
 /// messages — paths are mutually disjoint by construction.
@@ -180,10 +105,6 @@ const USER_SCOPE_PROVIDERS: &[(&str, &str)] = &[
     (".config/opencode/skills", "opencode"),
 ];
 
-/// Subdirectories searched relative to a project root. Each one
-/// corresponds to the same provider as the user-scope variant —
-/// `.claude/skills` under home is Claude-user; `.claude/skills`
-/// under a project root is Claude-project.
 const PROJECT_SCOPE_SUBDIRS: &[&str] = &[
     ".codemux/skills",
     ".claude/skills",
@@ -202,10 +123,6 @@ fn provider_from_project_subdir(subdir: &str) -> &'static str {
     }
 }
 
-/// True when the relative path looks like `<name>/SKILL.md`. Allows
-/// any non-empty single path component as the name; rejects deeper
-/// nesting (the skill layout is exactly one directory deep) and
-/// non-SKILL.md filenames.
 fn is_skill_md_layout(rel: &Path) -> bool {
     let mut comps = rel.components();
     let _name = match comps.next() {
@@ -242,8 +159,6 @@ mod tests {
             .to_string()
     }
 
-    // ── User-scope detection ───────────────────────────────────
-
     #[test]
     fn user_paths_are_syncable_per_provider() {
         let home = fake_home();
@@ -260,12 +175,6 @@ mod tests {
         }
     }
 
-    /// The push pipeline walks `skills::paths::enumerate_scan_paths` and
-    /// classifies each hit through `detect_skill_path`. A root that the
-    /// scanner knows but this table doesn't is classified `None` and
-    /// dropped from sync without a diagnostic — which is how
-    /// `~/.agents/skills` and `~/.config/opencode/skills` went missing.
-    /// Fail loudly here instead of silently there.
     #[test]
     fn user_scope_table_covers_every_scan_root() {
         let home = fake_home();
@@ -320,8 +229,6 @@ mod tests {
         }
     }
 
-    // ── Project-scope detection (recognized but not syncable in v1) ──
-
     #[test]
     fn project_paths_are_recognized_but_not_syncable() {
         let home = fake_home();
@@ -340,17 +247,13 @@ mod tests {
             PathBuf::from("/usr/share/somecli-plugin/skills/p/SKILL.md"),
             PathBuf::from("/tmp/random/file.txt"),
             home.clone(),
-            // Two levels deep is not the single-directory skill layout.
             home.join(".codemux/skills/foo/sub/SKILL.md"),
             home.join(".codemux/skills/foo/README.md"),
-            // No name directory: a malformed skill.
             home.join(".codemux/skills/SKILL.md"),
         ] {
             assert!(detect_skill_path(&path, &home).is_none(), "{}", path.display());
         }
     }
-
-    // ── Destination path ───────────────────────────────────────
 
     #[test]
     fn destination_is_canonical_codemux_skills_root() {
@@ -377,9 +280,6 @@ mod tests {
 
     #[test]
     fn destination_does_not_use_origin_provider() {
-        // Even if the original skill came from Claude, the
-        // destination on the receiving device is always under
-        // ~/.codemux/skills/. Origin survives only as metadata.
         let home = fake_home();
         let dest = destination_path_after_pull("from-claude", &home);
         assert!(dest.starts_with(home.join(".codemux/skills")));

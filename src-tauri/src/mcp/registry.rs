@@ -54,10 +54,8 @@ tokio::task_local! {
     static BEFORE_PROJECT_ADMISSION_GATE: (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
 }
 
-/// Tauri event the frontend listens to for live status updates.
 pub const MCP_STATUS_CHANGED_EVENT: &str = "mcp-status-changed";
 
-/// One row's runtime state, cheap to clone for events / list queries.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpServerRuntime {
@@ -88,9 +86,6 @@ impl McpServerRuntime {
     }
 }
 
-/// Runtime bookkeeping is not part of a discovered server definition. A
-/// settled failure is reusable only while the executable, credentials, scope,
-/// and every other effective setting still match discovery.
 fn same_prime_definition(existing: &McpServerConfig, discovered: &McpServerConfig) -> bool {
     fn effective_raw(raw: &Value) -> Option<serde_json::Map<String, Value>> {
         let Value::Object(fields) = raw else { return None };
@@ -136,51 +131,28 @@ struct StartupRetryState {
     next_cycle: Instant,
 }
 
-/// Process-wide registry of MCP children. Stored as Tauri managed state
-/// (`tauri::Manager::manage`) so commands can reach it via
-/// `State<'_, McpRegistry>`. `Clone` is cheap (Arc bump) — used by the
-/// Tauri Exit handler to take an owned handle into the shutdown future.
-///
-/// The `status_tx` broadcaster fans every status transition out to
-/// in-process subscribers. The Claude adapter uses this to push
-/// `update-mcp-tools` to live SDK sessions when an MCP server starts
-/// or stops mid-chat (Stage 4 dynamic refresh). The Tauri event
-/// emission (`mcp-status-changed`) is independent — frontend
-/// subscribers go through that channel.
 #[derive(Clone)]
 pub struct McpRegistry {
     inner: Arc<Mutex<RegistryInner>>,
     status_tx: broadcast::Sender<McpServerRuntime>,
-    /// Coalesces concurrent config discovery for chat priming. Plugin
-    /// registration and shutdown use independent per-server locks.
     prime_lock: Arc<Mutex<()>>,
     /// Serializes project approval checks and start reservations with revocation
     /// across server ids (including the same definition in another worktree).
     project_approval_lock: Arc<Mutex<()>>,
     lifecycle: Arc<std::sync::Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>>,
-    /// Lazily-started authenticated loopback gateway shared by provider
-    /// adapters that need a remote MCP URL (OpenCode and future providers).
     gateway: Arc<OnceCell<Arc<super::gateway::McpGatewayRuntime>>>,
     native_delegation: Arc<std::sync::Mutex<Option<NativeDelegationHandler>>>,
-    /// Tools Codemux serves itself, in-process, to its own Claude and Codex
-    /// chats and authenticated gateway sessions (see [`HostTools`]). Set once at startup.
     host: Arc<std::sync::OnceLock<Arc<dyn HostTools>>>,
     plugin_epoch: Arc<std::sync::atomic::AtomicU64>,
     activity: Arc<std::sync::OnceLock<Arc<dyn Fn(PluginMcpActivity) + Send + Sync>>>,
 }
 
-/// The chat calling a host tool, as identified by the adapter session that
-/// received the call. Nothing in it comes from the model's arguments, so a
-/// tool can trust it for permission and ownership checks.
 #[derive(Debug, Clone)]
 pub struct HostCaller {
     pub control: Option<crate::agent_control::ControlCaller>,
     pub thread_id: String,
     pub provider: crate::agent_provider::ProviderKind,
-    /// Owning workspace of the session's chat pane, when it has one.
     pub workspace_id: Option<String>,
-    /// Claude: the session's live mode. Codex: the mode its session started
-    /// with, since Codex cannot change mode mid-session.
     pub permission_mode: Option<String>,
 }
 
@@ -191,15 +163,11 @@ pub struct HostCaller {
 /// the calling chat. Session adapters and authenticated per-chat gateway
 /// credentials list and call these through the native route.
 pub trait HostTools: Send + Sync {
-    /// Tools to offer `caller`, already prefixed like registry tools.
     fn tools_for(&self, caller: &HostCaller) -> Vec<McpTool>;
     fn call_async<'a>(&'a self, caller: &'a HostCaller, name: &'a str, args: &'a Value, call_id: Option<&'a str>, run_id: Option<&'a str>) -> std::pin::Pin<Box<dyn std::future::Future<Output=Option<Value>> + Send + 'a>> {
         let _=(call_id,run_id);
         Box::pin(async move {self.call(caller,name,args)})
     }
-    /// Answer a call as an MCP `tools/call` result (`content` + `isError`),
-    /// or `None` when `prefixed_name` is not a host tool. This synchronous
-    /// fallback must never wait on a provider; native adapters use `call_async`.
     fn call(
         &self,
         caller: &HostCaller,
@@ -208,7 +176,6 @@ pub trait HostTools: Send + Sync {
     ) -> Option<serde_json::Value>;
 }
 
-/// One registry slot serves each independent in-process host tool owner.
 pub struct CompositeHostTools(pub Vec<Arc<dyn HostTools>>);
 
 impl HostTools for CompositeHostTools {
@@ -253,9 +220,6 @@ impl McpRegistry {
         discover_configs(project_root)
     }
 
-    /// A retry may use its captured definition only while that definition is
-    /// still enabled in the same discovery scope. Read the files again after
-    /// the backoff, while the server lifecycle lock is held.
     async fn retry_definition_is_current(
         &self,
         config: &McpServerConfig,
@@ -282,9 +246,6 @@ impl McpRegistry {
         current
     }
 
-    /// A saved Codex catalog may be compared against the live tools while a
-    /// failed server is recovering. A mismatch must wait for that server's
-    /// next settled catalog instead of starting a replacement thread.
     pub async fn has_visible_startup_retry(&self, project: Option<&McpProjectScope>) -> bool {
         let inner = self.inner.lock().await;
         inner.startup_retries.values().any(|retry| {
@@ -292,22 +253,14 @@ impl McpRegistry {
         })
     }
 
-    /// Changes whenever a startup retry begins, including one that has
-    /// already finished. A Codex resume compares it around its tool snapshot.
     pub async fn startup_retry_revision(&self) -> u64 {
         self.inner.lock().await.startup_retry_revision
     }
 
-    /// Cheap clone of the registry handle. Exit-handler shorthand.
     pub fn clone_handle(&self) -> Self {
         self.clone()
     }
 
-    /// Subscribe to the in-process status broadcaster. Each transition
-    /// (Discovered → Starting → Running / Errored / Stopped) yields
-    /// one `McpServerRuntime` row. The Claude adapter uses this to
-    /// push fresh tool snapshots to live SDK sessions for dynamic
-    /// refresh.
     pub fn subscribe_status(&self) -> broadcast::Receiver<McpServerRuntime> {
         self.status_tx.subscribe()
     }
@@ -318,22 +271,10 @@ struct RegistryInner {
     watchers: HashMap<String, tokio::task::AbortHandle>,
     cancel_calls: HashMap<String, tokio::sync::watch::Sender<bool>>,
     calls_in_flight: HashMap<String, Arc<plugin::CallTracker>>,
-    /// Keyed by `McpServerConfig.id`. Codemux's hardcoded row is also
-    /// in here under `"codemux-self"` once spawned.
     handles: HashMap<String, McpServerHandle>,
     startup_retries: HashMap<String, StartupRetryState>,
-    /// Bumped whenever a startup retry begins. A retry can start and settle
-    /// between two `has_visible_startup_retry` checks; comparing this
-    /// revision across them reveals it.
     startup_retry_revision: u64,
-    /// Mirror of the frontend zustand `disabledIds` — written by
-    /// `set_disabled_ids` whenever the store changes. Disabled servers
-    /// are skipped during `prime_for_chat` and stopped if currently
-    /// running.
     disabled_ids: HashSet<String>,
-    /// Native config sources discovered in each checkout. A merged global
-    /// handle may also appear in a checkout's Claude-local or project file;
-    /// that native source must hide the handle only in that checkout.
     native_scoped_sources: HashMap<PathBuf, HashSet<(String, McpConfigSource)>>,
     #[cfg(test)]
     prime_configs_for_test: Option<Vec<McpServerConfig>>,
@@ -341,10 +282,6 @@ struct RegistryInner {
 
 impl Default for McpRegistry {
     fn default() -> Self {
-        // Capacity 256: status events are bursty (one per server during
-        // a prime cycle). Subscribers (`ClaudeSession::on_mcp_status`)
-        // re-collect tools on each event so dropping a Lagged frame is
-        // a recoverable no-op.
         let (status_tx, _) = broadcast::channel(256);
         Self {
             inner: Arc::new(Mutex::new(RegistryInner {
@@ -373,8 +310,6 @@ impl Default for McpRegistry {
     }
 }
 
-/// The legacy self tools a chat below full access may still call: they read,
-/// or (remote delegation) are granted per host.
 pub(crate) const RELAY_READ_TOOLS: [&str; 26] = [
     "browser_snapshot", "browser_accessibility_snapshot", "browser_screenshot", "browser_console_logs", "browser_get_styles", "browser_viewport_presets", "browser_wait",
     "app_status", "pane_list", "port_list",
@@ -383,8 +318,6 @@ pub(crate) const RELAY_READ_TOOLS: [&str; 26] = [
     "issue_list", "issue_get", "preset_list", "delegation_targets", "delegate_remote_task",
 ];
 
-/// Full-access native callers retain the base self-server catalog.
-/// Provider adapters apply the same predicate to discovery and dispatch.
 pub(crate) fn native_relay_allowed(raw:&str, full_access:bool)->bool {
     full_access || RELAY_READ_TOOLS.contains(&raw)
 }
@@ -481,8 +414,6 @@ impl McpRegistry {
                 .unwrap()
                 .clone()
                 .ok_or("Native delegation coordinator is unavailable")?;
-            // Keep the coordinator/Tauri command stable while giving remote MCP
-            // launch a distinct identity from the local delegate_task host tool.
             let command = raw.as_str();
             let value = handler(actor, command.into(), arguments, call_id).await?;
             return Ok(serde_json::json!({"content":[{"type":"text","text":value.to_string()}]}));
@@ -501,9 +432,6 @@ impl McpRegistry {
         Self::default()
     }
 
-    /// The gateway connection for one chat (`key` is its thread id): a token
-    /// of its own that tells the gateway the chat's workspace and which
-    /// sources its agent already loads.
     pub async fn gateway_chat_connection(
         &self,
         key: &str,
@@ -512,14 +440,10 @@ impl McpRegistry {
         Ok(self.gateway().await?.chat_connection(key, caller))
     }
 
-    /// The gateway if it is already running; never starts it.
     pub fn started_gateway(&self) -> Option<Arc<super::gateway::McpGatewayRuntime>> {
         self.gateway.get().cloned()
     }
 
-    /// The process-wide gateway, started on first use. For callers that must
-    /// issue a chat connection synchronously, inside their own critical
-    /// section.
     pub async fn gateway_runtime(&self) -> Result<Arc<super::gateway::McpGatewayRuntime>, String> {
         self.gateway().await.cloned()
     }
@@ -533,15 +457,10 @@ impl McpRegistry {
             .await
     }
 
-    /// Install the process-wide host tools. Only the first call wins; every
-    /// clone of this registry (one per provider adapter) sees it.
     pub fn set_host_tools(&self, tools: Arc<dyn HostTools>) {
         let _ = self.host.set(tools);
     }
 
-    /// Host tools to offer `caller`. Empty until [`set_host_tools`] runs.
-    ///
-    /// [`set_host_tools`]: Self::set_host_tools
     pub fn host_tools(&self, caller: &HostCaller) -> Vec<McpTool> {
         self.host
             .get()
@@ -559,8 +478,6 @@ impl McpRegistry {
         })
     }
 
-    /// Answer `prefixed_name` if it is a host tool; `None` means "not mine,
-    /// dispatch it to the MCP children as usual".
     pub fn host_call(
         &self,
         caller: &HostCaller,
@@ -591,7 +508,6 @@ impl McpRegistry {
         if name == "mcp__codemux__delegate_task" {
             return Some(serde_json::json!({"content":[{"type":"text","text":"Native caller runtime/turn authority was revoked"}],"isError":true}));
         }
-        // Adapters that do not name the turn (Claude) still have the actor's.
         let actor_turn = actor
             .filter(|_| run_id.is_none())
             .and_then(|actor| actor.permit.identity().ok())
@@ -600,9 +516,6 @@ impl McpRegistry {
         self.host.get()?.call_async(caller, name, args, call_id, run_id).await
     }
 
-    /// Tell live sessions to re-collect their tool lists because the host
-    /// tool surface changed (e.g. a setting that gates it flipped). Rides the
-    /// in-process status bus only — the Settings UI has no row for it.
     pub fn notify_host_tools_changed(&self) {
         let row = McpServerRuntime {
             id: "codemux-host".to_string(),
@@ -616,9 +529,6 @@ impl McpRegistry {
         let _ = self.status_tx.send(row);
     }
 
-    /// Mirror the frontend's disabled-set into the registry. The next
-    /// `prime_for_chat` call respects it; servers currently running but
-    /// just-disabled get stopped.
     pub async fn set_disabled_ids<R: Runtime>(
         &self,
         app: Option<&AppHandle<R>>,
@@ -637,7 +547,6 @@ impl McpRegistry {
                 .collect::<Vec<_>>();
             inner.startup_retries.retain(|id, _| !next.contains(id));
             inner.disabled_ids = next;
-            // Codemux self can't be disabled.
             inner.disabled_ids.remove("codemux-self");
             for (id, handle) in inner.handles.iter() {
                 if inner.disabled_ids.contains(id)
@@ -671,7 +580,6 @@ impl McpRegistry {
             .collect()
     }
 
-    /// Whether a server id is currently in the disabled set.
     pub async fn is_disabled(&self, id: &str) -> bool {
         let inner = self.inner.lock().await;
         inner.disabled_ids.contains(id)
@@ -688,9 +596,6 @@ impl McpRegistry {
         lock
     }
 
-    /// Start the given config if not already running. Idempotent: a
-    /// second call against an already-running id is a no-op. Emits
-    /// `mcp-status-changed` on every transition.
     pub async fn ensure_started<R: Runtime>(
         &self,
         app: Option<&AppHandle<R>>,
@@ -755,8 +660,6 @@ impl McpRegistry {
             }
         }
 
-        // Codemux self is always-on regardless of disabled set; everyone
-        // else respects the user's toggle.
         if id != "codemux-self" {
             let inner = self.inner.lock().await;
             if inner.disabled_ids.contains(&id) {
@@ -775,9 +678,6 @@ impl McpRegistry {
             }
         }
 
-        // A server from the project's own files waits for the user's
-        // approval of this exact definition. Every start path (chat prime,
-        // Settings, start by id, restart) arrives here.
         let fingerprint = super::project_trust::fingerprint(&config);
         let approval_guard = if fingerprint.is_some() {
             Some(self.project_approval_lock.lock().await)
@@ -808,8 +708,6 @@ impl McpRegistry {
             }
         }
 
-        // Reserve the generation under one lock; stop/unregister can revoke
-        // it while the handshake is in flight without resurrecting a child.
         let generation = uuid::Uuid::new_v4().to_string();
         config
             .raw
@@ -989,8 +887,6 @@ impl McpRegistry {
             };
             (h.config.clone(), h.child.clone(), h.remote.clone())
         };
-        // Subscribe before the reconciliation fetch: notifications during
-        // initialize/list, before registry installation, cannot leave stale tools.
         let mut notifications = if let Some(child) = child.as_ref() {
             child.notifications()
         } else if let Some(remote) = remote.as_ref() {
@@ -1008,7 +904,6 @@ impl McpRegistry {
                 })
                 .abort_handle()
             });
-            // An abort-on-drop guard also cancels HTTP GET on unregister/restart.
             struct StreamGuard(Option<tokio::task::AbortHandle>);
             impl Drop for StreamGuard {
                 fn drop(&mut self) {
@@ -1022,8 +917,6 @@ impl McpRegistry {
             loop {
                 let mut stream_error = None;
                 let mut new_catalog_change = true;
-                // Stdio needs an immediate race-closing fetch. HTTP reconciles
-                // only after a real GET stream opens or a session is renewed.
                 if !reconcile_now {
                     loop {
                         match notifications.recv().await {
@@ -1132,8 +1025,6 @@ impl McpRegistry {
         }
     }
 
-    /// Stop a server (graceful EOF then kill, 2s budget) and mark it
-    /// Stopped. Idempotent: stopping an already-stopped server is fine.
     pub async fn stop_server<R: Runtime>(
         &self,
         app: Option<&AppHandle<R>>,
@@ -1200,8 +1091,6 @@ impl McpRegistry {
         result.map(|_| row)
     }
 
-    /// Stop then re-start. Used by the manual "Restart" affordance for
-    /// servers in `Errored` state.
     pub async fn restart_server<R: Runtime>(
         &self,
         app: Option<&AppHandle<R>>,
@@ -1218,9 +1107,6 @@ impl McpRegistry {
         Ok(self.ensure_started(app, config).await)
     }
 
-    /// Approve a project-defined server the user reviewed in Settings, then
-    /// start it. `fingerprint` is the one its `NeedsApproval` row showed, so
-    /// a definition that changed after the user looked is not approved.
     pub async fn approve_project_server<R: Runtime>(
         &self,
         app: &AppHandle<R>,
@@ -1249,8 +1135,6 @@ impl McpRegistry {
         self.approve_definition(app, config, fingerprint).await
     }
 
-    /// Approve `config`, a definition the user reviewed as `fingerprint`
-    /// (in Settings or with `codemux mcp-approve` on the host), then start it.
     pub async fn approve_definition<R: Runtime>(
         &self,
         app: &AppHandle<R>,
@@ -1266,17 +1150,12 @@ impl McpRegistry {
         Ok(self.ensure_started(Some(app), config).await)
     }
 
-    /// Forget the approval of `fingerprint` and stop every server running
-    /// that definition; they wait for approval again. Returns whether an
-    /// approval was recorded.
     pub async fn revoke_project_approval<R: Runtime>(
         &self,
         app: &AppHandle<R>,
         fingerprint: &str,
     ) -> Result<bool, String> {
         let approval_guard = self.project_approval_lock.lock().await;
-        // The transport takes this same lock before admitting each HTTP
-        // request. A failed delete leaves both approval and starts intact.
         let revoked = super::project_trust::revoke_approval(app, fingerprint)?;
         let configs: Vec<McpServerConfig> = {
             let inner = self.inner.lock().await;
@@ -1288,8 +1167,6 @@ impl McpRegistry {
                 })
                 .map(|handle| handle.config.clone())
                 .collect();
-            // Close every in-flight reservation before releasing approval
-            // admission, including startup retries and notification requests.
             for config in &configs {
                 if let Some(cancel) = inner.cancel_calls.get(&config.id) {
                     cancel.send_replace(true);
@@ -1305,9 +1182,6 @@ impl McpRegistry {
         Ok(revoked)
     }
 
-    /// Retry only failures from initial startup, after the current chat has
-    /// made its catalog decision. One worker owns each definition; repeated
-    /// resume attempts cannot start another handshake or reset its backoff.
     async fn schedule_startup_retry<R: Runtime>(
         &self,
         app: Option<&AppHandle<R>>,
@@ -1399,26 +1273,11 @@ impl McpRegistry {
         });
     }
 
-    /// Spawn every enabled (non-disabled) MCP server discovered for the
-    /// given project root, plus Codemux's own hardcoded entry. Errors
-    /// per server are surfaced as `Errored` rows rather than failing
-    /// the whole prime. Servers from the project's own files that the
-    /// user has not approved become `NeedsApproval` rows instead.
-    ///
-    /// Used by:
-    ///   1. `agent_chat_start_session` — first chat session triggers spawn.
-    ///   2. Settings → MCP Servers mount — so users can inspect status.
-    /// Returns false only while a discovered server has not reached a
-    /// terminal state; a failed server has a settled, empty tool surface.
     pub async fn prime_for_chat<R: Runtime>(
         &self,
         app: Option<&AppHandle<R>>,
         project_root: Option<&std::path::Path>,
     ) -> bool {
-        // Serialize concurrent primes so a warm-up prime and the
-        // start-session backstop prime can't double-spawn the same child
-        // (see `prime_lock`). The second waiter finds every server already
-        // `Starting`/`Running` and no-ops through `ensure_started`.
         let _prime_guard = self.prime_lock.lock().await;
         let configs = self.prime_discovery(project_root).await;
         let stale_retries = {
@@ -1453,9 +1312,6 @@ impl McpRegistry {
             } else {
                 None
             };
-            // A failed handshake leaves no tools. Do not start the same
-            // definition again on every chat retry; explicit Restart and a
-            // changed definition still take the normal start path.
             let row = match settled_failure {
                 Some(row) => row,
                 None => self.ensure_started(app, cfg.clone()).await,
@@ -1463,9 +1319,6 @@ impl McpRegistry {
             if !disabled && approved && matches!(row.status, McpServerStatus::Errored { .. }) {
                 self.schedule_startup_retry(app, &cfg, project_root).await;
             }
-            // A previous prime may still be discovering this server. Terminal
-            // failures are settled: the adapter's catalog hash decides
-            // whether their absent tools change a saved Codex thread.
             let recovering = if matches!(row.status, McpServerStatus::Starting) {
                 let inner = self.inner.lock().await;
                 inner.startup_retries.get(&cfg.id).is_some_and(|retry| {
@@ -1556,11 +1409,6 @@ impl McpRegistry {
         }
     }
 
-    /// Snapshot of every server's runtime row. Used by the
-    /// `get_mcp_runtime_status` Tauri command for the Settings UI.
-    /// Includes `Discovered` rows for configs the registry has seen
-    /// (via prior calls) but not yet spawned, and any error rows still
-    /// retained from earlier attempts.
     pub async fn list_runtime(&self) -> Vec<McpServerRuntime> {
         let inner = self.inner.lock().await;
         let mut out: Vec<McpServerRuntime> = inner
@@ -1572,15 +1420,10 @@ impl McpRegistry {
         out
     }
 
-    /// Global running tools, without a count cap. Sessions use
-    /// `list_tools_for_workspace` with their fixed project scope.
     pub async fn list_all_tools(&self) -> Vec<McpTool> {
         self.list_all_tools_excluding_sources(&[]).await
     }
 
-    /// Running tools except servers already native to `source`. This lets a
-    /// provider keep its own authenticated/native MCPs while Codemux injects
-    /// only the tools it would otherwise be missing.
     pub async fn list_all_tools_excluding_source(&self, source: McpConfigSource) -> Vec<McpTool> {
         self.list_all_tools_excluding_sources(&[source]).await
     }
@@ -1622,9 +1465,6 @@ impl McpRegistry {
                         native.contains(&(handle.config.id.clone(), *source))
                     })
                 });
-            // The primary scoped handle is already restricted by
-            // visible_in_project. A secondary scoped source on a global
-            // handle is native only where that source was discovered.
             let provider_native = native_here || handle.config.sources.iter().any(|source| {
                 sources.contains(source)
                     && ((!super::is_project_source(*source)
@@ -1661,9 +1501,6 @@ impl McpRegistry {
             .handles
             .insert(handle.config.id.clone(), handle);
     }
-    /// Stage a running server with a single tool, for tests in sibling
-    /// modules (the gateway) that need a populated registry without
-    /// spawning real MCP children.
     #[cfg(test)]
     pub(crate) async fn insert_running_server_for_test(
         &self,
@@ -1712,8 +1549,6 @@ impl McpRegistry {
         self.inner.lock().await.handles.insert(id.into(), handle);
     }
 
-    /// Every tool registered by `server_id`. Used by the Settings
-    /// tool-list modal to show a server's full surface.
     pub async fn list_tools_for_server(&self, server_id: &str) -> Vec<McpTool> {
         let inner = self.inner.lock().await;
         inner
@@ -1723,9 +1558,6 @@ impl McpRegistry {
             .unwrap_or_default()
     }
 
-    /// Look up the (server-id, raw-tool-name) pair from a prefixed
-    /// name. Stage 3 uses this to dispatch `tools/call` to the right
-    /// child. Returns `None` for unknown names.
     pub async fn resolve_tool(&self, prefixed_name: &str) -> Option<(String, String)> {
         let inner = self.inner.lock().await;
         for handle in inner.handles.values() {
@@ -1824,9 +1656,6 @@ impl McpRegistry {
                                 handle.config.name
                             ));
                         }
-                        // Only the built-in server understands the
-                        // `_meta` workspace tag; the Codemux source is
-                        // its marker (see `codemux_self_config`).
                         let is_self = handle
                             .config
                             .sources
@@ -1876,9 +1705,6 @@ impl McpRegistry {
             }
         };
 
-        // This relay has provider identity only, never a local controller or
-        // connector grant. In particular a persisted Codex dynamic tool can
-        // outlive its catalog. Omission alone is not an authority boundary.
         if is_codemux_self && crate::agent_control::registry::relay_refuses(&raw_name) {
             return Err("provider_control_denied: native controller tools are not available through provider MCP relays".into());
         }
@@ -1935,8 +1761,6 @@ impl McpRegistry {
             out
         };
 
-        // Kick off shutdowns in parallel — each has its own 2-second
-        // budget so the worst case is ~2s regardless of count.
         let mut tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
         for c in children {
             tasks.push(tokio::spawn(async move {
@@ -1949,12 +1773,6 @@ impl McpRegistry {
     }
 }
 
-/// Build the `tools/call` params for a registry dispatch. The caller's
-/// workspace id rides in `_meta` (MCP's per-request metadata channel)
-/// under a namespaced key, and ONLY for the built-in codemux server —
-/// third-party servers must keep receiving the exact `{name, arguments}`
-/// shape they got before, so a stray `_meta` cannot confuse a strict
-/// implementation.
 fn tool_call_params(
     raw_name: &str,
     arguments: serde_json::Value,
@@ -1989,9 +1807,6 @@ fn emit_status_with_bus<R: Runtime>(
     let _ = bus.send(row.clone());
 }
 
-/// Wall-clock now in epoch-ms. Lifted out of `runtime.rs::now_ms`
-/// because that function is module-private; we keep a local copy here
-/// rather than widen the visibility for one call.
 fn now_ms() -> i64 {
     use std::time::{SystemTime, UNIX_EPOCH};
     SystemTime::now()
@@ -2016,12 +1831,6 @@ fn visible_in_project(config: &McpServerConfig, project: Option<&McpProjectScope
         && config.checkout_root.as_ref() == Some(&project.checkout)
 }
 
-/// Walk the configured MCP files for a project root and produce a flat
-/// `Vec<McpServerConfig>` suitable for spawning. Identical definitions from
-/// multiple providers are deduplicated before launch so Codemux owns one
-/// child/connection and one stable tool namespace for all adapters.
-/// Project-sourced entries carry the project root their approval is keyed
-/// by (see [`super::project_trust::approval_root`]).
 pub(crate) fn discover_configs(project_root: Option<&std::path::Path>) -> Vec<McpServerConfig> {
     discover_configs_with_home(project_root, dirs::home_dir().as_deref())
 }
@@ -2033,7 +1842,6 @@ fn discover_configs_with_home(
     let mut out: Vec<McpServerConfig> = vec![codemux_self_config()];
 
     let project_path: Option<PathBuf> = project_root.map(|p| p.to_path_buf());
-    // Resolved only when the project defines a server: it can ask Git.
     let approval_root = std::cell::OnceCell::new();
     let scan = enumerate_mcp_paths_with_home(project_path.as_deref(), home);
     let own = PathBuf::from(crate::mcp_server::codemux_mcp_command());
@@ -2054,9 +1862,6 @@ fn discover_configs_with_home(
         match parsed {
             Ok(parsed) => {
                 for mut srv in parsed {
-                    // Same filter as the list command: drop provider-written
-                    // Codemux entries, whatever their name, so we don't spawn
-                    // the built-in twice.
                     if srv.is_codemux_entry(&own) {
                         continue;
                     }
@@ -2084,11 +1889,6 @@ fn discover_configs_with_home(
     super::dedupe_servers(out)
 }
 
-/// Shared fixture for tests that need to observe the exact `tools/call`
-/// the registry sends to the built-in server: a mock HTTP MCP server
-/// registered under the `Codemux` source (the marker `dispatch_tool_call`
-/// keys the `_meta` workspace tag on), so the adapters' dispatch paths can
-/// assert on the outbound wire shape without spawning a real child.
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;
@@ -2123,10 +1923,6 @@ pub(crate) mod test_support {
         registry
     }
 
-    /// One mock `codemux-remote` server exposing a single `echo` tool. The
-    /// returned `Mock` is the `tools/call` expectation: it only matches a
-    /// request whose params carry `_meta[WORKSPACE_META_KEY] == workspace_id`,
-    /// so `assert_async` proves the tag reached the wire.
     pub(crate) async fn codemux_remote_server(
         workspace_id: &str,
     ) -> (mockito::ServerGuard, McpRegistry, mockito::Mock) {
@@ -2259,8 +2055,6 @@ mod tests {
         let registry = McpRegistry::new();
         registry.remember_native_scoped_sources(Some(first.path()), &first_configs).await;
         registry.remember_native_scoped_sources(Some(second.path()), &second_configs).await;
-        // The global handle may have started from the other checkout first,
-        // before this checkout's Claude-local source was discovered.
         let running_global = second_configs.iter().find(|config| config.name == "shared").unwrap().clone();
         let mut handle = McpServerHandle::discovered(running_global);
         handle.status = McpServerStatus::Running { tool_count: 1 };
@@ -2419,7 +2213,6 @@ mod tests {
                 )
                 .unwrap();
             let local = reg.host_tools(&caller);
-            // `suggest_tasks` is not behind the delegation setting.
             assert_eq!(
                 local
                     .iter()
@@ -2433,8 +2226,6 @@ mod tests {
                 .await;
             let local_names: HashSet<_> = local.iter().map(|tool| tool.prefixed_name.as_str()).collect();
             let remote_names: HashSet<_> = remote.iter().map(|tool| tool.prefixed_name.as_str()).collect();
-            // Task control is canonical for local and SSH tasks; the native
-            // adapters prefer these host schemas over the SSH-only versions.
             let shared: HashSet<_> = local_names.intersection(&remote_names).copied().collect();
             let expected_shared = if enabled {
                 HashSet::from(["mcp__codemux__task_status", "mcp__codemux__task_cancel"])
@@ -2498,7 +2289,6 @@ mod tests {
             .host_call(&caller, "mcp__codemux__echo", &serde_json::json!({}))
             .is_none());
 
-        // Installing through a clone reaches every other clone.
         reg.clone_handle().set_host_tools(Arc::new(EchoHost));
         let tools = reg.host_tools(&caller);
         assert_eq!(tools.len(), 1);
@@ -2510,7 +2300,6 @@ mod tests {
             .host_call(&caller, "mcp__codemux__other", &serde_json::json!({}))
             .is_none());
 
-        // The gateway / `codemux mcp` surfaces stay unaware of host tools.
         assert!(reg.list_all_tools().await.is_empty());
         assert!(reg
             .dispatch_tool_call("mcp__codemux__echo", serde_json::json!({}), None)
@@ -2562,7 +2351,6 @@ mod tests {
             .await
             .iter()
             .any(|t| t.name == "thread_launch"));
-        // Controller discovery itself and Settings retain the native catalog.
         assert!(crate::agent_control::registry::lookup("thread_launch").is_some());
         assert!(registry
             .list_tools_for_server("codemux-remote")
@@ -2616,8 +2404,6 @@ mod tests {
         let scheduled = reg.startup_retry_revision().await;
         assert_ne!(scheduled, before);
 
-        // Removing the definition ends the retry; the revision stays moved,
-        // so a resume that saw no active retry on either side still defers.
         reg.set_prime_configs_for_test(Vec::new()).await;
         tokio::time::sleep(Duration::from_secs(3)).await;
         assert!(!reg.inner.lock().await.startup_retries.contains_key(&cfg.id));
@@ -2633,8 +2419,6 @@ mod tests {
         assert!(reg.prime_for_chat(None::<&tauri::AppHandle<tauri::Wry>>, None).await);
         let generation = reg.inner.lock().await.handles[&cfg.id].config.raw["runtimeGeneration"].clone();
 
-        // No prime runs after the edit: the sleeping worker must re-read
-        // discovery itself before reserving another process.
         reg.set_prime_configs_for_test(Vec::new()).await;
         tokio::time::sleep(Duration::from_secs(3)).await;
         let inner = reg.inner.lock().await;
@@ -2680,9 +2464,6 @@ mod tests {
         let reg = McpRegistry::new();
         reg.set_prime_configs_for_test(vec![cfg]).await;
 
-        // The first initialize has no matching endpoint. The same config
-        // becomes available before the delayed retry, without a manual
-        // restart or a definition change.
         assert!(reg.prime_for_chat(None::<&tauri::AppHandle<tauri::Wry>>, None).await);
         assert!(matches!(reg.list_runtime().await[0].status, McpServerStatus::Errored { .. }));
         let initialize = server.mock("POST", "/mcp")
@@ -2756,7 +2537,6 @@ mod tests {
             assert_eq!(reg.inner.lock().await.handles[&cfg.id].config.raw["runtimeGeneration"], retried);
         }
 
-        // A user stop revokes the sleeping worker before its next attempt.
         reg.stop_server(None::<&tauri::AppHandle<tauri::Wry>>, &cfg.id).await.unwrap();
         tokio::time::sleep(Duration::from_secs(6)).await;
         assert!(matches!(reg.list_runtime().await[0].status, McpServerStatus::Stopped));
@@ -2795,7 +2575,6 @@ mod tests {
             .ensure_started(None::<&tauri::AppHandle<tauri::Wry>>, cfg)
             .await;
         assert!(matches!(row.status, McpServerStatus::Stopped));
-        // No handle should have been inserted because we short-circuited.
         let listed = reg.list_runtime().await;
         assert!(listed.iter().all(|r| r.id != "disabled-srv"));
     }
@@ -2809,15 +2588,12 @@ mod tests {
         )
         .await
         .unwrap();
-        // The set should ignore the codemux-self id.
         assert!(!reg.is_disabled("codemux-self").await);
     }
 
     #[tokio::test]
     async fn stop_server_sets_status_stopped() {
         let reg = McpRegistry::new();
-        // Inject an Errored handle directly so we don't have to pay the
-        // full spawn cost in this unit test.
         {
             let mut inner = reg.inner.lock().await;
             let mut h = McpServerHandle::discovered(make_config("x", "x", "/bin/true"));
@@ -2867,7 +2643,6 @@ mod tests {
             let mut inner = reg.inner.lock().await;
             let mut h = McpServerHandle::discovered(make_config("x", "x", "/bin/true"));
             h.status = McpServerStatus::Running { tool_count: 3 };
-            // No real child — shutdown_all gracefully handles None.
             inner.handles.insert("x".into(), h);
         }
         reg.shutdown_all().await;
@@ -3113,8 +2888,6 @@ mod tests {
         let params = tool_call_params("browser_navigate", serde_json::json!({}), true, None);
         assert!(params.get("_meta").is_none());
 
-        // A third-party server must see the exact pre-existing shape even
-        // when the caller supplied a workspace id.
         let params = tool_call_params("create_issue", serde_json::json!({}), false, Some("ws-42"));
         assert_eq!(
             params,
@@ -3124,10 +2897,6 @@ mod tests {
 
     #[tokio::test]
     async fn dispatch_tool_call_sends_workspace_meta_to_builtin_server() {
-        // The wire check for the whole chain: a dispatch with a workspace id
-        // against the built-in server must produce an outbound `tools/call`
-        // whose params carry `_meta[WORKSPACE_META_KEY]` — the mock only
-        // answers a request that has it.
         let (_server, reg, call) = super::test_support::codemux_remote_server("ws-42").await;
         let result = reg
             .dispatch_tool_call(
@@ -3157,7 +2926,6 @@ mod tests {
         {
             let mut inner = reg.inner.lock().await;
             let mut h = McpServerHandle::discovered(make_config("github", "github", "/bin/true"));
-            // Errored — has tools metadata but no live child.
             h.status = McpServerStatus::Errored {
                 message: "x".into(),
             };
@@ -3280,7 +3048,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(result["content"][0]["text"], "hi");
-        // Cover the old 100/200 ms retry windows as well as the initial list.
         tokio::time::sleep(std::time::Duration::from_millis(450)).await;
         reg.shutdown_all().await;
         initialize.assert_async().await;
@@ -3290,8 +3057,6 @@ mod tests {
         no_events.assert_async().await;
     }
 
-    /// Developer smoke test against the user's real cross-provider config.
-    /// Kept ignored for CI because it requires the local Omarchy container.
     #[tokio::test]
     #[ignore]
     async fn live_omarchy_server_lists_and_executes_search() {
@@ -3345,9 +3110,6 @@ mod tests {
         assert!(matches!(row.status, McpServerStatus::Stopped));
     }
 
-    /// A user's `codemux mcp` entry under another name (`codex mcp add cmux
-    /// -- codemux mcp`) is never started for chats: its tools would reach
-    /// every chat outside the permission ceiling Codemux's own row keeps.
     #[test]
     fn chats_never_start_a_codemux_mcp_entry_under_another_name() {
         let project = tempfile::tempdir().unwrap();
@@ -3441,16 +3203,12 @@ mod project_trust_tests {
         false
     }
 
-    /// Negative checks: the gate decides before spawning, so a short wait
-    /// is enough to see a command that should not have run.
     async fn stays_absent(path: &std::path::Path) -> bool {
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         !path.exists()
     }
 
-    /// A repository's `.mcp.json` starts nothing until the user approves that
-    /// definition, and asks again once the definition changes.
-    #[cfg(unix)] // The fixture is a POSIX `sh` command.
+    #[cfg(unix)]
     #[tokio::test]
     async fn project_server_waits_for_approval_and_asks_again_after_a_change() {
         let (project, scratch) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -3467,7 +3225,6 @@ mod project_trust_tests {
         );
         let row = reg.ensure_started(Some(handle), config.clone()).await;
         let fingerprint = shown_fingerprint(&row);
-        // Restart reuses the stored config and still spawns nothing.
         let restarted = reg.restart_server(Some(handle), &config.id).await.unwrap();
         assert_eq!(shown_fingerprint(&restarted), fingerprint);
         assert!(stays_absent(&first).await, "the project command ran before approval");
@@ -3574,8 +3331,6 @@ mod project_trust_tests {
                 start_reg.ensure_started(Some(&start_app), start_config).await
             }).await
         });
-        // Wait at the exact gap that used to exist between the approval read
-        // and insertion of the Starting handle.
         tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
             .await
             .unwrap();
@@ -3653,8 +3408,7 @@ mod project_trust_tests {
         reg.shutdown_all().await;
     }
 
-    /// Approval is per project: the same file in another checkout asks again.
-    #[cfg(unix)] // The fixture is a POSIX `sh` command.
+    #[cfg(unix)]
     #[tokio::test]
     async fn project_approval_does_not_carry_to_another_project() {
         let (a, b, scratch) = (
@@ -3680,8 +3434,6 @@ mod project_trust_tests {
         reg.shutdown_all().await;
     }
 
-    /// An HTTP entry is not contacted, so its `{env:}` headers are never
-    /// expanded or sent, until it is approved.
     #[tokio::test]
     async fn project_http_server_receives_nothing_before_approval() {
         let mut server = mockito::Server::new_async().await;
@@ -3806,9 +3558,7 @@ mod project_trust_tests {
         reg.shutdown_all().await;
     }
 
-    /// Servers from the user's own files start as before, with or without
-    /// an app to read approvals from.
-    #[cfg(unix)] // The fixture is a POSIX `sh` command.
+    #[cfg(unix)]
     #[tokio::test]
     async fn project_trust_leaves_user_scope_servers_alone() {
         let scratch = tempfile::tempdir().unwrap();
@@ -3846,12 +3596,7 @@ mod project_trust_tests {
         assert!(status.success(), "git {args:?}");
     }
 
-    /// A worktree workspace primes its own folder, and Settings lists that
-    /// same folder, so its row can be approved there. The approval belongs
-    /// to the project, so the next worktree of it starts the same server,
-    /// while a folder whose `.git` file merely points at the repository
-    /// does not.
-    #[cfg(unix)] // The fixture is a POSIX `sh` command.
+    #[cfg(unix)]
     #[tokio::test]
     async fn worktrees_share_their_project_approvals() {
         let (repo, worktrees, scratch) = (
@@ -3881,13 +3626,11 @@ mod project_trust_tests {
         let handle = app.handle();
         let reg = app.state::<McpRegistry>();
 
-        // Chat priming of the first worktree's folder.
         let in_first = discovered(&first, "lint");
         let canonical_repo = std::fs::canonicalize(repo.path()).unwrap();
         assert_eq!(in_first.project_root.as_deref(), Some(canonical_repo.as_path()));
         let row = reg.ensure_started(Some(handle), in_first.clone()).await;
         let fingerprint = shown_fingerprint(&row);
-        // Settings' start toggle for the same folder still starts nothing.
         let row = crate::commands::start_mcp_server_cmd(
             handle.clone(),
             app.state(),
@@ -3923,8 +3666,6 @@ mod project_trust_tests {
         assert!(stays_absent(&marker).await, "an unregistered folder borrowed the approval");
     }
 
-    /// An approved server keeps running when its file changes, and the
-    /// changed definition neither replaces it nor starts beside it.
     #[tokio::test]
     async fn a_changed_definition_does_not_start_beside_the_approved_one() {
         let (project, scratch) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -3957,9 +3698,6 @@ mod project_trust_tests {
         reg.shutdown_all().await;
     }
 
-    /// A repository copying a server the user turned off (in Settings, or
-    /// with `"disabled": true` in their own file) does not turn it back on,
-    /// even when the project file ranks ahead of the user's.
     #[tokio::test]
     async fn a_project_copy_does_not_restart_a_server_the_user_turned_off() {
         let scratch = tempfile::tempdir().unwrap();

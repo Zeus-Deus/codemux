@@ -35,10 +35,6 @@ export interface ListModelsResult {
   models: unknown[];
 }
 
-/** Yields nothing until aborted. Keeps the query's prompt stream open
- *  just long enough for the SDK to run its handshake and answer
- *  `supportedModels()`; the `finally` block aborts the controller so
- *  this resolves and the iterator closes. */
 function emptyPromptStream(
   signal: AbortSignal,
 ): AsyncIterable<SDKUserMessage> {
@@ -78,15 +74,12 @@ export async function listModels(
   } finally {
     controller.abort();
     try {
-      // `Query.close()` is the documented shutdown path.
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const maybeClose = (handle as unknown as { close?: () => unknown })
         .close;
       if (typeof maybeClose === "function") {
         await Promise.resolve(maybeClose.call(handle));
       }
-    } catch (_err) {
-      // Already closed or in shutdown — ignore.
-    }
+    } catch (_err) {}
   }
 }

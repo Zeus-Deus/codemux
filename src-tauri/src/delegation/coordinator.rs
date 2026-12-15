@@ -49,15 +49,11 @@ impl Coordinator {
             shutdown_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
-    /// Synchronous admission and shutdown use the same owner, so no intent
-    /// can be newly persisted after admission has closed.
     pub(crate) fn with_admission<T>(&self, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
         let owner = self.owner.lock().unwrap();
         if owner.closed { return Err("Delegation coordinator admission is closed".into()); }
         f()
     }
-    /// The owner, not the requesting RPC future, owns every admitted effect.
-    /// Dropping its receiver cannot release admission or cancel a send.
     pub(crate) async fn run_owned<T: Send + 'static>(
         &self, work: impl std::future::Future<Output=Result<T,String>> + Send + 'static,
     ) -> Result<T,String> {
@@ -97,8 +93,6 @@ impl Coordinator {
         }
         let this = self.clone();
         let task_id = id.clone();
-        // One bounded turn of reconciliation, not a forever-held slot. The
-        // tracked rotating maintenance owner retries retained intents fairly.
         let job = tauri::async_runtime::spawn(async move {
             let _notice = app::journal(&handle).and_then(|store|store.task(&task_id))
                 .and_then(|task|app::MutationNotice::for_task(&handle,&task)).ok();
@@ -142,8 +136,6 @@ impl Coordinator {
         }));
         Ok(())
     }
-    /// Close admission first, then join all owners. Do not abort an effectful
-    /// transport/native send: its durable outcome and owned reap must settle.
     pub async fn shutdown(&self) -> Result<(), String> {
         let _shutdown = self.shutdown_lock.lock().await;
         if let Some(result) = self.owner.lock().unwrap().shutdown_result.clone() { return result; }
@@ -194,8 +186,6 @@ impl Coordinator {
             })?;
             return Ok(true);
         }
-        // Cancel/Launch return a zero-origin receipt; Read returns exactly the
-        // requested durable cursor. Preserve that wire identity through commit.
         let receipt_from_zero = !launched && !attempted || task.cancel_requested
             && !task.remote.as_ref().is_some_and(|r| r.cancel_requested || r.status.is_terminal());
         let read = if task.cancel_requested
@@ -230,8 +220,6 @@ impl Coordinator {
         } else if !launched && !attempted {
             launch_allowed(handle, &store, &task)?;
             store.mark_attempted(id)?;
-            // In-flight intent precedes transport; the receiver Cancel fence
-            // dominates delayed Launch and survives either endpoint restart.
             let outcome = self
                 .transport
                 .call_guarded(
@@ -244,8 +232,6 @@ impl Coordinator {
             store.finish_launch(id, &outcome)?;
             outcome.map_err(|e| e.to_string())?
         } else {
-            // Unknown Launch side effects are never automatically replayed,
-            // even when a later read reports absence without a causal fence.
             self.transport
                 .call_outcome(
                     &task.target_ssh_target,
@@ -261,8 +247,6 @@ impl Coordinator {
         let read: RemoteRead =
             serde_json::from_value(read).map_err(|e| format!("Remote task DTO: {e}"))?;
         store.apply_remote_after(id, &read, if receipt_from_zero { 0 } else { cursor })?;
-        // Drain terminal pages before a wake. Never lose tail events because
-        // a status became terminal before the remote page was exhausted.
         if read.has_more {
             return Ok(false);
         }

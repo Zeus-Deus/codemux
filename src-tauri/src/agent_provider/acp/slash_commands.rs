@@ -1,11 +1,3 @@
-//! Dynamic slash-command discovery for ACP-backed providers.
-//!
-//! An ACP agent publishes its catalogue as an `available_commands_update`
-//! session notification, and some agents additionally answer with a full
-//! catalogue in `initialize._meta.availableCommands`. Command names and
-//! argument hints stay opaque so a newer CLI can add commands without a
-//! Codemux release.
-
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -16,9 +8,6 @@ use crate::agent_provider::claude::slash_commands::ProviderSlashCommand;
 
 use super::session::AcpDialect;
 
-/// This command silently broadens tool permissions inside the agent without
-/// updating Codemux's permission-mode control. Exposing it would leave the
-/// visible safety state out of sync with the child process.
 const ACP_UNSAFE_COMMANDS: &[&str] = &["always-approve"];
 
 /// Latest authoritative command snapshot for each dialect and workspace cwd.
@@ -43,15 +32,6 @@ impl AcpSlashCommandCache {
         Self::default()
     }
 
-    /// Read the snapshot a running session already published, without
-    /// probing.
-    ///
-    /// Agents that only announce their catalogue after `session/new` cannot
-    /// be probed for it: a probe would have to create a real session on the
-    /// agent side, which costs a child process and writes the agent's own
-    /// session storage — far too side-effecting for populating a composer
-    /// menu. Before any session has run for `cwd` the honest answer is an
-    /// empty list, which the popup renders without a failure footer.
     pub async fn cached(&self, dialect: AcpDialect, cwd: &Path) -> Vec<ProviderSlashCommand> {
         self.inner
             .lock()
@@ -68,7 +48,6 @@ impl AcpSlashCommandCache {
         cwd: &Path,
     ) -> Result<Vec<ProviderSlashCommand>, String> {
         let key = (dialect, cwd.to_path_buf());
-        // Scoped so the guard is dropped before the probe below.
         {
             let entries = self.inner.lock().await;
             if let Some(commands) = entries.get(&key) {
@@ -76,18 +55,11 @@ impl AcpSlashCommandCache {
             }
         }
 
-        // The probe spawns a child process and can take seconds, so the lock
-        // must NOT be held across it: live `available_commands_update`
-        // notifications take the same lock on the session's notification task,
-        // and stalling those stalls the whole stream for that session.
         let Some(initialized) = harvest_initialize(dialect, binary_path, cwd).await? else {
             return Ok(Vec::new());
         };
         let commands = available_commands_from_value(&initialized).unwrap_or_default();
 
-        // Anything that landed while the probe ran is newer than the probe's
-        // snapshot — a live session update, or another probe that finished
-        // later — so it wins and our result is discarded.
         let mut entries = self.inner.lock().await;
         if let Some(existing) = entries.get(&key) {
             return Ok(existing.clone());
@@ -96,8 +68,6 @@ impl AcpSlashCommandCache {
         Ok(commands)
     }
 
-    /// Apply one advertised full snapshot. An absent or malformed catalogue
-    /// is ignored, while an explicitly empty array correctly clears it.
     pub async fn replace_from_value(
         &self,
         dialect: AcpDialect,
@@ -115,12 +85,6 @@ impl AcpSlashCommandCache {
     }
 }
 
-/// Run the dialect's initialize-only probe, if it has one, and surface any
-/// failure in the provider's own error vocabulary so the composer's footer
-/// names the CLI the user actually has to install or log into.
-///
-/// `None` means the dialect announces its catalogue only over a live
-/// session, so there is nothing a cheap probe could learn.
 async fn harvest_initialize(
     dialect: AcpDialect,
     binary_path: &Path,
@@ -139,11 +103,6 @@ async fn harvest_initialize(
     }
 }
 
-/// Parse initialize metadata or a standard/xAI session-update envelope.
-///
-/// xAI builds have emitted both ACP camelCase fields and extension-style
-/// snake_case fields, so both spellings are accepted. The returned vector is
-/// already shaped for the existing provider-command GUI contract.
 pub(crate) fn available_commands_from_value(value: &Value) -> Option<Vec<ProviderSlashCommand>> {
     let values = [
         "/_meta/availableCommands",

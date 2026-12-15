@@ -40,8 +40,6 @@ async fn stale_selected_interrupt(kind: ProviderKind) {
     };
     let mut script = Vec::new();
     if kind == ProviderKind::Codex {
-        // The marker follows both completions, so no old notification can
-        // settle turn B after the first interrupt has finished.
         for turn in ["t-1", "t-2"] {
             script.push(
                 json!({"after":method,"emit":"notification","method":"turn/completed",

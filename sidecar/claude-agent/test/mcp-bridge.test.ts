@@ -1,19 +1,3 @@
-// Stage 3 of Step 9 — sidecar tool-call facade tests.
-//
-// We exercise three layers:
-//
-//   1. `parseLine` distinguishes incoming requests from upstream
-//      responses, so the dispatcher can route the latter to
-//      `dispatchResponse` instead of the method registry.
-//   2. `sendUpstreamRequest` writes a request line with id/method/
-//      params and resolves when a matching response arrives.
-//   3. `jsonSchemaToZodShape` produces a Zod raw shape that maps
-//      common MCP tool input shapes (object with required fields,
-//      enums, arrays, nested objects).
-//   4. `buildCodemuxMcpServer` returns an `McpSdkServerConfigWithInstance`
-//      whose tool callbacks RPC out and wrap upstream errors as
-//      `isError: true` results so the SDK never sees a thrown promise.
-
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 
 import { parseLine } from "../src/rpc.ts";
@@ -193,7 +177,6 @@ test("the SDK bridge lets built-in browser calls outlast the host's 120-second d
   const budgets: Array<number | undefined> = [];
   try {
     setMcpBridgeWriter((line) => {
-      // sendUpstreamRequest starts its timer immediately before writing the request.
       budgets.push(timers.mock.calls.at(-1)?.[1]);
       const { id } = JSON.parse(line);
       dispatchResponse({ jsonrpc: "2.0", id, result: { content: [] } });
@@ -295,7 +278,7 @@ describe("sendUpstreamRequest", () => {
       "x",
       {},
       (line) => written.push(line),
-      30, // 30ms test budget
+      30,
     );
     await expect(promise).rejects.toThrow(/timed out/);
   });

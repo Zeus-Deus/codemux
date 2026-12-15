@@ -1,25 +1,3 @@
-//! Pure translation layer: sidecar notifications → canonical
-//! [`ProviderRuntimeEvent`].
-//!
-//! Two paths:
-//!
-//! * Structural SDK-message classification: the sidecar forwards
-//!   every SDK message opaquely as JSON in an `sdk-message`
-//!   notification. [`translate_sdk_message`] inspects the JSON shape
-//!   (top-level `type`, optional `subtype`) and produces one or more
-//!   canonical events. Unknown shapes become a
-//!   [`ProviderRuntimeEvent::RuntimeWarning`] with the raw JSON
-//!   preserved — we never silently drop.
-//!
-//! * Direct mapping for the sidecar's purpose-built notifications
-//!   (`request-opened`, `user-input-requested`, `plan-proposed`,
-//!   `session-ended`, `session-error`, `request-resolved`,
-//!   `session-configured`).
-//!
-//! All functions here are pure. Callers run them inside a
-//! `std::panic::catch_unwind` so a translation bug cannot silently
-//! kill the notification task.
-
 use crate::agent_provider::events::SubagentUsage;
 
 use std::collections::HashMap;
@@ -38,52 +16,18 @@ use crate::agent_provider::{
 
 use super::protocol::{SidecarError, SidecarNotification};
 
-// ---------------------------------------------------------------------------
-// Subagent demultiplexing state
-// ---------------------------------------------------------------------------
-
-/// Per-session state the Claude translator needs to demultiplex
-/// subagents out of the otherwise-flat SDK message stream.
-///
-/// The translator is otherwise pure; this is the one bit of state it
-/// carries across messages. [`super::session`] owns a single instance
-/// per live session (created before the notification loop) and passes
-/// `&mut` in on every message. Single-message unit tests can keep using
-/// the stateless [`translate_sdk_message`] / [`translate_notification`]
-/// wrappers, which allocate a throwaway demux.
 #[derive(Debug, Default)]
 pub struct SubagentDemux {
-    /// `task_id` → spawning `tool_use_id` (== `subagent_id`). Built from
-    /// `task_started` / `task_progress` / `task_notification` events that
-    /// carry both ids; consulted for `task_updated`, which carries only a
-    /// `task_id`.
     task_to_tool_use: HashMap<String, String>,
-    /// Each known launch and its immediate parent, if it was nested.
     launches: HashMap<String, Option<String>>,
     child_usage: HashMap<String, SubagentUsage>,
     child_models: HashMap<String, String>,
     reported_child_totals: HashMap<String, u64>,
     reported_child_costs: HashMap<String, f64>,
-    /// The `tool_use_id` (== `workflow_id`) of the currently in-flight
-    /// top-level `Workflow` tool call, when one is active. `None` when no
-    /// workflow is running. While `Some`, every top-level subagent
-    /// snapshot is stamped with this id (see [`stamp_workflow_attribution`])
-    /// so the frontend can route it into the workflow's phase view.
     active_workflow: Option<String>,
-    /// Context-window accounting for this session's thread. Lives here
-    /// because it needs exactly the same treatment as the subagent maps
-    /// — per-session, mutated across messages, owned by the single
-    /// notification task — so it rides the `&mut` the translator is
-    /// already handed rather than inventing a second channel.
     context: ContextUsageTracker,
-    /// `subagent_id` → watch-loop-vs-agent classification, learned from the
-    /// `task_started` message's optional `task_type` and re-stamped onto every
-    /// later snapshot for that subagent (see [`Self::record_task_kind`]).
     task_kinds: HashMap<String, SubagentTaskKind>,
-    /// In-flight Claude TaskCreate/TaskUpdate/TaskList calls, keyed by
-    /// tool_use_id until their structured result arrives.
     task_tools: HashMap<String, (String, serde_json::Value)>,
-    /// Current task state accumulated from Claude's modern Task* tools.
     claude_tasks: Vec<TaskSnapshotItem>,
     /// Anthropic `message.id` → the largest usage split already written
     /// to the ledger for that message.
@@ -101,9 +45,6 @@ pub struct SubagentDemux {
     /// The context meter never needed this because it treats usage as an
     /// occupancy *level* it overwrites, not a sum.
     usage_by_message: HashMap<String, UsageSplit>,
-    /// Valid `ask_user_async` calls awaiting the host's receipt, by
-    /// tool_use_id: the question card, and the tool card shown instead if
-    /// the call fails (a deny rule, a hook, a transport error).
     async_questions: HashMap<String, (ProviderRuntimeEvent, ProviderRuntimeEvent)>,
 }
 
@@ -141,18 +82,12 @@ impl UsageSplit {
             input: field("input_tokens"),
             output: field("output_tokens"),
             cache_read: field("cache_read_input_tokens"),
-            // The top-level counter under-reports when one response ran
-            // several server-side iterations; the per-TTL tiers are then
-            // the complete figure. Same rule as the log importer, and
-            // for the same measured reason.
             cache_write: field("cache_creation_input_tokens")
                 .max(cache_write_1h + ephemeral_field("ephemeral_5m_input_tokens")),
             cache_write_1h,
         }
     }
 
-    /// This split minus `previous`, per field. Saturating so a report
-    /// that comes back lower contributes zero rather than wrapping.
     fn delta_since(&self, previous: &Self) -> Self {
         Self {
             input: self.input.saturating_sub(previous.input),
@@ -173,8 +108,6 @@ impl UsageSplit {
         }
     }
 
-    /// `1h` if any cache write in this split was at the 1-hour tier,
-    /// else `5m` if there were cache writes at all.
     fn cache_write_ttl(&self) -> Option<CacheWriteTtl> {
         if self.cache_write_1h > 0 {
             Some(CacheWriteTtl::OneHour)
@@ -209,8 +142,6 @@ impl SubagentDemux {
         snap.cost_usd = self.reported_child_costs.get(id).copied().or_else(|| usage.and_then(|usage| usage.cost_usd));
     }
 
-    /// Remember `task_id → tool_use_id` so a later `task_updated` (which
-    /// omits the tool_use_id) can still be routed.
     fn record_task(&mut self, task_id: &str, tool_use_id: Option<&str>) {
         if let Some(tu) = tool_use_id {
             self.task_to_tool_use
@@ -218,12 +149,6 @@ impl SubagentDemux {
         }
     }
 
-    /// Remember the watch-loop-vs-agent classification for a subagent.
-    ///
-    /// Only `task_started` carries `task_type`; the progress / update /
-    /// notification messages that follow do not. Without this the very next
-    /// `task_progress` tick would ship a snapshot claiming the task is
-    /// ordinary agent work and flip a monitoring pane back to `Working`.
     fn record_task_kind(&mut self, subagent_id: &str, kind: SubagentTaskKind) {
         self.task_kinds.insert(subagent_id.to_string(), kind);
     }
@@ -232,8 +157,6 @@ impl SubagentDemux {
         self.task_kinds.get(subagent_id).copied()
     }
 
-    /// Resolve the subagent id for a task event, preferring an explicit
-    /// `tool_use_id` and falling back to the recorded task→tool_use map.
     fn subagent_for_task(&self, task_id: &str, tool_use_id: Option<&str>) -> Option<String> {
         if let Some(tu) = tool_use_id {
             return Some(tu.to_string());
@@ -242,9 +165,6 @@ impl SubagentDemux {
     }
 }
 
-/// Read the wire-level `parent_tool_use_id` (top-level on the SDK
-/// message, NOT inside `message`). Empty / null / absent all map to
-/// `None`, i.e. "this is a parent-thread message".
 pub(super) fn parent_tool_use_id(msg: &serde_json::Value) -> Option<String> {
     msg.get("parent_tool_use_id")
         .and_then(|v| v.as_str())
@@ -252,14 +172,10 @@ pub(super) fn parent_tool_use_id(msg: &serde_json::Value) -> Option<String> {
         .map(|s| s.to_string())
 }
 
-/// The Agent-spawning tool was renamed `Agent` in CLI v2.1.63 but
-/// `system:init.tools` still lists `Task`; match both.
 fn is_agent_tool(name: &str) -> bool {
     name == "Agent" || name == "Task"
 }
 
-/// The dynamic-workflow orchestration tool. A top-level `tool_use` block
-/// naming it launches a `Workflow` run (see [`translate_assistant`]).
 fn is_workflow_tool(name: &str) -> bool {
     name == "Workflow"
 }
@@ -298,8 +214,6 @@ fn tasks_event(thread_id: &ThreadId, tasks: Vec<TaskSnapshotItem>) -> ProviderRu
     }
 }
 
-/// Legacy TodoWrite is already a complete replacement snapshot, so it can
-/// publish as soon as the assistant's finalized tool input arrives.
 fn todo_write_event(
     thread_id: &ThreadId,
     input: &serde_json::Value,
@@ -353,9 +267,6 @@ fn task_from_value(value: &serde_json::Value) -> Option<TaskSnapshotItem> {
     })
 }
 
-/// Apply a successful modern Task* result to the per-session task map.
-/// Returns a complete replacement snapshot when the tool supplied enough
-/// structured data to change state.
 fn apply_claude_task_result(
     thread_id: &ThreadId,
     tool_use_id: &str,
@@ -439,17 +350,6 @@ fn apply_claude_task_result(
     Some(tasks_event(thread_id, demux.claude_tasks.clone()))
 }
 
-// ---------------------------------------------------------------------------
-// Top-level entry point
-// ---------------------------------------------------------------------------
-
-/// Translate one sidecar notification into zero or more canonical
-/// events, using a throwaway subagent demux.
-///
-/// Convenience entry point for single-message contexts (tests, callers
-/// that do not care about cross-message subagent state). Live sessions
-/// use [`translate_notification_with`] with a persistent
-/// [`SubagentDemux`] so multi-message subagent routing works.
 pub fn translate_notification(
     thread_id: &ThreadId,
     notification: SidecarNotification,
@@ -457,9 +357,6 @@ pub fn translate_notification(
     translate_notification_with(thread_id, notification, &mut SubagentDemux::default())
 }
 
-/// Translate one sidecar notification into zero or more canonical
-/// events, threading the session's [`SubagentDemux`] so subagent launch
-/// / routing / completion spans multiple messages.
 pub fn translate_notification_with(
     thread_id: &ThreadId,
     notification: SidecarNotification,
@@ -486,8 +383,6 @@ pub fn translate_notification_with(
             kind,
         } => {
             let turn_id = extract_turn_id(&tool_input);
-            // Only bridge approvals add target metadata. Native and remote
-            // approvals retain their original input without an envelope.
             let tool_input = if plugin_bridge_target {
                 serde_json::json!({"plugin_bridge_target":true,"tool_name":tool_name,"tool_input":tool_input})
             } else {
@@ -504,10 +399,6 @@ pub fn translate_notification_with(
                 },
                 payload: tool_input,
                 tool_use_id,
-                // Claude's `request-opened` notification does not yet
-                // carry the spawning `parent_tool_use_id`, so a subagent's
-                // own approval cannot be attributed here in Stage 1. Left
-                // `None`; a later sidecar enrichment can populate it.
                 subagent_id: None,
             }]
         }
@@ -516,12 +407,6 @@ pub fn translate_notification_with(
             request_id,
             decision,
         } => {
-            // Translate the sidecar-shaped decision (behavior: allow|deny,
-            // plus optional message/interrupt) back into the canonical
-            // enum. Previously this event was suppressed, which left the
-            // UI's optimistic "Submitting decision…" state stuck forever.
-            // Emitting it here lets the frontend reducer flip the
-            // permission-request row to its final resolved state.
             vec![ProviderRuntimeEvent::RequestResolved {
                 thread_id: thread_id.clone(),
                 request_id: RequestId(request_id),
@@ -589,11 +474,6 @@ pub fn translate_notification_with(
             ]
         }
         SidecarNotification::TurnInterrupted { .. } => {
-            // An explicit interrupt RPC ended the active turn but the
-            // session survives (the sidecar rebuilds a resumed query on
-            // the next send-turn). Mirror the `session-ended` shape —
-            // a `TurnCompleted(Error)` closes out the interrupted turn —
-            // but keep the session `Ready`, NOT `Closed`.
             vec![
                 ProviderRuntimeEvent::TurnCompleted {
                     thread_id: thread_id.clone(),
@@ -634,18 +514,10 @@ pub fn translate_notification_with(
             resume_cursor: serde_json::json!({ "resume": session_id }),
         }],
         SidecarNotification::ResumeFallback { .. } => vec![
-            // A `null` resume cursor is the "clear the persisted id"
-            // signal (the stale session's on-disk JSONL was gone). The
-            // persist path clears the DB column on exactly JSON null; the
-            // rebuilt query emits a fresh `sdk-session-id` shortly, which
-            // repopulates it.
             ProviderRuntimeEvent::ResumeCursorUpdated {
                 thread_id: thread_id.clone(),
                 resume_cursor: serde_json::Value::Null,
             },
-            // The `"resume-fallback: "` prefix is a contract with the
-            // frontend classifier, which promotes this warning to an
-            // inline transcript notice (the remainder after the prefix).
             ProviderRuntimeEvent::RuntimeWarning {
                 thread_id: Some(thread_id.clone()),
                 message: "resume-fallback: Previous session context couldn't be restored, so this turn continues in a fresh session. Your chat history is preserved.".into(),
@@ -662,17 +534,6 @@ pub fn translate_notification_with(
     }
 }
 
-// ---------------------------------------------------------------------------
-// SDK message classifier
-// ---------------------------------------------------------------------------
-
-/// Inspect an SDK-emitted message (opaque JSON) and emit zero or
-/// more canonical events, using a throwaway subagent demux. Never
-/// panics; never silently drops.
-///
-/// Live sessions call [`translate_sdk_message_with`] with a persistent
-/// [`SubagentDemux`]; this stateless wrapper serves single-message
-/// tests and callers that do not track subagents.
 pub fn translate_sdk_message(
     thread_id: &ThreadId,
     msg: &serde_json::Value,
@@ -680,9 +541,6 @@ pub fn translate_sdk_message(
     translate_sdk_message_with(thread_id, msg, &mut SubagentDemux::default())
 }
 
-/// Inspect an SDK-emitted message (opaque JSON), threading the
-/// session's [`SubagentDemux`] so subagent launch / inner-transcript
-/// routing / progress / completion work across messages.
 pub fn translate_sdk_message_with(
     thread_id: &ThreadId,
     msg: &serde_json::Value,
@@ -695,9 +553,6 @@ pub fn translate_sdk_message_with(
         "assistant" => translate_assistant(thread_id, msg, demux),
         "user" => translate_user(thread_id, msg, demux),
         "user-replay" => {
-            // Replays are transcript-rebuild hints; we forward them
-            // as a warning so the orchestrator can decide whether to
-            // render them.
             warning(thread_id, "sdk user-replay message", msg)
         }
         "result" => translate_result(thread_id, msg, demux),
@@ -730,8 +585,6 @@ fn translate_rate_limit_event(
     msg: &serde_json::Value,
 ) -> Vec<ProviderRuntimeEvent> {
     let Some(info) = msg.get("rate_limit_info") else {
-        // Shape we don't recognize — keep the old behavior rather than
-        // silently reporting an empty quota.
         return warning(thread_id, RATE_LIMIT_WARNING_MESSAGE, msg);
     };
 
@@ -745,16 +598,12 @@ fn translate_rate_limit_event(
         _ => PlanWindowKind::Other,
     };
 
-    // 0..1 → 0..100. Clamped defensively: an out-of-range value would
-    // otherwise render as a bar overflowing its track.
     let used_pct = info
         .get("utilization")
         .and_then(|v| v.as_f64())
         .map(|fraction| (fraction * 100.0).clamp(0.0, 100.0))
         .unwrap_or(0.0);
 
-    // Epoch seconds → milliseconds, matching every other timestamp on
-    // the wire.
     let resets_at_ms = info
         .get("resetsAt")
         .and_then(|v| v.as_f64())
@@ -768,9 +617,6 @@ fn translate_rate_limit_event(
         window_mins: kind.implied_window_mins(),
     }];
 
-    // The overage bucket rides along on the same event when the account
-    // has one, with its own reset clock. Surfaced as a separate window so
-    // the UI can show it beside the plan windows.
     if info
         .get("isUsingOverage")
         .and_then(|v| v.as_bool())
@@ -779,9 +625,6 @@ fn translate_rate_limit_event(
     {
         windows.push(PlanUsageWindow {
             kind: PlanWindowKind::Overage,
-            // The SDK reports no separate overage utilization — only
-            // that it is in use — so the bar is left at zero and the
-            // label carries the meaning.
             used_pct: 0.0,
             resets_at_ms: info
                 .get("overageResetsAt")
@@ -796,19 +639,10 @@ fn translate_rate_limit_event(
         thread_id: thread_id.clone(),
         provider: ProviderKind::Claude,
         windows,
-        // Filled in later from the account info the sidecar reports; the
-        // rate-limit event itself carries no plan name.
         plan_label: None,
         auth_mode: Some(PlanAuthMode::Subscription),
     }];
 
-    // A `rejected` status means the provider refused the turn: the
-    // subscription usage limit is hit. `PlanUsageUpdated` alone cannot say
-    // that — `forward_event` intercepts that variant for the quota store and
-    // returns before persistence and fan-out — so a dedicated
-    // `UsageLimitReached` rides alongside it. It carries the reset the
-    // provider REPORTED (never an invented one); `forward_event` decides
-    // whether to arm an automatic resume and fills `auto_resume_at_ms`.
     if info.get("status").and_then(|v| v.as_str()) == Some(RATE_LIMIT_REJECTED_STATUS) {
         events.push(ProviderRuntimeEvent::UsageLimitReached {
             thread_id: thread_id.clone(),
@@ -823,10 +657,8 @@ fn translate_rate_limit_event(
     events
 }
 
-/// Warning text for a rate-limit payload whose shape we do not recognize.
 const RATE_LIMIT_WARNING_MESSAGE: &str = "rate limit event";
 
-/// `rate_limit_info.status` value meaning the provider stopped the run.
 const RATE_LIMIT_REJECTED_STATUS: &str = "rejected";
 
 fn warning(
@@ -841,13 +673,6 @@ fn warning(
     }]
 }
 
-/// `type: "assistant"` — may carry text, thinking, and/or tool_use
-/// blocks. Each is emitted as an `ItemCompleted`. The assistant
-/// `error` field identifies a usage-limit stop or a runtime warning.
-///
-/// Agent and Task launches become snapshots. The SDK's
-/// `parent_tool_use_id` identifies the immediate subagent for ordinary
-/// items and identifies the parent for nested launches.
 fn translate_assistant(
     thread_id: &ThreadId,
     msg: &serde_json::Value,
@@ -859,8 +684,6 @@ fn translate_assistant(
     let subagent_id = parent.clone();
     let error = msg.get("error").and_then(|v| v.as_str());
     if let Some(err) = error {
-        // The SDK can omit rate_limit_event. The enumerated assistant error
-        // still identifies a limit; the backend can fill in a quota reset.
         let notice = parent.is_none().then(|| crate::agent_provider::usage_limit::usage_limit_notice(
             thread_id, ProviderKind::Claude, msg, err,
         )).flatten();
@@ -873,15 +696,11 @@ fn translate_assistant(
             });
         }
     }
-    // On a signed-out CLI the message text is the CLI's own "Please run
-    // /login" hint, which names a command the chat cannot run. The warning
-    // above already becomes a sign-in notice with a working action.
     let suppress_text = error == Some("authentication_failed");
     let content = msg
         .get("message")
         .and_then(|m| m.get("content"))
         .and_then(|c| c.as_array());
-    // A block held back until a later message, not an unrecognized one.
     let mut deferred = false;
     if let Some(blocks) = content {
         for block in blocks {
@@ -927,9 +746,6 @@ fn translate_assistant(
                         .to_string();
                     let input = block.get("input").cloned().unwrap_or_default();
                     if subagent_id.is_none() {
-                        // Claude integrations occasionally namespace tool
-                        // names (for example `mcp__...__TodoWrite`). Match
-                        // the semantic suffix just as the SDK adapter does.
                         if tool_name.to_ascii_lowercase().contains("todowrite") {
                             if let Some(event) = todo_write_event(thread_id, &input) {
                                 out.push(event);
@@ -941,8 +757,6 @@ fn translate_assistant(
                             );
                         }
                     }
-                    // A valid `ask_user_async` call becomes the question card
-                    // once the host confirms it was shown (`translate_user`).
                     if crate::commands::async_questions::is_ask_user_async_name(&tool_name) {
                         if let Some(event) = async_question_event(
                             thread_id,
@@ -967,11 +781,6 @@ fn translate_assistant(
                             continue;
                         }
                     }
-                    // A top-level `Workflow` launch becomes a
-                    // WorkflowUpdated card and suppresses the generic
-                    // ToolUse, exactly like a top-level Agent launch does
-                    // for subagents. Nested (subagent-spawned) Workflow
-                    // calls are not expected and fall through unchanged.
                     if is_workflow_tool(&tool_name) && subagent_id.is_none() {
                         demux.active_workflow = Some(tool_use_id.clone());
                         out.push(ProviderRuntimeEvent::WorkflowUpdated {
@@ -1007,18 +816,8 @@ fn translate_assistant(
         }
     }
     if out.is_empty() && !deferred {
-        // Nothing mapped — emit a warning so we know the variant
-        // was seen.
         out = warning(thread_id, "assistant message with no recognized blocks", msg);
     }
-    // Live context-occupancy update, from the `message.usage` block the
-    // SDK stamps on every assistant message.
-    //
-    // Subagent messages are excluded: a subagent runs against its OWN
-    // context window, so folding its tokens into the parent's meter
-    // would overstate the parent. This is the same usage-hygiene rule
-    // that drops subagent `message_delta` events in
-    // `translate_stream_event`.
     if subagent_id.is_none() {
         if let Some(usage) = msg.get("message").and_then(|m| m.get("usage")) {
             out.extend(demux.context.events(
@@ -1059,13 +858,6 @@ fn translate_assistant(
     out
 }
 
-/// Emit the ledger delta for one assistant SDK message, if it moved.
-///
-/// The model comes from `message.model` — the in-band value, which is
-/// the model that actually produced *these* tokens. That matters more
-/// than it sounds: a subagent may run a different model than its parent,
-/// and a per-turn model override never reaches session state, so any
-/// out-of-band source would misattribute both cases.
 fn record_usage(
     thread_id: &ThreadId,
     msg: &serde_json::Value,
@@ -1080,9 +872,6 @@ fn record_usage(
     };
     let current = UsageSplit::from_usage_block(usage);
 
-    // A message with no id cannot be deduped, so it is recorded as-is:
-    // under-counting a turn is worse than the (unobserved) risk of
-    // double-counting one that omits the field.
     let delta = match message.get("id").and_then(|v| v.as_str()) {
         Some(id) => {
             let previous = demux.usage_by_message.get(id).copied().unwrap_or_default();
@@ -1117,11 +906,8 @@ fn record_usage(
         output_tokens: delta.output,
         cache_read_tokens: delta.cache_read,
         cache_write_tokens: delta.cache_write,
-        // The Anthropic usage block carries no reasoning split — thinking
-        // tokens are billed as, and reported as, plain output.
         reasoning_tokens: 0,
         cost_usd,
-        // Claude has no rate catalogue; every priced row is table-priced.
         cost_source: cost_usd.map(|_| CostSource::Table),
         cache_write_ttl: delta.cache_write_ttl(),
     }]
@@ -1150,9 +936,6 @@ fn usage_block_tokens(usage: &serde_json::Value) -> u64 {
     .fold(0u64, |acc, v| acc.saturating_add(v))
 }
 
-/// Build the initial [`SubagentSnapshot`] from an `Agent`/`Task`
-/// tool_use block's `input`. Name precedence: `name` → `subagent_type`
-/// → `description`.
 fn snapshot_from_launch(tool_use_id: &str, input: &serde_json::Value) -> SubagentSnapshot {
     let get = |k: &str| {
         input
@@ -1170,8 +953,6 @@ fn snapshot_from_launch(tool_use_id: &str, input: &serde_json::Value) -> Subagen
         name,
         agent_type: get("subagent_type"),
         description: get("description"),
-        // Learned from `task_started`'s `task_type`, which arrives later; the
-        // demux re-stamps it onto every subsequent snapshot for this id.
         task_kind: None,
         model: get("model"),
         effort: None,
@@ -1186,18 +967,10 @@ fn snapshot_from_launch(tool_use_id: &str, input: &serde_json::Value) -> Subagen
         provider_ref: None,
         workflow_id: None,
         phase: None,
-        // A launch snapshot only ever comes from a real `Agent`/`Task`
-        // tool_use block, so it is by definition not a background task.
         background_task: false,
     }
 }
 
-/// Build the initial [`WorkflowSnapshot`] from a top-level `Workflow`
-/// tool_use block's `input`. `input.script` carries the workflow's JS
-/// source, which opens with an `export const meta = { name, description,
-/// phases: [{ title, detail }, ...] }` literal; [`parse_workflow_meta`]
-/// best-effort extracts it. `input.name` (a saved workflow's name) is the
-/// fallback when the script has no `meta.name`.
 fn workflow_snapshot_from_launch(tool_use_id: &str, input: &serde_json::Value) -> WorkflowSnapshot {
     let script = input.get("script").and_then(|v| v.as_str()).unwrap_or("");
     let meta = parse_workflow_meta(script);
@@ -1224,8 +997,6 @@ fn workflow_snapshot_from_launch(tool_use_id: &str, input: &serde_json::Value) -
     }
 }
 
-/// Best-effort fields extracted from a workflow script's
-/// `export const meta = { ... }` literal.
 #[derive(Debug, Default)]
 struct ParsedWorkflowMeta {
     name: Option<String>,
@@ -1244,10 +1015,6 @@ static META_PHASE_RE: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap()
 });
 
-/// Scan `text` starting at `open_idx` (the index of an opening `open`
-/// delimiter) and return the slice up to and including its matching
-/// `close`, tracking nesting depth. `None` if the delimiter never closes
-/// (malformed / truncated script — never panics on bad input).
 fn extract_delimited(text: &str, open_idx: usize, open: char, close: char) -> Option<&str> {
     let mut depth = 0i32;
     for (i, ch) in text[open_idx..].char_indices() {
@@ -1263,16 +1030,11 @@ fn extract_delimited(text: &str, open_idx: usize, open: char, close: char) -> Op
     None
 }
 
-/// Tolerant, regex-based extraction of `name` / `description` / `phases`
-/// out of a workflow script's `meta` literal. Never panics — any parse
-/// failure just leaves the corresponding field `None` so the launch still
-/// gets a card (with the raw script text always preserved separately).
 fn parse_workflow_meta(script: &str) -> ParsedWorkflowMeta {
     let mut out = ParsedWorkflowMeta::default();
     let Some(decl) = META_DECL_RE.find(script) else {
         return out;
     };
-    // `decl` matches up to and including the opening `{`.
     let brace_idx = decl.end() - 1;
     let Some(block) = extract_delimited(script, brace_idx, '{', '}') else {
         return out;
@@ -1306,10 +1068,6 @@ fn parse_workflow_meta(script: &str) -> ParsedWorkflowMeta {
     out
 }
 
-/// `phase:X` hint scanner, applied to a subagent's activity / result text
-/// while a workflow is active. Case-insensitive; the value runs to the
-/// next whitespace or closing bracket/paren/comma. `None` when no hint is
-/// present — the frontend falls back to the workflow's last planned phase.
 static PHASE_HINT_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)phase\s*:\s*([^\s\]\),]+)").unwrap());
 
@@ -1321,10 +1079,6 @@ fn extract_phase_hint(text: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// While a `Workflow` run is active, stamp its id (and a best-effort
-/// phase hint derived from the snapshot's own activity/result text) onto
-/// a top-level subagent snapshot. No-op when no workflow is active, so
-/// existing subagent behavior is byte-identical outside a workflow run.
 fn stamp_workflow_attribution(snap: &mut SubagentSnapshot, demux: &SubagentDemux) {
     if snap.parent_subagent_id.is_some() {
         return;
@@ -1340,10 +1094,6 @@ fn stamp_workflow_attribution(snap: &mut SubagentSnapshot, demux: &SubagentDemux
         .or_else(|| snap.result_text.as_deref().and_then(extract_phase_hint));
 }
 
-/// Join / stringify a `tool_result` content payload for the workflow's
-/// `result_text`, truncated to `max_chars` (character count, not bytes)
-/// so a runaway report can't bloat the transcript. `None` for empty
-/// content.
 fn stringify_content_truncated(content: &serde_json::Value, max_chars: usize) -> Option<String> {
     let text = match content {
         serde_json::Value::Null => return None,
@@ -1377,9 +1127,6 @@ fn stringify_content_truncated(content: &serde_json::Value, max_chars: usize) ->
     }
 }
 
-/// A `SubagentSnapshot` carrying only identity (id + `parent_item_id`)
-/// and a default `Running` status. Callers overwrite the fields a given
-/// event actually reports; the frontend merges non-`None` fields.
 fn base_snapshot(subagent_id: &str) -> SubagentSnapshot {
     SubagentSnapshot {
         task_id: None,
@@ -1403,34 +1150,10 @@ fn base_snapshot(subagent_id: &str) -> SubagentSnapshot {
         provider_ref: None,
         workflow_id: None,
         phase: None,
-        // Task-event snapshots stamp this from the demux — see
-        // [`stamp_task_classification`].
         background_task: false,
     }
 }
 
-/// Stamp both halves of a task's classification onto `snap`.
-///
-/// The two facts are complementary, not alternatives, and a task can carry
-/// both — so they are learned and replayed together, once per
-/// `translate_task_*` fn, rather than by two stamps that could drift out of
-/// step:
-///
-/// * **`background_task`** — task events for a tool other than a known
-///   Agent/Task launch, such as a background shell command.
-///
-/// * **`task_kind`** — the watch-loop-vs-agent classification learned from
-///   `task_started`'s optional `task_type`. This is the sibling of
-///   [`stamp_workflow_attribution`], and for the same reason: the per-event
-///   snapshots are partial, so a fact learned once at `task_started` has to
-///   be replayed onto every later snapshot or the consumer's merge sees it
-///   disappear. No-op for tasks whose kind was never learned (an SDK that
-///   predates `task_type`), which reads downstream as ordinary agent work.
-///
-/// The two are independent on purpose. `background_task` is derived from the
-/// launch registry and therefore always available; `task_kind` is precise but
-/// needs the SDK to say so. A background bash watch loop is both: it settles
-/// the run (background) *and* shows the calm Monitoring badge (monitor).
 fn stamp_task_classification(snap: &mut SubagentSnapshot, demux: &SubagentDemux) {
     snap.background_task = !demux.launches.contains_key(&snap.subagent_id);
     snap.parent_subagent_id = demux.launches.get(&snap.subagent_id).cloned().flatten();
@@ -1439,29 +1162,12 @@ fn stamp_task_classification(snap: &mut SubagentSnapshot, demux: &SubagentDemux)
     }
 }
 
-/// `type: "user"` — sent by the SDK when a tool_result is appended
-/// to the transcript. Emit `ItemCompleted::ToolResult` for each
-/// tool_result block.
-///
-/// Subagent handling:
-/// * Synthetic `origin: { kind: "task-notification" }` user messages are
-///   suppressed entirely — the card already reflects the state and they
-///   must not render as user bubbles.
-/// * A `tool_result` for a known child launch carries completion. Its
-///   structured `tool_use_result` (`AgentOutput`) drives a
-///   [`SubagentUpdated`] and the raw `ToolResult` item is suppressed.
-///   The **background** variant (`status: "async_launched"`) is NOT a
-///   completion — it is suppressed and the subagent stays `Running`
-///   until a later `task_notification`.
-/// * `tool_result`s inside a sub-transcript (message-level
-///   `parent_tool_use_id` set) are tagged with the resolved subagent id.
 fn translate_user(
     thread_id: &ThreadId,
     msg: &serde_json::Value,
     demux: &mut SubagentDemux,
 ) -> Vec<ProviderRuntimeEvent> {
     if is_task_notification_synthetic(msg) {
-        // Suppress silently — not a warning; the card owns this state.
         return Vec::new();
     }
     let turn_id = extract_turn_id(msg);
@@ -1500,8 +1206,6 @@ fn translate_user(
                     out.push(event);
                 }
             }
-            // The host's receipt for `ask_user_async`: shown, so the card
-            // appears; refused, so the call renders as a failed tool.
             if let Some((card, tool_card)) = demux.async_questions.remove(&tool_use_id) {
                 if !is_error {
                     out.push(card);
@@ -1509,7 +1213,6 @@ fn translate_user(
                 }
                 out.push(tool_card);
             }
-            // Parent-level completion of the active Workflow tool run.
             if parent.is_none() && demux.active_workflow.as_deref() == Some(tool_use_id.as_str())
             {
                 let result_text = stringify_content_truncated(&content, 4000);
@@ -1523,14 +1226,11 @@ fn translate_user(
                     },
                 });
                 demux.active_workflow = None;
-                // Suppress the raw ToolResult item.
                 continue;
             }
             if demux.launches.get(&tool_use_id) == Some(&parent) {
                 let tur = msg.get("tool_use_result");
                 match completion_from_agent_output(&tool_use_id, tur, is_error, demux) {
-                    // Background launch: do not mark done; card stays
-                    // Running until task_notification arrives.
                     CompletionOutcome::Pending => {}
                     CompletionOutcome::Done(mut snapshot) => {
                         demux.stamp_child_usage(&mut snapshot);
@@ -1540,7 +1240,6 @@ fn translate_user(
                         });
                     }
                 }
-                // Suppress the raw ToolResult item either way.
                 continue;
             }
             out.push(ProviderRuntimeEvent::ItemCompleted {
@@ -1556,10 +1255,6 @@ fn translate_user(
         }
     }
     if out.is_empty() {
-        // A message whose only tool_result was a suppressed
-        // subagent completion (e.g. async_launched) is legitimately
-        // empty — not a warning. A message with no tool_result blocks
-        // at all still warns.
         if saw_tool_result {
             return Vec::new();
         }
@@ -1578,20 +1273,11 @@ fn is_task_notification_synthetic(msg: &serde_json::Value) -> bool {
         == Some("task-notification")
 }
 
-/// Outcome of inspecting a subagent `tool_result`'s structured
-/// `tool_use_result` (`AgentOutput`).
 enum CompletionOutcome {
-    /// Background launch (`status: "async_launched"`) — not done yet.
     Pending,
-    /// Terminal completion snapshot to emit.
     Done(SubagentSnapshot),
 }
 
-/// Map a subagent completion `tool_result` to a [`CompletionOutcome`].
-///
-/// `tur` is the wire message's top-level `tool_use_result` field
-/// (structured `AgentOutput`). When it is absent or unstructured we fall
-/// back to a plain completion honouring the tool_result `is_error` flag.
 fn completion_from_agent_output(
     tool_use_id: &str,
     tur: Option<&serde_json::Value>,
@@ -1599,7 +1285,6 @@ fn completion_from_agent_output(
     demux: &SubagentDemux,
 ) -> CompletionOutcome {
     let Some(tur) = tur else {
-        // No structured output — mark done from the tool_result flag.
         let mut snap = base_snapshot(tool_use_id);
         snap.status = if is_error {
             SubagentStatus::Failed
@@ -1637,8 +1322,6 @@ fn completion_from_agent_output(
     CompletionOutcome::Done(snap)
 }
 
-/// Join the `content: [{type:"text", text}]` blocks of an `AgentOutput`
-/// into the subagent's final report text.
 fn agent_output_text(tur: &serde_json::Value) -> Option<String> {
     let arr = tur.get("content").and_then(|v| v.as_array())?;
     let mut out = String::new();
@@ -1659,7 +1342,6 @@ fn agent_output_text(tur: &serde_json::Value) -> Option<String> {
     }
 }
 
-/// `type: "result"` — turn terminus. 4 error subtypes plus success.
 fn translate_result(
     thread_id: &ThreadId,
     msg: &serde_json::Value,
@@ -1689,10 +1371,6 @@ fn translate_result(
         .get("subtype")
         .and_then(|v| v.as_str())
         .unwrap_or("success");
-    // The SDK reports API failures (signed out, invalid key, no credit,
-    // overloaded) as a `success` result with `is_error: true` and the error
-    // text in `result`. Reading only the subtype would settle those turns as
-    // a clean success.
     let api_error = subtype == "success"
         && msg.get("is_error").and_then(|v| v.as_bool()) == Some(true);
     let mut status = match subtype {
@@ -1728,8 +1406,6 @@ fn translate_result(
         },
     };
     let usage = extract_usage(msg);
-    // Context usage first, so the meter is already correct by the time
-    // the UI processes the turn settling.
     let mut out = result_context_usage(thread_id, msg, &mut demux.context);
     if let TurnStatus::Error { subtype, message } = &mut status {
         if crate::agent_provider::context_exhaustion::claude(msg) {
@@ -1741,11 +1417,6 @@ fn translate_result(
             out.push(notice);
         }
     }
-    // A top-level `ask_user_async` call whose receipt never came (for
-    // example an interrupt without a synthetic result) was never confirmed
-    // shown: keep it in the transcript as its plain tool card. A crashed
-    // sidecar sends no result, so its call is not recovered here. Subagent
-    // calls are left alone; a background subagent can outlive the turn.
     let unconfirmed: Vec<String> = demux
         .async_questions
         .iter()
@@ -1768,26 +1439,6 @@ fn translate_result(
     out
 }
 
-/// Turn-end context accounting, derived from the `result` message.
-///
-/// Two things only the result knows:
-///
-/// * `modelUsage` — a map keyed by model id whose entries carry the
-///   `contextWindow` that model ran with. This is the ONLY place Claude
-///   states a window size, so it is the sole source for `max_tokens`;
-///   the largest window across the entries wins, since a turn that
-///   spilled across models is bounded by the biggest one it used.
-/// * `usage` — the turn's *cumulative* token consumption, which is the
-///   per-turn figure that feeds the lifetime accumulator. It is
-///   deliberately NOT used as live occupancy: cache reads repeat in
-///   full on every iteration within a turn, so the cumulative sum runs
-///   far ahead of what actually sits in the window.
-///
-/// The emitted snapshot therefore re-states the last live occupancy
-/// observed from an assistant message, now stamped with the freshly
-/// learned window and lifetime total. When no assistant reading exists
-/// (a single-iteration turn whose assistant message carried no usage)
-/// the turn figure is the occupancy, so it is used as the fallback.
 fn result_context_usage(
     thread_id: &ThreadId,
     msg: &serde_json::Value,
@@ -1797,19 +1448,12 @@ fn result_context_usage(
     let mut turn_tokens = 0;
     if let Some(usage) = msg.get("usage") {
         turn_tokens = usage_block_tokens(usage);
-        // An explicit total wins over the summed breakdown when the
-        // result states one — it is the provider's own arithmetic.
         let processed = usage
             .get("total_tokens")
             .and_then(|v| v.as_u64())
             .unwrap_or(turn_tokens);
-        // Once per turn. Accumulating this per assistant message
-        // instead would multiply every repeated cache read by the
-        // iteration count.
         tracker.add_processed(processed);
     }
-    // A result with no `usage` at all still re-emits, so a window
-    // learned from `modelUsage` reaches the meter.
     let live = match tracker.last_live_used() {
         0 => turn_tokens,
         seen => seen,
@@ -1817,7 +1461,6 @@ fn result_context_usage(
     tracker.events(thread_id, live, None, CLAUDE_COMPACTS_AUTOMATICALLY)
 }
 
-/// Largest `modelUsage[*].contextWindow` reported on a `result`.
 fn model_usage_context_window(msg: &serde_json::Value) -> Option<u64> {
     msg.get("modelUsage")
         .and_then(|v| v.as_object())
@@ -1829,7 +1472,6 @@ fn model_usage_context_window(msg: &serde_json::Value) -> Option<u64> {
         })
 }
 
-/// `type: "system"` family — discriminated by `subtype`.
 fn translate_system(
     thread_id: &ThreadId,
     msg: &serde_json::Value,
@@ -1881,15 +1523,10 @@ fn translate_system(
                 status,
             }]
         }
-        // Subagent lifecycle system events — translated into
-        // SubagentUpdated snapshots rather than dropped as warnings.
         "task_started" => translate_task_started(thread_id, msg, demux),
         "task_progress" => translate_task_progress(thread_id, msg, demux),
         "task_updated" => translate_task_updated(thread_id, msg, demux),
         "task_notification" => translate_task_notification(thread_id, msg, demux),
-        // A compaction just rewrote the window. Clear the activity and
-        // emit token facts, then keep surfacing the raw event so anything
-        // already keyed off the warning still sees it.
         "compact_boundary" => {
             if parent_tool_use_id(msg).is_some() {
                 return vec![];
@@ -1919,17 +1556,6 @@ fn translate_system(
     }
 }
 
-/// `system.compact_boundary` — the SDK just compacted the thread.
-///
-/// `compact_metadata` carries the occupancy on both sides of the
-/// boundary: `post_tokens` is what survived into the fresh window (the
-/// new live occupancy) and `pre_tokens` is the high-water mark it
-/// replaced. The lifetime total is untouched and carries forward, so
-/// the meter drops while the informational lifetime figure keeps
-/// climbing — which is exactly what a compaction means.
-///
-/// Emits nothing when the post-compaction figure is missing or zero:
-/// an unknown occupancy is worse than a stale-but-real one.
 fn translate_compact_boundary(
     thread_id: &ThreadId,
     msg: &serde_json::Value,
@@ -1945,8 +1571,6 @@ fn translate_compact_boundary(
     tracker.events(thread_id, post, pre, CLAUDE_COMPACTS_AUTOMATICALLY)
 }
 
-/// Pull the `usage` block ({ total_tokens, tool_uses, duration_ms })
-/// carried by `task_progress` / `task_notification` into a snapshot.
 fn apply_task_usage(snap: &mut SubagentSnapshot, usage: Option<&serde_json::Value>) {
     let Some(usage) = usage else { return };
     snap.total_tokens = usage.get("total_tokens").and_then(|v| v.as_u64());
@@ -1954,24 +1578,6 @@ fn apply_task_usage(snap: &mut SubagentSnapshot, usage: Option<&serde_json::Valu
     snap.duration_ms = usage.get("duration_ms").and_then(|v| v.as_u64());
 }
 
-/// `system.task_started { task_id, tool_use_id?, description, task_type? }` —
-/// the subagent has begun. Records the `task_id → tool_use_id` mapping and
-/// emits a `Running` snapshot whose activity is the description.
-/// Ambient / housekeeping tasks (`skip_transcript: true`) are dropped so
-/// they never spawn a card.
-///
-/// The SDK emits this family for background *tool* runs too (a
-/// `Bash { run_in_background: true }`), keyed by the Bash tool_use_id.
-/// Those are stamped `background_task` (see [`stamp_task_classification`]) so
-/// the pane-status tracker never lets them hold the workspace in
-/// `Working` after the turn ends.
-///
-/// `task_type` is read opportunistically on the same message: it is the only
-/// message in the task family that carries it, and older installed SDK
-/// versions do not send it at all. When it is absent the task classifies as
-/// ordinary agent work and the whole Monitoring feature degrades to exactly
-/// the pre-existing behavior — which is the intended failure mode, not an
-/// oversight.
 fn translate_task_started(
     thread_id: &ThreadId,
     msg: &serde_json::Value,
@@ -2005,10 +1611,6 @@ fn translate_task_started(
     }]
 }
 
-/// `system.task_progress { task_id, tool_use_id?, usage, last_tool_name?,
-/// summary? }` — a live progress tick. Activity precedence: pushed
-/// `summary` (needs `Options.agentProgressSummaries: true`) → the child's
-/// `last_tool_name`.
 fn translate_task_progress(
     thread_id: &ThreadId,
     msg: &serde_json::Value,
@@ -2033,10 +1635,6 @@ fn translate_task_progress(
     }]
 }
 
-/// `system.task_updated { task_id, patch: { status?, description?,
-/// error? } }` — carries NO `tool_use_id`, so it is routed via the
-/// recorded `task_id → tool_use_id` map. `patch.status` maps onto
-/// [`SubagentStatus`]; an `error` marks the subagent `Failed`.
 fn translate_task_updated(
     thread_id: &ThreadId,
     msg: &serde_json::Value,
@@ -2082,9 +1680,6 @@ fn translate_task_updated(
     }]
 }
 
-/// `system.task_notification { task_id, tool_use_id?, status, summary,
-/// usage? }` — terminal notice, the completion path for background
-/// (`async_launched`) subagents. `status` ∈ completed|failed|stopped.
 fn translate_task_notification(
     thread_id: &ThreadId,
     msg: &serde_json::Value,
@@ -2116,14 +1711,12 @@ fn translate_task_notification(
     }]
 }
 
-/// Map a `task_updated.patch.status` string onto [`SubagentStatus`].
 fn map_patch_status(status: &str) -> SubagentStatus {
     match status {
         "completed" => SubagentStatus::Completed,
         "failed" => SubagentStatus::Failed,
         "killed" => SubagentStatus::Stopped,
         "pending" => SubagentStatus::Pending,
-        // "running" and any unknown future value stay Running.
         _ => SubagentStatus::Running,
     }
 }
@@ -2142,15 +1735,6 @@ fn opt_str_field(msg: &serde_json::Value, key: &str) -> Option<String> {
         .map(|s| s.to_string())
 }
 
-/// `type: "stream_event"` — partial SDK delta. Extract the delta
-/// payload and emit the right `ContentDelta`.
-///
-/// When the wire message carries a non-null `parent_tool_use_id` the
-/// delta belongs to a subagent's sub-transcript and is tagged with the
-/// resolved subagent id. Non-render subagent stream events (message
-/// start/stop/delta, incl. `message_delta` usage) are dropped silently —
-/// this is the usage-hygiene step that keeps subagent token deltas out
-/// of the parent's accounting.
 fn translate_stream_event(
     thread_id: &ThreadId,
     msg: &serde_json::Value,
@@ -2163,9 +1747,6 @@ fn translate_stream_event(
     };
     let event_type = event.get("type").and_then(|v| v.as_str()).unwrap_or("");
     if event_type != "content_block_delta" {
-        // Subagent non-render stream events (message_start/message_delta/
-        // …) are dropped silently — dropping message_delta here is the
-        // usage-hygiene step. Parent-thread ones stay a warning.
         if subagent_id.is_some() {
             return Vec::new();
         }
@@ -2214,14 +1795,6 @@ fn translate_stream_event(
     }]
 }
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-/// A Claude `ask_user_async` call as a durable question card. The question
-/// belongs to the SDK session that asked it, so an answer is never delivered
-/// into a different conversation. `None` (malformed input) leaves the call
-/// as an ordinary tool card next to the host's refusal.
 fn async_question_event(
     thread_id: &ThreadId,
     msg: &serde_json::Value,
@@ -2250,9 +1823,6 @@ fn async_question_event(
     })
 }
 
-/// Pull a turn id out of whatever SDK shape we just got, falling
-/// back to an empty TurnId. The SDK doesn't always stamp turn ids on
-/// partials, so an empty id is semantically valid.
 fn extract_turn_id(msg: &serde_json::Value) -> TurnId {
     msg.get("turn_id")
         .or_else(|| msg.get("turnId"))
@@ -2281,14 +1851,6 @@ fn extract_usage(msg: &serde_json::Value) -> Option<TurnUsage> {
     })
 }
 
-/// Turn the sidecar-shaped decision blob (opaque JSON we emitted
-/// outbound as a `SidecarDecision`) back into the canonical
-/// [`ApprovalDecision`]. The sidecar's `request-resolved`
-/// notification carries this same shape — `{behavior, message?,
-/// interrupt?, updatedInput?, updatedPermissions?}`. We lose the
-/// `AllowForSession` distinction on the way through since the wire
-/// shape doesn't preserve it; the UI only needs allow / deny /
-/// cancel to render resolution state, so that trade-off is safe.
 fn sidecar_decision_to_approval(v: &serde_json::Value) -> crate::agent_provider::ApprovalDecision {
     use crate::agent_provider::ApprovalDecision;
     let behavior = v.get("behavior").and_then(|b| b.as_str()).unwrap_or("");
@@ -2334,10 +1896,6 @@ fn classify_tool(tool_name: &str) -> String {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2348,7 +1906,6 @@ mod tests {
     fn ask_user_async_becomes_a_question_card_once_the_host_shows_it() {
         let thread = ThreadId("t".into());
         let mut demux = SubagentDemux::default();
-        // Real SDK messages carry no turn id; the session stamps the active turn.
         let call = |id: &str, input: serde_json::Value, parent: Option<&str>| json!({
             "type": "assistant", "session_id": "sess", "parent_tool_use_id": parent,
             "message": { "role": "assistant", "content": [{
@@ -2360,7 +1917,6 @@ mod tests {
                 "type": "tool_result", "tool_use_id": id, "content": "Shown", "is_error": is_error }] } });
         let valid = json!({"context": "Picking storage.", "questions": [{"question": "Which DB?"}]});
 
-        // Nothing renders until the host confirms; no warning either.
         assert!(translate_sdk_message_with(&thread, &call("toolu_1", valid.clone(), None), &mut demux).is_empty());
         let events = translate_sdk_message_with(&thread, &receipt("toolu_1", false, None), &mut demux);
         let [ProviderRuntimeEvent::QuestionsAsked { question, .. }] = events.as_slice() else {
@@ -2373,8 +1929,6 @@ mod tests {
         assert!(question.questions[0].options.is_empty());
         assert!(question.subagent_id.is_none());
 
-        // A call the host never showed (deny rule, hook, transport) is a
-        // failed tool call, never an answerable card.
         translate_sdk_message_with(&thread, &call("toolu_2", valid.clone(), None), &mut demux);
         let events = translate_sdk_message_with(&thread, &receipt("toolu_2", true, None), &mut demux);
         assert!(matches!(
@@ -2385,15 +1939,12 @@ mod tests {
             ]
         ), "{events:?}");
 
-        // Invalid input stays an ordinary tool card beside the host's refusal.
         let events = translate_sdk_message_with(&thread, &call("toolu_3", json!({"questions": []}), None), &mut demux);
         assert!(matches!(
             events.as_slice(),
             [ProviderRuntimeEvent::ItemCompleted { item: CompletedItem::ToolUse { .. }, .. }]
         ), "{events:?}");
 
-        // A top-level call whose receipt never came stays visible as its
-        // tool card when the turn ends.
         translate_sdk_message_with(&thread, &call("toolu_5", valid.clone(), None), &mut demux);
         let events = translate_sdk_message_with(
             &thread,
@@ -2405,7 +1956,6 @@ mod tests {
         )), "{events:?}");
         assert!(matches!(events.last(), Some(ProviderRuntimeEvent::TurnCompleted { .. })));
 
-        // A subagent's question keeps its attribution.
         translate_sdk_message_with(&thread, &call("toolu_4", valid, Some("toolu_agent")), &mut demux);
         let events = translate_sdk_message_with(&thread, &receipt("toolu_4", false, Some("toolu_agent")), &mut demux);
         assert!(matches!(
@@ -2617,7 +2167,6 @@ mod tests {
         else {
             panic!("expected TurnCompleted");
         };
-        // The failure keeps the turn's usage.
         assert_eq!(usage.as_ref().unwrap().total_cost_usd, Some(0.002));
         match status {
             TurnStatus::Error { subtype, message } => {
@@ -2628,7 +2177,6 @@ mod tests {
             other => panic!("expected api_error, got {other:?}"),
         }
 
-        // `is_error: false` (and an absent flag) stays a plain success.
         let ok = json!({"type": "result", "subtype": "success", "turn_id": "t", "is_error": false, "result": "done"});
         assert!(matches!(
             translate_sdk_message(&tid(), &ok)
@@ -2724,8 +2272,6 @@ mod tests {
             json!({"type": "system", "subtype": "files_persisted", "files": []}),
             json!({"type": "stream_event", "turn_id": "t", "event": {"type": "message_start"}}),
             json!({"type": "auth_status", "isAuthenticating": false}),
-            // A rate-limit payload without the expected block falls back to
-            // the old warning rather than reporting an empty quota.
             json!({"type": "rate_limit_event"}),
             json!({"no_type": true}),
         ] {
@@ -2787,10 +2333,6 @@ mod tests {
     }
 
     #[test]
-    /// Was `rate_limit_event_emits_warning`: the payload used to be
-    /// dropped into an untyped warning. It now decodes into plan-quota
-    /// state, and a rate-limit event at all means a subscription login
-    /// (the CLI only builds these from claude.ai response headers).
     fn rate_limit_event_decodes_into_plan_usage() {
         let msg = json!({
             "type": "rate_limit_event",
@@ -2806,15 +2348,12 @@ mod tests {
             } => {
                 assert_eq!(*provider, ProviderKind::Claude);
                 assert_eq!(*auth_mode, Some(PlanAuthMode::Subscription));
-                // No utilization stated → a zero bar, not a missing one.
                 assert_eq!(windows.len(), 1);
                 assert_eq!(windows[0].used_pct, 0.0);
                 assert_eq!(windows[0].kind, PlanWindowKind::Other);
             }
             other => panic!("expected PlanUsageUpdated, got {other:?}"),
         }
-        // The rejection still surfaces, with the reset left unknown
-        // rather than guessed.
         assert!(matches!(
             &events[1],
             ProviderRuntimeEvent::UsageLimitReached {
@@ -2867,9 +2406,6 @@ mod tests {
         );
     }
 
-    /// The mirror case: an informational reading must NOT spam the transcript.
-    /// The classifier would drop it anyway, but emitting one warning per
-    /// rate-limit tick would put a row through persistence and fan-out.
     #[test]
     fn non_rejected_rate_limit_event_emits_quota_state_only() {
         for status in ["allowed", "allowed_warning"] {
@@ -2886,8 +2422,6 @@ mod tests {
         }
     }
 
-    /// The two unit conversions this boundary owns: `utilization` is a
-    /// 0..1 FRACTION (not a percent) and `resetsAt` is epoch SECONDS.
     #[test]
     fn rate_limit_scales_fraction_to_percent_and_seconds_to_ms() {
         let msg = json!({
@@ -2910,8 +2444,6 @@ mod tests {
         }
     }
 
-    /// An out-of-range utilization must not render a bar overflowing its
-    /// track.
     #[test]
     fn rate_limit_utilization_is_clamped() {
         let over = json!({
@@ -2949,8 +2481,6 @@ mod tests {
             match &translate_sdk_message(&tid(), &msg)[0] {
                 ProviderRuntimeEvent::PlanUsageUpdated { windows, .. } => {
                     assert_eq!(windows[0].kind, expected, "for {raw}");
-                    // The raw name is retained so an `Other` window can
-                    // still be named in the UI.
                     assert_eq!(windows[0].label.as_deref(), Some(raw));
                 }
                 other => panic!("expected PlanUsageUpdated, got {other:?}"),
@@ -2958,8 +2488,6 @@ mod tests {
         }
     }
 
-    /// An account spending into overage gets a second window alongside
-    /// the plan one.
     #[test]
     fn rate_limit_surfaces_overage_as_its_own_window() {
         let msg = json!({
@@ -2981,8 +2509,6 @@ mod tests {
             other => panic!("expected PlanUsageUpdated, got {other:?}"),
         }
     }
-
-    // ----------------------- notification-level -------------------------
 
     #[test]
     fn notification_session_configured_emits_ready_state_change() {
@@ -3080,9 +2606,6 @@ mod tests {
             } => {
                 assert_eq!(request_kind, "command");
                 assert_eq!(request_id.0, "r-1");
-                // Stage 1 wire change — tool_use_id flows through so the
-                // frontend reducer can merge the approval with its
-                // originating tool_call row.
                 assert_eq!(tool_use_id.as_deref(), Some("tu-abc"));
             }
             _ => panic!("expected RequestOpened"),
@@ -3108,7 +2631,6 @@ mod tests {
                 ..
             } => {
                 assert_eq!(request_kind, "file-read");
-                // No tool_use_id on this path — standalone approval.
                 assert!(tool_use_id.is_none());
             }
             _ => panic!("expected RequestOpened"),
@@ -3192,9 +2714,6 @@ mod tests {
 
     #[test]
     fn notification_turn_interrupted_emits_error_and_ready() {
-        // An explicit interrupt RPC keeps the session alive: the turn
-        // closes out as an interrupted error but the session returns to
-        // Ready (NOT Closed like a spontaneous `session-ended`).
         let n = SidecarNotification::TurnInterrupted {
             thread_id: "t".into(),
         };
@@ -3221,10 +2740,6 @@ mod tests {
 
     #[test]
     fn notification_resume_fallback_clears_cursor_and_warns() {
-        // The sidecar rebuilt a fresh query after a stale-session resume
-        // failure. Translation must emit exactly two events: a null
-        // resume cursor (clear the persisted id) and a `resume-fallback:`
-        // -prefixed warning the frontend promotes to an inline notice.
         let n = SidecarNotification::ResumeFallback {
             thread_id: "t".into(),
             stale_session_id: Some("dead-uuid".into()),
@@ -3256,10 +2771,6 @@ mod tests {
 
     #[test]
     fn notification_request_resolved_classifies_each_decision() {
-        // Stage 1 fix: the sidecar's `request-resolved` notification is
-        // forwarded as a canonical `RequestResolved` event so the frontend
-        // reducer can flip the UI out of its optimistic "Submitting
-        // decision…" state. Previously suppressed.
         let resolved = |decision| {
             translate_notification(
                 &tid(),
@@ -3281,9 +2792,6 @@ mod tests {
             [ProviderRuntimeEvent::RequestResolved { decision: D::Deny { message }, .. }]
                 if message == "nope"
         ));
-        // The sidecar's Cancel variant round-trips as
-        // `{behavior: "deny", interrupt: true}` — classify it back into
-        // `ApprovalDecision::Cancel` so the UI renders "Cancelled".
         assert!(matches!(
             resolved(json!({"behavior": "deny", "interrupt": true})).as_slice(),
             [ProviderRuntimeEvent::RequestResolved { decision: D::Cancel, .. }]
@@ -3333,11 +2841,6 @@ mod tests {
         }
     }
 
-    // =======================================================================
-    // Subagent mapping (Stage 1)
-    // =======================================================================
-
-    /// Assistant message launching an `Agent`/`Task` subagent.
     fn launch_msg(name: &str, tool_use_id: &str, input: serde_json::Value) -> serde_json::Value {
         json!({
             "type": "assistant",
@@ -3352,7 +2855,6 @@ mod tests {
         })
     }
 
-    /// A demux that has already seen the top-level `toolu_root` launch.
     fn launched_explore() -> SubagentDemux {
         let mut demux = SubagentDemux::default();
         translate_sdk_message_with(
@@ -3385,7 +2887,6 @@ mod tests {
             }),
         );
         let events = translate_sdk_message_with(&tid(), &msg, &mut demux);
-        // No generic ToolUse item — the card replaces it.
         assert!(
             !events
                 .iter()
@@ -3395,8 +2896,6 @@ mod tests {
         let snap = only_subagent(&events);
         assert_eq!(snap.subagent_id, "toolu_root");
         assert_eq!(snap.parent_item_id.as_deref(), Some("toolu_root"));
-        // name falls back to subagent_type when `name` is absent; the
-        // task description rides along separately for the pane's titles.
         assert_eq!(snap.name.as_deref(), Some("Explore"));
         assert_eq!(snap.agent_type.as_deref(), Some("Explore"));
         assert_eq!(snap.description.as_deref(), Some("explore the repo"));
@@ -3406,13 +2905,11 @@ mod tests {
 
     #[test]
     fn legacy_task_tool_name_also_launches_subagent() {
-        // CLI < v2.1.63 named the tool `Task`; match it too.
         let mut demux = SubagentDemux::default();
         let msg = launch_msg("Task", "toolu_task", json!({"name": "Nickname"}));
         let snap_events = translate_sdk_message_with(&tid(), &msg, &mut demux);
         let snap = only_subagent(&snap_events);
         assert_eq!(snap.subagent_id, "toolu_task");
-        // Explicit `name` wins over subagent_type/description.
         assert_eq!(snap.name.as_deref(), Some("Nickname"));
     }
 
@@ -3428,7 +2925,6 @@ mod tests {
     #[test]
     fn inner_assistant_message_routes_to_subagent_id() {
         let mut demux = SubagentDemux::default();
-        // Launch first so the demux knows toolu_root is a subagent.
         translate_sdk_message_with(
             &tid(),
             &launch_msg("Agent", "toolu_root", json!({"subagent_type": "Explore"})),
@@ -3445,8 +2941,6 @@ mod tests {
         });
         let events = translate_sdk_message_with(&tid(), &inner, &mut demux);
         assert_eq!(events.len(), 3);
-        // A registered top-level launch is never background work; shipping
-        // the raw default would classify the row as unreported live work.
         assert!(events.iter().any(|event| matches!(
             event,
             ProviderRuntimeEvent::SubagentUpdated { subagent, .. }
@@ -3514,9 +3008,6 @@ mod tests {
 
     #[test]
     fn unseen_parent_assistant_message_does_not_emit_model_snapshot() {
-        // Mid-session attach: the launch was never seen, so the row is not a
-        // known top-level subagent. Emitting here would invent a phantom
-        // live subagent that has no terminal event.
         let mut demux = SubagentDemux::default();
         let inner = json!({
             "type": "assistant",
@@ -3559,8 +3050,6 @@ mod tests {
 
     #[test]
     fn subagent_message_delta_is_dropped_for_usage_hygiene() {
-        // A subagent's message_delta (carrying usage) must not reach the
-        // parent's accounting nor render — drop it silently.
         let mut demux = launched_explore();
         let md = json!({
             "type": "stream_event",
@@ -3576,8 +3065,6 @@ mod tests {
 
     #[test]
     fn parent_level_message_start_still_warns() {
-        // Regression guard: the usage-hygiene drop only applies to
-        // subagent stream events; parent-thread ones keep warning.
         let mut demux = SubagentDemux::default();
         let md = json!({
             "type": "stream_event",
@@ -3594,7 +3081,6 @@ mod tests {
     #[test]
     fn task_started_then_progress_then_updated_route_via_task_map() {
         let mut demux = launched_explore();
-        // task_started carries both ids — records task_1 → toolu_root.
         let started = json!({
             "type": "system", "subtype": "task_started",
             "task_id": "task_1", "tool_use_id": "toolu_root",
@@ -3605,7 +3091,6 @@ mod tests {
         assert_eq!(snap.status, SubagentStatus::Running);
         assert_eq!(snap.activity.as_deref(), Some("Exploring the tree"));
 
-        // task_progress: summary wins over last_tool_name; usage flows.
         let progress = json!({
             "type": "system", "subtype": "task_progress",
             "task_id": "task_1", "tool_use_id": "toolu_root",
@@ -3618,7 +3103,6 @@ mod tests {
         assert_eq!(snap.total_tokens, Some(1200));
         assert_eq!(snap.duration_ms, Some(5000));
 
-        // task_updated carries NO tool_use_id — must resolve via the map.
         let updated = json!({
             "type": "system", "subtype": "task_updated",
             "task_id": "task_1", "patch": {"status": "completed"}
@@ -3628,16 +3112,9 @@ mod tests {
         assert_eq!(snap.status, SubagentStatus::Completed);
     }
 
-    // A background *tool* run (`Bash { run_in_background: true }`) rides
-    // the same `system.task_*` family as a real subagent, keyed by the
-    // Bash tool_use_id — which is never registered as a top-level
-    // `Agent`/`Task` launch. Those snapshots must carry `background_task`
-    // so the pane-status tracker refuses to let a never-exiting dev server
-    // hold the workspace in "Working" after the turn ends.
     #[test]
     fn background_shell_task_events_are_flagged_as_background_tasks() {
         let mut demux = SubagentDemux::default();
-        // No `register_launch` — a Bash tool_use never registers.
         let started = json!({
             "type": "system", "subtype": "task_started",
             "task_id": "task_bg", "tool_use_id": "toolu_bash",
@@ -3650,8 +3127,6 @@ mod tests {
             "an unregistered tool_use id is a background task, not a subagent"
         );
 
-        // The same flag rides progress / updated / notification, so no
-        // later event can quietly re-enter the running-set unflagged.
         let progress = json!({
             "type": "system", "subtype": "task_progress",
             "task_id": "task_bg", "tool_use_id": "toolu_bash",
@@ -3678,9 +3153,6 @@ mod tests {
         assert_eq!(snap.status, SubagentStatus::Completed);
     }
 
-    // The counterpart: a real `Agent`/`Task` launch is registered in the
-    // demux, so its task events stay unflagged and keep the deliberate
-    // deferred-`Review` behavior.
     #[test]
     fn real_agent_launch_task_events_are_not_background_tasks() {
         let mut demux = SubagentDemux::default();
@@ -3747,7 +3219,6 @@ mod tests {
             }
         });
         let events = translate_sdk_message_with(&tid(), &done, &mut demux);
-        // No raw ToolResult item — the card owns completion.
         assert!(
             !events
                 .iter()
@@ -3767,8 +3238,6 @@ mod tests {
     #[test]
     fn background_async_launched_does_not_complete_until_task_notification() {
         let mut demux = launched_explore();
-        // Background launch: tool_result arrives immediately with
-        // status async_launched — must NOT mark done, must suppress.
         let launched = json!({
             "type": "user",
             "parent_tool_use_id": null,
@@ -3792,7 +3261,6 @@ mod tests {
             "async_launched must not emit a completion or a ToolResult"
         );
 
-        // Later, task_notification delivers the real completion.
         let note = json!({
             "type": "system", "subtype": "task_notification",
             "task_id": "task_9", "tool_use_id": "toolu_root",
@@ -3848,13 +3316,11 @@ mod tests {
     #[test]
     fn nested_subagent_keeps_its_own_transcript_and_completion() {
         let mut demux = SubagentDemux::default();
-        // Top-level launch.
         translate_sdk_message_with(
             &tid(),
             &launch_msg("Agent", "toolu_root", json!({"subagent_type": "Explore"})),
             &mut demux,
         );
-        // Inside the child's stream, the child spawns a grandchild Agent.
         let nested_launch = json!({
             "type": "assistant",
             "parent_tool_use_id": "toolu_root",
@@ -3892,8 +3358,6 @@ mod tests {
 
     #[test]
     fn parent_tool_result_for_non_subagent_stays_a_normal_item() {
-        // A tool_result whose id is NOT a known subagent launch must
-        // render as an ordinary (untagged) ToolResult item.
         let mut demux = SubagentDemux::default();
         let msg = json!({
             "type": "user",
@@ -3917,8 +3381,6 @@ mod tests {
 
     #[test]
     fn task_event_without_resolvable_id_warns_not_drops() {
-        // task_started with no tool_use_id and no prior mapping — surface
-        // a warning so drift is visible (never silently dropped).
         let mut demux = SubagentDemux::default();
         let started = json!({
             "type": "system", "subtype": "task_started",
@@ -3945,9 +3407,6 @@ mod tests {
 
     #[test]
     fn top_level_agent_tool_result_without_structured_output_completes() {
-        // Defensive: a subagent tool_result lacking `tool_use_result`
-        // still completes (honouring the error flag) rather than leaking
-        // a raw ToolResult item.
         let mut demux = launched_explore();
         let done = json!({
             "type": "user",
@@ -3962,10 +3421,6 @@ mod tests {
         let snap = only_subagent(&translate_sdk_message_with(&tid(), &done, &mut demux)).clone();
         assert_eq!(snap.status, SubagentStatus::Failed);
     }
-
-    // =======================================================================
-    // Workflow tool mapping
-    // =======================================================================
 
     fn only_workflow(events: &[ProviderRuntimeEvent]) -> &WorkflowSnapshot {
         assert_eq!(events.len(), 1, "expected exactly one event: {events:?}");
@@ -4012,7 +3467,6 @@ async function run() {
             json!({"script": SAMPLE_WORKFLOW_SCRIPT}),
         );
         let events = translate_sdk_message_with(&tid(), &msg, &mut demux);
-        // No generic ToolUse item — the workflow card replaces it.
         assert!(
             !events
                 .iter()
@@ -4034,7 +3488,6 @@ async function run() {
         assert_eq!(phases[0].detail.as_deref(), Some("scan the code for suspects"));
         assert_eq!(phases[1].title, "Fix");
         assert_eq!(phases[1].detail.as_deref(), Some("apply the fixes"));
-        // The demux now tracks this workflow as active.
         assert_eq!(demux.active_workflow.as_deref(), Some("toolu_wf1"));
     }
 
@@ -4083,7 +3536,6 @@ async function run() {
             wf.result_text.as_deref(),
             Some("All phases completed successfully.")
         );
-        // The demux clears the active workflow on completion.
         assert!(demux.active_workflow.is_none());
     }
 
@@ -4131,7 +3583,6 @@ async function run() {
         });
         let wf = only_workflow(&translate_sdk_message_with(&tid(), &done, &mut demux)).clone();
         let result = wf.result_text.expect("result text present");
-        // 4000 chars + the truncation ellipsis marker.
         assert_eq!(result.chars().count(), 4001);
         assert!(result.ends_with('…'));
     }
@@ -4162,9 +3613,6 @@ async function run() {
 
     #[test]
     fn subagent_events_without_active_workflow_have_no_workflow_attribution() {
-        // Regression guard: outside a workflow run, subagent snapshots
-        // must be byte-identical to pre-workflow behavior (no
-        // `workflow_id` / `phase` stamped).
         let mut demux = launched_explore();
         let progress = json!({
             "type": "system", "subtype": "task_progress",
@@ -4179,8 +3627,6 @@ async function run() {
 
     #[test]
     fn workflow_launch_top_level_agent_gets_workflow_id_immediately() {
-        // The initial Agent-launch snapshot (before any task_* event)
-        // should already carry the active workflow's id.
         let mut demux = SubagentDemux::default();
         translate_sdk_message_with(
             &tid(),
@@ -4196,14 +3642,6 @@ async function run() {
         assert_eq!(snap.workflow_id.as_deref(), Some("toolu_wf1"));
     }
 
-    // ── Context-window usage ──
-    //
-    // The meter's numerator is *live occupancy*: fresh input + both
-    // cache tiers + output of the latest report. Cache reads count —
-    // they are prompt content the model sees, not free context.
-
-    /// Extract the single `ContextUsageUpdated` snapshot from a batch,
-    /// asserting exactly one was emitted.
     fn only_usage(events: &[ProviderRuntimeEvent]) -> ContextUsageSnapshot {
         let mut found = events.iter().filter_map(|e| match e {
             ProviderRuntimeEvent::ContextUsageUpdated { usage, .. } => Some(usage.clone()),
@@ -4258,11 +3696,9 @@ async function run() {
         let events = translate_sdk_message(&tid(), &msg);
         let snap = only_usage(&events);
         assert_eq!(snap.used_tokens, 24_542);
-        // No window reported yet, and nothing accumulated.
         assert!(snap.max_tokens.is_none());
         assert!(snap.total_processed_tokens.is_none());
         assert_eq!(snap.compacts_automatically, Some(true));
-        // The transcript item still lands alongside the snapshot.
         assert!(events
             .iter()
             .any(|e| matches!(e, ProviderRuntimeEvent::ItemCompleted { .. })));
@@ -4296,8 +3732,6 @@ async function run() {
 
     #[test]
     fn subagent_assistant_usage_does_not_feed_the_parent_meter() {
-        // Usage hygiene: a subagent burns its OWN context window, so
-        // its tokens must never move the parent's meter.
         let mut demux = launched_explore();
         let inner = json!({
             "type": "assistant",
@@ -4330,9 +3764,7 @@ async function run() {
         let events = translate_sdk_message_with(&tid(), &result, &mut demux);
         let snap = only_usage(&events);
         assert_eq!(snap.max_tokens, Some(200_000));
-        // Live occupancy is the assistant reading, not the turn total.
         assert_eq!(snap.used_tokens, 30_500);
-        // The turn settles after the meter is already correct.
         assert!(matches!(
             events.last(),
             Some(ProviderRuntimeEvent::TurnCompleted { .. })
@@ -4356,8 +3788,6 @@ async function run() {
     #[test]
     fn used_is_clamped_to_the_window_while_the_lifetime_total_stays_real() {
         let mut demux = SubagentDemux::default();
-        // A reading that overshoots the window (provider drift, or a
-        // window that shrank mid-session) must never render >100%.
         translate_sdk_message_with(
             &tid(),
             &assistant_with_usage(json!({"input_tokens": 240_000, "output_tokens": 10_000})),
@@ -4381,10 +3811,6 @@ async function run() {
     fn lifetime_total_accumulates_once_per_turn_and_only_when_above_used() {
         let mut demux = SubagentDemux::default();
         let usage = json!({"input_tokens": 1_000, "output_tokens": 200});
-        // Turn 1: the assistant reading is the whole story. At the
-        // result the lifetime total merely equals the live occupancy,
-        // so it is omitted — leaving a snapshot identical to the one
-        // already emitted, which the no-op suppression drops entirely.
         let opening =
             translate_sdk_message_with(&tid(), &assistant_with_usage(usage.clone()), &mut demux);
         let opening = only_usage(&opening);
@@ -4399,9 +3825,6 @@ async function run() {
             usage_snapshots(&first).is_empty(),
             "a result that changes nothing must not re-emit"
         );
-        // Turn 2: the same live occupancy repeats (still suppressed),
-        // but the second turn's tokens push the lifetime figure past
-        // it — so the result snapshot now carries a real total.
         let repeat =
             translate_sdk_message_with(&tid(), &assistant_with_usage(usage.clone()), &mut demux);
         assert!(usage_snapshots(&repeat).is_empty());
@@ -4422,7 +3845,6 @@ async function run() {
             &assistant_with_usage(json!({"input_tokens": 100, "output_tokens": 10})),
             &mut demux,
         );
-        // The breakdown sums to 110 but the provider states 9_000.
         let result = result_msg(
             json!({"input_tokens": 100, "output_tokens": 10, "total_tokens": 9_000}),
             json!({}),
@@ -4450,8 +3872,6 @@ async function run() {
             &assistant_with_usage(json!({"input_tokens": 5_000, "output_tokens": 100})),
             &mut demux,
         );
-        // No `usage` block, but `modelUsage` states the window — the
-        // meter must still learn its denominator.
         let result = json!({
             "type": "result",
             "subtype": "success",
@@ -4501,7 +3921,6 @@ async function run() {
             "the lifetime total carries forward across the compaction"
         );
         assert_eq!(snap.max_tokens, Some(200_000), "the window stays known");
-        // The raw system event is still surfaced for existing consumers.
         assert!(events
             .iter()
             .any(|e| matches!(e, ProviderRuntimeEvent::RuntimeWarning { .. })));
@@ -4509,8 +3928,6 @@ async function run() {
 
     #[test]
     fn compact_boundary_without_post_tokens_emits_no_snapshot() {
-        // An unknown post-compaction occupancy is worse than none — the
-        // previous (stale but real) reading stands.
         let mut demux = SubagentDemux::default();
         let boundary = json!({
             "type": "system",
@@ -4526,7 +3943,6 @@ async function run() {
 
     #[test]
     fn compact_boundary_accepts_camel_case_metadata() {
-        // Wire-drift tolerance: both casings decode.
         let mut demux = SubagentDemux::default();
         let boundary = json!({
             "type": "system",
@@ -4591,8 +4007,6 @@ async function run() {
     }
 }
 
-// ── usage ledger ──
-
 #[cfg(test)]
 mod usage_ledger_tests {
     use super::*;
@@ -4602,7 +4016,6 @@ mod usage_ledger_tests {
         ThreadId("thread-1".into())
     }
 
-    /// One assistant SDK message as the sidecar forwards it.
     fn assistant(
         id: &str,
         model: &str,
@@ -4677,10 +4090,6 @@ mod usage_ledger_tests {
         assert_eq!(r[0].5.as_deref(), Some("claude-opus-4-5"));
     }
 
-    /// `cache_write_ttl` names the tier of this increment's cache writes:
-    /// 1h wins when any 1-hour write happened, 5m for plain writes, none
-    /// without writes. It is carried for plugins (`host.chat.onEvent`) and
-    /// never changes the four token fields.
     #[test]
     fn usage_recorded_carries_the_cache_write_ttl() {
         let ttl = |usage: serde_json::Value| {
@@ -4709,7 +4118,6 @@ mod usage_ledger_tests {
         assert_eq!(ttl(usage(10, 1, 0, 50)), Some(CacheWriteTtl::FiveMinutes));
         assert_eq!(ttl(usage(10, 1, 400, 0)), None);
 
-        // Wire form plugins see.
         let event = ProviderRuntimeEvent::UsageRecorded {
             thread_id: tid(),
             provider: crate::agent_provider::ProviderKind::Claude,
@@ -4747,7 +4155,6 @@ mod usage_ledger_tests {
         assert_eq!(rows(&first)[0].0, 100);
         assert_eq!(rows(&first)[0].1, 10);
 
-        // Same id, usage grown to include the second content block.
         let second = translate_sdk_message_with(
             &tid(),
             &assistant("msg_same", "claude-opus-4-5", usage(100, 45, 0, 0), None),
@@ -4759,7 +4166,6 @@ mod usage_ledger_tests {
         assert_eq!(r[0].1, 35, "only the output growth is new");
     }
 
-    /// An exact repeat (no growth) is not work.
     #[test]
     fn identical_repeat_records_nothing() {
         let mut demux = SubagentDemux::default();
@@ -4768,7 +4174,6 @@ mod usage_ledger_tests {
         assert_eq!(rows(&translate_sdk_message_with(&tid(), &msg, &mut demux)).len(), 0);
     }
 
-    /// Different ids are different turns and must each bill in full.
     #[test]
     fn distinct_message_ids_each_bill_in_full() {
         let mut demux = SubagentDemux::default();
@@ -4786,9 +4191,6 @@ mod usage_ledger_tests {
         assert_eq!(rows(&b)[0].0, 80);
     }
 
-    /// The context meter drops subagent messages; the ledger records
-    /// them with the flag set. Both behaviours asserted together
-    /// because the whole point is that they diverge.
     #[test]
     fn subagent_messages_are_recorded_flagged_but_move_no_meter() {
         let mut demux = SubagentDemux::default();
@@ -4849,8 +4251,6 @@ mod usage_ledger_tests {
         assert_eq!(snap.cost_usd, Some(0.02));
     }
 
-    /// A parent message still drives the meter — the ledger addition
-    /// must not have disturbed the existing hygiene path.
     #[test]
     fn parent_messages_still_drive_the_context_meter() {
         let mut demux = SubagentDemux::default();
@@ -4875,19 +4275,12 @@ mod usage_ledger_tests {
         assert!(rows(&events).is_empty());
     }
 
-    /// Reconciliation check against the turn-end `result` message.
-    ///
-    /// Per-message recording is the source of truth, so this asserts the
-    /// two agree rather than adding a second recording path (which would
-    /// double-count). `modelUsage` is keyed by model id and carries the
-    /// same four counters.
     #[test]
     fn per_message_totals_reconcile_with_result_model_usage() {
         let mut demux = SubagentDemux::default();
         let mut recorded = (0u64, 0u64, 0u64, 0u64);
         for (id, u) in [
             ("msg_a", usage(1_000, 200, 5_000, 800)),
-            // Same message growing — must contribute only the growth.
             ("msg_a", usage(1_000, 500, 5_000, 800)),
             ("msg_b", usage(300, 100, 2_000, 0)),
         ] {
@@ -4903,7 +4296,6 @@ mod usage_ledger_tests {
                 recorded.3 += r.3;
             }
         }
-        // What the turn-end result would report for this model.
         let model_usage = json!({
             "claude-opus-4-5": {
                 "inputTokens": 1_300,

@@ -28,7 +28,6 @@ pub struct AcpBinding {
 }
 impl AcpBinding {
     pub(crate) fn reconcile_config_values(&mut self) {
-        // The catalog is acknowledged state, not a list of requests to replay.
         self.config_values.retain(|id, value| {
             let Some(option) = self.catalog.config_options.iter().find(|o| &o.id == id) else {
                 return false;
@@ -37,7 +36,6 @@ impl AcpBinding {
             *value = option.current_value.clone();
             true
         });
-        // A model transition can replace the reasoning control entirely.
         for category in ["model", "thought_level"] {
             if let Some(option) = semantic_option(&self.catalog.config_options, category) {
                 if validate_value(option, &option.current_value).is_ok() {
@@ -51,7 +49,6 @@ pub(crate) fn semantic_option<'a>(
     options: &'a [AcpConfigOption],
     category: &str,
 ) -> Option<&'a AcpConfigOption> {
-    // Only inspect metadata; never transform protocol values.
     options.iter().find(|o| {
         o.kind == "select"
             && (o.category.as_deref() == Some(category)
@@ -273,8 +270,6 @@ impl Negotiation {
                 });
             }
         }
-        // Additional directories are rejected by host policy even when
-        // advertised; preserve validation without retaining unused state.
         object("/sessionCapabilities/additionalDirectories")?;
         Ok(Self {
             resume: object("/sessionCapabilities/resume")?,

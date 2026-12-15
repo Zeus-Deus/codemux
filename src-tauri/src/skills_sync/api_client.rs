@@ -22,14 +22,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::auth::{api_base_url, api_client};
 
-/// Wire-format skill row, returned by GET / POST / PUT.
-/// `remote_id` is a stringified BIGSERIAL (Stage 1 contract).
-///
-/// `name` and `content` are plaintext. They default to empty
-/// strings when missing so legacy rows that predate the
-/// server-side migration (which only carried ciphertext columns)
-/// deserialize cleanly; the engine skips any row whose `name` is
-/// empty.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillWire {
@@ -43,9 +35,6 @@ pub struct SkillWire {
     pub updated_at: String,
 }
 
-/// Request body for POST /api/skills and PUT /api/skills/:id.
-/// No `remote_id` — the server assigns it on POST and pulls it
-/// from the URL on PUT.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillUpload {
@@ -65,8 +54,6 @@ struct CreateUpdateResponse {
     skill: SkillWire,
 }
 
-/// `GET /api/skills` — list every skill the user has synced,
-/// newest-updated first. Names + contents come back as plaintext.
 pub async fn list_skills(token: &str) -> Result<Vec<SkillWire>, String> {
     let base = api_base_url()?;
     let resp = api_client(&base)?
@@ -85,8 +72,6 @@ pub async fn list_skills(token: &str) -> Result<Vec<SkillWire>, String> {
     Ok(body.skills)
 }
 
-/// `POST /api/skills` — create a new skill. Returns the row with
-/// the server-assigned `remote_id`.
 pub async fn create_skill(
     token: &str,
     upload: &SkillUpload,
@@ -111,10 +96,6 @@ pub async fn create_skill(
     Ok(body.skill)
 }
 
-/// `PUT /api/skills/:id` — replace the name + content + metadata
-/// for an existing skill. 404 means "another device wiped this skill
-/// from the server" (or the local mapping is stale); the caller
-/// should drop the mapping entry and retry as a create.
 pub async fn update_skill(
     token: &str,
     remote_id: &str,
@@ -138,8 +119,6 @@ pub async fn update_skill(
     Ok(body.skill)
 }
 
-/// `DELETE /api/skills/:id` — drop one skill. 404 is treated as
-/// success (idempotent intent).
 pub async fn delete_skill(token: &str, remote_id: &str) -> Result<(), String> {
     let base = api_base_url()?;
     let resp = api_client(&base)?
@@ -155,9 +134,6 @@ pub async fn delete_skill(token: &str, remote_id: &str) -> Result<(), String> {
     Err(format!("delete_skill({remote_id}): HTTP {status}"))
 }
 
-/// `DELETE /api/skills` — wipe every skill for the user. Used by
-/// Stage 4's reset-sync flow. Idempotent — wiping an empty store
-/// is fine.
 pub async fn wipe_skills(token: &str) -> Result<(), String> {
     let base = api_base_url()?;
     let resp = api_client(&base)?

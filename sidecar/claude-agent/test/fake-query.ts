@@ -1,7 +1,3 @@
-// FakeQuery — test double implementing the SDK's `Query` contract.
-//
-// Feeds scripted SDK messages and captures prompts and control calls.
-
 import type { Options, SDKMessage, SDKUserMessage,
   PermissionMode } from "@anthropic-ai/claude-agent-sdk";
 import type { ChatQuery } from "../src/session.ts";
@@ -11,8 +7,6 @@ type EmittedItem =
   | { kind: "end" }
   | { kind: "error"; error: Error };
 
-/** A controllable fake implementing enough of `Query` to drive the
- *  session. */
 export class FakeQuery implements ChatQuery {
   readonly capturedPrompts: SDKUserMessage[] = [];
   readonly capturedOptions: Options | undefined;
@@ -22,9 +16,6 @@ export class FakeQuery implements ChatQuery {
   public setMcpServersCalls: string[][] = [];
   public interruptCalls = 0;
   public closed = false;
-  /** When set, `interrupt()` throws this from the iterator, emulating
-   *  the real SDK aborting the query when interrupted. Leave null to
-   *  emulate a soft interrupt where the iterator keeps running. */
   public interruptError: Error | null = null;
 
   public initResult: unknown = {
@@ -51,8 +42,6 @@ export class FakeQuery implements ChatQuery {
     this.capturedOptions = args.options;
     if (typeof args.prompt !== "string") {
       const iterable = args.prompt;
-      // Consume the prompt iterable in the background so sendTurn
-      // pushes actually reach our capture buffer.
       void (async () => {
         for await (const msg of iterable) {
           this.capturedPrompts.push(msg);
@@ -61,7 +50,6 @@ export class FakeQuery implements ChatQuery {
     }
   }
 
-  /** Script an `SDKMessage` into the iterator. */
   emit(msg: SDKMessage): void {
     if (this.resolveNext) {
       const r = this.resolveNext;
@@ -72,7 +60,6 @@ export class FakeQuery implements ChatQuery {
     this.queue.push({ kind: "message", value: msg });
   }
 
-  /** Signal end-of-stream — the iterator terminates cleanly. */
   endStream(): void {
     if (this.resolveNext) {
       const r = this.resolveNext;
@@ -83,7 +70,6 @@ export class FakeQuery implements ChatQuery {
     this.queue.push({ kind: "end" });
   }
 
-  /** Throw from inside the iterator. */
   errorStream(error: Error): void {
     if (this.resolveNext) {
       const r = this.resolveNext;
@@ -100,7 +86,6 @@ export class FakeQuery implements ChatQuery {
         if (this.queue.length > 0) {
           const item = this.queue.shift();
           if (!item) {
-            // Unreachable — length check above — but keeps TS happy.
             return Promise.resolve({
               value: undefined as unknown as SDKMessage,
               done: true,
@@ -130,8 +115,6 @@ export class FakeQuery implements ChatQuery {
       },
     };
   }
-
-  // ---------- Control methods the session calls -----------------------
 
   async interrupt(): Promise<undefined> {
     this.interruptCalls += 1;

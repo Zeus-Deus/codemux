@@ -186,6 +186,21 @@ class BoundaryTests(unittest.TestCase):
         self.assertEqual(second["tokens"]["inputTokens"], 3)
         self.assertNotIn("tokens", runtime.usage({**counters, "input_tokens": -1}, 0))
 
+    def test_rpc_masks_library_errors_that_include_credentials(self):
+        request = {"jsonrpc": "2.0", "id": 7, "method": "initialize", "params": {}}
+        output = io.StringIO()
+        error = ValueError("Bad route for fixture-api-key")
+        with (
+            patch.object(sys, "stdin", io.StringIO(json.dumps(request) + "\n")),
+            patch.object(sys, "stdout", output),
+            patch.object(hermes.Runtime, "initialize", side_effect=error),
+        ):
+            asyncio.run(hermes.serve())
+        response = json.loads(output.getvalue())
+        self.assertEqual(response["id"], 7)
+        self.assertEqual(response["error"]["code"], -32000)
+        self.assertNotIn("fixture-api-key", output.getvalue())
+
     def test_production_stdio_rejects_unprepared_runtime_without_tokens(self):
         with tempfile.TemporaryDirectory() as tmp:
             value = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"provider": "hermes", "cwd": tmp, "model": "fixture", "effort": None, "tools": [{"name": "workflow_result", "description": "result", "inputSchema": {"type": "object"}}], "options": {"source": tmp, "profileHome": tmp, "stateDir": tmp}}}

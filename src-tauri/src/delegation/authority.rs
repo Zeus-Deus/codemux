@@ -1,4 +1,5 @@
 //! In-process authority: conversation ids are routing, never capabilities.
+
 use std::{
     collections::HashMap,
     sync::{Arc, LazyLock, Mutex, MutexGuard, Weak},
@@ -147,8 +148,6 @@ impl NativeAuthority {
             crate::agent_control::permissions::Ceiling::for_mode(provider, mode);
         self.changed.notify_waiters();
     }
-    /// Revoke callbacks across an in-place policy RPC without revoking the
-    /// turn lifecycle. Stop keeps its separate, one-way tools_live fence.
     pub fn policy_transition(&self) -> PolicyTransition<'_> {
         let mut state = self.state.lock().unwrap();
         state.policy_epoch += 1;
@@ -161,8 +160,6 @@ impl NativeAuthority {
         self.state.lock().unwrap().policy = Some(ceiling);
         self.changed.notify_waiters();
     }
-    /// A provider-reported policy change (including unsolicited notifications)
-    /// is a policy transition; an unchanged ceiling leaves callbacks running.
     pub(crate) fn transition_ceiling(&self, ceiling: crate::agent_control::permissions::Ceiling) {
         if self.state.lock().unwrap().policy == Some(ceiling) {
             return;
@@ -233,8 +230,6 @@ impl NativeAuthority {
         self.changed.notify_waiters();
         state.generation
     }
-    /// A failed Stop can leave already-delivered guidance running. Track that
-    /// lifecycle with the original Stop fence without re-arming native tools.
     pub fn begin_continuation(&self) -> Option<u64> {
         let mut state = self.state.lock().unwrap();
         if !state.live { return None; }
@@ -254,7 +249,6 @@ impl NativeAuthority {
         }
         false
     }
-    /// Parent turn/started can arrive before its correlated RPC response.
     pub fn observe_start(&self, turn: &str) -> bool {
         let mut state = self.state.lock().unwrap();
         if state.live && state.pending && state.turn.is_none() {
@@ -299,14 +293,10 @@ impl NativeAuthority {
         for waker in state.dispatch_wakers.iter().filter_map(Weak::upgrade) {
             waker.wake();
         }
-        // Stop revokes tools, but the pending acknowledgement still owns its
-        // turn ID so Queue and Stop can settle it without reviving tools.
         self.changed.notify_waiters();
     }
     fn human_activity(&self) {
         let mut state = self.state.lock().unwrap();
-        // A human send supersedes an automatic result dispatch, while the
-        // current turn (and any tool request it is waiting for) stays live.
         state.activity += 1;
         state.dispatch_wakers.retain(|w| w.strong_count() > 0);
         for waker in state.dispatch_wakers.iter().filter_map(Weak::upgrade) { waker.wake(); }
@@ -345,8 +335,6 @@ impl NativeAuthority {
             pending: state.pending,
         }
     }
-    /// Keep the request's explicit turn identity even when its notification
-    /// consumer has not yet processed the correlated start acknowledgement.
     pub fn capture_for_turn(self: &Arc<Self>, turn: &str) -> NativePermit {
         let mut permit = self.capture();
         permit.turn = Some(turn.into());
@@ -374,7 +362,6 @@ pub(crate) struct PolicyTransition<'a> { owner: &'a NativeAuthority }
 impl Drop for PolicyTransition<'_> {
     fn drop(&mut self) {
         let mut state = self.owner.state.lock().unwrap();
-        // Requests captured while the policy was unresolved cannot revive.
         state.policy_epoch += 1;
         state.policy_changes -= 1;
         self.owner.changed.notify_waiters();
@@ -429,7 +416,6 @@ impl NativePermit {
     pub async fn wait_ready(&self) -> Result<(), String> {
         loop {
             let changed = self.owner.changed.notified();
-            // Register before inspecting state, avoiding a missed bind/Stop.
             tokio::pin!(changed);
             changed.as_mut().enable();
             {
@@ -456,8 +442,6 @@ impl NativePermit {
         }
     }
 
-    /// Hold across final canonical validation and synchronous journal mutation.
-    /// No await is permitted while this guard is held.
     pub fn admit(&self) -> Result<MutexGuard<'_, State>, String> {
         let state = self.owner.state.lock().unwrap();
         if !state.live
@@ -490,7 +474,6 @@ mod tests {
         old.wait_ready().await.unwrap();
         let transition = owner.policy_transition();
         drop(transition);
-        // The task passed wait_ready before the RPC, but registration lagged it.
         let job = tokio::spawn(std::future::pending::<()>());
         owner.track(&old, job.abort_handle());
         assert!(tokio::time::timeout(std::time::Duration::from_secs(1), job).await.unwrap().unwrap_err().is_cancelled());
@@ -518,7 +501,6 @@ mod tests {
             drop(transition);
             assert!(owner.capture().wait_ready().await.is_err());
             assert!(during.wait_ready().await.is_err());
-            // The in-flight lifecycle acknowledgement remains valid.
             assert!(owner.bind(generation, "turn"));
         }
     }
@@ -532,7 +514,7 @@ mod tests {
         let old = owner.capture();
         let transition = owner.policy_transition();
         let during = owner.capture();
-        drop(transition); // RPC failed/cancelled: no applied policy to publish.
+        drop(transition);
         assert!(old.wait_ready().await.is_err());
         assert!(during.wait_ready().await.is_err());
         owner.capture().wait_ready().await.unwrap();

@@ -83,7 +83,6 @@ pub fn start<R: Runtime>(app: &AppHandle<R>, id: &str) {
         coordinator.start(app.clone(), id.into());
     }
 }
-// Only adapters construct this in process. Never deserialized from MCP params.
 #[derive(Debug, Clone)]
 pub(crate) struct NativeActor {
     pub thread_id: String,
@@ -259,8 +258,6 @@ struct WakeDispatch<R: Runtime> {
 }
 impl<R: Runtime> Drop for WakeDispatch<R> {
     fn drop(&mut self) {
-        // This guard owns the exact SSH native-byte witness. Only an attempt
-        // that never wrote bytes can release the common conservative claim.
         let _ = self.store.finish_delivery(&self.id, &self.attempt);
         if self.store.delivery_outcome(&self.id).ok() == Some(DeliveryOutcome::BeforeSend) {
             if let Some(db) = self.app.try_state::<DatabaseStore>() {
@@ -356,7 +353,6 @@ pub fn parent_for_pane<R: Runtime>(app: &AppHandle<R>, pane: &str) -> Result<Par
     }
     Ok(parent)
 }
-/// The pane names a thread whose session row does not exist yet.
 fn bound_before_persisted<R: Runtime>(app: &AppHandle<R>, pane: &str) -> Result<bool, String> {
     let Some((_, thread)) = app.state::<AppStateStore>().agent_chat_pane_thread(pane) else {
         return Ok(false);
@@ -366,9 +362,6 @@ fn bound_before_persisted<R: Runtime>(app: &AppHandle<R>, pane: &str) -> Result<
 pub fn parent_for_thread<R: Runtime>(app: &AppHandle<R>, thread: &str) -> Result<Parent, String> {
     with_parent_admission(app, thread, |parent, _host| Ok(parent.clone()))
 }
-/// Canonical order matches import_local_sessions and checked pane binding:
-/// runtime activity -> state.inner -> database.conn -> delegation journal.
-/// No await or recursive getters inside the callback; leases cover the syscall.
 pub(crate) fn with_parent_admission<R: Runtime, T>(
     app: &AppHandle<R>, thread: &str,
     f: impl FnOnce(&Parent, &dyn Fn(i64) -> Result<String, String>) -> Result<T, String>,
@@ -379,8 +372,6 @@ pub(crate) fn with_parent_admission<R: Runtime, T>(
     state.with_canonical_snapshot(|snapshot| db.with_delegation_admission(thread, |record, event_id, host| {
         if record.imported_from.is_some() { return Err("Imported conversations are read-only".into()); }
         let workspace = snapshot.workspaces.iter().find(|w|w.workspace_id.0==record.workspace_id).ok_or("Parent workspace is closed")?;
-        // Attach-only also describes live host workspaces: their files stay on
-        // the host, but their chats can still own tasks. Only imports are read-only.
         if workspace.is_local_import_snapshot_only() { return Err("Parent workspace is read-only".into()); }
         let pane = workspace.surfaces.iter().find_map(|s|find_agent_chat_pane_id(&s.root,thread)).ok_or("Parent is no longer bound to an open pane")?;
         let (provider,bound) = workspace.surfaces.iter().find_map(|s|crate::state::agent_chat_thread_pair_for_pane(&s.root,&pane.0)).ok_or("Parent binding disappeared")?;
@@ -409,8 +400,6 @@ pub fn changed<R: Runtime>(app: &AppHandle<R>, parent: &str) {
     }}
     let _ = app.emit("delegation-changed", json!({"parent_thread_id":parent}));
 }
-/// Notify on durable visible changes, including partial mutations on errors.
-/// Idle reads and idempotent retries do not invalidate their own readback.
 pub(super) struct MutationNotice<R: Runtime> {
     app: AppHandle<R>, store: Arc<Journal>, parent: Parent, before: Value,
 }
@@ -781,8 +770,6 @@ async fn invoke_open<R: Runtime>(app: &AppHandle<R>, cmd: &str, args: Value) -> 
                 store.finish_response(&id, &request_id, &result)?;
                 result
             } else {
-                // Ambiguous/in-flight attempts only read receiver-owned durable
-                // receipts. Neither retries nor restart replay a native callback.
                 channel
                     .call_outcome(
                         &task.target_ssh_target,

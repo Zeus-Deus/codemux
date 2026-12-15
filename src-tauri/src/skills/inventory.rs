@@ -1,9 +1,3 @@
-//! Provider-aware skill inventory and exact turn-time resolution.
-//!
-//! Provider catalogs own native discovery while readable filesystem entries
-//! provide the portable body/base-directory capability used across providers.
-//! Catalog failures are isolated and returned with the successful inventory.
-
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -70,8 +64,6 @@ impl SkillInventoryService {
 
         let mut inventory = filesystem_inventory(canonical_cwd.as_deref(), include_plugins);
 
-        // Home needs native catalogues too: built-in and plugin skills may
-        // have no portable filesystem entry in the scanned user roots.
         let catalogue_cwd = canonical_cwd.clone().or_else(dirs::home_dir);
         if let Some(cwd) = catalogue_cwd.as_deref() {
             let codex = harvest_codex_catalog(cwd);
@@ -112,8 +104,6 @@ impl SkillInventoryService {
         stabilize_preference_ids(&mut inventory.skills, canonical_cwd.as_deref());
         sort_skills(&mut inventory.skills);
         let mut cache = self.cache.lock().await;
-        // A filesystem change during a provider probe invalidates this
-        // snapshot. Do not let its late completion refill the fresh cache.
         if generation == self.generation.load(Ordering::SeqCst) {
             cache.insert(
                 key,
@@ -162,9 +152,6 @@ impl SkillInventoryService {
                 .all(|id| inventory.skills.iter().any(|skill| &skill.id == id))
         });
         if refreshed {
-            // A catalog-only selection needs one authoritative discovery when
-            // no prior popup inventory exists. The normal path reuses the
-            // cached identity hints and avoids starting unrelated providers.
             hint = Some(
                 self.list(
                     Some(&canonical_cwd),
@@ -183,10 +170,6 @@ impl SkillInventoryService {
             .map(|skill| skill.provider)
             .collect::<HashSet<_>>();
 
-        // `list(force=true)` already performed a complete authoritative
-        // harvest. Reuse it on a cold send instead of spawning both provider
-        // catalogs a second time. A warm send rebuilds only the selected
-        // source providers so stale ids are still rejected at turn time.
         let inventory = if refreshed {
             hint
         } else {
@@ -271,8 +254,6 @@ fn exact_invocation_kind(
         return Ok(projection.invocation);
     }
     if skill.readable {
-        // A plain provider command would run that provider's precedence
-        // winner, not necessarily the exact definition selected in Codemux.
         return Ok(SkillInvocationKind::PromptPrefix);
     }
     Err(format!(
@@ -299,9 +280,6 @@ fn filesystem_inventory(cwd: Option<&Path>, include_plugins: bool) -> SkillInven
         ));
     }
 
-    // Claude, Codex and OpenCode all have ancestor-scoped project discovery.
-    // The normal enumerator intentionally scans only the supplied root for the
-    // sync watcher, so add ancestor roots here for the cwd-scoped inventory.
     if let Some(cwd) = cwd {
         let mut seen = skills
             .iter()

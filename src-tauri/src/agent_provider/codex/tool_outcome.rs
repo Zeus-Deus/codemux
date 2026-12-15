@@ -11,8 +11,6 @@ pub(crate) enum ToolOutcome {
     Unconfirmed,
 }
 
-/// Only interpret Codex's native tool variants. Web search has no outcome fields
-/// in this protocol; arbitrary tool result JSON must not be interpreted here.
 pub(crate) fn native_tool_outcome(item: &Value) -> Option<ToolOutcome> {
     let kind = item.get("type")?.as_str()?;
     if !matches!(
@@ -23,7 +21,6 @@ pub(crate) fn native_tool_outcome(item: &Value) -> Option<ToolOutcome> {
     }
     let status = item.get("status").filter(|value| !value.is_null());
     if status.and_then(Value::as_str) == Some("failed")
-        // Codex uses declined for both approval rejection and cancellation.
         || (matches!(kind, "commandExecution" | "fileChange")
             && status.and_then(Value::as_str) == Some("declined"))
         || (kind == "commandExecution"
@@ -41,7 +38,6 @@ pub(crate) fn native_tool_outcome(item: &Value) -> Option<ToolOutcome> {
     if status.is_some() {
         return Some(ToolOutcome::Unconfirmed);
     }
-    // Older envelopes may lack status but still carry explicit outcome evidence.
     let succeeded = match kind {
         "commandExecution" => item.get("exitCode").and_then(Value::as_i64) == Some(0),
         "dynamicToolCall" => item.get("success").and_then(Value::as_bool) == Some(true),
@@ -55,10 +51,6 @@ pub(crate) fn native_tool_outcome(item: &Value) -> Option<ToolOutcome> {
     })
 }
 
-/// A lazy history body must retain the evidence the reducer uses to correct old
-/// is_error=false rows. Keep this bounded: never copy output, arguments or error
-/// text. The original item remains in the database and is fetched on expansion.
-/// False means the caller must keep the original body to avoid hiding evidence.
 pub(crate) fn preserve_outcome_in_stub(item: &Value, stub: &mut Value) -> bool {
     let Some(outcome) = native_tool_outcome(item) else {
         return true;

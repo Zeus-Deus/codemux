@@ -1,13 +1,3 @@
-//! Where each account's CLI home lives, what it shares with the CLI's own
-//! home, and carrying a chat's native transcript between homes.
-//!
-//! An extra account's home holds its own sign-in and its own transcripts, so
-//! history (and therefore usage) stays attributable per account. User
-//! configuration is symlinked from the CLI's own home so instructions,
-//! skills, agents, and settings behave the same on every account. The list
-//! is an allow-list: anything unknown (state databases, caches, credentials)
-//! stays private to the account.
-
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -29,10 +19,8 @@ const CLAUDE_SHARED: &[&str] = &[
     "keybindings.json",
 ];
 
-/// Shared from `~/.codex` (or `$CODEX_HOME`). `auth.json` is the account.
 const CODEX_SHARED: &[&str] = &["config.toml", "AGENTS.md", "prompts", "skills", "plugins", "rules"];
 
-/// The environment variable that points `provider`'s CLI at a home.
 pub fn home_env_key(provider: ProviderKind) -> Option<&'static str> {
     match provider {
         ProviderKind::Claude => Some("CLAUDE_CONFIG_DIR"),
@@ -41,7 +29,6 @@ pub fn home_env_key(provider: ProviderKind) -> Option<&'static str> {
     }
 }
 
-/// The CLI's own home: what it uses when Codemux sets nothing.
 pub fn default_home(provider: ProviderKind) -> Option<PathBuf> {
     let key = home_env_key(provider)?;
     if let Some(dir) = std::env::var_os(key).filter(|v| !v.is_empty()) {
@@ -54,7 +41,6 @@ pub fn default_home(provider: ProviderKind) -> Option<PathBuf> {
     })
 }
 
-/// Parent of every extra account's home.
 pub fn accounts_root() -> Option<PathBuf> {
     Some(
         dirs::config_dir()?
@@ -63,14 +49,10 @@ pub fn accounts_root() -> Option<PathBuf> {
     )
 }
 
-/// `<root>/<provider>/<id>`.
 pub fn account_home(root: &Path, provider: &str, id: &str) -> PathBuf {
     root.join(provider).join(id)
 }
 
-/// Create `home` and link the shared configuration into it. Idempotent and
-/// non-destructive: an entry the account already has (its own file, or a
-/// link made earlier) is left alone.
 pub fn prepare_home(provider: ProviderKind, home: &Path) -> io::Result<()> {
     std::fs::create_dir_all(home)?;
     let Some(source) = default_home(provider) else {
@@ -87,34 +69,21 @@ pub fn prepare_home(provider: ProviderKind, home: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// The MCP settings Claude keeps in `.claude.json`: user-scope servers at the
-/// top, and per project its local servers and `.mcp.json` approvals.
 const CLAUDE_MCP_KEYS: &[&str] = &["mcpServers"];
 const CLAUDE_PROJECT_MCP_KEYS: &[&str] =
     &["mcpServers", "enabledMcpjsonServers", "disabledMcpjsonServers", "enableAllProjectMcpServers"];
 
-/// Serializes Codemux's own writes of account state files.
 static CLAUDE_STATE_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Mirror the CLI's own MCP servers into an account's `.claude.json`, which
-/// otherwise holds only that account's sign-in and state. The CLI's own
-/// configuration wins, so servers are managed in one place. Written only when
-/// something changed.
-///
-/// Claude rewrites this file itself without a lock, so the update is
-/// optimistic: the file is read again just before the replacement lands, and
-/// if Claude saved in between, the merge starts over from what it saved.
 fn share_claude_mcp(source: &Path, target: &Path) -> io::Result<()> {
     use serde_json::Value;
     let Some(source) = read_state(source)?.and_then(|raw| parse_state(&raw)) else {
         return Ok(());
     };
-    // Write through a link to the file it names.
     let target = std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
     let _guard = CLAUDE_STATE_WRITE.lock().unwrap_or_else(|e| e.into_inner());
     for _ in 0..3 {
         let raw = read_state(&target)?;
-        // An unreadable or half-written file is left for the next start.
         let Some(current) = raw.as_deref().map_or(Some(Default::default()), parse_state) else {
             return Ok(());
         };
@@ -127,8 +96,6 @@ fn share_claude_mcp(source: &Path, target: &Path) -> io::Result<()> {
             use std::io::Write;
             let mut options = std::fs::OpenOptions::new();
             options.write(true).create_new(true);
-            // MCP entries often carry tokens in `env`: the copy starts
-            // private and then takes the mode of the file it replaces.
             #[cfg(unix)]
             std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
             let mut file = options.open(&partial)?;
@@ -146,7 +113,6 @@ fn share_claude_mcp(source: &Path, target: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// The file's text, or `None` when there is none yet.
 fn read_state(path: &Path) -> io::Result<Option<String>> {
     match std::fs::read_to_string(path) {
         Ok(raw) => Ok(Some(raw)),
@@ -162,8 +128,6 @@ fn parse_state(raw: &str) -> Option<serde_json::Map<String, serde_json::Value>> 
     }
 }
 
-/// `target` with the MCP settings of `source`, or `None` when they already
-/// match.
 fn with_mcp_from(
     source: &serde_json::Map<String, serde_json::Value>,
     mut target: serde_json::Map<String, serde_json::Value>,
@@ -234,9 +198,6 @@ fn link_shared(provider: ProviderKind, source: &Path, home: &Path) -> io::Result
             continue;
         }
         if let Ok(meta) = std::fs::symlink_metadata(&to) {
-            // A real file or folder is the account's own; a link that still
-            // points at the shared entry is current. Repoint a link left
-            // over from an older default home (say `CLAUDE_CONFIG_DIR` moved).
             if !meta.file_type().is_symlink() || std::fs::read_link(&to).is_ok_and(|t| t == from) {
                 continue;
             }
@@ -285,10 +246,6 @@ fn same_dir(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Copy the native transcript of `native_id` from one home to the other so
-/// the chat resumes with its full context on the new account. Returns
-/// whether a transcript was found and copied. The copy replaces an older
-/// one left by an earlier switch: the source is always the newest history.
 pub fn carry_transcript(
     provider: ProviderKind,
     from_home: &Path,
@@ -313,8 +270,6 @@ fn is_plausible_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-/// `projects/<cwd slug>/<id>.jsonl`, plus the `<id>/` folder beside it that
-/// holds subagent transcripts and large tool results.
 fn carry_claude(from: &Path, to: &Path, id: &str) -> io::Result<bool> {
     let projects = from.join("projects");
     let Ok(entries) = std::fs::read_dir(&projects) else {
@@ -339,10 +294,6 @@ fn carry_claude(from: &Path, to: &Path, id: &str) -> io::Result<bool> {
     Ok(false)
 }
 
-/// `sessions/YYYY/MM/DD/rollout-<timestamp>-<id>.jsonl`, kept at the same
-/// relative path so Codex finds it where it would have written it. Codex
-/// compresses idle rollouts to `.jsonl.zst` and reads either; the plain file
-/// wins while both exist, as it does for Codex.
 fn carry_codex(from: &Path, to: &Path, id: &str) -> io::Result<bool> {
     let sessions = from.join("sessions");
     let rollout = |suffix: String| {
@@ -362,8 +313,6 @@ fn carry_codex(from: &Path, to: &Path, id: &str) -> io::Result<bool> {
     let partial = target.with_file_name(format!(".{name}.partial"));
     std::fs::copy(&found, &partial)?;
     std::fs::rename(&partial, &target)?;
-    // A copy left by an earlier switch in the other form would shadow this
-    // one (Codex reads the plain file first), so only the fresh copy stays.
     let other = match name.strip_suffix(".zst") {
         Some(plain) => target.with_file_name(plain),
         None => target.with_file_name(format!("{name}.zst")),
@@ -387,7 +336,6 @@ fn find_file(dir: &Path, matches: &dyn Fn(&str) -> bool) -> Option<PathBuf> {
             return Some(path);
         }
     }
-    // Newest day first: a resumed chat is usually recent.
     dirs.sort();
     dirs.into_iter().rev().find_map(|d| find_file(&d, matches))
 }
@@ -407,8 +355,6 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Whether Claude's transcript for `id` is definitely absent from `home`.
-/// Same contract as the default-home preflight in `agent_chat`.
 pub fn claude_transcript_missing(home: &Path, id: &str) -> bool {
     crate::commands::agent_chat::claude_session_file_missing_in(home, id)
 }
@@ -469,7 +415,6 @@ mod tests {
         assert!(state["projects"]["/gone"].get("mcpServers").is_none());
         assert_eq!(state["projects"]["/gone"]["allowedTools"], serde_json::json!(["Bash"]));
 
-        // Nothing changed: the file is not rewritten.
         let written = std::fs::metadata(&target).unwrap().modified().unwrap();
         share_claude_mcp(&source, &target).unwrap();
         assert_eq!(std::fs::metadata(&target).unwrap().modified().unwrap(), written);
@@ -543,7 +488,6 @@ mod tests {
         let name = "rollout-2026-09-01T10-00-00-0199dddd-eeee.jsonl.zst";
         std::fs::write(day.join(name), [0x28, 0xb5, 0x2f, 0xfd]).unwrap();
 
-        // An older plain copy from an earlier switch would shadow it.
         let dest = to.join("sessions/2026/09/01");
         std::fs::create_dir_all(&dest).unwrap();
         std::fs::write(dest.join(name.trim_end_matches(".zst")), "old\n").unwrap();
@@ -572,7 +516,6 @@ mod tests {
         std::fs::write(source.join("settings.json"), "{}").unwrap();
         std::fs::write(source.join(".credentials.json"), "secret").unwrap();
         std::fs::create_dir_all(&home).unwrap();
-        // An entry the account already owns is never replaced.
         std::fs::write(home.join("CLAUDE.md"), "mine").unwrap();
         std::fs::write(source.join("CLAUDE.md"), "shared").unwrap();
 

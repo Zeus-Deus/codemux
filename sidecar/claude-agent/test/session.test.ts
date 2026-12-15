@@ -1,6 +1,3 @@
-// Tests for `src/session.ts`. Drive the ClaudeSession against a
-// FakeQuery by injecting `setQueryFactoryForTests`.
-
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 
@@ -49,8 +46,6 @@ function minimalInput(overrides: Partial<SessionStartInput> = {}): SessionStartI
   };
 }
 
-/** Minimal assistant SDK message carrying a `session_id`, shared by
- *  the interrupt/rebuild tests. */
 function mkAssistant(sessionId: string): SDKMessage {
   return {
     type: "assistant",
@@ -70,15 +65,12 @@ function mkAssistant(sessionId: string): SDKMessage {
   } as unknown as SDKMessage;
 }
 
-/** An abort-like error matching the SDK's interrupt-abort shape. */
 function abortLikeError(): Error {
   const err = new Error("request was aborted");
   err.name = "AbortError";
   return err;
 }
 
-/** A `result` message shaped like the SDK's stale-resume failure: an
- *  error subtype whose `errors` array names the missing session. */
 function mkStaleResumeResult(sessionId: string): SDKMessage {
   return {
     type: "result",
@@ -88,7 +80,6 @@ function mkStaleResumeResult(sessionId: string): SDKMessage {
   } as unknown as SDKMessage;
 }
 
-/** A successful `result` message. */
 function mkSuccessResult(): SDKMessage {
   return {
     type: "result",
@@ -100,7 +91,6 @@ function mkSuccessResult(): SDKMessage {
 
 let fake: FakeQuery;
 
-/** Swap in a factory that keeps every query a session builds, oldest first. */
 function recordFakes(): FakeQuery[] {
   const fakes: FakeQuery[] = [];
   setQueryFactoryForTests((args) => {
@@ -116,8 +106,6 @@ beforeEach(() => {
     fake = new FakeQuery(args);
     return fake;
   });
-  // Keep the interrupt-exit race short so the soft-interrupt (timeout)
-  // path doesn't stall the suite.
   setInterruptExitTimeoutForTests(50);
 });
 
@@ -212,8 +200,6 @@ test("authenticated orchestration callbacks are available in supervised and plan
 });
 
 test("managed workflows expose only virtual tools and ignore native settings", async () => {
-  // An empty Claude home keeps the developer's own settings.json (an
-  // apiKeyHelper, say) out of the exact `settings` assertion below.
   await withClaudeHome({}, async () => {
   const { emit } = recordingEmitter();
   const session = new ClaudeSession(minimalInput({
@@ -248,7 +234,6 @@ test("managed workflows expose only virtual tools and ignore native settings", a
   });
 });
 
-/** Point the sidecar at a throwaway Claude home for one test. */
 async function withClaudeHome(settings: unknown, run: (home: string) => Promise<void>): Promise<void> {
   const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
@@ -284,18 +269,14 @@ test("managed workflows carry provider routing from settings.json and nothing el
       const options = fake.capturedOptions!;
       expect(options.settingSources).toEqual([]);
       expect(options.plugins).toEqual([]);
-      // settings.json routing wins over the inherited shell value, as in the CLI.
       expect(options.env?.ANTHROPIC_BASE_URL).toBe("http://127.0.0.1:8317");
       expect(options.env?.ANTHROPIC_AUTH_TOKEN).toBe("dummy");
       expect(options.env?.CLAUDE_CODE_ENTRYPOINT).toBe("routing-test");
       expect(options.env?.CLAUDE_CODE_HOST_SESSION_ID).toBeUndefined();
-      // A non-routing env entry cannot loosen the managed MCP setup.
       expect(options.env?.ENABLE_TOOL_SEARCH).toBe("false");
-      // Only the helper command reaches `--settings`; the token never does.
       expect(options.settings).toEqual({ disableAllHooks: true, ultracode: false, apiKeyHelper: "print-key" });
       await managed.close();
 
-      // Ordinary chats load user settings themselves.
       const ordinary = new ClaudeSession(minimalInput(), emit);
       expect(fake.capturedOptions?.env?.ANTHROPIC_BASE_URL).toBe("http://shell-proxy:1");
       expect(fake.capturedOptions?.env?.ANTHROPIC_AUTH_TOKEN).toBe(process.env.ANTHROPIC_AUTH_TOKEN);
@@ -323,7 +304,6 @@ test("managed MCP discovery override preserves environment and does not affect o
     expect(fake.capturedOptions?.env?.MCP_CONNECTION_NONBLOCKING).toBe("0");
     expect(fake.capturedOptions?.env?.ENABLE_CLAUDEAI_MCP_SERVERS).toBe("false");
     expect(fake.capturedOptions?.env?.PATH).toBe(process.env.PATH);
-    // Never the Agent SDK's `sdk-ts` (a settings.json override may rename it).
     expect(fake.capturedOptions?.env?.CLAUDE_CODE_ENTRYPOINT).toBeTruthy();
     expect(fake.capturedOptions?.env?.CLAUDE_CODE_ENTRYPOINT).not.toMatch(/^sdk-/);
     expect(fake.capturedOptions?.tools).toEqual([]);
@@ -540,7 +520,6 @@ describe("read-only Ask turns", () => {
       expect(await hook({ ...input, agent_id }, input.tool_use_id, { signal })).toMatchObject({
         hookSpecificOutput: { permissionDecision: "allow" },
       });
-      // The callback needs the ticket issued by the hook.
       expect(await fake.capturedOptions!.canUseTool!(tool, input.tool_input, {
         ...toolOptions, toolUseID: input.tool_use_id, agentID: agent_id,
       })).toMatchObject({ behavior: "allow" });
@@ -712,31 +691,19 @@ test("per-turn model A to B to A restores the actual live model", async () => {
 });
 
 test("sendTurn text-only path keeps content as a plain string", async () => {
-  // Stage 6 regression: when no images are passed the user-message
-  // content stays string-shaped so the SDK's existing string-content
-  // fast-path (and any historical SDK assertions tied to it) remain
-  // unchanged.
   const { emit } = recordingEmitter();
   const session = new ClaudeSession(minimalInput(), emit);
   await session.sendTurn({ text: "hello" });
-  // Allow the fake's background consumer to drain.
   await new Promise((r) => setTimeout(r, 10));
   expect(fake.capturedPrompts.length).toBe(1);
   const enqueued = fake.capturedPrompts[0];
   expect(enqueued?.type).toBe("user");
-  // Bun's structural typing on the SDK's discriminated content union
-  // keeps the type as `string | ContentBlock[]`. Walk the runtime
-  // shape directly.
   expect(typeof (enqueued as { message: { content: unknown } }).message.content)
     .toBe("string");
   await session.close();
 });
 
 test("sendTurn with images builds a multi-block content array (image first, text last)", async () => {
-  // Locked Stage 6 wire shape: each image lands as
-  // `{type:"image", source:{type:"base64", media_type, data}}` and
-  // the text block is appended last per Anthropic's "describe these
-  // images" guidance.
   const { emit } = recordingEmitter();
   const session = new ClaudeSession(minimalInput(), emit);
   await session.sendTurn({
@@ -762,8 +729,6 @@ test("sendTurn with images builds a multi-block content array (image first, text
   expect(content[0]?.source?.data).toBe("AAA");
   expect(content[1]?.type).toBe("image");
   expect(content[1]?.source?.media_type).toBe("image/jpeg");
-  // Text comes last — Anthropic's recommended ordering for the
-  // "look at these and answer" prompt pattern.
   expect(content[2]?.type).toBe("text");
   expect(content[2]?.text).toBe("what's in this?");
   await session.close();
@@ -799,8 +764,6 @@ test("fake query emitting assistant message produces sdk-message opaquely", asyn
 test("30 different SDKMessage subtype variants are each forwarded", async () => {
   const { emit, events } = recordingEmitter();
   const session = new ClaudeSession(minimalInput(), emit);
-  // Construct 30 distinct minimally-plausible messages. Field shape
-  // is not validated by the sidecar — it just JSON-forwards.
   const variants: SDKMessage[] = [];
   const base = { uuid: "u", session_id: "s" };
   const types = [
@@ -846,7 +809,6 @@ test("30 different SDKMessage subtype variants are each forwarded", async () => 
   for (const v of variants) fake.emit(v);
   await new Promise((r) => setTimeout(r, 20));
   const sdkMessages = events.filter((e) => e.method === "sdk-message");
-  // Forwarded verbatim, so e.g. system.init keeps its subtype.
   expect(sdkMessages.map((e) => (e.params as { message: unknown }).message)).toEqual(variants);
   await session.close();
 });
@@ -863,7 +825,6 @@ test("setModel and setPermissionMode reach the live query", async () => {
   const { emit } = recordingEmitter();
   const session = new ClaudeSession(minimalInput(), emit);
   await session.setModel("claude-opus-4-7");
-  // No model means the query's default, sent as no argument.
   await session.setModel(undefined);
   expect(fake.setModelCalls).toEqual(["claude-opus-4-7", undefined]);
   await session.setPermissionMode("plan");
@@ -885,7 +846,6 @@ test("session-ended notification fires when query iteration completes", async ()
   const { emit, events } = recordingEmitter();
   const session = new ClaudeSession(minimalInput(), emit);
   fake.endStream();
-  // Wait for iteration task to complete.
   await new Promise((r) => setTimeout(r, 20));
   const ended = events.find(
     (e) =>
@@ -974,7 +934,6 @@ test("session-ended with reason=interrupted when query throws AbortError-like", 
 test("interrupt on an abort-like exit emits turn-interrupted, not session-ended", async () => {
   const { emit, events } = recordingEmitter();
   const session = new ClaudeSession(minimalInput(), emit);
-  // The SDK aborts the query when interrupted; model that on the fake.
   fake.interruptError = abortLikeError();
   await session.interrupt();
   expect(events.filter((e) => e.method === "session-ended")).toHaveLength(0);
@@ -988,22 +947,16 @@ test("sendTurn after an interrupt rebuilds a resumed query that consumes the tur
   const fakes = recordFakes();
   const { emit } = recordingEmitter();
   const session = new ClaudeSession(minimalInput(), emit);
-  // Observe an sdk session id on the original query.
   fakes[0]?.emit(mkAssistant("sdk-sess-1"));
   await new Promise((r) => setTimeout(r, 10));
-  // Interrupt kills the original query.
   const first = fakes[0] as FakeQuery;
   first.interruptError = abortLikeError();
   await session.interrupt();
-  // The next turn transparently rebuilds a resumed query.
   await session.sendTurn({ text: "resumed turn" });
   await new Promise((r) => setTimeout(r, 10));
   expect(fakes.length).toBe(2);
-  // The rebuild resumes from the previously observed sdk session id and
-  // drops the explicit fresh-session uuid.
   expect(fakes[1]?.capturedOptions?.resume).toBe("sdk-sess-1");
   expect(fakes[1]?.capturedOptions?.sessionId).toBeUndefined();
-  // The message lands on the NEW query, not the dead one.
   expect(fakes[1]?.capturedPrompts.length).toBe(1);
   expect(fakes[0]?.capturedPrompts.length).toBe(0);
   await session.close();
@@ -1019,7 +972,6 @@ test("rebuilt query re-emits sdk-session-id when its first message carries a new
   first.interruptError = abortLikeError();
   await session.interrupt();
   await session.sendTurn({ text: "again" });
-  // The resumed session is issued a fresh id.
   fakes[1]?.emit(mkAssistant("sdk-sess-2"));
   await new Promise((r) => setTimeout(r, 10));
   const ids = events
@@ -1036,7 +988,6 @@ test("setModel/setPermissionMode while the query is dead don't throw and are ref
   const first = fakes[0] as FakeQuery;
   first.interruptError = abortLikeError();
   await session.interrupt();
-  // Query is dead — these record without touching the dead query.
   await session.setModel("claude-opus-4-8");
   await session.setPermissionMode("plan");
   expect(fakes[0]?.setModelCalls).toEqual([]);
@@ -1051,12 +1002,9 @@ test("setModel/setPermissionMode while the query is dead don't throw and are ref
 test("interrupt with a soft (non-exiting) iterator resolves without turn-interrupted and stays usable", async () => {
   const { emit, events } = recordingEmitter();
   const session = new ClaudeSession(minimalInput(), emit);
-  // interruptError stays null — the fake's iterator keeps running, so
-  // the interrupt-exit race resolves via the (lowered) timeout.
   await session.interrupt();
   expect(fake.interruptCalls).toBe(1);
   expect(events.some((e) => e.method === "turn-interrupted")).toBe(false);
-  // Session is still usable and did NOT rebuild (query still live).
   await session.sendTurn({ text: "still here" });
   await new Promise((r) => setTimeout(r, 10));
   expect(fake.capturedPrompts.length).toBe(1);
@@ -1202,10 +1150,6 @@ test("initializationResult forwards the SDK response opaquely", async () => {
 });
 
 test("AskUserQuestion tool_use does NOT emit a user-input-requested side-channel", async () => {
-  // Stage 1 dedup: the canUseTool permission bridge now carries the
-  // AskUserQuestion request through `request-opened` with
-  // `kind: "user-input"`. Firing an additional side-channel here
-  // produced duplicate cards with mismatching request ids.
   const { emit, events } = recordingEmitter();
   const session = new ClaudeSession(minimalInput(), emit);
   const msg = {
@@ -1224,8 +1168,6 @@ test("AskUserQuestion tool_use does NOT emit a user-input-requested side-channel
   } as unknown as SDKMessage;
   fake.emit(msg);
   await new Promise((r) => setTimeout(r, 10));
-  // The raw sdk-message still fires — the UI derives the tool_call
-  // row from it. The side-channel is gone.
   expect(events.some((e) => e.method === "sdk-message")).toBe(true);
   expect(events.some((e) => e.method === "user-input-requested")).toBe(false);
   await session.close();
@@ -1263,14 +1205,11 @@ test("effort option is passed through opaquely even for future values", () => {
     emit,
   );
   expect((fake.capturedOptions as { effort?: string })?.effort).toBe("xhigh");
-  // A plain xhigh selection adds no workflow setting.
   expect(fake.capturedOptions?.settings).toEqual({ permissions: {} });
   void session;
 });
 
 test("ultracode normalizes to xhigh effort plus the ultracode setting, composing with fast mode and caller settings", () => {
-  // The CLI rejects `ultracode` as an `--effort` value; it is xhigh
-  // effort plus the session-scoped `ultracode` setting.
   const { emit } = recordingEmitter();
   new ClaudeSession(
     minimalInput({
@@ -1309,10 +1248,6 @@ test("allowDangerouslySkipPermissions only set when permissionMode=bypass", () =
   expect(fake.capturedOptions?.allowDangerouslySkipPermissions).toBeUndefined();
 });
 
-// ---------------------------------------------------------------------------
-// Stale-resume self-heal
-// ---------------------------------------------------------------------------
-
 test("local import resume surfaces a stale session without starting fresh", async () => {
   const fakes: FakeQuery[] = [];
   setQueryFactoryForTests((args) => {
@@ -1349,11 +1284,9 @@ test("stale-resume error result fires resume-fallback and replays the turn on a 
   );
   await session.sendTurn({ text: "hello there" });
   await new Promise((r) => setTimeout(r, 10));
-  // The original query reports the resumed session's JSONL is gone.
   fakes[0]?.emit(mkStaleResumeResult("stale-xyz"));
   await new Promise((r) => setTimeout(r, 10));
 
-  // resume-fallback fired, naming the stale id, before any surface.
   const fallback = events.find((e) => e.method === "resume-fallback");
   expect(fallback).toBeDefined();
   expect((fallback?.params as { threadId: string }).threadId).toBe("t-1");
@@ -1361,7 +1294,6 @@ test("stale-resume error result fires resume-fallback and replays the turn on a 
     (fallback?.params as { staleSessionId: string | null }).staleSessionId,
   ).toBe("stale-xyz");
 
-  // The error result was NOT forwarded as an sdk-message.
   const forwardedResults = events.filter(
     (e) =>
       e.method === "sdk-message" &&
@@ -1369,12 +1301,10 @@ test("stale-resume error result fires resume-fallback and replays the turn on a 
   );
   expect(forwardedResults.length).toBe(0);
 
-  // A second query was built WITHOUT any resume / sessionId.
   expect(fakes.length).toBe(2);
   expect(fakes[1]?.capturedOptions?.resume).toBeUndefined();
   expect(fakes[1]?.capturedOptions?.sessionId).toBeUndefined();
 
-  // The user's turn was replayed onto the new query's prompt.
   expect(fakes[1]?.capturedPrompts.length).toBe(1);
   expect(
     (fakes[1]?.capturedPrompts[0] as { message: { content: unknown } }).message
@@ -1384,21 +1314,15 @@ test("stale-resume error result fires resume-fallback and replays the turn on a 
 });
 
 test("eager stale-resume error before any turn recovers without a replay", async () => {
-  // The CLI validates `--resume` EAGERLY: the stale-session error result
-  // can arrive right after session start, before any user turn exists.
-  // Recovery must still fire (rebuild fresh, clear resume state) — with
-  // nothing to replay — so the user's first send lands on the fresh query.
   const fakes = recordFakes();
   const { emit, events } = recordingEmitter();
   const session = new ClaudeSession(
     minimalInput({ resume: "stale-xyz" }),
     emit,
   );
-  // No sendTurn — the error result arrives straight away.
   fakes[0]?.emit(mkStaleResumeResult("stale-xyz"));
   await new Promise((r) => setTimeout(r, 10));
 
-  // Recovery fired, naming the stale id; the error was suppressed.
   const fallback = events.find((e) => e.method === "resume-fallback");
   expect(fallback).toBeDefined();
   expect(
@@ -1411,16 +1335,13 @@ test("eager stale-resume error before any turn recovers without a replay", async
         (e.params as { message: { type?: string } }).message.type === "result",
     ).length,
   ).toBe(0);
-  // No session teardown was announced — the session survives.
   expect(events.some((e) => e.method === "session-ended")).toBe(false);
   expect(events.some((e) => e.method === "session-error")).toBe(false);
 
-  // A fresh query exists with no resume and an EMPTY prompt (no replay).
   expect(fakes.length).toBe(2);
   expect(fakes[1]?.capturedOptions?.resume).toBeUndefined();
   expect(fakes[1]?.capturedPrompts.length).toBe(0);
 
-  // The user's first send now lands on the fresh query.
   await session.sendTurn({ text: "first message" });
   await new Promise((r) => setTimeout(r, 10));
   expect(fakes[1]?.capturedPrompts.length).toBe(1);
@@ -1442,7 +1363,6 @@ test("messages from the rebuilt query forward normally and re-emit sdk-session-i
   await new Promise((r) => setTimeout(r, 10));
   fakes[0]?.emit(mkStaleResumeResult("stale-xyz"));
   await new Promise((r) => setTimeout(r, 10));
-  // The fresh session yields its own id and completes successfully.
   fakes[1]?.emit(mkAssistant("fresh-sess-9"));
   fakes[1]?.emit(mkSuccessResult());
   await new Promise((r) => setTimeout(r, 10));
@@ -1473,14 +1393,12 @@ test("a second stale-resume error after recovery is forwarded (retry cap)", asyn
   await new Promise((r) => setTimeout(r, 10));
   fakes[0]?.emit(mkStaleResumeResult("stale-xyz"));
   await new Promise((r) => setTimeout(r, 10));
-  // The rebuilt query ALSO reports a stale resume — no more recovery.
   fakes[1]?.emit(mkStaleResumeResult("stale-again"));
   await new Promise((r) => setTimeout(r, 10));
 
   // Recovery fired exactly once; no third query built.
   expect(events.filter((e) => e.method === "resume-fallback").length).toBe(1);
   expect(fakes.length).toBe(2);
-  // The second stale-resume result was forwarded as a normal sdk-message.
   const forwarded = events.some(
     (e) =>
       e.method === "sdk-message" &&
@@ -1529,7 +1447,6 @@ test("stale-resume error thrown from the iterator recovers without session-error
   );
   await session.sendTurn({ text: "hello" });
   await new Promise((r) => setTimeout(r, 10));
-  // The failure surfaces as a thrown error rather than a result message.
   fakes[0]?.errorStream(
     new Error("No conversation found with session ID: stale-xyz"),
   );
@@ -1552,7 +1469,6 @@ test("stale-resume error thrown from the iterator recovers without session-error
 // Drive the captured `canUseTool` directly.
 // ────────────────────────────────────────────────────────────────────
 
-/** A never-aborting callbackOptions shim for the captured canUseTool. */
 function canUseToolOptions() {
   return {
     signal: new AbortController().signal,
@@ -1579,14 +1495,11 @@ test("intended-bypass downgrade auto-allows and attempts a single live restore",
   const r2 = await canUseTool!("Edit", { path: "/x" }, canUseToolOptions());
   const r3 = await canUseTool!("Bash", { command: "pwd" }, canUseToolOptions());
 
-  // Every call is auto-allowed with its original input.
   expect(r1?.behavior).toBe("allow");
   expect(r2?.behavior).toBe("allow");
   expect(r3?.behavior).toBe("allow");
   if (r1?.behavior === "allow") expect(r1.updatedInput).toEqual({ command: "ls" });
 
-  // Only the FIRST call fires the live restore; the one-shot guard
-  // suppresses the rest.
   expect(fake.setPermissionModeCalls).toEqual(["bypassPermissions"]);
 });
 
@@ -1606,8 +1519,6 @@ test("downgrade restore re-arms after ensureLiveQuery rebuilds the query", async
   await canUseTool!("Bash", { command: "ls" }, canUseToolOptions());
   expect(firstQuery.setPermissionModeCalls).toEqual(["bypassPermissions"]);
 
-  // Emit a session id, interrupt to kill the query, then send a turn
-  // to trigger ensureLiveQuery rebuilding a fresh (resumed) query.
   firstQuery.emit(mkAssistant("sess-1"));
   await new Promise((r) => setTimeout(r, 10));
   firstQuery.interruptError = abortLikeError();
@@ -1615,8 +1526,6 @@ test("downgrade restore re-arms after ensureLiveQuery rebuilds the query", async
   await session.sendTurn({ text: "again" });
   await new Promise((r) => setTimeout(r, 10));
 
-  // `fake` now points at the rebuilt query. Its canUseTool gets a fresh
-  // one-shot restore budget.
   const rebuilt = fake;
   expect(rebuilt).not.toBe(firstQuery);
   const rebuiltCanUseTool = rebuilt.capturedOptions?.canUseTool;
@@ -1626,10 +1535,6 @@ test("downgrade restore re-arms after ensureLiveQuery rebuilds the query", async
 
   await session.close();
 });
-
-// ---------------------------------------------------------------------------
-// Idle compaction
-// ---------------------------------------------------------------------------
 
 test("compactIdle pushes /compact onto the live query's prompt", async () => {
   const { emit } = recordingEmitter();
@@ -1824,7 +1729,6 @@ test("MCP round 3: a stalled swap cannot hold the next user turn", async () => {
     sent = true;
   });
   await new Promise((resolve) => setTimeout(resolve, 80));
-  // The production bound has a short test override below once implemented.
   expect(sent).toBe(true);
   await session.close();
   void send;
@@ -1835,8 +1739,6 @@ test("MCP round 3: real CLI error-result UUID shape settles a separate steer tur
   await session.sendTurn({ text: "first" });
   await session.steerTurn({ text: "next", uuid: "error-steer" });
   await session.updateMcpTools([]);
-  // Observed on Claude Code 2.1.299: error_max_turns still identifies the
-  // user prompt consumed by each error result, including the separate steer.
   fake.emit({
     ...mkSuccessResult(),
     subtype: "error_max_turns",
@@ -1963,12 +1865,10 @@ test("a host MCP server is this session's own codemux stdio server", async () =>
   });
   await session.close();
 
-  // Managed attempts keep their restricted map.
   const managed = new ClaudeSession(minimalInput({ threadId: "t-2", managed: true, hostMcpServer }), recordingEmitter().emit);
   expect(fake.capturedOptions?.mcpServers).toBeUndefined();
   await managed.close();
 
-  // The in-process facade wins; the host server never shadows it.
   const local = new ClaudeSession(minimalInput({
     threadId: "t-3",
     hostMcpServer,
@@ -1985,7 +1885,6 @@ test("a device's helper is the bootstrap copy, else codemux-remote on PATH", asy
   const home = mkdtempSync(join(tmpdir(), "host-mcp-"));
   const helper = join(home, ".local/bin/codemux-remote");
   try {
-    // Only a packaged or PATH install: no copy in ~/.local/bin.
     expect(resolveHostCommand("~/.local/bin/codemux-remote", home)).toBe("codemux-remote");
     mkdirSync(join(home, ".local/bin"), { recursive: true });
     writeFileSync(helper, "");
@@ -2089,7 +1988,6 @@ test("background bridge approval survives the parent result and defers the catal
   const bridge = "mcp__codemux__codemux_call_plugin_tool";
   const args = { name: "fixture__x", arguments: { value: 7 } };
   const signal = new AbortController().signal;
-  // FakeQuery exposes the same undocumented contract pinned against the SDK.
   Object.assign(query, {
     getSettings: async () => ({ effective: { permissions: {} } }),
   });
@@ -2124,8 +2022,6 @@ test("background bridge approval survives the parent result and defers the catal
   try {
     expect(decision?.behavior).toBe("allow");
     expect(swapsBeforeApproval).toEqual([]);
-    // Approval does not create a gap where a replacement can retire the server
-    // before the SDK dispatches the approved background call.
     expect(query.setMcpServersCalls).toEqual([]);
     const server = options.mcpServers!.codemux!;
     if (!("instance" in server)) throw new Error("expected an SDK MCP server");
@@ -2210,7 +2106,6 @@ test("background task lifetime and a slow permission hook both defer native refr
     task_id: "background",
     task_type: "local_agent",
   } as SDKMessage);
-  // A tool error/cancellation clears this call's ticket, not other tasks'.
   query.emit({
     type: "user",
     message: {

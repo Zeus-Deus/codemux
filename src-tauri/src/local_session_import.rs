@@ -1,4 +1,3 @@
-//! Opt-in local transcript import and provider-native resume lookup.
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -118,10 +117,6 @@ fn parse_rows(provider: &str, rows: &[Value]) -> Option<ParsedSession> {
         .with_timezone(&chrono::Utc)
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let mut messages = Vec::new();
-    // Pair only adjacent visible-message runs, bounded in raw rows, and never
-    // across a known turn boundary. Equal prompts elsewhere are real messages,
-    // not a file-global budget of event mirrors. Keep the first occurrence so
-    // either event/canonical ordering preserves transcript chronology.
     let mut mirrors = Vec::<(bool, usize)>::new();
     let mut turn_id: Option<&str> = None;
     for (row_index, row) in rows.into_iter().enumerate() {
@@ -249,8 +244,6 @@ impl ImportResume {
         if let Some(id) = self.native_id {
             return Ok(id);
         }
-        // Older imports stored only the one-way source token. Recompute it
-        // from the original transcript, even if it is outside the import window.
         let roots = roots()?.into_iter().filter(|(provider, _)| provider == &self.provider)
             .collect::<Vec<_>>();
         scan_roots_matching(&roots, chrono::Utc::now(), Some(&self.source_id))
@@ -316,8 +309,6 @@ const MAX_TOTAL_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_LINE_BYTES: usize = 256 * 1024;
 const MAX_FILES: usize = 2000;
 const MAX_ENTRIES: usize = 10000;
-/// A resume looks for one transcript, so it may read past the import budget,
-/// but a missing transcript must not make every attempt read everything.
 const MAX_TARGETED_TOTAL_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_ROWS: usize = 20000;
 
@@ -369,9 +360,6 @@ fn secure_open(path: &std::path::Path) -> std::io::Result<std::fs::File> {
         if matches!(component, std::path::Component::Prefix(_)) {
             continue;
         }
-        // Pin each ancestor without FILE_SHARE_DELETE, preventing its path from
-        // being replaced while opening the next component. Inspect reparse
-        // points themselves (symlinks AND junctions), never their targets.
         let file = std::fs::OpenOptions::new()
             .read(true)
             .share_mode(3)
@@ -439,8 +427,6 @@ fn scan_roots_matching(
     now: chrono::DateTime<chrono::Utc>,
     source_id: Option<&str>,
 ) -> ScanData {
-    // Resume searches for one known identity. Keep traversal and per-file
-    // limits, but don't stop because unrelated transcripts used the import budget.
     let importing = source_id.is_none();
     let mut data = ScanData::default();
     let mut entries_seen = 0;
@@ -519,8 +505,6 @@ fn scan_roots_matching(
                     warning(&mut data, "Local session file limit reached");
                     return data;
                 }
-                // One directory can hold a whole project's sessions, so the
-                // targeted cap is checked per file, not per directory.
                 if !importing && bytes >= MAX_TARGETED_TOTAL_BYTES {
                     warning(&mut data, "Local session lookup reached its byte limit");
                     return data;
@@ -570,8 +554,6 @@ fn scan_roots_matching(
                         }
                     }
                     Err(message) => {
-                        // `budget` is what this file was allowed to read; a
-                        // targeted lookup can be past the import total here.
                         bytes += MAX_FILE_BYTES.min(budget);
                         warning(&mut data, message);
                     }
@@ -635,7 +617,6 @@ fn import_service(
     if ids.len() > MAX_FILES {
         return Err("too_many_local_session_ids".into());
     }
-    // Validate the literal token before lookup; never normalize client IDs.
     if ids.iter().any(|id| {
         Uuid::parse_str(id)
             .map(|u| u.to_string() != *id)
@@ -1235,8 +1216,6 @@ mod tests {
                 );
             }
         }
-        // No intervening answer: explicit turn boundaries still protect an
-        // earlier event-only identical prompt from a later canonical mirror.
         let rows = vec![
             meta,
             json!({"type":"turn_context","payload":{"turn_id":"first"}}),

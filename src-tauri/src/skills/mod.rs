@@ -1,10 +1,3 @@
-// Cross-provider skill discovery + registry.
-//
-// Stage 1 of Step 7: walks the known skill directories for Claude, Codex,
-// OpenCode, and Codemux; parses YAML frontmatter; classifies tool-compat
-// based on body heuristics; returns a flat `Vec<Skill>` for the frontend
-// to render in the slash popup and Settings.
-
 pub mod compatibility;
 pub mod inventory;
 pub mod parser;
@@ -83,8 +76,6 @@ pub struct SkillProjection {
 #[serde(rename_all = "camelCase")]
 pub struct Skill {
     pub id: String,
-    /// Stable user-preference identity. Project skills use the canonical
-    /// repository plus checkout-relative path so sibling worktrees agree.
     pub preference_id: String,
     pub name: String,
     pub description: Option<String>,
@@ -102,8 +93,6 @@ pub struct Skill {
     pub provenance: SkillProvenance,
     pub readable: bool,
     pub source_enabled: bool,
-    /// Agent Skills name-validation failure. Invalid definitions remain in
-    /// Settings for diagnosis but are unavailable to every invocation path.
     pub validation_error: Option<String>,
     pub projections: Vec<SkillProjection>,
 }
@@ -135,9 +124,6 @@ pub struct ResolvedSkillInvocation {
     pub invocation: SkillInvocationKind,
 }
 
-/// Stable id derived from the canonical SKILL.md path. Truncated SHA-256 hex
-/// (16 chars) — short enough for log lines, long enough to avoid collisions
-/// across the small skill universe a single user has installed.
 pub fn skill_id_for_path(file_path: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(file_path.as_bytes());

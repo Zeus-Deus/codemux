@@ -1,12 +1,3 @@
-//! Auth / install probes for the Claude provider.
-//!
-//! Both probes work by spawning a short-lived sidecar, invoking one
-//! of its probe RPCs (`probe-installed` / `probe-authenticated`),
-//! reading the response, and shutting the sidecar down. The sidecar
-//! in turn shells out to the user's local `claude` binary; the Rust
-//! side never touches it directly — that's the ToS boundary this
-//! whole path exists to protect.
-
 use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
@@ -21,12 +12,8 @@ use super::protocol::{
     METHOD_PROBE_INSTALLED,
 };
 
-/// Ceiling for the whole probe round trip (spawn + RPC + shutdown).
 const PROBE_DEADLINE: Duration = Duration::from_secs(10);
 
-/// settings.json keys naming commands that fetch credentials. They are
-/// commands, not secrets, so helpers pass them through `--settings`.
-/// Keep in step with `ROUTING_SETTING_KEYS` in sidecar/claude-agent/src/user-routing.ts.
 pub(crate) const CLAUDE_ROUTING_SETTING_KEYS: &[&str] = &[
     "apiKeyHelper",
     "awsCredentialExport",
@@ -92,7 +79,6 @@ pub(crate) fn settings_routing_env(settings: Option<&serde_json::Value>) -> Vec<
         .collect()
 }
 
-/// Claude Code stringifies scalar settings env values before spawning.
 pub(crate) fn routing_env_value(value: &serde_json::Value) -> Option<String> {
     match value {
         serde_json::Value::String(value) => Some(value.clone()),
@@ -101,31 +87,23 @@ pub(crate) fn routing_env_value(value: &serde_json::Value) -> Option<String> {
     }
 }
 
-/// Result of a `probe_installed` call.
 #[derive(Debug, Clone)]
 pub struct ProbeInstalledResult {
     pub installed: bool,
     pub version: Option<String>,
-    /// The CLI exists but did not answer `--version` cleanly.
     pub unresponsive: bool,
 }
 
-/// Coarse authentication status.
 #[derive(Debug, Clone)]
 pub enum AuthStatus {
-    /// CLI is installed AND the user is logged in.
     Authenticated { auth_label: Option<String> },
-    /// CLI is installed but not logged in. `message` describes the
-    /// remediation path.
     Unauthenticated { message: String },
-    /// Output couldn't be classified — surface the raw text.
     Unknown {
         raw: String,
         auth_label: Option<String>,
     },
 }
 
-/// Spawn the sidecar, call `probe-installed`, shut down.
 pub async fn probe_installed(
     sidecar_binary: &Path,
     claude_binary: Option<&Path>,
@@ -155,7 +133,6 @@ pub async fn probe_installed(
     })
 }
 
-/// Spawn the sidecar, call `probe-authenticated`, shut down.
 pub async fn probe_authenticated(
     sidecar_binary: &Path,
     claude_binary: Option<&Path>,
@@ -217,7 +194,6 @@ fn claude_binary_param(claude_binary: Option<&Path>) -> serde_json::Value {
     }
 }
 
-/// Spawn the sidecar, send one request, return the response.
 async fn run_probe(
     sidecar_binary: &Path,
     method: &str,
@@ -227,17 +203,11 @@ async fn run_probe(
         program: sidecar_binary.to_path_buf(),
         args: vec![],
         env: HashMap::new(),
-        // The probe's answer must not depend on where the app was started:
-        // an unreadable inherited cwd (e.g. launched from /root) makes the
-        // sidecar's `claude` child fail before it runs, which reads as an
-        // unresponsive CLI.
         cwd: dirs::home_dir(),
         default_timeout: Duration::from_secs(5),
     })
     .await
     .map_err(|e| {
-        // Spawn failures surface as NotInstalled so the UI can nudge
-        // the user to (re)install.
         match e {
             crate::json_rpc_child::RpcChildError::SpawnFailed(io)
                 if io.kind() == std::io::ErrorKind::NotFound =>

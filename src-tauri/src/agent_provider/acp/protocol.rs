@@ -1,16 +1,9 @@
-//! Small, forward-compatible helpers around ACP and provider extensions.
-//!
-//! ACP config options are intentionally open-ended.  Keeping them as JSON at
-//! the protocol boundary means a newer Cursor CLI can add an option without
-//! making this adapter fail to decode the entire session response.
-
 use std::collections::{HashMap, HashSet};
 
 use serde_json::{json, Value};
 
 use crate::agent_provider::TaskStatus;
 
-/// A read-only turn can only grant approvals for known read operations.
 pub(crate) fn ask_permission_denial(params: &Value) -> Option<Value> {
     match params.pointer("/toolCall/kind").and_then(Value::as_str) {
         Some("read" | "search" | "fetch" | "think") => return None,
@@ -30,11 +23,6 @@ pub(crate) fn ask_permission_denial(params: &Value) -> Option<Value> {
     Some(json!({"outcome": outcome}))
 }
 
-/// ACP initialize payload shared by every Codemux ACP driver.
-///
-/// `configOptions.boolean` lets newer agents advertise boolean selectors,
-/// while the metadata flag opts into parameterized model catalogs used by
-/// Cursor. Unknown capabilities are deliberately omitted rather than guessed.
 pub fn initialize_params(client_name: &str) -> Value {
     json!({
         "protocolVersion": 1,
@@ -90,18 +78,12 @@ pub fn grok_auth_method(
     None
 }
 
-/// Whether [`grok_auth_method`]'s choice depends on `ambient_api_key`: an
-/// older CLI (no advertised default) that offers API-key auth, with no key
-/// in `env`. Lets a caller skip asking a device about its environment when
-/// the answer can't change the method.
 pub fn grok_auth_reads_ambient_api_key(initialize: &Value, env: &HashMap<String, String>) -> bool {
     grok_default_auth_method(initialize).is_none()
         && !env.contains_key("XAI_API_KEY")
         && grok_auth_methods(initialize).contains("xai.api_key")
 }
 
-/// Whether Codemux's own environment exports a non-empty `XAI_API_KEY`,
-/// which a local Grok agent inherits.
 pub fn local_xai_api_key_set() -> bool {
     std::env::var("XAI_API_KEY").is_ok_and(|value| !value.trim().is_empty())
 }
@@ -139,8 +121,6 @@ pub fn looks_unauthenticated(message: &str) -> bool {
         || lower.contains("no auth method")
 }
 
-/// Current model from either the standard session model state or Grok's
-/// initialize-time metadata mirror.
 pub fn current_model_id(response: &Value) -> Option<String> {
     response
         .pointer("/models/currentModelId")
@@ -153,9 +133,6 @@ pub fn current_model_id(response: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Grok's ACP dialect applies both model and reasoning effort through the
-/// unstable `session/set_model` request. Effort values stay opaque: the
-/// provider's live catalog is the authority, including future values.
 pub fn set_model_params(session_id: &str, model_id: &str, effort: Option<&str>) -> Value {
     let mut params = json!({
         "sessionId": session_id,
@@ -167,10 +144,6 @@ pub fn set_model_params(session_id: &str, model_id: &str, effort: Option<&str>) 
     params
 }
 
-/// Reasoning-effort values advertised per Grok model. `Some(set)` means the
-/// CLI supplied an authoritative list (including an explicitly empty one);
-/// `None` means the model is known but the extension did not describe its
-/// efforts, so callers must preserve opaque future values.
 pub type GrokModelEffortCatalog = HashMap<String, Option<HashSet<String>>>;
 
 pub fn grok_model_effort_catalog(response: &Value) -> GrokModelEffortCatalog {
@@ -410,9 +383,6 @@ fn normalize_effort(value: &str) -> Option<String> {
         "high" => Some("high".into()),
         "max" => Some("max".into()),
         "xhigh" | "extra_high" => Some("xhigh".into()),
-        // ACP config options are open-ended. Preserve any future Cursor
-        // effort identifier so a newly-added level remains selectable
-        // without waiting for a Codemux release.
         _ => Some(normalized),
     }
 }
@@ -421,8 +391,6 @@ fn token(value: &str) -> String {
     value.trim().to_ascii_lowercase().replace([' ', '-'], "_")
 }
 
-/// Whether a tool call `status` ends the call, and if so whether it ended in
-/// error. A cancelled call never resumes, so it settles as an error.
 pub fn tool_call_outcome(status: Option<&str>) -> Option<bool> {
     match status? {
         "completed" => Some(false),
@@ -431,8 +399,6 @@ pub fn tool_call_outcome(status: Option<&str>) -> Option<bool> {
     }
 }
 
-/// Map a plan entry status. A cancelled step will not run, so it is settled
-/// rather than left pending.
 pub fn plan_entry_status(status: Option<&str>) -> TaskStatus {
     match status {
         Some("completed" | "cancelled") => TaskStatus::Completed,
@@ -668,15 +634,11 @@ mod tests {
         let initialized = json!({
             "authMethods": [{"id": "grok.com"}, {"id": "xai.api_key"}]
         });
-        // Nothing in the env sent to the agent, and none where it runs (a
-        // device ignores whatever this computer exports): no API-key auth.
         assert_eq!(grok_auth_method(&initialized, &HashMap::new(), false), None);
-        // A device whose login environment exports the key gets it.
         assert_eq!(
             grok_auth_method(&initialized, &HashMap::new(), true).as_deref(),
             Some("xai.api_key")
         );
-        // A key in the env sent to the agent counts on its own.
         let env = HashMap::from([("XAI_API_KEY".into(), "device-secret".into())]);
         assert_eq!(
             grok_auth_method(&initialized, &env, false).as_deref(),
@@ -690,16 +652,13 @@ mod tests {
             "authMethods": [{"id": "cached_token"}, {"id": "xai.api_key"}]
         });
         assert!(grok_auth_reads_ambient_api_key(&legacy, &HashMap::new()));
-        // A key sent along decides on its own.
         let env = HashMap::from([("XAI_API_KEY".into(), "secret".into())]);
         assert!(!grok_auth_reads_ambient_api_key(&legacy, &env));
-        // API-key auth hidden by policy.
         let no_api_key = json!({ "authMethods": [{"id": "cached_token"}] });
         assert!(!grok_auth_reads_ambient_api_key(
             &no_api_key,
             &HashMap::new()
         ));
-        // Current CLIs name their default themselves.
         let current = json!({
             "authMethods": [{"id": "cached_token"}, {"id": "xai.api_key"}],
             "_meta": { "defaultAuthMethodId": "cached_token" }

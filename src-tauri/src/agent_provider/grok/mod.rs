@@ -1,5 +1,3 @@
-//! Grok Build provider using xAI's official ACP stdio server.
-
 pub mod capabilities;
 
 use std::collections::HashMap;
@@ -21,7 +19,6 @@ use crate::agent_provider::{
 pub struct GrokProviderConfig {
     pub binary: PathBuf,
     pub event_channel_capacity: usize,
-    /// Registry whose tools local chats receive through the MCP gateway.
     pub mcp_registry: Option<crate::mcp::registry::McpRegistry>,
 }
 
@@ -95,8 +92,6 @@ impl AgentProvider for GrokAgentProvider {
     fn capabilities(&self) -> ProviderCapabilities {
         ProviderCapabilities {
             supports_mid_session_model_change: true,
-            // Grok's ask/full permission choice is supplied when the ACP
-            // session is created; the live setter reports restart-required.
             supports_mid_session_permission_change: false,
             supports_synchronous_tool_approval: true,
             supports_interrupt: true,
@@ -207,8 +202,6 @@ impl AgentProvider for GrokAgentProvider {
         turn_id: Option<TurnId>,
     ) -> Result<(), ProviderError> {
         let session = self.session(&thread_id).await?;
-        // A blanket Stop is the user's Stop button: hold the queue rather
-        // than dispatch the next message the moment this turn settles.
         if turn_id.is_none() {
             session.hold_queue().await;
         }

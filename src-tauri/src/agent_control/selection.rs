@@ -1,4 +1,3 @@
-//! Resolve opaque composer instance IDs through host-owned configuration.
 use super::{service, ControlError, ErrorCode};
 use crate::{
     agent_provider::{
@@ -81,24 +80,13 @@ pub(crate) fn current_instance(
     })
 }
 
-/// How far [`resolve`] may go to read an instance's catalog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Discovery {
-    /// Listing: cached catalogs only. Never runs a health check, spawns an
-    /// agent or server, or opens a provider session.
     Cached,
-    /// A listing that names its provider, by a caller that may start
-    /// threads: reads the catalog, starting the provider's CLI (or a
-    /// promptless ACP or Hermes session) when nothing has cached it yet, so an
-    /// outside agent can pick an exact model before its first launch. No
-    /// health check; a broken CLI fails the read itself.
     Catalog,
-    /// A targeted launch: health-check the instance, then refresh its catalog.
     Launch,
 }
 
-/// Resolve an instance through its composer catalog, as far as `discovery`
-/// allows.
 pub(crate) async fn resolve<R: Runtime>(
     app: &AppHandle<R>,
     requested: ProviderSelection,
@@ -253,10 +241,6 @@ pub(crate) async fn resolve<R: Runtime>(
                 readiness(app, kind).await?;
                 harvest().await?
             } else {
-                // Listing: a recent health verdict and the composer's cached
-                // catalog. Health checks and harvests run CLIs, so only a
-                // `Catalog` listing harvests, and only a catalog nothing has
-                // cached.
                 if let Some(verdict) = recent_readiness(kind) {
                     verdict?;
                 }
@@ -315,7 +299,6 @@ pub(crate) fn validate_options(
         .transpose()?;
     for (id, value) in &selection.options {
         if let Some(option) = descriptors.iter().find(|o| &o.id == id) {
-            // Permission controls require a reviewed adapter policy mapping.
             if option.category.as_deref() == Some("mode")
                 || matches!(id.as_str(), "mode" | "permission_mode")
             {
@@ -439,13 +422,11 @@ fn not_discovered() -> ControlError {
     )
 }
 
-/// Health checks run the provider CLI; reuse a verdict briefly.
 const READINESS_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 static READINESS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<ProviderKind, (std::time::Instant, Result<(), ControlError>)>>,
 > = std::sync::LazyLock::new(Default::default);
 
-/// A health verdict from the last [`READINESS_TTL`], without running one.
 fn recent_readiness(provider: ProviderKind) -> Option<Result<(), ControlError>> {
     READINESS
         .lock()

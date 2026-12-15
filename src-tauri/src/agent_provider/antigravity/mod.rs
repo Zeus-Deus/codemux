@@ -1,5 +1,3 @@
-//! Google Antigravity provider using the `agy acp` Agent Client Protocol server.
-
 pub mod capabilities;
 pub(crate) mod tool_calls;
 
@@ -22,7 +20,6 @@ use crate::agent_provider::{
 pub struct AntigravityProviderConfig {
     pub binary: PathBuf,
     pub event_channel_capacity: usize,
-    /// Registry whose tools local chats receive through the MCP gateway.
     pub mcp_registry: Option<crate::mcp::registry::McpRegistry>,
 }
 
@@ -96,8 +93,6 @@ impl AgentProvider for AntigravityAgentProvider {
     fn capabilities(&self) -> ProviderCapabilities {
         ProviderCapabilities {
             supports_mid_session_model_change: true,
-            // Ask first / Full access is Codemux's own answer policy, and
-            // plan is an Antigravity session mode; both switch live.
             supports_mid_session_permission_change: true,
             supports_synchronous_tool_approval: true,
             supports_interrupt: true,
@@ -208,8 +203,6 @@ impl AgentProvider for AntigravityAgentProvider {
         turn_id: Option<TurnId>,
     ) -> Result<(), ProviderError> {
         let session = self.session(&thread_id).await?;
-        // A blanket Stop is the user's Stop button: hold the queue rather
-        // than dispatch the next message the moment this turn settles.
         if turn_id.is_none() {
             session.hold_queue().await;
         }
@@ -358,8 +351,6 @@ impl AgentProvider for AntigravityAgentProvider {
 
 #[cfg(test)]
 mod tests {
-    //! Session-level checks against `fake_antigravity_acp`, which lists the
-    //! Model option before Mode and offers thinking levels per model family.
     use super::*;
     use crate::agent_provider::{
         ApprovalDecision, CompletedItem, ProviderRuntimeEvent, SendTurnInput, TurnStatus,
@@ -408,7 +399,6 @@ mod tests {
         serde_json::from_value(json!({ "thread_id": thread, "text": text })).unwrap()
     }
 
-    /// Run one turn, answering the first request it opens with `answer`.
     async fn turn(
         provider: &AntigravityAgentProvider,
         events: &mut ProviderEventStream,
@@ -737,7 +727,6 @@ mod tests {
             .await
             .unwrap();
         assert_context_usage(&mut events, &thread, 3_000, 262_144).await;
-        // Drain through one more turn to check events after the idle snapshot.
         turn(&provider, &mut events, &thread, "report", None).await;
         provider.stop_session(thread).await.unwrap();
     }
@@ -776,10 +765,6 @@ mod tests {
         let (opened, reply) = turn(&provider, &mut events, &thread, "need-approval", None).await;
         assert_eq!((opened, reply.as_str()), (None, "approval:once"));
 
-        // Without an allow-once choice the request goes to the user flagged
-        // for its exact options. A plain Allow never selects the lasting
-        // option and is recorded as the cancel it sent; the exact option
-        // is sent as chosen.
         let allow = ApprovalDecision::Allow { updated_input: None, updated_permissions: None };
         let (flagged, recorded, reply) = lasting_turn(&provider, &mut events, &thread, allow).await;
         assert!(flagged);
@@ -807,7 +792,6 @@ mod tests {
         ).await;
         assert_eq!((opened.as_deref(), reply.as_str()), (Some("tool_approval"), "approval:once"));
 
-        // Antigravity widening itself to accept-edits is switched back.
         turn(&provider, &mut events, &thread, "self-mode:accept-edits", None).await;
         let mut mode = String::new();
         for _ in 0..20 {
@@ -821,29 +805,21 @@ mod tests {
         provider.stop_session(thread).await.unwrap();
     }
 
-    /// Plan holds until the user leaves it, and a correction that races the
-    /// user's own switch to Plan never undoes it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn plan_survives_native_exits_and_racing_corrections() {
         let (provider, mut events, thread, _root) = started("ask").await;
         for _ in 0..5 {
             provider.set_permission_mode(thread.clone(), "ask".into()).await.unwrap();
-            // The widening spawns a correction to `default` while the user
-            // switches to Plan; whichever runs first, Plan must win.
             provider.send_turn(send(&thread, "self-mode:auto")).await.unwrap();
             provider.set_permission_mode(thread.clone(), "plan".into()).await.unwrap();
             wait_for_turn(&mut events).await;
             assert_eq!(report_mode(&provider, &mut events, &thread).await, "plan");
         }
-        // Antigravity leaving plan on its own is put back.
         turn(&provider, &mut events, &thread, "self-mode:default", None).await;
         assert_eq!(report_mode(&provider, &mut events, &thread).await, "plan");
         provider.stop_session(thread).await.unwrap();
     }
 
-    /// Antigravity acknowledges Plan and then switches itself to `auto`; the
-    /// acknowledgement is committed only after that newer report has been
-    /// applied, the exact interleaving that must not hide the drift.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_newer_native_report_outlives_the_acknowledged_mode() {
         let (provider, mut events, thread, _root) = started("ask").await;
@@ -854,9 +830,6 @@ mod tests {
         provider.stop_session(thread).await.unwrap();
     }
 
-    /// Full access → Plan while Antigravity drifts to `auto` mid-switch: the
-    /// drift is judged against the old (Full access) policy, so the switch
-    /// itself must correct it before returning, with no prompt involved.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn switching_policy_corrects_a_drift_judged_by_the_old_policy() {
         let log = tempfile::NamedTempFile::new().unwrap();
@@ -869,9 +842,6 @@ mod tests {
         provider.stop_session(thread).await.unwrap();
     }
 
-    /// A `need-lasting-approval` turn answered with `decision`: whether the
-    /// request was flagged for exact options, the recorded decision, and
-    /// the fixture's reply.
     async fn lasting_turn(
         provider: &AntigravityAgentProvider,
         events: &mut ProviderEventStream,
@@ -897,8 +867,6 @@ mod tests {
                         }
                     }
                     ProviderRuntimeEvent::ItemCompleted { item: CompletedItem::AssistantText { text }, .. } => reply = text,
-                    // The answer is recorded after it is written to the agent,
-                    // so the turn it releases can complete first.
                     ProviderRuntimeEvent::TurnCompleted { .. } if recorded.is_some() => return,
                     ProviderRuntimeEvent::TurnCompleted { .. } => completed = true,
                     _ => {}
@@ -922,13 +890,11 @@ mod tests {
         .expect("turn timed out");
     }
 
-    /// The fixture's native mode once any correction has landed.
     async fn report_mode(
         provider: &AntigravityAgentProvider,
         events: &mut ProviderEventStream,
         thread: &ThreadId,
     ) -> String {
-        // `report` itself enforces the chat's mode before it is sent.
         let reply = turn(provider, events, thread, "report", None).await.1;
         reply
             .strip_prefix("mode:")

@@ -1,36 +1,18 @@
-//! Thin HTTP wrapper around the OpenCode local server.
-//!
-//! Fetches live provider and model catalogues and reads native chat data
-//! over the server's HTTP API.
-
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use super::protocol::{SessionInfo, SessionMessage};
 
-/// Connection and request settings for [`OpenCodeClient`].
 #[derive(Debug, Clone)]
 pub struct OpenCodeClientConfig {
-    /// Base URL of the OpenCode HTTP server, e.g.
-    /// `http://127.0.0.1:34567`. Stored without a trailing slash so
-    /// path joins land cleanly.
     pub base_url: String,
     pub api: super::api::OpenCodeApi,
-    /// Optional HTTP Basic password. The server username is always
-    /// `opencode` (verified live against the `opencode` 1.14.31 CLI
-    /// and at `/tmp/<reference>/apps/server/src/provider/opencodeRuntime.ts:499`),
-    /// so the field stores only the secret half.
     pub server_password: Option<String>,
-    /// Per-request timeout. Capped to keep the eventual UI responsive
-    /// when the user's machine has flaky DNS or a hung server.
     pub request_timeout: Duration,
 }
 
 impl OpenCodeClientConfig {
-    /// Convenience constructor that fills in the default
-    /// (no-password, 5 s timeout) and trims any trailing slash from
-    /// `base_url`.
     pub fn new(base_url: impl Into<String>) -> Self {
         let mut url: String = base_url.into();
         while url.ends_with('/') {
@@ -45,7 +27,6 @@ impl OpenCodeClientConfig {
     }
 }
 
-/// HTTP client with server-specific routes and authentication.
 #[derive(Debug, Clone)]
 pub struct OpenCodeClient {
     config: OpenCodeClientConfig,
@@ -64,8 +45,6 @@ impl OpenCodeClient {
         Ok(Self { config, http })
     }
 
-    /// Borrow the active configuration. Useful for tests and for the
-    /// Tauri command layer that needs to surface the resolved URL.
     pub fn config(&self) -> &OpenCodeClientConfig {
         &self.config
     }
@@ -116,7 +95,6 @@ impl OpenCodeClient {
         Ok(flatten_provider_list(raw))
     }
 
-    /// Project-scoped native commands, including custom and MCP commands.
     pub async fn list_commands(
         &self,
         directory: &std::path::Path,
@@ -148,7 +126,6 @@ impl OpenCodeClient {
             .map_err(|error| format!("parse_error: {error}"))
     }
 
-    /// Return OpenCode's authoritative skill catalog for one working directory.
     pub async fn list_skills(
         &self,
         directory: &std::path::Path,
@@ -180,14 +157,6 @@ impl OpenCodeClient {
             .map_err(|error| format!("parse_error: {error}"))
     }
 
-    /// Cold-backfill a (sub)session's transcript.
-    ///
-    /// `GET /session/{id}/message?limit=N` returns the most recent
-    /// messages as `[{ info, parts }]` in the same shapes the live SSE
-    /// path decodes. Used only when Codemux attaches to a session
-    /// mid-flight and missed the start of a subagent's stream; the live
-    /// SSE channel is the primary source. `limit` caps how many
-    /// messages are pulled (`None` lets the server pick its default).
     pub async fn get_session_messages(
         &self,
         session_id: &str,
@@ -203,8 +172,6 @@ impl OpenCodeClient {
             if limit.is_some() {
                 rows.reverse();
             }
-            // The native message schema omits sessionID; bind projection to
-            // the resource requested rather than a guessed process directory.
             for row in &mut rows {
                 row.as_object_mut().ok_or("invalid_native_message")?.insert(
                     "sessionID".into(),
@@ -233,13 +200,6 @@ impl OpenCodeClient {
             .map_err(|err| format!("parse_error: {err}"))
     }
 
-    /// List a session's direct child (subagent) sessions.
-    ///
-    /// `GET /session/{id}/children` returns the child `Session` objects;
-    /// Codemux decodes them through the tolerant [`SessionInfo`] shape
-    /// (it only needs `id` / `parentID` / `title`). Used alongside
-    /// [`get_session_messages`](Self::get_session_messages) for cold
-    /// mid-session attach.
     pub async fn list_children(&self, session_id: &str) -> Result<Vec<SessionInfo>, String> {
         if self.config.api == super::api::OpenCodeApi::V2 {
             return self
@@ -275,8 +235,6 @@ impl OpenCodeClient {
         let mut cursor: Option<String> = None;
         let mut seen = std::collections::HashSet::new();
         let route = first_path.split('?').next().unwrap_or(first_path);
-        // Bound pathological cursors without silently returning truncated
-        // history. Native message pages accept at most 200 records.
         for _ in 0..256 {
             let remaining = limit.map(|limit| limit.saturating_sub(rows.len() as u64));
             if remaining == Some(0) {
@@ -412,7 +370,6 @@ pub struct OpenCodeProviderEntry {
 ///   rotate which models are free month-to-month, so the picker
 ///   surfaces this dynamically rather than hardcoding any model
 ///   list.
-// `Eq` is deliberately absent: `cost` carries f64 rates.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OpenCodeModel {
     pub id: String,
@@ -439,7 +396,6 @@ pub struct OpenCodeModel {
     pub cost: Option<OpenCodeModelCost>,
 }
 
-/// Upstream per-token pricing for one model, USD per million tokens.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct OpenCodeModelCost {
     pub input: f64,
@@ -447,19 +403,6 @@ pub struct OpenCodeModelCost {
     pub cache_read: f64,
     pub cache_write: f64,
 }
-
-// ── Wire-format decoders for the OpenCode HTTP API ──────────────────
-//
-// These types are intentionally private to the module. They mirror
-// `dist/v2/gen/types.gen.d.ts` from `@opencode-ai/sdk@1.14.31` for
-// the `Provider.list()` endpoint and are forgiving about extra
-// fields (every struct uses `#[serde(default)]` on every field) so a
-// future OpenCode release adding new keys does not break the model
-// harvest.
-//
-// The flatten step ([`flatten_provider_list`]) converts the wire
-// envelope into the Stage-1-locked public types above, which is what
-// the Tauri command surface actually returns to the frontend.
 
 #[derive(Default, Deserialize)]
 struct V2Cursor {
@@ -533,8 +476,6 @@ fn flatten_v2_catalog(
         .map(|provider| (provider.id, provider.name))
         .collect();
     let mut entries = std::collections::BTreeMap::<String, OpenCodeProviderEntry>::new();
-    // /api/model is OpenCode's available-model snapshot. It includes public
-    // Zen models even when /api/provider has no entry for that provider.
     for model in models.into_iter().filter(|model| model.enabled) {
         let provider =
             entries
@@ -643,16 +584,8 @@ struct RawModelModalities {
 
 #[derive(Debug, Clone, Deserialize)]
 struct RawModelCost {
-    /// USD-per-million-tokens for input (the upstream's billing unit).
-    /// `0.0` means the upstream offers this model at no cost on the
-    /// configured plan; we surface that as a "FREE" badge in the
-    /// picker.
     #[serde(default)]
     input: f64,
-    /// USD-per-million-tokens for output. A free model has
-    /// `input == 0 && output == 0`; we don't infer free from input
-    /// alone because some weird tiers list `input: 0, output: $X`
-    /// (input cached, output billed).
     #[serde(default)]
     output: f64,
     /// Cached-prompt pricing, when the upstream reports it. Sibling of
@@ -665,17 +598,12 @@ struct RawModelCost {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 struct RawModelCacheCost {
-    /// USD-per-million-tokens for tokens served from a cache hit.
     #[serde(default)]
     read: f64,
-    /// USD-per-million-tokens for tokens written into the cache.
     #[serde(default)]
     write: f64,
 }
 
-/// Convert the raw `GET /provider` envelope into the public
-/// [`OpenCodeProviderEntry`] list. Pure helper so unit tests can
-/// pin the transformation against fixture JSON without HTTP.
 fn flatten_provider_list(raw: ProviderListResponse) -> Vec<OpenCodeProviderEntry> {
     let connected: std::collections::HashSet<&str> =
         raw.connected.iter().map(|s| s.as_str()).collect();
@@ -751,8 +679,6 @@ pub fn format_request_error(err: reqwest::Error) -> String {
     }
 }
 
-// `Response::json` also reads the body. Headers can arrive before a
-// request timeout, so keep that timeout distinct from invalid JSON.
 fn format_json_body_error(err: reqwest::Error) -> String {
     if err.is_timeout() {
         format_request_error(err)
@@ -985,12 +911,6 @@ mod tests {
 
     #[tokio::test]
     async fn list_models_returns_connect_failed_when_no_server() {
-        // Stage 2 replacement for the Stage-1 "not implemented"
-        // marker. With the placeholder gone the call now actually
-        // hits the network; against an unreachable URL with a
-        // tight timeout it must surface as `connect_failed` /
-        // `request_timed_out` (whichever the OS decides) — the
-        // stable error vocabulary the frontend branches on.
         let mut cfg = OpenCodeClientConfig::new("http://192.0.2.1:1");
         cfg.request_timeout = Duration::from_millis(150);
         let client = OpenCodeClient::new(cfg).expect("client builds");
@@ -1005,19 +925,6 @@ mod tests {
 
     #[tokio::test]
     async fn list_models_decodes_real_provider_envelope() {
-        // Pin against a fixture lifted directly from a live
-        // OpenCode 1.14.31 server (captured during Stage 2 audit
-        // — the first two providers, trimmed to the fields
-        // [`flatten_model`] cares about). The full live response
-        // is 116 providers / 4354 models; this fixture is the
-        // tightest payload that exercises every meaningful
-        // branch:
-        //
-        //   - `connected: bool` driven by the top-level array.
-        //   - `description` populated from `family`.
-        //   - `context_window` populated from `limit.context`.
-        //   - `variants` derived from the keys of an object map.
-        //   - Forgiveness for extra fields (capabilities, cost, …).
         let fixture = serde_json::json!({
             "all": [
                 {
@@ -1066,8 +973,6 @@ mod tests {
                             "options": {},
                             "headers": {},
                             "release_date": "2025-12-15"
-                            // no `family`, no `variants` — must still
-                            // decode cleanly.
                         }
                     }
                 }
@@ -1101,10 +1006,7 @@ mod tests {
         assert_eq!(gpt5.name, "GPT-5");
         assert_eq!(gpt5.description.as_deref(), Some("gpt-5"));
         assert_eq!(gpt5.context_window, Some(200_000));
-        // Vision decoded live from `capabilities.input.image`.
         assert!(gpt5.supports_images, "gpt-5 fixture has input.image=true");
-        // Variants come from the keys of the upstream object — order
-        // is BTreeMap iteration order (alphabetical).
         assert_eq!(gpt5.variants, vec!["high", "low", "medium"]);
 
         let anthropic = providers.iter().find(|p| p.id == "anthropic").unwrap();
@@ -1128,8 +1030,6 @@ mod tests {
     #[tokio::test]
     async fn list_models_attaches_basic_auth_when_configured() {
         let mut server = mockito::Server::new_async().await;
-        // Basic header for `opencode:hunter2` =
-        // base64("opencode:hunter2") = b3BlbmNvZGU6aHVudGVyMg==
         let mock = server
             .mock("GET", "/provider")
             .match_header("authorization", "Basic b3BlbmNvZGU6aHVudGVyMg==")
@@ -1235,12 +1135,6 @@ mod tests {
 
     #[tokio::test]
     async fn list_models_decodes_is_free_when_cost_is_zero() {
-        // Free models have cost.input == 0 AND cost.output == 0.
-        // Anything else (including the weird "input free, output
-        // billed" tier) is paid. Pin both branches against a single
-        // fixture so a future API revision that drops the cost
-        // object entirely doesn't silently flip every paid model
-        // to "free".
         let fixture = serde_json::json!({
             "all": [
                 {
@@ -1309,8 +1203,6 @@ mod tests {
 
     #[test]
     fn flatten_provider_list_marks_only_listed_connected() {
-        // Direct test of the pure transformer so we don't depend on
-        // mockito for what is fundamentally a data-shape concern.
         let raw: ProviderListResponse = serde_json::from_value(serde_json::json!({
             "all": [
                 { "id": "p1", "name": "P1", "models": {} },
@@ -1329,7 +1221,6 @@ mod tests {
 
     #[tokio::test]
     async fn get_session_messages_decodes_info_and_parts() {
-        // Shape of `GET /session/{id}/message` — `[{ info, parts }]`.
         let body = serde_json::json!([
             {
                 "info": {
@@ -1406,8 +1297,6 @@ mod tests {
 
     #[test]
     fn provider_entry_decodes_research_shape() {
-        // Pin the JSON shape against the research summary §3 —
-        // Stage 2 must be able to decode this without schema churn.
         let json = serde_json::json!({
             "id": "openai",
             "name": "OpenAI",

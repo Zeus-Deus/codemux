@@ -9,16 +9,12 @@ use std::{
     },
 };
 
-/// Keep the Arc throughout admission/dispatch: pruning must never split an
-/// active or waiting native lifecycle transaction into two independent gates.
 #[derive(Default)]
 pub(crate) struct ThreadGate {
     generation: AtomicU64,
     cancelled: tokio::sync::Notify,
     pub(crate) dispatch: Arc<tokio::sync::Mutex<()>>,
-    /// Keeps durable chat events in transcript row order through delivery.
     pub(crate) transcript_delivery: Mutex<()>,
-    /// Orders snapshots of this child's task card on its parent's transcript.
     pub(crate) task_card_delivery: Mutex<()>,
 }
 impl ThreadGate {
@@ -55,9 +51,6 @@ pub struct PendingApproval {
     pub(crate) permission_options: Vec<(String, String)>,
     pub turn_id: String,
     pub request_kind: String,
-    /// A user-input request's `questions`, as its payload carries them, so
-    /// an outside answer can be checked against them and keyed like the
-    /// question card's.
     #[serde(skip)]
     pub(crate) questions: Option<Value>,
 }
@@ -87,8 +80,6 @@ impl Default for ThreadRuntimeView {
         }
     }
 }
-/// Safe logical outcome shared by live observations and serialized history.
-/// Do not expose provider diagnostic messages in status or wait results.
 pub(crate) fn turn_outcome(kind: Option<&str>, subtype: Option<&str>) -> (&'static str, &'static str) {
     match (kind, subtype) {
         (Some("success"), _) => ("completed", "success"),
@@ -153,8 +144,6 @@ struct WorkerMode {
     confirmed: bool,
 }
 
-/// Per-app process identity, lifecycle owners and sanitized observations.
-/// No persisted request is promoted into a current-process callback.
 pub struct NativeControlState {
     #[cfg(test)]
     pub(crate) fixture_operation_barrier: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
@@ -169,12 +158,8 @@ pub struct NativeControlState {
             crate::agent_provider::ProviderChatCapabilities,
         >,
     >,
-    /// Providers whose fixture catalog only a discovery returns, as with a
-    /// cold composer cache: a cache read finds nothing for them.
     #[cfg(test)]
     pub(crate) fixture_uncached: Mutex<std::collections::HashSet<crate::agent_provider::ProviderKind>>,
-    /// Catalog harvests the fixture answered: each one would run a provider
-    /// CLI in the app.
     #[cfg(test)]
     pub(crate) fixture_harvests: std::sync::atomic::AtomicUsize,
 }
@@ -287,9 +272,6 @@ impl NativeControlState {
         let Some(entry) = Self::entry(&mut runtime, thread) else {
             return;
         };
-        // Starting explicitly opens a new process epoch. Requests and queued
-        // work delivered after a closed/error boundary are dead callbacks,
-        // not evidence that the old process came back to life.
         if entry.process_dead
             && matches!(
                 event,
@@ -321,7 +303,6 @@ impl NativeControlState {
                     }
                 }
                 SessionStatus::Running { active_turn } => {
-                    // A late running notice must not reopen a completed turn.
                     if entry
                         .view
                         .last_turn
@@ -366,9 +347,6 @@ impl NativeControlState {
                 if entry.completed_turns.contains(&turn_id.0) {
                     return;
                 }
-                // Callback turn IDs can belong to delegated work (or be
-                // empty). Only an early, unlabelled single-owner callback
-                // may establish the parent identity before its send ACK.
                 if entry.view.turn_id.is_none() && subagent_id.is_none() && !turn_id.0.is_empty() {
                     remember(&mut entry.seen_turns, &turn_id.0);
                     entry.view.turn_id = Some(turn_id.0.clone());
@@ -489,8 +467,6 @@ impl NativeControlState {
             }
             _ => {}
         }
-        // This view lives in memory, so waiters can read the change as soon as
-        // the lock is released. Events the early returns skipped wake nobody.
         drop(runtime);
         super::wait::signal(Some(thread));
     }
@@ -534,12 +510,10 @@ impl NativeControlState {
             .ok_or_else(|| "unsupported_decision: exact requested scope was not advertised".to_string())?;
         Ok(ApprovalDecision::ProviderOption { option_id })
     }
-    /// The open request an outside handle names.
     pub(crate) fn pending_for_handle(&self, thread: &str, handle: &str) -> Option<PendingApproval> {
         self.runtime.lock().unwrap().get(thread)?
             .view.pending_approvals.iter().find(|p| p.outside_handle == handle).cloned()
     }
-    /// Whether a current provider request accepts a clarification answer.
     pub(crate) fn request_is_user_question(&self, thread: &str, request: &str) -> bool {
         self.runtime.lock().unwrap().get(thread).is_some_and(|entry| {
             entry.view.pending_approvals.iter()
@@ -551,8 +525,6 @@ impl NativeControlState {
             .view.pending_approvals.iter().find(|p| p.outside_handle == handle)
             .map(|p| p.request_id.clone())
     }
-    /// Provider events and the RPC return race. Events own settled/queue state;
-    /// an acknowledgement supplies missing state only, never resurrects it.
     pub fn record_accepted_turn(&self, thread: &str, result: &TurnStartResult) {
         let mut runtime = self.runtime.lock().unwrap();
         let Some(entry) = Self::entry(&mut runtime, thread) else {

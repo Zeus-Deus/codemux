@@ -812,8 +812,6 @@ fn workflow_recovery_fenced_prelaunch_releases_holds_and_requires_explicit_retry
         if stage != "dispatching" { service.mark_running(&old).unwrap(); }
         if stage == "stopping" { service.cancel_task(&run.id, "a").unwrap(); }
         assert_eq!(service.snapshot(&run.id).unwrap().usage.reserved_tokens, 4096);
-        // No driver or provider was started. Reopen only after the previous
-        // service has been dropped, mirroring the exclusive owner handoff.
         drop(service);
         let recovered = WorkflowService::open(directory.path().join("workflow.sqlite"), 1).unwrap();
         let snapshot = recovered.snapshot(&run.id).unwrap();
@@ -1500,11 +1498,6 @@ async fn workflow_actual_scheduler_stress_hundreds_of_tasks_without_model_tokens
         let driver = driver.clone();
         async move { service.run_driver(driver).await }
     })));
-    // Full CI shares its runner with thousands of other tests and persists
-    // three transitions per task; a debug build spends about 12 s of CPU here
-    // even on an idle desktop. The deadline only catches a stuck scheduler.
-    // Observe coalesced changes rather than repeatedly decoding this large
-    // snapshot on a 5ms polling loop.
     let deadline = Duration::from_secs(120);
     let completed = tokio::time::timeout(deadline, async {
         loop {
@@ -1692,7 +1685,6 @@ fn workflow_shutdown_checkpoint_failure_revokes_admission_and_callback_authority
         .authorize_attempt(&dispatch)
         .unwrap_err()
         .contains("shutting down"));
-    // Replaying an already committed graph operation must recheck authority.
     assert!(service
         .add_tasks_as(&dispatch, vec![child], "child-add")
         .unwrap_err()

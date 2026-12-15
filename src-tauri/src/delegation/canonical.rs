@@ -1,5 +1,3 @@
-//! Idempotent SSH journal ingestion. The journal remains the authority/grant
-//! and native-byte witness; the main database owns every completion message.
 use super::{journal::Journal, types::*};
 use crate::{
     agent_provider::{message::*, ThreadId},
@@ -9,8 +7,6 @@ use crate::{
 use serde_json::json;
 use tauri::{AppHandle, Manager, Runtime};
 
-/// Startup owns this reconciliation: a live BeforeSend witness is still
-/// allowed to enter its native writer and must not be held by an idle read.
 pub(super) fn recover<R: Runtime>(
     app: &AppHandle<R>,
     store: &Journal,
@@ -20,9 +16,6 @@ pub(super) fn recover<R: Runtime>(
         .try_state::<DatabaseStore>()
         .ok_or("Task database is unavailable")?;
     if let Some(record) = db.delegation_task(&format!("ssh:{}", task.id))? {
-        // The SSH writer's exact witness can be stronger than the common
-        // pre-send claim left by a crash. Reconcile before acknowledging import,
-        // even when this task already owns its immutable result and outbox row.
         if let Some(delivery) = &record.delivery_id {
             if !matches!(
                 record.completion_delivery.as_str(),

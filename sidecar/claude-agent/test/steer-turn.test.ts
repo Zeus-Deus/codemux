@@ -1,5 +1,3 @@
-// Tests for steering a running turn (`steerTurn` / the `steer-turn` RPC).
-
 import { afterEach, beforeEach, expect, test } from "bun:test";
 
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
@@ -67,8 +65,6 @@ test("steerTurn pushes next-priority guidance carrying the host uuid", async () 
   const content = steer?.message.content as Array<{ type: string; text?: string }>;
   expect(content.map((block) => block.type)).toEqual(["image", "text"]);
   expect(content[1]?.text).toBe("also do this");
-  // Ordinary turns are not prioritised, but carry a uuid so the CLI echoes
-  // them, which the host waits for before steering.
   expect(fake.capturedPrompts[0]?.priority).toBeUndefined();
   expect(typeof fake.capturedPrompts[0]?.uuid).toBe("string");
   await session.close();
@@ -82,8 +78,6 @@ test("steerTurn is rejected once an interrupt killed the query", async () => {
   await expect(session.steerTurn({ text: "late", uuid: "steer-2" })).rejects.toThrow(
     "no running turn to steer",
   );
-  // The dead query's prompt stream never sees the rejected guidance, and no
-  // replacement query is built for it.
   expect(fakes).toHaveLength(1);
   expect(fake.capturedPrompts).toHaveLength(0);
   await session.close();
@@ -117,7 +111,6 @@ test("Stop the CLI never acknowledges ends the CLI process instead of hanging", 
   await session.interrupt();
   expect(fake.closed).toBe(true);
   expect(methods).toContain("turn-interrupted");
-  // The stop finished, so the next turn may steer again on a fresh query.
   await session.sendTurn({ text: "next" });
   await session.steerTurn({ text: "guidance", uuid: "steer-ack" });
   await settle();
@@ -139,7 +132,6 @@ test("an unacknowledged Stop never ends a query that replaced the stopped one", 
   const fake = fakes[0] as FakeQuery;
   fake.interrupt = () => new Promise<undefined>(() => {});
   const stopping = session.interrupt();
-  // A stale-resume self-heal swaps in a new query before the deadline.
   fake.emit({
     type: "result",
     subtype: "error_during_execution",
@@ -175,7 +167,6 @@ test("concurrent Stops share one stop, and a send waits for it", async () => {
   ]);
   expect(interruptCalls).toBe(1);
   expect(methods.filter((m) => m === "turn-interrupted")).toHaveLength(1);
-  // The send landed on a fresh query, never on the one the Stop ended.
   await settle();
   expect(fake.closed).toBe(true);
   expect(fakes).toHaveLength(2);
@@ -211,8 +202,6 @@ function events(): { emit: EventEmitter; methods: string[] } {
 }
 
 test("Stop with unread guidance ends the CLI process instead of a soft interrupt", async () => {
-  // A soft interrupt leaves queued prompts in the CLI, which runs the
-  // guidance as its next turn: the newer Stop would not win.
   const { emit: recording, methods } = events();
   const session = new ClaudeSession(input(), recording);
   await session.sendTurn({ text: "first" });
@@ -224,7 +213,6 @@ test("Stop with unread guidance ends the CLI process instead of a soft interrupt
   expect(methods).toContain("turn-interrupted");
   expect(methods).not.toContain("session-ended");
   expect(methods).not.toContain("session-error");
-  // The next turn resumes on a fresh query.
   await session.sendTurn({ text: "next" });
   await settle();
   expect(fakes).toHaveLength(2);
@@ -251,8 +239,6 @@ test("Stop after the guidance was consumed interrupts softly", async () => {
 });
 
 test("guidance arriving after a soft Stop is rejected until the next turn", async () => {
-  // The CLI runs whatever is queued once the stopped turn aborts, so late
-  // guidance would restart work the user just stopped.
   const session = new ClaudeSession(input(), emit);
   await session.sendTurn({ text: "first" });
   await session.interrupt();
@@ -291,7 +277,6 @@ test("a retired query that exits late stays silent once its replacement runs", a
   await session.sendTurn({ text: "first" });
   await session.steerTurn({ text: "guidance", uuid: "steer-10" });
   const old = fakes[0] as FakeQuery;
-  // The old CLI outlives the retirement timeout.
   old.close = () => {
     old.closed = true;
   };
@@ -307,8 +292,6 @@ test("a retired query that exits late stays silent once its replacement runs", a
   expect(methods).not.toContain("session-ended");
   expect(methods).not.toContain("session-error");
 
-  // The replacement is still the live query: a steer reaches it and a new
-  // turn does not rebuild it.
   await session.steerTurn({ text: "fresh", uuid: "steer-11" });
   await session.sendTurn({ text: "again" });
   await settle();

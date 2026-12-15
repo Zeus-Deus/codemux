@@ -1,8 +1,3 @@
-// Walks a single skill base directory and returns every well-formed skill
-// inside it. Errors at the per-skill level (malformed YAML, unreadable
-// SKILL.md) are logged and the offending skill is dropped — one bad skill
-// never breaks the scan.
-
 use std::path::Path;
 
 use super::{
@@ -23,14 +18,12 @@ pub fn scan_directory(
 
     let entries = match std::fs::read_dir(base_dir) {
         Ok(e) => e,
-        Err(_) => return skills, // Missing directory is normal — silent skip.
+        Err(_) => return skills,
     };
 
     for entry in entries.flatten() {
         let path = entry.path();
 
-        // Skip non-directories at the top level — Agent Skills convention is
-        // one directory per skill, even for "flat" single-file skills.
         let metadata = match entry.metadata() {
             Ok(m) => m,
             Err(_) => continue,
@@ -44,8 +37,6 @@ pub fn scan_directory(
             None => continue,
         };
 
-        // Skip the codex `.system/` subdirectory of `~/.codex/skills/` —
-        // built-in Codex skills, not user content.
         if is_codex_system_dir(base_dir, &dir_name) {
             continue;
         }
@@ -81,9 +72,6 @@ fn build_skill(
     scope: SkillScope,
     plugin_slug: Option<String>,
 ) -> Result<Skill, String> {
-    // Resolve symlinks. The omarchy skill on disk is a symlink to a target
-    // outside `~/.claude/skills/`; we want sibling-file resolution and the
-    // file_path field to point at the real location.
     let canonical_md = skill_md_path
         .canonicalize()
         .map_err(|e| format!("canonicalize SKILL.md failed: {e}"))?;
@@ -123,9 +111,6 @@ fn build_skill(
     let parsed = parse_skill_file(&content)?;
 
     let (name, description) = extract_name_description(&parsed.frontmatter, dir_name);
-    // Keep invalid definitions visible in Settings so an upgrade does not
-    // silently make an existing row disappear. They never reach the popup or
-    // turn resolver: every projection is explicitly unavailable.
     let validation_error = validate_skill_name(&name).err();
 
     let bundled_files = enumerate_bundled_files(&canonical_dir);
@@ -352,7 +337,6 @@ mod tests {
             "---\nname: bad\n: : :\n  - bad indent\n     more bad\n---\nBody.",
         );
         let skills = scan_directory(tmp.path(), SkillProvider::Claude, SkillScope::User, None);
-        // The bad one is dropped, the good one remains.
         assert_eq!(skills.len(), 1);
         assert_eq!(skills[0].name, "good");
     }
@@ -401,8 +385,6 @@ mod tests {
 
     #[test]
     fn codex_system_subdir_is_skipped() {
-        // Synthesize the codex layout: tmp/.codex/skills/imagegen and
-        // tmp/.codex/skills/.system/built-in.
         let tmp = TempDir::new().unwrap();
         let skills_dir = tmp.path().join(".codex").join("skills");
         fs::create_dir_all(&skills_dir).unwrap();
@@ -421,7 +403,6 @@ mod tests {
         );
 
         let skills = scan_directory(&skills_dir, SkillProvider::Codex, SkillScope::User, None);
-        // Only `imagegen` discovered — `.system/` was skipped.
         assert_eq!(skills.len(), 1);
         assert_eq!(skills[0].name, "imagegen");
     }

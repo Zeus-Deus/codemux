@@ -54,8 +54,6 @@ pub fn describe(kind: ProviderKind, capabilities: ManagedCapabilities) -> Workfl
     }
 }
 
-/// Reject known incompatible selections before creating a durable live run.
-/// Availability and credentials still require each adapter's readiness handshake.
 pub fn validate_route(kind: ProviderKind, route: &RouteSpec) -> Result<(), String> {
     if kind == ProviderKind::OpenCode {
         let valid = route

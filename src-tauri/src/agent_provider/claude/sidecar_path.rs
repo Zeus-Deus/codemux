@@ -31,7 +31,6 @@ use std::path::{Path, PathBuf};
 use crate::agent_provider::{ProviderError, ProviderKind};
 use crate::bundled_sidecar::{self, SidecarRole};
 
-/// Env var honored as the highest-priority override.
 pub const SIDECAR_PATH_ENV: &str = SidecarRole::Claude.path_env();
 
 /// Best-effort Rust target triple for the running binary.
@@ -55,14 +54,10 @@ pub fn target_triple() -> &'static str {
     }
 }
 
-/// Triple-qualified file name of the staged sidecar binary, e.g.
-/// `codemux-sidecar-x86_64-unknown-linux-gnu[.exe]`, shared with the other
-/// bundled roles. Tests that stage a fake sidecar use it.
 fn sidecar_binary_name() -> String {
     bundled_sidecar::binary_name()
 }
 
-/// Candidate locations to probe, in priority order.
 fn candidate_paths() -> Vec<PathBuf> {
     let mut candidates = Vec::new();
 
@@ -84,9 +79,6 @@ fn candidate_paths() -> Vec<PathBuf> {
     candidates
 }
 
-/// Return the first candidate path that exists on disk. Does not
-/// check executability — that is enforced by the OS when we try to
-/// spawn the subprocess.
 pub fn resolve_sidecar_path() -> Result<PathBuf, ProviderError> {
     let candidates = candidate_paths();
     for candidate in &candidates {
@@ -124,15 +116,10 @@ pub fn resolve_sidecar_path() -> Result<PathBuf, ProviderError> {
 /// provider slot empty rather than panic — resolution then falls to
 /// `provider_not_configured` semantics.
 pub fn resolve_sidecar(resource_dir: Option<&Path>) -> Option<PathBuf> {
-    // Claude is the default role, so its command never carries arguments
-    // and the path alone is enough to launch it.
     bundled_sidecar::resolve_command(SidecarRole::Claude, resource_dir)
         .map(|command| command.program)
 }
 
-/// Check executability of a specific path. Returned as a bool so
-/// callers can decide what to do — e.g. use it anyway on non-Unix
-/// platforms where the mode bits are meaningless.
 #[cfg(unix)]
 pub fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
@@ -150,15 +137,9 @@ pub fn is_executable(path: &Path) -> bool {
 mod tests {
     use super::*;
 
-    /// Serializes every test that reads or writes `SIDECAR_PATH_ENV`.
-    /// `env::set_var`/`remove_var` mutate process-global state that
-    /// leaks across the parallel test threads, so these tests must not
-    /// run concurrently or they clobber each other's view of the
-    /// override.
+    // External: Tests that override SIDECAR_PATH_ENV share one process environment.
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    /// A fresh, empty temp directory unique to this call. Removed first
-    /// in case a prior run left it behind.
     fn unique_tmp_dir() -> PathBuf {
         use std::sync::atomic::{AtomicU64, Ordering};
         static N: AtomicU64 = AtomicU64::new(0);
@@ -181,9 +162,6 @@ mod tests {
     #[test]
     fn env_var_override_is_first_candidate() {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        // `env::set_var` leaks into sibling threads running in
-        // parallel; gate on a marker to avoid clobbering the real
-        // env in tests that actually spawn the sidecar.
         let marker = "/tmp/nonexistent-sidecar-override-marker-abcdef";
         std::env::set_var(SIDECAR_PATH_ENV, marker);
         let cps = candidate_paths();
@@ -195,9 +173,6 @@ mod tests {
     #[test]
     fn resolve_sidecar_honors_env_override_verbatim() {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        // The override wins even when a valid resource-dir copy is
-        // present, and is returned verbatim without an existence check
-        // — the e2e suite pins a path the harness owns.
         let marker = "/tmp/nonexistent-sidecar-override-marker-resolve";
         std::env::set_var(SIDECAR_PATH_ENV, marker);
 
@@ -235,13 +210,6 @@ mod tests {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::remove_var(SIDECAR_PATH_ENV);
 
-        // An empty resource dir forces step 2 to miss. In debug builds
-        // the dev-tree fallback then resolves the staged
-        // `src-tauri/binaries/` copy when it exists on this machine; in
-        // release builds (fallback compiled out) or a checkout that
-        // never ran the build script the result is `None`. Assert the
-        // exact branch this build+machine actually takes so the test is
-        // deterministic everywhere.
         let empty_resource = unique_tmp_dir();
         std::fs::create_dir_all(&empty_resource).unwrap();
         let manifest_copy = bundled_sidecar::dev_binaries_dir().join(sidecar_binary_name());

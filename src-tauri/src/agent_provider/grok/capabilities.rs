@@ -1,9 +1,3 @@
-//! Live capability discovery for Grok Build's official ACP server.
-//!
-//! Grok's initialize response is the only model catalogue used here. Model
-//! ids and reasoning-effort values deliberately remain opaque so a newer CLI
-//! can publish new choices without requiring a Codemux release.
-
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -59,8 +53,6 @@ impl GrokCapabilityCache {
         &self,
         binary_path: &Path,
     ) -> Result<ProviderChatCapabilities, HarvestError> {
-        // Keep the lock through refresh so simultaneous picker mounts spawn a
-        // single short-lived ACP process.
         let mut cached = self.inner.lock().await;
         if let Some(entry) = cached.as_ref() {
             if entry.harvested_at.elapsed() < CAPABILITY_CACHE_TTL {
@@ -75,8 +67,6 @@ impl GrokCapabilityCache {
         Ok(fresh)
     }
 
-    /// The last harvested catalog, whatever its age. Never harvests, and
-    /// reads nothing while a harvest holds the cache.
     pub fn cached(&self) -> Option<ProviderChatCapabilities> {
         let cached = self.inner.try_lock().ok()?;
         cached.as_ref().map(|entry| entry.capabilities.clone())
@@ -101,11 +91,6 @@ pub async fn harvest_grok_capabilities(
     build_capabilities(&initialize)
 }
 
-/// Run the safe initialize-only portion of Grok ACP discovery.
-///
-/// Slash commands can be project-sensitive, so callers may anchor the probe
-/// at a chat cwd. Authentication intentionally happens after initialize in
-/// ACP and is not needed for either the model or command catalogue.
 pub(crate) async fn harvest_grok_initialize(
     binary_path: &Path,
     cwd: Option<PathBuf>,
@@ -120,11 +105,6 @@ pub(crate) async fn harvest_grok_initialize(
     result
 }
 
-/// Probe authentication without selecting Grok's browser-login method.
-///
-/// `initialize` chooses an advertised non-browser default; older CLIs fall
-/// back to `cached_token` or an inherited `XAI_API_KEY`. Browser login is
-/// never selected, so this can safely run while the desktop is locked.
 pub async fn probe_grok_health(binary_path: &Path) -> Result<GrokHealthProbe, HarvestError> {
     let child = Arc::new(spawn_grok(binary_path, None).await?);
     let result = async {
@@ -133,8 +113,6 @@ pub async fn probe_grok_health(binary_path: &Path) -> Result<GrokHealthProbe, Ha
             .await
             .map_err(map_rpc_error)?;
         let version = string_at_pointer(&initialize, "/_meta/agentVersion");
-        // `grok_auth_method` accepts only an advertised non-browser method,
-        // including future headless methods selected by the CLI itself.
         let method_id = grok_auth_method(&initialize, &HashMap::new(), local_xai_api_key_set());
         let Some(method_id) = method_id else {
             return Ok(GrokHealthProbe {
@@ -312,9 +290,6 @@ pub(crate) fn build_capabilities(
         });
     }
 
-    // The composer treats the first row as the provider default. Grok reports
-    // that explicitly rather than promising catalogue order, so promote the
-    // live current model while preserving the order of every other entry.
     if let Some(current) = current_model_id(initialize) {
         if let Some(index) = models.iter().position(|model| model.id == current) {
             if index != 0 {
@@ -367,8 +342,6 @@ fn available_models(initialize: &Value) -> Vec<Value> {
         }
     }
 
-    // Tolerate registries encoded as an object keyed by model id. Preserve
-    // that key when the value omits its own id.
     for pointer in ["/models", "/_meta/models"] {
         if let Some(models) = initialize.pointer(pointer).and_then(Value::as_object) {
             return models

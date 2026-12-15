@@ -1,6 +1,3 @@
-// Tests for `/btw` side chats: the fork options, read-only enforcement and
-// the notification stream, driven through the RPC handlers with FakeQuery.
-
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

@@ -1,5 +1,3 @@
-//! OpenCode CLI 1.x and 2.x are different HTTP protocols, not SDK versions.
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum OpenCodeApi {
     #[default]

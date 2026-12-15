@@ -1,14 +1,7 @@
-//! Typed failure codes for the control plane.
-//!
-//! Every door reports a failure as `code: message` (and HTTP and stdio also as
-//! `structuredContent.error {code, message, retryable}`). The code text is a wire
-//! contract: clients branch on it, so a code is never renamed. Codes are
-//! registered here up front, so the code that reports them never edits this file.
 use serde::{Serialize, Serializer};
 
 macro_rules! codes {
     ($($name:ident => $text:literal),* $(,)?) => {
-        /// A stable, snake_case failure reason.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum ErrorCode { $($name),* }
 
@@ -23,14 +16,12 @@ macro_rules! codes {
 }
 
 codes! {
-    // Arguments and catalog.
     InvalidArguments => "invalid_arguments",
     InvalidCursor => "invalid_cursor",
     UnknownTool => "unknown_tool",
     PermissionModeRequired => "permission_mode_required",
     UnsupportedOperation => "unsupported_operation",
     SerializationFailed => "serialization_failed",
-    // Access and authority.
     AccessDenied => "access_denied",
     AdminRefused => "admin_refused",
     AgentIdentityRequired => "agent_identity_required",
@@ -46,13 +37,11 @@ codes! {
     StaleOperation => "stale_operation",
     StaleDelivery => "stale_delivery",
     OrchestrationDisabled => "orchestration_disabled",
-    // Connector grants.
     ConnectorUnavailable => "connector_unavailable",
     ConnectorDisabled => "connector_disabled",
     GrantRevoked => "grant_revoked",
     GrantChanged => "grant_changed",
     InvalidGrant => "invalid_grant",
-    // Targets.
     WorkspaceNotFound => "workspace_not_found",
     NoActiveWorkspace => "no_active_workspace",
     ThreadNotFound => "thread_not_found",
@@ -65,7 +54,6 @@ codes! {
     OperationNotFound => "operation_not_found",
     DeliveryNotFound => "delivery_not_found",
     InvalidTarget => "invalid_target",
-    // Providers and worker options.
     ProviderNotConfigured => "provider_not_configured",
     ProviderNotReady => "provider_not_ready",
     CatalogNotDiscovered => "catalog_not_discovered",
@@ -79,7 +67,6 @@ codes! {
     UnsupportedFastMode => "unsupported_fast_mode",
     StaleProviderSelection => "stale_provider_selection",
     StaleProviderCallback => "stale_provider_callback",
-    // Operations and receipts.
     RequestKeyConflict => "request_key_conflict",
     ResourceLimit => "resource_limit",
     OperationAdmissionFailed => "operation_admission_failed",
@@ -88,7 +75,6 @@ codes! {
     RequestCancelled => "request_cancelled",
     PluginOperationFailed => "plugin_operation_failed",
     NativeControlFailed => "native_control_failed",
-    // Workspaces and worktrees.
     UnknownProjectRoot => "unknown_project_root",
     NotAGitRepository => "not_a_git_repository",
     WorktreeConflict => "worktree_conflict",
@@ -100,11 +86,9 @@ codes! {
     WorkspaceArchiveFailed => "workspace_archive_failed",
     WorkspaceUnarchiveFailed => "workspace_unarchive_failed",
     ProjectCloneFailed => "project_clone_failed",
-    // Worker questions answered from outside.
     QuestionNotFound => "question_not_found",
     QuestionClosed => "question_closed",
     QuestionAnswerFailed => "question_answer_failed",
-    // Transports and protocol.
     AppUnavailable => "app_unavailable",
     OutcomeUnknown => "outcome_unknown",
     ServerTooOld => "server_too_old",
@@ -114,16 +98,10 @@ codes! {
 }
 
 impl ErrorCode {
-    /// A bare code (`"access_denied"`), not `code: message`. A code this build
-    /// does not know (a newer server) is `None`; callers keep the raw text.
     pub fn parse(code: &str) -> Option<Self> {
         Self::ALL.iter().copied().find(|known| known.as_str() == code)
     }
 
-    /// Retrying the identical request later may succeed without any change by
-    /// the caller or the person. A refusal before admission keeps its
-    /// client_request_id free; a failed receipt is final for its key, so that
-    /// retry needs a new one.
     pub const fn retryable(self) -> bool {
         matches!(
             self,
@@ -171,8 +149,6 @@ impl ControlError {
         self.code.retryable()
     }
 
-    /// A string error from a lower layer. A known `code: …` prefix keeps its
-    /// code; anything else becomes `fallback` with the text unchanged.
     pub fn from_text(text: String, fallback: ErrorCode) -> Self {
         match text.split_once(": ").and_then(|(code, message)| Some((ErrorCode::parse(code)?, message))) {
             Some((code, message)) => Self::new(code, message),

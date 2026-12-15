@@ -18,26 +18,17 @@ describe("classifyAuthOutput", () => {
     ["legacy text logout", "You are not logged in", "unauthenticated"],
     ["unparseable output", "{ garbage", "unknown"],
     ["empty output", "", "unknown"],
-    // Verbatim shape of `claude auth status` on a logged-in machine.
     [
       "the CLI's real pretty-printed payload",
       ["{", '  "loggedIn": true,', '  "authMethod": "claude.ai",', '  "apiProvider": "firstParty",', '  "email": "user@example.com",', '  "subscriptionType": "max"', "}", ""].join("\n"),
       "authenticated",
     ],
-    // The classified text is stdout+stderr concatenated, so anything the
-    // CLI adds on stderr lands after the JSON. Slicing first-`{` to
-    // last-`}` would swallow it and fall back to `unknown`, which is the
-    // stale "could not verify" banner all over again.
     ["brace-bearing noise AFTER the payload", `{"loggedIn":true}\n(node:1) Warning: legacy config {a}\n`, "authenticated"],
     ["a second JSON object", `{"loggedIn":false}\n{"update":"available"}\n`, "unauthenticated"],
     ["braces inside string values", JSON.stringify({ orgName: "Acme {Labs}", loggedIn: true }), "authenticated"],
-    // "authenticated" is a substring of "unauthenticated"; matching it
-    // positively would hide the banner from a logged-OUT user.
     ["`unauthenticated` text", "Status: unauthenticated", "unauthenticated"],
-    // A JSON object without `loggedIn` falls through to the text rules.
     ["JSON without `loggedIn` then logout text", `{"other":1}\nnot logged in`, "unauthenticated"],
     ["JSON without `loggedIn` alone", `{"other":1}`, "unknown"],
-    // A string/null value is an unrecognized schema, not a "yes".
     ["string `loggedIn`", `{"loggedIn":"true"}`, "unknown"],
     ["null `loggedIn`", `{"loggedIn":null}`, "unknown"],
   ] as const)("%s classifies", (_name, out, status) => {
@@ -45,7 +36,6 @@ describe("classifyAuthOutput", () => {
   });
 });
 
-/** `claude auth status` JSON as Claude Code 2.1.317 prints it. */
 function statusJson(fields: Record<string, unknown>): string {
   return `${JSON.stringify(
     {
@@ -64,8 +54,6 @@ function statusJson(fields: Record<string, unknown>): string {
 
 describe("classifyAuthStatus", () => {
   test("settings.json env proxy is a custom endpoint, not a Claude login", () => {
-    // ANTHROPIC_BASE_URL + ANTHROPIC_AUTH_TOKEN: the JSON calls the proxy
-    // token an "oauth_token", so only the base URL tells it apart.
     const result = classifyAuthStatus(
       statusJson({ loggedIn: true, authMethod: "oauth_token" }),
       "Auth token: ANTHROPIC_AUTH_TOKEN\nAnthropic base URL: https://***@gateway.example.com:8443/v1?x=1\n",
@@ -238,7 +226,6 @@ describe("classifyAuthStatus", () => {
   });
 
   test("a legacy text-only CLI keeps the old heuristics", () => {
-    // `--text` is rejected as an unknown option; plain output is text.
     expect(
       classifyAuthStatus("Logged in as x@y.z\n", "error: unknown option '--text'\n"),
     ).toEqual({ status: "authenticated" });

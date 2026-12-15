@@ -1,13 +1,3 @@
-//! `codemux mcp-bridge`: a stdio MCP server that forwards every message to
-//! Codemux's loopback gateway, for ACP agents that take stdio servers only.
-//!
-//! The gateway URL and the chat's token arrive in the environment (see
-//! [`super::gateway::McpGatewayConnection::acp_stdio_bridge`]). Each stdin line
-//! is POSTed as is; JSON and SSE replies go to stdout one message per line.
-//! After `initialize`, the bridge also opens the server's GET event stream when
-//! it offers one, so server notifications such as `tools/list_changed` reach
-//! the agent.
-
 use std::sync::{Arc, Mutex};
 
 use futures_util::StreamExt;
@@ -26,16 +16,10 @@ struct Upstream {
     client: reqwest::Client,
     url: String,
     authorization: HeaderValue,
-    /// `Mcp-Session-Id` the server assigned at `initialize`, if any.
     session: Arc<Mutex<Option<HeaderValue>>>,
     protocol: Arc<Mutex<Option<HeaderValue>>>,
     out: mpsc::UnboundedSender<String>,
-    /// In-flight requests and the event-stream listener. Each holds a sender
-    /// to stdout, so they are cancelled when the agent hangs up; otherwise the
-    /// writer, and with it the process, would outlive the agent.
     tasks: Arc<Mutex<Tasks>>,
-    /// Runs in `initialize`'s task just before it starts the listener, so
-    /// tests can force shutdown into that window.
     #[cfg(test)]
     before_listen: Arc<Mutex<Option<Box<dyn FnMut() + Send>>>>,
 }
@@ -43,8 +27,6 @@ struct Upstream {
 #[derive(Default)]
 struct Tasks {
     running: JoinSet<()>,
-    /// Set at shutdown. A task started afterwards, such as the listener an
-    /// in-flight `initialize` starts once its reply is in, is never admitted.
     closed: bool,
 }
 
@@ -71,8 +53,6 @@ pub async fn run() -> Result<(), String> {
         }
     });
     let upstream = Upstream {
-        // The gateway is on loopback; an ambient HTTP(S)_PROXY must not carry
-        // its requests, or the chat's bearer token, anywhere else.
         client: reqwest::Client::builder()
             .no_proxy()
             .build()
@@ -97,13 +77,10 @@ pub async fn run() -> Result<(), String> {
             continue;
         }
         match serde_json::from_str::<Value>(&line) {
-            // Requests run concurrently, so a slow tool call doesn't hold up
-            // the agent's other requests.
             Ok(message) => upstream.spawn(upstream.clone().forward(message)),
             Err(error) => upstream.send(&rpc_error(Value::Null, -32700, format!("parse error: {error}"))),
         }
     }
-    // The agent closed stdin: it is done with this server.
     upstream.shutdown();
     drop(upstream);
     let _ = writer.await;
@@ -111,7 +88,6 @@ pub async fn run() -> Result<(), String> {
 }
 
 impl Upstream {
-    /// Cancel every request and the listener, and admit no new task.
     fn shutdown(&self) {
         let mut tasks = self.tasks.lock().unwrap_or_else(|p| p.into_inner());
         tasks.closed = true;
@@ -192,15 +168,12 @@ impl Upstream {
         }
     }
 
-    /// Answer a request the gateway couldn't; notifications get no reply.
     fn fail(&self, id: Option<Value>, message: String) {
         if let Some(id) = id {
             self.send(&rpc_error(id, -32603, message));
         }
     }
 
-    /// Relay the server's GET event stream. A server without one answers 405
-    /// and the bridge simply doesn't listen.
     async fn listen(self) {
         let response = self
             .client
@@ -230,7 +203,6 @@ impl Upstream {
     }
 
     fn relay_data(&self, data: &str) {
-        // Re-serialise so a multi-line `data:` payload stays one stdout line.
         if let Ok(message) = serde_json::from_str::<Value>(data) {
             self.send(&message);
         }
@@ -248,7 +220,6 @@ fn rpc_error(id: Value, code: i64, message: String) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
 
-/// Incremental `text/event-stream` parser yielding each event's `data`.
 #[derive(Default)]
 struct SseParser {
     pending: Vec<u8>,
@@ -332,9 +303,6 @@ mod tests {
         assert!(reply["error"]["message"].as_str().unwrap().contains("401"), "{reply}");
     }
 
-    /// The agent hangs up while `initialize`'s reply is already in and its
-    /// task is about to start the event-stream listener. Shutdown must still
-    /// release every stdout sender, or the writer, and the process, never end.
     #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
     async fn shutdown_racing_initialize_lets_the_writer_finish() {
         let registry = crate::mcp::registry::McpRegistry::new();
@@ -384,7 +352,6 @@ mod tests {
         let mut parser = SseParser::default();
         assert!(parser.push(b"event: message\ndata: {\"a\":").is_empty());
         assert_eq!(parser.push(b"1}\n\n: comment\ndata: x\r\ndata: y\n\n"), vec!["{\"a\":1}", "x\ny"]);
-        // A multi-byte character split across chunks is reassembled.
         let text = "data: é\n\n".as_bytes();
         assert!(parser.push(&text[..7]).is_empty());
         assert_eq!(parser.push(&text[7..]), vec!["é"]);

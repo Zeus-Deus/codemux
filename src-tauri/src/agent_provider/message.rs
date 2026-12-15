@@ -1,4 +1,3 @@
-//! Durable identity and attribution for application-owned input.
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,8 +72,6 @@ pub struct MessageNotification {
     pub tasks: Vec<NotificationTask>,
 }
 
-/// Missing legacy metadata means human input from an unknown source. Text is
-/// never evidence of who sent a message.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MessageProvenance {
@@ -100,8 +97,6 @@ pub struct MessageProvenance {
 }
 
 impl MessageProvenance {
-    /// Provider admission waited for an occupied turn slot. A transport
-    /// queue alone does not imply that the input waited behind another turn.
     pub(crate) fn queued_turn() -> Self {
         Self { input_intent: InputIntent::QueuedTurn, ..Self::default() }
     }
@@ -110,27 +105,11 @@ impl MessageProvenance {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TurnOrigin {
-    /// Authenticated outside input; never synthetic human activity.
     Controller,
-    /// The user typed and sent it. Counts as user activity: any pending
-    /// usage-limit resume on the thread is forgotten.
     User,
-    /// A usage-limit resume (scheduled or the manual "Resume now"). Must
-    /// NOT count as user activity, or the scheduler's own dispatch would
-    /// reset the attempt cap it is bounded by.
     UsageResume,
-    /// Cross-provider delegation: a delegated child's task, or a parent's
-    /// round of results. Not user activity either — it must not start a new
-    /// delegation round or forget a pending usage resume.
     Delegation,
-    /// App-owned, correlated remote result; idle-only and non-interrupting.
     RemoteDelegation,
-    /// A watched pull request changed (`crate::pr_watch`). Not user
-    /// activity: it must not start a delegation round or forget a pending
-    /// usage resume, and it always queues behind a busy turn.
     PrWatch,
-    /// The resume of a turn the app stopped mid-flight
-    /// (`commands::restart_resume`). Not user activity, so it never resets
-    /// the cap on resumes in a row. The caller holds the activity lock.
     RestartResume,
 }

@@ -1,9 +1,3 @@
-// Newline-delimited framing for the host's stdin stream.
-//
-// Each chunk is searched once for line ends, so a long line arriving in many
-// chunks costs linear time. Prompts carry inline base64 images, so the cap is
-// a generous backstop against a runaway host rather than a payload limit.
-
 export const MAX_STDIN_LINE_BYTES = 256 * 1024 * 1024;
 
 export class LineTooLongError extends Error {
@@ -19,7 +13,6 @@ export class LineSplitter {
 
   constructor(private readonly maxLineBytes = MAX_STDIN_LINE_BYTES) {}
 
-  /** Return the lines completed by `chunk`, without their `\n`. */
   push(chunk: Uint8Array): string[] {
     const lines: string[] = [];
     let start = 0;
@@ -34,7 +27,6 @@ export class LineSplitter {
     return lines;
   }
 
-  /** Return the final unterminated line, if any. */
   finish(): string {
     return this.take();
   }

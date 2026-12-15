@@ -5,7 +5,6 @@ import type { Host, Initialize, Json, Ready, Runtime } from "./contract";
 
 export const CURSOR_ADAPTER_VERSION = "cursor-sdk-1.0.39";
 
-/** The injectable facade exercises the actual admission options without paid calls. */
 export interface CursorSdk {
   create(options: AgentOptions): Promise<SDKAgent>;
   authStatus(): Promise<SdkAuthStatus>;
@@ -28,7 +27,6 @@ export class CursorRuntime implements Runtime {
     this.state = "initializing";
     try {
       if (input.effort !== null) {
-        // CLI suffixes do not define SDK model parameters. Never silently drop a selection.
         throw new Error("Cursor SDK workflow effort must be selected through an SDK model variant; standalone effort is unsupported");
       }
       if (!this.apiKeyPresent() && (await this.sdk.authStatus()).status !== "logged-in") {
@@ -111,8 +109,6 @@ export class CursorRuntime implements Runtime {
         turnId: active.id,
         status: active.cancel || result.status === "cancelled" ? "cancelled" : result.status === "finished" ? "success" : "error",
         ...(result.error === undefined ? {} : { message: result.error.message }),
-        // Token counts cannot establish a Cursor bill: plan, discounts and fees vary.
-        // Omitted cost remains unknown instead of an invented $0 or rate estimate.
         usage: {
           durationMs: Math.max(0, Math.floor(result.durationMs ?? performance.now() - startedAt)), numTurns,
           ...(result.usage === undefined ? {} : { tokens: { ...result.usage } }),

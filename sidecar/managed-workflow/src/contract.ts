@@ -33,7 +33,6 @@ export interface Host {
   notify(method: string, params: Json): void;
 }
 
-/** One process and one runtime belong to exactly one captured workflow attempt. */
 export interface Runtime {
   initialize(input: Initialize): Promise<Ready>;
   startTurn(input: { turnId: string; prompt: string }): Promise<void>;
@@ -60,7 +59,6 @@ export function parseInitialize(value: unknown): Initialize {
       throw new Error("Invalid or duplicate managed tool definition");
     }
     names.add(tool.name);
-    // JSON-RPC parsed this structure from JSON; there are no callbacks or prototypes.
     return { name: tool.name, description: tool.description, inputSchema: tool.inputSchema as Record<string, Json> };
   });
   if (value.options !== undefined && !object(value.options)) throw new Error("Invalid provider options");

@@ -62,7 +62,6 @@ function harness(loggedIn = true) {
   const sdk: CursorSdk = {
     create: async (value) => { options = value; return agent = new FakeAgent(value); },
     authStatus: async () => loggedIn ? { status: "logged-in", backendUrl: "https://api2.cursor.sh" } : { status: "logged-out" },
-    // This file store is local and never sends inference requests.
     createStore: (path) => new JsonlLocalAgentStore(path),
   };
   const runtime = new CursorRuntime(sdk, {
@@ -95,7 +94,6 @@ describe("Cursor native SDK managed attempts", () => {
     await expect(h.runtime.initialize(request)).rejects.toThrow("cannot be reused");
     await h.runtime.dispose();
     expect(h.agent?.disposed).toBe(true);
-    // Only the parent removes state after verified process-group shutdown.
     expect(await readdir(request.cwd)).toContain("cursor-store");
   });
 

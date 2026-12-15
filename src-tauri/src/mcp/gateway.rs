@@ -1,10 +1,3 @@
-//! Authenticated loopback MCP gateway for provider adapters.
-//!
-//! Codemux owns the real MCP child processes in [`McpRegistry`]. Providers
-//! which can consume a remote MCP server (OpenCode today, future adapters
-//! later) connect to this single virtual server instead of duplicating every
-//! user configuration into provider-specific files.
-
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -24,18 +17,6 @@ use super::registry::McpRegistry;
 use super::runtime::McpTool;
 use super::McpConfigSource;
 
-/// OpenCode still loads its user config, but project config discovery is
-/// disabled on the embedded server. Approved project MCP servers therefore
-/// reach its chats through this gateway instead of OpenCode's native loader.
-/// The shared token has no workspace, so it hides every project source.
-/// Per-chat tokens exclude only native user servers and expose approved
-/// registry-managed project servers.
-///
-/// Identity rides on the token, never on the request: each chat (and each
-/// directory-scoped OpenCode registration) has a token that the app maps to
-/// a [`GatewayCaller`]. The shared token, used by OpenCode's legacy
-/// instance-global registration, has no workspace and cannot see project
-/// servers.
 pub const OPENCODE_NATIVE_SOURCES: [McpConfigSource; 1] = [McpConfigSource::OpenCodeUser];
 const OPENCODE_SHARED_HIDDEN_SOURCES: [McpConfigSource; 5] = [
     McpConfigSource::OpenCodeUser,
@@ -45,36 +26,21 @@ const OPENCODE_SHARED_HIDDEN_SOURCES: [McpConfigSource; 5] = [
     McpConfigSource::OpenCodeProject,
 ];
 
-/// Connection details handed to a provider adapter. Tokens are generated in
-/// this process and never written to disk.
 #[derive(Clone, PartialEq, Eq)]
 pub struct McpGatewayConnection {
     pub url: String,
     pub bearer_token: String,
 }
 
-/// Who a per-chat token speaks for. Codemux fixes it when the chat's session
-/// starts; nothing in it comes from the agent or the model.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GatewayCaller {
-    /// Workspace that workspace-scoped tools (built-in ones, workspace-scoped
-    /// plugin servers) act on and are listed for.
     pub workspace_id: Option<String>,
-    /// Fixed checkout for project-scoped MCP tools. An absent scope sees
-    /// global tools only, including the shared legacy OpenCode token.
     pub project: Option<super::McpProjectScope>,
-    /// Config sources the agent already loads itself, hidden from its
-    /// `tools/list` so it doesn't see every such tool twice.
     pub native_sources: Vec<McpConfigSource>,
-    /// Present tool names without `__`. Grok 1.0.52 admits a tool only when
-    /// `<server>__<tool>` has exactly one `__` (`grok mcp doctor`), and
-    /// registry names such as `mcp__docs__search` already contain it.
     pub flat_tool_names: bool,
     pub(crate) native: Option<super::thread_gateway::GatewayBinding>,
 }
 
-/// `name` with every run of characters outside `[A-Za-z0-9-]` folded to one
-/// `_`, never leading, so it can follow `server__` without forming `___`.
 fn flat_tool_name(name: &str) -> String {
     let mut flat = String::with_capacity(name.len());
     for ch in name.chars() {
@@ -87,9 +53,6 @@ fn flat_tool_name(name: &str) -> String {
     flat
 }
 
-/// The names a caller sees for `tools`, in order. Flattened names that
-/// collide get a hash of the original appended, so each stays unique and
-/// stable while the tool list is unchanged.
 fn presented_names(tools: &[McpTool], flat: bool) -> Vec<String> {
     if !flat {
         return tools.iter().map(|tool| tool.prefixed_name.clone()).collect();
@@ -125,23 +88,18 @@ fn caller_names(tools: &[McpTool], caller: &GatewayCaller) -> Vec<String> {
     presented_names(&presented, caller.flat_tool_names)
 }
 
-/// Per-chat tokens, keyed by the consumer's credential key. Reissuing a key
-/// keeps its token and replaces the caller, so a provider that keeps a
-/// connection open (Hermes) follows the chat's current session.
 #[derive(Default)]
 struct Grants {
     tokens: HashMap<String, String>,
     callers: HashMap<String, GatewayCaller>,
 }
 
-/// Live gateway state retained by [`McpRegistry`]'s `OnceCell`.
 pub struct McpGatewayRuntime {
     connection: McpGatewayConnection,
     grants: Arc<Mutex<Grants>>,
     abort_handle: tokio::task::AbortHandle,
 }
 
-/// Environment the `codemux mcp-bridge` stdio proxy reads its target from.
 pub const BRIDGE_URL_ENV: &str = "CODEMUX_MCP_GATEWAY_URL";
 pub const BRIDGE_TOKEN_ENV: &str = "CODEMUX_MCP_GATEWAY_TOKEN";
 
@@ -154,7 +112,6 @@ impl std::fmt::Debug for McpGatewayConnection {
 }
 
 impl McpGatewayConnection {
-    /// ACP `McpServerHttp` entry for this connection.
     pub fn acp_http_server(&self, name: &str) -> Value {
         json!({
             "type": "http",
@@ -164,8 +121,6 @@ impl McpGatewayConnection {
         })
     }
 
-    /// ACP `McpServerStdio` entry that runs `program mcp-bridge`, for agents
-    /// that take stdio servers only.
     pub fn acp_stdio_bridge(&self, name: &str, program: &str) -> Value {
         json!({
             "name": name,
@@ -192,15 +147,12 @@ impl McpGatewayRuntime {
         self.connection.clone()
     }
 
-    /// Connection for one consumer, keyed by `key`. Refreshes the caller
-    /// each time so a reopened chat picks up its current workspace and session.
     pub fn chat_connection(&self, key: &str, caller: GatewayCaller) -> McpGatewayConnection {
         if caller
             .native
             .as_ref()
             .is_some_and(|binding| !binding.current())
         {
-            // A closed session gets a credential nothing accepts.
             return McpGatewayConnection {
                 url: self.connection.url.clone(),
                 bearer_token: new_token(),
@@ -222,7 +174,6 @@ impl McpGatewayRuntime {
         }
     }
 
-    /// Forget every key that starts with `prefix`; their tokens stop working.
     pub fn revoke(&self, prefix: &str) {
         let mut grants = self.grants.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let Grants { tokens, callers } = &mut *grants;
@@ -250,7 +201,6 @@ impl Drop for McpGatewayRuntime {
 struct GatewayState {
     calls: Arc<Mutex<HashMap<CallKey, tokio::sync::watch::Sender<bool>>>>,
     registry: McpRegistry,
-    /// The shared token OpenCode's instance-global registration uses.
     bearer_token: Arc<str>,
     grants: Arc<Mutex<Grants>>,
 }
@@ -280,7 +230,6 @@ struct CallLease {
     calls: Arc<Mutex<HashMap<CallKey, tokio::sync::watch::Sender<bool>>>>,
     key: CallKey,
 }
-/// Ends a tracked invocation when its request is cancelled or dropped.
 struct AbortOnDrop(tokio::task::AbortHandle);
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
@@ -298,7 +247,6 @@ fn new_token() -> String {
     Alphanumeric.sample_string(&mut rand::thread_rng(), 48)
 }
 
-/// Bind an authenticated MCP endpoint on an ephemeral loopback port.
 pub async fn start_gateway(registry: McpRegistry) -> Result<McpGatewayRuntime, String> {
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await
@@ -404,7 +352,6 @@ async fn handle_post(
         .unwrap_or_default();
     let params = message.get("params").cloned().unwrap_or_else(|| json!({}));
 
-    // MCP notifications have no id and are acknowledged at the HTTP layer.
     if id.is_none() {
         if method == "notifications/cancelled" {
             if let Some(request) = params.get("requestId") {
@@ -462,7 +409,6 @@ async fn handle_post(
             let Some(requested) = params.get("name").and_then(Value::as_str) else {
                 return rpc_error(id, -32602, "tools/call requires params.name").into_response();
             };
-            // Listing and dispatch share source exclusions and native policy.
             let tools = caller_tools(&state, &caller).await;
             let resolved = caller_names(&tools, &caller)
                     .into_iter()
@@ -518,8 +464,6 @@ async fn handle_post(
                         }
                     };
                 };
-                // The call runs as a callback of the chat's authority, so Stop
-                // and permission transitions end it like any native callback.
                 let actor = binding.session.actor();
                 let permit = actor.permit.clone();
                 let registry = state.registry.clone();
@@ -533,8 +477,6 @@ async fn handle_post(
                     if !current.current() {
                         return Err("stale_caller: gateway credential was revoked".into());
                     }
-                    // Waits for the user in a card, so it needs the
-                    // asynchronous host route rather than native dispatch.
                     if name == crate::commands::secret_requests::REQUEST_SECRET_REGISTRY_NAME {
                         return registry
                             .host_call_native(&host_caller, &name, &arguments, Some(&call_id), None, Some(&actor))
@@ -606,8 +548,6 @@ fn calling_session_matches(
     }
 }
 
-/// Every tool the caller may list or call: its workspace's registry tools
-/// minus the sources its agent loads itself, plus the plugin bridge tools.
 async fn caller_tools(state: &GatewayState, caller: &GatewayCaller) -> Vec<McpTool> {
     let mut tools = state
         .registry
@@ -628,7 +568,6 @@ async fn caller_tools(state: &GatewayState, caller: &GatewayCaller) -> Vec<McpTo
     tools
 }
 
-/// The caller a request's bearer token speaks for.
 fn authenticate(headers: &HeaderMap, state: &GatewayState) -> Option<GatewayCaller> {
     let token = headers
         .get(axum::http::header::AUTHORIZATION)?
@@ -659,9 +598,6 @@ fn authenticate(headers: &HeaderMap, state: &GatewayState) -> Option<GatewayCall
         .then_some(caller)
 }
 
-/// MCP's HTTP transport requires Origin validation to prevent DNS rebinding.
-/// Native MCP clients normally omit Origin; loopback browser origins are the
-/// only explicit values accepted.
 fn origin_allowed(headers: &HeaderMap) -> bool {
     let Some(origin) = headers
         .get(axum::http::header::ORIGIN)
@@ -738,8 +674,6 @@ mod tests {
         );
     }
 
-    /// 2026-07-28 has no `initialize`; selecting it there would make an
-    /// initialize-era client (the Python SDK raises) refuse the session.
     #[tokio::test]
     async fn gateway_never_negotiates_2026_07_28_via_initialize() {
         for (offer, answer) in [
@@ -767,8 +701,6 @@ mod tests {
         }
     }
 
-    /// A stateless-era probe must read as an initialize-era server, with the
-    /// probe's own id, so the client falls back to `initialize`.
     #[tokio::test]
     async fn gateway_answers_server_discover_with_method_not_found() {
         let response = router(state())
@@ -1156,8 +1088,6 @@ mod tests {
             .unwrap();
         let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let value: Value = serde_json::from_slice(&body).unwrap();
-        // Resolved to the registry tool: the test server has no transport,
-        // where an unresolved name would be an unknown tool.
         let text = value["result"]["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("'shared' has no live transport"), "{value}");
     }
@@ -1450,8 +1380,6 @@ mod all_provider_tests {
                 .await
                 .unwrap();
             assert_eq!(hidden["result"]["isError"], true);
-            // Stop keeps the credential; the turn fence refuses its calls
-            // until the next turn begins, so nothing is reissued or reloaded.
             first.authority.invalidate();
             let stopped: Value = invoke(a.clone(), "orchestrator_capabilities", json!({}))
                 .await
@@ -1474,7 +1402,6 @@ mod all_provider_tests {
                     .status(),
                 StatusCode::OK
             );
-            // Replacing the session revokes its credential.
             let replacement = GatewaySession::new(
                 &first.caller().thread_id,
                 kind,
@@ -1597,8 +1524,6 @@ mod all_provider_cancel_tests {
         assert_eq!(reply["result"]["isError"], true);
         assert!(reply.to_string().contains("request_cancelled"));
     }
-    /// A slow call runs under the chat's authority: Stop and a permission
-    /// transition answer it as cancelled at once, and never deliver its result.
     #[tokio::test]
     async fn all_provider_revocation_ends_in_flight_gateway_calls() {
         let registry = McpRegistry::new();
@@ -1751,7 +1676,6 @@ mod session_scope_tests {
         let wait = json!({"id":7,"method":"tools/call","params":{"name":"thread_wait","arguments":{}}});
         let first = tokio::spawn(call(&client, &connection, Some("one"), wait.clone()).send());
         entered.notified().await;
-        // The same id in another MCP session sharing the token is not a duplicate.
         let second = tokio::spawn(call(&client, &connection, Some("two"), wait.clone()).send());
         entered.notified().await;
         let duplicate: Value = call(&client, &connection, Some("one"), wait)
@@ -1762,7 +1686,6 @@ mod session_scope_tests {
             .await
             .unwrap();
         assert_eq!(duplicate["error"]["code"], -32600, "{duplicate}");
-        // Cancellation names its own session's request only.
         let cancel = json!({"method":"notifications/cancelled","params":{"requestId":7}});
         call(&client, &connection, Some("two"), cancel).send().await.unwrap();
         let reply: Value = tokio::time::timeout(std::time::Duration::from_secs(2), second)
@@ -1795,9 +1718,6 @@ mod session_scope_tests {
         assert!(own.to_string().contains("ses_parent"), "{own}");
     }
 
-    /// A user's OpenCode agent config (`agent.build.permission={"*":"allow"}`)
-    /// overrides the server-wide `codemux_*` deny, so chat A is offered chat
-    /// B's server and OpenCode sends B's token. The gateway alone must refuse.
     #[tokio::test]
     async fn opencode_calls_must_name_the_session_their_token_is_bound_to() {
         let (gateway, chat_a, _a, _entered) = fixture(ProviderKind::OpenCode, false).await;
@@ -1816,7 +1736,6 @@ mod session_scope_tests {
         };
         let denied = |reply: &Value| reply["result"]["isError"] == true
             && reply.to_string().contains("provider_control_denied");
-        // A's session presenting B's credential.
         let borrowed: Value = invoke(&chat_b, json!({"ai.opencode/sessionID":"ses_parent"}))
             .await.unwrap().json().await.unwrap();
         assert!(denied(&borrowed), "{borrowed}");
@@ -1826,7 +1745,6 @@ mod session_scope_tests {
             assert!(denied(&unnamed), "{unnamed}");
             assert!(unnamed.to_string().contains("OpenCode 2 or newer is required"), "{unnamed}");
         }
-        // Each chat still reaches its own tools.
         let own_b: Value = invoke(&chat_b, json!({"ai.opencode/sessionID":"ses_b"}))
             .await.unwrap().json().await.unwrap();
         assert_ne!(own_b["result"]["isError"], true, "{own_b}");

@@ -10,8 +10,6 @@ use rand::RngCore;
 use std::time::{Duration, Instant};
 use tokio::sync::{oneshot, watch, Mutex};
 
-/// Stealth Chromium flags that reduce bot detection fingerprinting.
-/// Passed via the AGENT_BROWSER_ARGS env var (comma-separated).
 const STEALTH_CHROMIUM_ARGS: &str = "\
 --disable-blink-features=AutomationControlled,\
 --disable-features=AutomationControlled,\
@@ -43,7 +41,6 @@ fn detect_stealth_user_agent() -> String {
         if let Ok(output) = output_capture_with_timeout(cmd, PROC_CONTROL_TIMEOUT) {
             if output.status.success() {
                 let version_str = String::from_utf8_lossy(&output.stdout);
-                // Parse version like "Chromium 131.0.6778.204" or "Google Chrome 131.0.6778.204"
                 if let Some(ver) = version_str.split_whitespace().last() {
                     return format!(
                         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{} Safari/537.36",
@@ -53,7 +50,6 @@ fn detect_stealth_user_agent() -> String {
             }
         }
     }
-    // Fallback to a reasonable default
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36".to_string()
 }
 
@@ -85,26 +81,8 @@ fn base64_encode(data: &[u8]) -> String {
     result
 }
 
-// ── External-process timeouts ───────────────────────────────────────────
-//
-// Every agent-browser CLI / process-control invocation in this module runs
-// through `output_capture_with_timeout` or `launch_status_with_timeout` so a
-// wedged child can never block the calling task — or the async executor —
-// forever. Before this guard a hung `agent-browser` invocation hung
-// `cargo test` on the Windows CI image until the 30-minute job timeout
-// (issue #96); the production `close()` / `start_stream()` / automation
-// paths had the same unbounded-wait failure mode. The async callers also
-// run the blocking work through `tokio::task::spawn_blocking` so a slow CLI
-// can't stall the runtime's worker threads.
-
-/// Quick process-control commands (kill, probe, `which`, `--version`). These
-/// return in well under a second in the normal case; the ceiling only exists
-/// so a stuck syscall can't wedge startup/shutdown.
 const PROC_CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Graceful daemon shutdown via `agent-browser close`. The issue calls for
-/// ~10s here: long enough for a healthy daemon to flush Chromium state,
-/// short enough that a wedged one is reaped quickly.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 const MANAGED_CHROME_CLEANUP_PENDING_CODE: &str = "managed_chrome_cleanup_pending";
 const MANAGED_CHROME_CLEANUP_PENDING_ERROR: &str =
@@ -114,13 +92,8 @@ const PREVIOUS_BROWSER_CLOSE_UNCONFIRMED_ERROR: &str =
 const BROWSER_CLOSE_UNCONFIRMED_ERROR: &str =
     "Browser daemon close could not be confirmed; retry the command";
 
-/// Daemon launch / page-load actions (`open`, `wait`). These legitimately
-/// wait on a real page load, so they get a much larger ceiling than the
-/// snappy DOM actions.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Interactive DOM actions (click, fill, screenshot, snapshot, eval, …).
-/// Bounded well above their normal sub-second latency.
 const ACTION_TIMEOUT: Duration = Duration::from_secs(30);
 const PATCHED_BROWSER_VERSION: &str = "0.44.0+codemux.27";
 /// Patched builds whose daemon owns a managed Chrome cleanup lease and may
@@ -157,8 +130,6 @@ const MANAGED_CLEANUP_BROWSER_VERSIONS: &[&str] = &[
     PATCHED_BROWSER_VERSION,
 ];
 
-// The MCP browser relay has a 105-second budget. Leave room for its initial
-// CLI call and response transport while a screenshot waits for host approval.
 const SCREENSHOT_TOTAL_TIMEOUT: Duration = Duration::from_secs(95);
 const SCREENSHOT_FILE_TIMEOUT: Duration = Duration::from_secs(5);
 const SCREENSHOT_MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -167,9 +138,6 @@ fn screenshot_replay_budget() -> Duration {
     ACTION_TIMEOUT + SCREENSHOT_FILE_TIMEOUT + Duration::from_secs(2)
 }
 
-/// Per-action timeout for the agent-browser CLI. `open`/`wait` and an approved
-/// `confirm` can block on a real page load, so they get [`OPEN_TIMEOUT`];
-/// everything else is a fast, already-connected daemon round-trip.
 fn action_timeout(action: &str) -> Duration {
     match action {
         "open_url" | "open" | "wait" | "confirm" => OPEN_TIMEOUT,
@@ -211,12 +179,6 @@ fn kill_timed_out_child(child: &mut std::process::Child) {
     let _ = child.kill();
 }
 
-/// Block until `child` exits or `timeout` elapses. On timeout the child (and,
-/// on Unix, its process group) is killed and reaped, and an `io::Error` of
-/// kind `TimedOut` is returned so callers can treat a wedged CLI exactly like
-/// a spawn failure. Polls with `try_wait` rather than taking a new crate
-/// dependency; the 20ms cadence is irrelevant next to multi-second CLI
-/// latencies.
 fn wait_with_timeout(
     child: &mut std::process::Child,
     timeout: Duration,
@@ -228,7 +190,6 @@ fn wait_with_timeout(
         }
         if start.elapsed() >= timeout {
             kill_timed_out_child(child);
-            // Reap the (now-killed) child so it doesn't linger as a zombie.
             let _ = child.wait();
             return Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
@@ -291,9 +252,6 @@ fn spawn_wait_collect_with_child(
     })
 }
 
-/// `Command::output()` with a hard timeout. Captures stdout+stderr and kills
-/// the child on overrun. Drop-in replacement for the unbounded `.output()`
-/// calls that previously hung the browser teardown / automation paths.
 fn output_capture_with_timeout(
     mut command: std::process::Command,
     timeout: Duration,
@@ -304,12 +262,6 @@ fn output_capture_with_timeout(
     spawn_wait_collect(command, timeout)
 }
 
-/// Timeout-bounded spawn for daemon-launch commands (`agent-browser open …`).
-/// Unlike [`output_capture_with_timeout`] this writes stdout to an anonymous
-/// file and leaves stderr as the caller configured it. The launcher forks a
-/// long-lived daemon that may inherit stdout; a pipe could wait forever for
-/// EOF. Reading the file after the launcher exits also preserves pending
-/// confirmation replies without waiting for the daemon to close its handle.
 #[cfg(not(windows))]
 fn launch_status_with_timeout(
     mut command: std::process::Command,
@@ -319,8 +271,6 @@ fn launch_status_with_timeout(
 
     let mut stdout_file = tempfile::tempfile()?;
     command.stdout(stdout_file.try_clone()?);
-    // stderr intentionally left untouched so a caller-set log file / inherited
-    // handle is preserved; it is a file or inherited fd, never a pipe we own.
     let mut output = spawn_wait_collect(command, timeout)?;
     stdout_file.rewind()?;
     stdout_file.take(64 * 1024).read_to_end(&mut output.stdout)?;
@@ -444,8 +394,6 @@ fn public_screenshot_expiry_at(pending: &mut PendingBrowserConfirmation, latest:
 fn screenshot_prompt_has_replay_budget(
     pending: &PendingBrowserConfirmation, deadline: Instant, replay_budget: Duration,
 ) -> bool {
-    // The original caller may run out of time before the daemon's pending
-    // confirmation expires. Its budget must never shorten the host guard.
     pending.expires_at.min(deadline).saturating_duration_since(Instant::now()) >= replay_budget
 }
 
@@ -453,9 +401,7 @@ fn screenshot_approval_dispatch_expired(pending: &PendingBrowserConfirmation, ap
     approve && pending.screenshot_dispatch_deadline.is_some_and(|latest| Instant::now() >= latest)
 }
 
-/// Default stream port for the browser screencast WebSocket.
 pub const DEFAULT_STREAM_PORT: u16 = 9223;
-/// Maximum stream port (inclusive). Ports 9223–9299 are reserved.
 const MAX_STREAM_PORT: u16 = 9299;
 
 /// Stop only browser daemons launched by this app process. A matching process
@@ -572,8 +518,6 @@ fn browser_run_root_for_roots(
     runtime_root: Option<&std::path::Path>,
     session: &str,
 ) -> Option<PathBuf> {
-    // A live old daemon may use a root whose socket fits only without /d.
-    // Check both former locations before choosing a root for new launches.
     let home_dir = home.map(browser_run_dir_for);
     let short_dir = runtime_root.and_then(private_runtime_run_dir);
     for dir in [home_dir.as_deref(), short_dir.as_deref()].into_iter().flatten() {
@@ -613,8 +557,6 @@ fn private_runtime_run_dir(runtime_root: &std::path::Path) -> Option<PathBuf> {
     {
         return None;
     }
-    // Keep the path shorter than agent-browser's former default subdirectory
-    // so a 103-byte control socket still fits at the boundary.
     Some(runtime_root.join("cmx-browser"))
 }
 
@@ -757,8 +699,6 @@ fn probe_legacy_browser_control_endpoint(session: &str, root: &std::path::Path, 
         })
         && windows_loopback_listener_pid(port) == Some(listener_pid) {
         if root_pid.is_none() {
-            // The historical port is no longer attributable to this session.
-            // Retire the captured file before another launch can encounter it.
             if cleanup_orphaned_browser_lock_files_in(root, session)
                 && matches!(std::fs::symlink_metadata(&port_path),
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound)
@@ -792,9 +732,6 @@ fn stale_legacy_browser_listener_is_unrelated(
         }
         let Some(record_path) = legacy_session_pid_path_in(root, session) else { return false };
         let Some(old) = read_browser_pid_record(&record_path) else { return false };
-        // A newer d/ record can coexist with this historical root record.
-        // It need not belong to this app, but must not plausibly describe a
-        // live root daemon before the orphaned root port is retired.
         return departed_browser_listener_is_unrelated(&old, session, Some(listener))
             && current_browser_record_cannot_own_legacy_root(root, session)
             && read_browser_pid_record(&record_path).as_ref() == Some(&old);
@@ -922,10 +859,6 @@ fn select_verified_legacy_browser_dir(
         .then_some(root.to_path_buf())
 }
 
-/// Select the new daemon namespace unless a live daemon is verified in the
-/// legacy root. A numeric legacy record for another prefixed session can have
-/// the same root filename; an absent root endpoint lets the new daemon use
-/// its separate directory without touching that file.
 fn browser_daemon_dir_in(root: &std::path::Path, session: &str) -> Option<PathBuf> {
     validate_session_name(session).ok()?;
     let current = root.join(BROWSER_DAEMON_DIR);
@@ -946,8 +879,6 @@ fn browser_daemon_dir_in(root: &std::path::Path, session: &str) -> Option<PathBu
 
     if legacy_present {
         if read_browser_pid_record(&legacy_pid).is_some() {
-            // The old path is a structured Codemux record for a different
-            // session, never the daemon's numeric PID file.
             return (current_fits && probe_legacy_browser_control_endpoint(session, root, &current) == BrowserControlEndpointProbe::Absent)
                 .then_some(current);
         }
@@ -1128,9 +1059,6 @@ fn browser_pid_record_for_control_dir_in(
 }
 
 fn browser_pid_record_paths_in(dir: &std::path::Path) -> Vec<PathBuf> {
-    // Legacy root records remain readable, but are never removed here: the
-    // same root name may be another session's daemon PID by the time cleanup
-    // runs. Only the separate current namespace is safe to retire.
     let mut paths = Vec::new();
     for record_dir in [browser_record_dir_in(dir), Some(dir.to_path_buf())].into_iter().flatten() {
         if let Ok(entries) = std::fs::read_dir(record_dir) {
@@ -1145,15 +1073,10 @@ fn browser_pid_record_paths_in(dir: &std::path::Path) -> Vec<PathBuf> {
     paths
 }
 
-/// Path to the per-session PID file written by codemux when it spawns
-/// the agent-browser daemon. Used by `close()` for targeted PID-based
-/// teardown and by `new_with_adoption()` for safe restart adoption.
 pub fn session_pid_path(session_name: &str) -> Option<PathBuf> {
     session_pid_path_in(&browser_run_root_for_session(session_name)?, session_name)
 }
 
-/// Path to the per-session stderr log file. Captured during daemon
-/// spawn so the next investigation has a paper trail.
 fn session_log_path(session_name: &str) -> Option<PathBuf> {
     validate_session_name(session_name).ok()?;
     Some(browser_run_root_for_session(session_name)?.join(format!("agent-browser-{session_name}.log")))
@@ -1204,18 +1127,11 @@ fn cleanup_stale_browser_lock_files_in(dir: &std::path::Path, session: &str, pid
         // before touching each entry and remove the PID file last.
         #[cfg(windows)]
         let endpoint_ready = if let Some(port) = captured_port.as_ref() {
-            // Keep probing the daemon's recorded port after removing .port.
-            // Falling back to the hash port here could attribute an unrelated
-            // listener to the dead daemon and strand its PID marker.
             !stale_browser_listener_is_unrelated(
                 pid, session, windows_loopback_listener_pid(port.port), browser_listener_is_other_session,
             )
                 || !windows_browser_port_matches(&port_path, remaining_port)
         } else {
-            // The daemon may have removed .port before exiting. A listener on
-            // the hash port is harmless only when the OS identifies a
-            // different process that is not this browser session. Failed
-            // lookups remain ambiguous.
             !windows_browser_port_matches(&port_path, None)
                 || !stale_browser_listener_is_unrelated(
                     pid, session, windows_loopback_listener_pid(browser_control_fallback_port(session)),
@@ -1568,9 +1484,6 @@ struct PinnedWindowsBrowserFile {
     id: WindowsBrowserFileId,
 }
 
-/// Keep the verified legacy file open without write sharing while the old
-/// daemon exits and its metadata is retired. Another launch can rename it,
-/// but cannot rewrite its contents in place; deletion targets this handle.
 #[cfg(windows)]
 fn pin_windows_browser_file(path: &std::path::Path) -> Option<PinnedWindowsBrowserFile> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -1683,9 +1596,6 @@ struct CapturedLegacyWindowsBrowserFiles {
     stream: Option<PinnedWindowsBrowserFile>,
 }
 
-/// Legacy daemon-written files may inherit an ACL broader than Codemux's
-/// current private-file policy. Capture their identities while the verified
-/// daemon is alive; their ACL and contents do not establish ownership.
 #[cfg(windows)]
 fn capture_legacy_windows_browser_files(
     dir: &std::path::Path,
@@ -1871,9 +1781,6 @@ fn hex_token(bytes: &[u8; 32]) -> String {
 #[cfg(unix)]
 const BROWSER_DAEMON_PEER_ENV: &str = "CODEMUX_BROWSER_DAEMON_PEER";
 
-/// `<pid>:<native start>` for this app's verified live daemon. Otherwise
-/// `spawn`: the CLI may then talk only to a daemon it starts itself, and it
-/// refuses to start one while any daemon already answers on the socket.
 #[cfg(unix)]
 fn expected_browser_daemon_peer(session: &str) -> String {
     match read_agent_browser_daemon_pid(session).and_then(|pid| owned_browser_pid(session, pid)) {
@@ -1930,7 +1837,7 @@ fn read_browser_pid_record(path: &std::path::Path) -> Option<BrowserPidRecord> {
     let start_time = fields.next()?.parse::<u64>().ok()?;
     let token = fields.next()?;
     let (owner_pid, owner_start_time) = match (fields.next(), fields.next()) {
-        (None, None) => (0, 0), // older records cannot prove the app owner exited
+        (None, None) => (0, 0),
         (Some(pid), Some(start_time)) => (pid.parse::<u32>().ok()?, start_time.parse::<u64>().ok()?),
         _ => return None,
     };
@@ -1955,7 +1862,6 @@ fn read_browser_pid_record(path: &std::path::Path) -> Option<BrowserPidRecord> {
 fn process_start_time(pid: u32) -> Option<u64> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let (_, fields) = stat.rsplit_once(')')?;
-    // Fields after comm begin at #3 (state); starttime is #22.
     fields.split_whitespace().nth(19)?.parse::<u64>().ok().filter(|ticks| *ticks > 0)
 }
 
@@ -2059,7 +1965,6 @@ fn browser_record_matches_control_dir(record: &BrowserPidRecord, session: &str) 
         && read_daemon_pid_file(&dir.join(format!("{session}.pid"))) == Some(record.pid)
 }
 
-/// Accept exactly one well-formed listener secret from a verified daemon.
 #[cfg(all(unix, any(test, target_os = "linux", target_os = "macos")))]
 fn browser_listener_token_from_environ(entries: &[std::ffi::OsString]) -> Option<String> {
     use std::os::unix::ffi::OsStrExt;
@@ -2090,15 +1995,10 @@ fn browser_listener_auth_from_environ(entries: &[std::ffi::OsString]) -> Option<
         return Some(BrowserListenerAuth::Token(token));
     }
     use std::os::unix::ffi::OsStrExt;
-    // The caller already verified the owner and session entries. A missing
-    // secret identifies the pre-auth build; a malformed one never does.
     (!entries.iter().any(|entry| entry.as_bytes().starts_with(b"CODEMUX_BROWSER_SECRET")))
         .then_some(BrowserListenerAuth::Legacy)
 }
 
-/// Classify a previous launch only while its private PID record and native
-/// process identity agree. A daemon without a secret is legacy only when its
-/// owner and session environment values are readable.
 #[cfg(all(unix, any(test, target_os = "linux", target_os = "macos")))]
 fn verified_browser_listener_auth_from_process(record: &BrowserPidRecord, session: &str) -> Option<BrowserListenerAuth> {
     use std::os::unix::ffi::OsStrExt;
@@ -2260,8 +2160,6 @@ enum BrowserControlEndpointProbe {
     Inconclusive,
 }
 
-/// A full backlog, timeout, or inspection error cannot prove the endpoint is
-/// gone. Callers may retire ownership files only after an `Absent` result.
 fn probe_browser_control_endpoint(session: &str, dir: &std::path::Path) -> BrowserControlEndpointProbe {
     #[cfg(unix)]
     {
@@ -2275,9 +2173,6 @@ fn probe_browser_control_endpoint(session: &str, dir: &std::path::Path) -> Brows
     }
     #[cfg(windows)]
     {
-        // v0.44 only connects to the published .port entry. A missing file
-        // leaves no reachable control endpoint, even if the old session hash
-        // happens to collide with an unrelated listener.
         let Some(port) = browser_control_port(session, dir) else {
             let port_file = dir.join(format!("{session}.port"));
             return match std::fs::symlink_metadata(port_file) {
@@ -2302,7 +2197,6 @@ fn probe_browser_control_endpoint(session: &str, dir: &std::path::Path) -> Brows
     }
 }
 
-/// Existing cleanup callers need a conservative yes/no answer.
 fn browser_control_endpoint_ready(session: &str, dir: &std::path::Path) -> bool {
     probe_browser_control_endpoint(session, dir) != BrowserControlEndpointProbe::Absent
 }
@@ -2385,8 +2279,6 @@ fn confirmation_recovery_namespace_clear(session: &str) -> bool {
     })
 }
 
-/// A failed Linux close must retain its ownership record while any former
-/// daemon namespace still has a PID marker or an unverified control endpoint.
 #[cfg(target_os = "linux")]
 fn linux_browser_close_namespaces_clear(session: &str) -> bool {
     linux_browser_close_namespaces_clear_in(session, &browser_runtime_dirs())
@@ -2403,16 +2295,12 @@ fn linux_browser_close_namespaces_clear_in(session: &str, roots: &[PathBuf]) -> 
             .and_then(|path| read_browser_pid_record(&path))
             .map(|record| record.pid);
         [root.as_path(), current.as_path()].iter().all(|dir| {
-            // This session could never have published its Unix control
-            // socket in a directory beyond the kernel path limit.
             if !browser_socket_path_fits(dir, session) {
                 return true;
             }
             let pid_path = dir.join(format!("{session}.pid"));
             let pid_absent = match std::fs::symlink_metadata(&pid_path) {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
-                // A prefixed session can share this legacy root filename
-                // with another session's structured or numeric record.
                 Ok(_) if *dir == root.as_path() && read_browser_pid_record(&pid_path).is_some() => true,
                 Ok(_) if *dir == root.as_path() && read_daemon_pid_file(&pid_path)
                     .is_some_and(|pid| Some(pid) != owned_pid) => true,
@@ -2468,8 +2356,6 @@ fn browser_daemon_has_protected_stream(session: &str, dir: &std::path::Path) -> 
         .is_some_and(|version| version.to_string() == PATCHED_BROWSER_VERSION)
 }
 
-/// Exact match against the known patched builds, so an unpatched build that
-/// shares a prefix is never mistaken for one with a cleanup lease.
 fn browser_daemon_supports_managed_cleanup(session: &str, dir: &std::path::Path) -> bool {
     browser_daemon_version(session, dir).is_some_and(|version| {
         let version = version.to_string();
@@ -2548,9 +2434,6 @@ fn require_owned_browser_session_in(session: &str, dir: &std::path::Path) -> Res
     let pid = read_daemon_pid_file(&path)
         .ok_or_else(|| format!("Browser session {session} has an invalid daemon PID file"))?;
     if process_exit_confirmed(pid) {
-        // Windows cleanup retains the recorded port, or proves that a
-        // hash-port listener belongs to another process when .port is gone.
-        // Probe through that guard before rejecting the stale PID.
         #[cfg(not(windows))]
         if browser_control_endpoint_ready_in_namespace(session, dir) {
             return Err(format!("Browser session {session} has a live control endpoint with a stale owner PID"));
@@ -2618,8 +2501,6 @@ fn stop_owned_browser_daemon(session: &str, record: &BrowserPidRecord, bin: &str
     let pipe_capable = dir.as_deref().is_some_and(|dir| {
         verified_browser_daemon_supports_managed_cleanup(session, record, dir)
     });
-    // Capture the verified directory while its daemon is still alive. After
-    // exit, namespace selection can switch from the legacy root to d/.
     #[cfg(windows)]
     let control_dir = verified_browser_control_dir(session, record);
     #[cfg(windows)]
@@ -2635,9 +2516,6 @@ fn stop_owned_browser_daemon(session: &str, record: &BrowserPidRecord, bin: &str
     if read_agent_browser_daemon_pid(session) != Some(record.pid) {
         return BrowserDaemonStopOutcome::Attempted;
     }
-    // Windows retains a verified process handle. Linux and macOS close
-    // through a verified connected peer; a CLI path lookup could reach a
-    // replacement daemon after this PID check.
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     let _ = bin;
     #[cfg(target_os = "linux")]
@@ -2755,8 +2633,6 @@ fn stop_owned_browser_daemon(session: &str, record: &BrowserPidRecord, bin: &str
     BrowserDaemonStopOutcome::Attempted
 }
 
-/// A full Unix listen backlog can block a normal connect indefinitely.
-/// Resolve the control socket under the same deadline as the close request.
 #[cfg(unix)]
 fn connect_unix_browser_control_until(
     socket_path: &std::path::Path,
@@ -2806,8 +2682,6 @@ fn connect_unix_browser_control_until(
         match socket.peer_addr() {
             Ok(_) => break,
             Err(error) if error.kind() == std::io::ErrorKind::NotConnected => {
-                // Linux can report POLLOUT|POLLHUP for a full Unix backlog
-                // without completing connect. Retry until the deadline.
                 std::thread::sleep(remaining.min(Duration::from_millis(1)));
             }
             Err(error) => return Err(error),
@@ -3262,8 +3136,6 @@ struct ClosedBrowserFiles {
     socket: Option<BrowserFileIdentity>,
 }
 
-/// Record the exact files belonging to the connected daemon before it exits.
-/// A later process may publish new files under the same session name.
 #[cfg(unix)]
 fn capture_closed_browser_files(
     dir: &std::path::Path,
@@ -3287,10 +3159,6 @@ fn capture_closed_browser_files(
     if !pid.file_type().is_file() {
         return None;
     }
-    // Failed-open rollback can identify a late daemon from its process
-    // marker before Codemux has written its own PID record. An existing
-    // record must still match this exact daemon; a newly published record
-    // must not be mistaken for the one observed before close.
     let owned = match std::fs::symlink_metadata(&record_path) {
         Ok(meta) if meta.file_type().is_file()
             && read_browser_pid_record(&record_path).as_ref() == Some(record) => {
@@ -3341,9 +3209,6 @@ fn captured_browser_record_matches(
     }
 }
 
-/// Retire the files only while the old daemon is confirmed exited, its
-/// control endpoint is gone, and every remaining file is the one observed
-/// before close. The Codemux record is removed last.
 #[cfg(unix)]
 fn cleanup_closed_browser_files(
     dir: &std::path::Path,
@@ -3398,14 +3263,9 @@ fn cleanup_closed_browser_files(
 
 #[cfg(windows)]
 fn kill_verified_browser_pid(record: &BrowserPidRecord, session: &str) -> BrowserDaemonStopOutcome {
-    // Binary resolution may fail during pane close or app shutdown. Keep the
-    // same authenticated pending check before using the verified handle.
     stop_owned_browser_daemon(session, record, "")
 }
 
-/// Write the tracked PID to our own private record directory. Callers launching
-/// a daemon must handle a write failure
-/// before sending the first command, or they could leave it untracked.
 fn write_session_pid(session_name: &str, record: &BrowserPidRecord) -> std::io::Result<()> {
     let path = session_pid_path(session_name)
         .ok_or_else(|| std::io::Error::other("Cannot prepare private browser PID path"))?;
@@ -3478,8 +3338,6 @@ fn rollback_failed_unix_open(session: &str, before_open: Option<&BrowserPidRecor
     if let Some(record) = track_current_browser_daemon(session)
         .filter(|record| failed_open_daemon_started_here(record, before_open))
     {
-        // Close or signal this exact process. A session-wide CLI `close`
-        // could reach a replacement at the same control socket.
         kill_verified_browser_pid(&record, session);
     }
 }
@@ -3547,8 +3405,6 @@ fn browser_daemon_for_open_attempt(session: &str, attempt: &str) -> Option<Brows
         .map(|(_, record)| record)
 }
 
-/// Every live process this app launched for `session` that still carries one
-/// of `attempts`, whether it is a launcher or a daemon it started.
 #[cfg(unix)]
 fn processes_with_open_attempts(session: &str, attempts: &HashSet<String>) -> Vec<(String, u32)> {
     scan_processes_with_open_attempts(session, attempts).processes
@@ -3557,8 +3413,6 @@ fn processes_with_open_attempts(session: &str, attempts: &HashSet<String>) -> Ve
 #[cfg(unix)]
 struct OpenAttemptScan {
     processes: Vec<(String, u32)>,
-    /// A live process of this user whose environment could not be read may
-    /// still carry an attempt, so absence from `processes` proves nothing.
     inconclusive: bool,
 }
 
@@ -3603,7 +3457,6 @@ fn scan_processes_with_open_attempts(session: &str, attempts: &HashSet<String>) 
     let mut inconclusive = false;
     let processes = system.processes().values().filter_map(|process| {
         let env = process.environ();
-        // The process name stays readable when its environment is not.
         if env.is_empty() && process.thread_kind().is_none()
             && process.user_id().is_some_and(|user| **user == uid)
             && process.name().to_string_lossy().starts_with("agent-browser")
@@ -3654,8 +3507,6 @@ fn browser_daemons_for_open_attempts(
 
 #[cfg(unix)]
 fn rollback_failed_unix_stream_open(session: &str, before_open: Option<&BrowserPidRecord>, attempt: &str) {
-    // If teardown cannot confirm exit, later commands must still refuse this
-    // launch attempt. A fresh attempt has a different marker and remains usable.
     mark_failed_stream_attempt(session, attempt);
     #[cfg(not(target_os = "macos"))]
     rollback_failed_unix_open(session, before_open);
@@ -3712,12 +3563,6 @@ fn stop_failed_stream_daemons_on_close(session: &str) -> bool {
     for (_, record) in browser_daemons_for_open_attempts(session, &attempts) {
         kill_verified_browser_pid(&record, session);
     }
-    // An attempt is settled only when a conclusive scan finds no live process
-    // carrying it, launcher or detached daemon, including a launcher that
-    // exited without starting a daemon. A failed process inspection keeps
-    // every marker for a later close.
-    // A browser process that is just starting or exiting can briefly have an
-    // unreadable environment. Rescan a few times before keeping every marker.
     let mut scan = scan_processes_with_open_attempts(session, &attempts);
     for _ in 0..4 {
         if !scan.inconclusive {
@@ -3793,9 +3638,6 @@ fn output_capture_and_track_browser_daemon_with_status(
         spawned = true;
         Ok(())
     });
-    // A first command may start the daemon before failing or timing out.
-    // Persist its verified identity before the caller handles either result.
-    // A failed Command::spawn could not have started the launcher.
     if spawned && track_current_browser_daemon(session).is_none() {
         track_late_browser_daemon(session);
     }
@@ -3817,8 +3659,6 @@ fn track_late_browser_daemon(session: &str) {
     let Ok(mut pending) = trackers.lock() else { return };
     let deadline = Instant::now() + Duration::from_secs(5);
     if let Some(existing) = pending.get_mut(session) {
-        // A later action may start while an earlier screenshot's tracker is
-        // still running. Give this action its own full publication window.
         *existing = deadline;
         return;
     }
@@ -3837,8 +3677,6 @@ fn track_late_browser_daemon(session: &str) {
                 let Ok(mut pending) = trackers.lock() else { return };
                 let Some(deadline) = pending.get(&session_for_tracker).copied() else { return };
                 if Instant::now() >= deadline {
-                    // Check and remove under one lock so a newer action
-                    // cannot extend the deadline between those operations.
                     pending.remove(&session_for_tracker);
                     return;
                 }
@@ -3850,8 +3688,6 @@ fn track_late_browser_daemon(session: &str) {
             }
         });
     if result.is_err() {
-        // Without a tracker, the launch outcome is inconclusive. Keep the
-        // marker so settlement times out and preserves provisional state.
         eprintln!("[codemux::browser] Could not start late daemon tracker for {session}");
     }
 }
@@ -3931,8 +3767,6 @@ fn stop_previous_browser_daemon_before_stream(session: &str, bin: &str) -> Resul
     Ok(())
 }
 
-/// An app restart has a new listener secret. Reusing its former daemon would
-/// make browser commands fail authentication, even if its PID is verified.
 fn stop_previous_app_browser_daemon(session: &str, bin: &str) -> Result<(), String> {
     require_owned_browser_session_for_cleanup(session)?;
     let Some(pid) = read_agent_browser_daemon_pid(session) else {
@@ -3998,9 +3832,6 @@ fn retire_exited_provisional_browser_files(session: &str) {
                             && provisional_browser_record_departed(record, session)
                     }))
             };
-            // Only the stale PID marker pins provisional state. Leave port,
-            // engine, and stream files to their owner: another app instance may
-            // be publishing a new launch before its PID or listener appears.
             if departed()
                 && probe_browser_control_endpoint(session, &dir) == BrowserControlEndpointProbe::Absent
                 && read_daemon_pid_file(&pid_path) == Some(pid)
@@ -4032,9 +3863,7 @@ fn shutdown_record_owned_by_this_app(session: &str, removed_pid: Option<u32>) ->
     (record.token == browser_owner_token()).then_some(record)
 }
 
-/// Remove our PID file once the daemon is gone. Best-effort.
 fn clear_session_pid(session_name: &str) {
-    // An old root record name can be another session's daemon PID file now.
     if let Some(path) = session_pid_path(session_name) {
         let _ = std::fs::remove_file(path);
     }
@@ -4150,8 +3979,6 @@ fn listener_ownership(port: u16, pid: u32) -> Option<bool> {
     }
 }
 
-/// Open the stream socket and verify the process on the server side of that
-/// exact connection before either proxy sends an HTTP or WebSocket request.
 pub(crate) async fn connect_verified_stream_peer(
     identity: BrowserStreamIdentity,
 ) -> std::io::Result<tokio::net::TcpStream> {
@@ -4164,9 +3991,6 @@ pub(crate) async fn connect_verified_stream_peer(
     let local = stream.local_addr()?;
     let peer = stream.peer_addr()?;
     let owned = tokio::task::spawn_blocking(move || {
-        // On Unix the accepted socket may not appear in the daemon's file
-        // descriptors until its accept loop runs. Bound the retry and fail
-        // closed if the established peer never belongs to the daemon.
         for _ in 0..10 {
             if connected_stream_peer_owned_by_identity(local, peer, identity) {
                 return true;
@@ -4408,9 +4232,6 @@ async fn browser_stream_attached_to_daemon(session: &str, port: u16, pid: u32, a
     }
 }
 
-/// Check whether a PID is still alive without sending a real signal.
-/// Used by safe-adoption to decide whether a stale PID file points at a
-/// dead daemon (reap) or a still-running one (adopt).
 fn pid_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
@@ -4429,7 +4250,6 @@ fn pid_alive(pid: u32) -> bool {
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        // tasklist exits 0 even when no match — we have to check stdout.
         let cmd = {
             let mut c = std::process::Command::new("tasklist");
             c.args(["/FI", &format!("PID eq {pid}"), "/NH"])
@@ -4440,7 +4260,6 @@ fn pid_alive(pid: u32) -> bool {
             return false;
         };
         let stdout = String::from_utf8_lossy(&output.stdout);
-        // Real rows contain the PID; "INFO: No tasks..." rows do not.
         stdout.contains(&pid.to_string())
     }
 }
@@ -4476,28 +4295,13 @@ fn process_exit_confirmed(pid: u32) -> bool {
     checked && exit_code != STILL_ACTIVE as u32
 }
 
-/// Per-session stream state. The session is keyed externally by the
-/// session id (workspace_id, cli_session_name, or browser_id depending
-/// on caller); inside we cache the things we actually need to reason
-/// about lifecycle: the port, the daemon PID (when known), and a
-/// freshness timestamp for the optional reaper.
 struct StreamSession {
-    /// Stream port allocated for this session.
     port: u16,
-    /// Whether a daemon process is believed to be live. Commands may set
-    /// this provisionally before the browser has attached.
     running: bool,
-    /// A completed command or stream open indicates a browser may be ready.
-    /// Stream URLs also require a connected status from this daemon.
     browser_ready: bool,
-    /// The daemon has accepted an open request but is waiting for approval.
-    /// A pane retry must not replace it while that request is pending.
     confirmation_pending: bool,
     pending_confirmation: Option<PendingBrowserConfirmation>,
     pending_screenshot: Option<PendingScreenshotCapture>,
-    /// PID of the spawned agent-browser daemon, when known. None when
-    /// the session was adopted from a stale PID file or when the
-    /// agent-browser CLI didn't write its lock file in time.
     pid: Option<u32>,
     /// Start time of that exact daemon. A recycled numeric PID is not the
     /// same browser, even if a process still exists at that PID.
@@ -4505,14 +4309,8 @@ struct StreamSession {
     /// Rotates after every successful daemon launch, even if the OS reuses
     /// the same PID and stream port immediately.
     stream_generation: u128,
-    /// First pane preset navigation for this verified daemon lifetime.
     preset_navigation: Option<PresetNavigationAttempt>,
-    /// A new value closes bridges that were authorized before this session
-    /// became unavailable, including an approval parked by an agent.
     stream_revocation: watch::Sender<u64>,
-    /// Last time we saw signs of life on this session (TCP probe success
-    /// or first-frame timestamp passed in by the frontend). Used by the
-    /// optional reaper background task.
     #[allow(dead_code)]
     last_seen_at: Option<Instant>,
 }
@@ -4530,12 +4328,9 @@ pub enum BrowserPresetNavigationStatus {
 enum PresetNavigationPhase {
     Running,
     Completed,
-    /// The open completed, but a later daemon identity probe was inconclusive.
     CompletedUnverified,
     Pending,
     Failed,
-    /// The open completed, but the command peer cannot be proven. A changed
-    /// daemon or an inconclusive probe on an unbound CLI needs explicit retry.
     FailedAmbiguous,
 }
 
@@ -4575,7 +4370,6 @@ fn pending_preset_matches(stream: &StreamSession, attempt: &PresetNavigationAtte
         && stream.pid_start_time.is_none_or(|start| start == attempt.identity.start_time)
 }
 
-/// `None` means the caller owns a new open attempt under the lifecycle gate.
 fn begin_preset_navigation(
     stream: &mut StreamSession,
     identity: BrowserStreamIdentity,
@@ -4598,7 +4392,6 @@ fn begin_preset_navigation(
                     attempt.phase = PresetNavigationPhase::Completed;
                     return Some(BrowserPresetNavigationStatus::Completed);
                 }
-                // A verified replacement may perform its own first open.
             }
             PresetNavigationPhase::Pending | PresetNavigationPhase::Running | PresetNavigationPhase::Failed => {
                 attempt.identity = identity;
@@ -4650,9 +4443,6 @@ fn classify_preset_noncompleted_outcome(
     if outcome == Some(BrowserActionOutcome::Completed) {
         return None;
     }
-    // An unbound Unix CLI may have sent the open to a replacement daemon
-    // before reporting Pending, Failed, or an error. While this session is
-    // tracked, only explicit retry may issue another open after that ambiguity.
     let phase = if command_peer_bound { PresetNavigationPhase::Failed } else { PresetNavigationPhase::FailedAmbiguous };
     Some((phase, BrowserPresetNavigationStatus::Failed, None))
 }
@@ -4664,8 +4454,6 @@ fn matching_preset_prompt_id(
         port: stream.port, pid, start_time, generation: stream.stream_generation,
         listener_token: attempted.listener_token,
     });
-    // Unix CLI dispatch is not peer-bound: a prompt without both observed
-    // daemon identities cannot be attributed to the pre-dispatch process.
     let tracked_matches = tracked.map_or(command_peer_bound, |current| same_stream_process(current, attempted));
     (stream.confirmation_pending && stream.port == attempted.port && tracked_matches)
         .then(|| stream.pending_confirmation.as_ref().filter(|pending| {
@@ -4686,9 +4474,6 @@ fn settle_preset_navigation(
     let Some(attempt) = stream.preset_navigation.as_mut()
         .filter(|attempt| attempt.identity == attempted && attempt.phase == PresetNavigationPhase::Running)
     else { return false };
-    // Pending and failed commands may discover the same daemon's generation
-    // later. A completed command keeps its exact identity until verification,
-    // so a replacement cannot inherit the old open.
     if matches!(phase, PresetNavigationPhase::Pending | PresetNavigationPhase::Failed) {
         if let Some(current) = tracked.filter(|current| same_stream_process(*current, attempted)) {
             attempt.identity = current;
@@ -4746,8 +4531,6 @@ fn mark_uncertain_preset_confirmation(stream: &mut StreamSession, prompt_id: &st
             && attempt.prompt_id.as_deref() == Some(prompt_id)
             && attempt.identity.port == stream.port
     }) {
-        // The decision may already have run. Its old host token must not
-        // decide a later prompt, and reconnect must never auto-open.
         attempt.phase = PresetNavigationPhase::FailedAmbiguous;
         attempt.prompt_id = None;
     }
@@ -4772,15 +4555,9 @@ fn stream_can_reuse_browser(stream: &StreamSession) -> bool {
 
 #[derive(Clone)]
 pub struct AgentBrowserManager {
-    /// Atomic counter for the next port to try allocating.
     next_port: Arc<AtomicU16>,
-    /// Per-session state keyed by session identifier (workspace_id or cli_session_name).
     sessions: Arc<Mutex<HashMap<String, StreamSession>>>,
-    /// An ambiguous preset open belongs to the logical session, even after
-    /// its dead daemon's stream port is released for a replacement.
     ambiguous_presets: Arc<StdMutex<HashMap<String, PresetNavigationAttempt>>>,
-    /// A confirmation reply can be lost after the daemon applies it. Keep
-    /// the stream closed across port retirement until the outcome is known.
     confirmation_recovery_required: Arc<StdMutex<HashMap<String, BrowserConfirmationRecovery>>>,
     #[cfg(test)]
     test_stream_ports: Arc<Mutex<HashMap<u16, (BrowserStreamIdentity, watch::Sender<u64>)>>>,
@@ -4836,9 +4613,6 @@ pub(crate) fn authenticated_stream_request(
     request
 }
 
-/// Resolve a stream launched by this app without relying on manager state.
-/// The standalone browser benchmark uses the same CLI launch path but owns no
-/// manager session; its socket connection still needs process verification.
 #[allow(dead_code)]
 pub(crate) fn verified_owned_stream_identity(session: &str, port: u16) -> Result<BrowserStreamIdentity, String> {
     validate_session_name(session)?;
@@ -4908,9 +4682,6 @@ fn session_name(browser_id: &str) -> &str {
     if browser_id.is_empty() { "default" } else { browser_id }
 }
 
-/// One lifecycle operation at a time for a daemon session, including its
-/// first command and any rollback. The gate is shared by manager instances
-/// so a second caller cannot use a daemon while its starter may stop it.
 fn browser_lifecycle_gate(session: &str) -> Arc<Mutex<()>> {
     static GATES: OnceLock<std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
     let gates = GATES.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
@@ -4918,17 +4689,11 @@ fn browser_lifecycle_gate(session: &str) -> Arc<Mutex<()>> {
     gates.entry(session.to_owned()).or_insert_with(|| Arc::new(Mutex::new(()))).clone()
 }
 
-/// Keep the session gate in a worker that survives cancellation of its
-/// caller. A blocking CLI job cannot be cancelled once started, so releasing
-/// the gate with the waiting caller would let a second operation race its
-/// rollback and state reconciliation.
 async fn run_detached_browser_lifecycle<T, F>(session: String, work: F) -> Result<T, String>
 where
     T: Send + 'static,
     F: std::future::Future<Output = Result<T, String>> + Send + 'static,
 {
-    // Waiting for the gate remains cancellable. Once acquired, transfer the
-    // guard to a worker so cancellation cannot interrupt running cleanup.
     let lifecycle = browser_lifecycle_gate(&session).lock_owned().await;
     tokio::spawn(async move {
         let _lifecycle = lifecycle;
@@ -4939,7 +4704,6 @@ where
 }
 
 fn validate_session_name(name: &str) -> Result<(), String> {
-    // Match the v0.44 CLI grammar and keep PID/socket paths to one segment.
     if name.is_empty()
         || name.len() > 64
         || !name.bytes().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'-' | b'_'))
@@ -4949,7 +4713,6 @@ fn validate_session_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Quote a fixture path for the test-only shell scripts.
 #[cfg(all(test, not(target_os = "windows")))]
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\"'\"'"))
@@ -4992,8 +4755,6 @@ fn browser_open_command(bin: &str, session: &str, port: u16) -> Result<std::proc
     Ok(cmd)
 }
 
-/// JavaScript that queries the DOM for all interactive elements.
-/// Used as a fallback when the ARIA snapshot returns nothing useful.
 pub const DOM_SNAPSHOT_SCRIPT: &str = r###"(() => {
   const sel = "a[href], button, input, select, textarea, [role='button'], [role='link'], [role='tab'], [role='checkbox'], [role='radio'], [role='combobox'], [role='menuitem'], [role='searchbox'], [tabindex]:not([tabindex='-1'])";
   const els = document.querySelectorAll(sel);
@@ -5046,16 +4807,13 @@ fn needs_dom_fallback(stdout: &str) -> bool {
 }
 
 fn extract_eval_result(stdout: &str) -> String {
-    // agent-browser eval returns JSON: {"success":true,"data":{"result":"...","origin":"..."}}
     if let Ok(json) = serde_json::from_str::<serde_json::Value>(stdout) {
         if let Some(result) = json.pointer("/data/result").and_then(|v| v.as_str()) {
             return result.to_string();
         }
     }
-    // Native binary may wrap eval string results in quotes — strip them
     let trimmed = stdout.trim();
     if trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() > 1 {
-        // Unescape the JSON string
         if let Ok(serde_json::Value::String(s)) = serde_json::from_str::<serde_json::Value>(trimmed) {
             return s;
         }
@@ -5063,9 +4821,6 @@ fn extract_eval_result(stdout: &str) -> String {
     trimmed.to_string()
 }
 
-/// Resolve only Codemux's authenticated native sidecar. The packaged sibling
-/// binary and the staged development binary must report the patched version;
-/// PATH and package-runner installations are never used for managed sessions.
 fn resolve_binary() -> Result<String, String> {
     static BINARY: OnceLock<String> = OnceLock::new();
     resolve_cached_browser_binary(&BINARY, resolve_binary_uncached)
@@ -5078,8 +4833,6 @@ fn resolve_cached_browser_binary(
     if let Some(binary) = cache.get() {
         return Ok(binary.clone());
     }
-    // An absent or outdated sidecar may be installed while the app is open.
-    // Cache only paths that passed the native version check.
     let binary = resolve()?;
     Ok(cache.get_or_init(|| binary).clone())
 }
@@ -5200,8 +4953,6 @@ fn find_chromium_browser_path() -> Option<String> {
 
     let mut candidates: Vec<PathBuf> = Vec::new();
 
-    // Brave (per-user first — that's where the .exe Installer puts it for
-    // a single-user install; Brave's own default).
     if let Some(ref local) = local_appdata {
         candidates.push(
             format!("{local}\\BraveSoftware\\Brave-Browser\\Application\\brave.exe").into(),
@@ -5211,7 +4962,6 @@ fn find_chromium_browser_path() -> Option<String> {
         format!("{program_files}\\BraveSoftware\\Brave-Browser\\Application\\brave.exe").into(),
     );
 
-    // Google Chrome.
     candidates.push(format!("{program_files}\\Google\\Chrome\\Application\\chrome.exe").into());
     candidates
         .push(format!("{program_files_x86}\\Google\\Chrome\\Application\\chrome.exe").into());
@@ -5245,31 +4995,12 @@ fn windows_executable_path_args() -> Vec<String> {
     }
 }
 
-/// Resolve the JSON params passed to a `viewport` action into a concrete
-/// `ViewportSpec`. Accepts (in priority order):
-///
-/// 1. `preset` — a named entry from `browser_viewport::PRESETS` or the
-///    literal `"reset"`. Highest priority because it's what the CLI and
-///    MCP tool send; explicit width/height/scale beneath are only used
-///    as fallbacks for legacy callers (e.g. `BrowserPane.tsx`'s
-///    `ResizeObserver` that auto-syncs the pane size on every resize).
-/// 2. `width` + `height` (+ optional `scale` for DPR). This is the
-///    pre-preset shape the frontend already emits, so it stays a
-///    first-class input. Missing fields fall back to 1280×720×1.0.
-///
-/// An unknown preset name falls through to the (1280, 720, 1.0)
-/// fallback because the calling layer (CLI / MCP) is expected to have
-/// already validated the input via `browser_viewport::parse_spec`. The
-/// fallback prevents a typo from breaking the live browser pane.
 fn resolve_viewport_params(params: &serde_json::Value) -> crate::browser_viewport::ViewportSpec {
-    // Preset path (CLI / MCP path).
     if let Some(name) = params.get("preset").and_then(|v| v.as_str()) {
         let dpr_override = params.get("scale").and_then(|v| v.as_f64());
         if let Ok(spec) = crate::browser_viewport::parse_spec(name, dpr_override) {
             return spec;
         }
-        // Fall through to width/height path on unknown preset — see doc
-        // comment for the rationale.
     }
 
     let width = params.get("width").and_then(|v| v.as_u64()).unwrap_or(1280) as u32;
@@ -5278,23 +5009,14 @@ fn resolve_viewport_params(params: &serde_json::Value) -> crate::browser_viewpor
     crate::browser_viewport::ViewportSpec::new(width, height, dpr)
 }
 
-/// Format a device-pixel-ratio float for the `agent-browser set viewport
-/// W H [scale]` CLI argument. Trims trailing zeros so `2.0` becomes
-/// `"2"` (cleaner shell echo, smaller argv) but preserves precision when
-/// users pass odd values like `1.5`.
 fn format_dpr(dpr: f64) -> String {
     if (dpr - dpr.round()).abs() < f64::EPSILON {
         format!("{}", dpr as u64)
     } else {
-        // Two decimal places is more than enough — DPR > 3.0 is
-        // already exotic and nobody cares about the third decimal.
         format!("{dpr:.2}")
     }
 }
 
-/// Read an action operand that agent-browser takes as a bare argument. The
-/// CLI scans its whole command line for options, so an operand may never look
-/// like one. Selectors, element refs, and URLs never start with `-`.
 fn browser_operand(
     params: &serde_json::Value,
     key: &str,
@@ -5307,12 +5029,6 @@ fn browser_operand(
     Ok(value.to_string())
 }
 
-/// Build browser actions as arguments so session names, page content, and
-/// executable paths never pass through a shell. Direct execution also lets
-/// Unix distinguish an exec failure from a launcher that actually ran.
-///
-/// Free text (a value to fill, text to type, a script) is data, never an
-/// option: it goes after the `--` marker where the command accepts one.
 fn build_agent_browser_argv_groups(
     session: &str,
     action: &str,
@@ -5324,19 +5040,11 @@ fn build_agent_browser_argv_groups(
         "close" => vec![vec!["close".into(), "--json".into(), "--session".into(), s]],
         "open_url" | "open" => {
             let url = browser_operand(params, "url", "about:blank")?;
-            // `--executable-path` is a TOP-LEVEL agent-browser flag, so it
-            // must precede the subcommand (`open`). Putting it after
-            // `open` makes clap reject the argv as an unknown flag for
-            // the `open` subcommand and the binary exits silently —
-            // exactly the "no log activity, browser never loads" mode
-            // the user hit.
             #[cfg(windows)]
             let mut open_argv: Vec<String> = windows_executable_path_args();
             #[cfg(not(windows))]
             let mut open_argv: Vec<String> = Vec::new();
             open_argv.extend(["open".into(), url, "--session".into(), s.clone()]);
-            // agent-browser open already waits for load. A second wait
-            // subscribes after that event and can stall until its timeout.
             vec![open_argv]
         }
         "screenshot" => vec![vec!["screenshot".into(), "--session".into(), s]],
@@ -5388,9 +5096,6 @@ fn build_agent_browser_argv_groups(
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
-            // `eval` has no `--` marker. Leading whitespace keeps a script
-            // that starts with `-` from matching an option; it is the same
-            // script to JavaScript.
             if script.starts_with('-') {
                 script.insert(0, ' ');
             }
@@ -5407,11 +5112,6 @@ fn build_agent_browser_argv_groups(
                 spec.width.to_string(),
                 spec.height.to_string(),
             ];
-            // Only pass the scale argument when it differs from 1.0 so
-            // legacy callers that didn't set DPR keep producing the same
-            // exact `set viewport W H` argv. agent-browser treats a
-            // missing 3rd arg as 1.0 anyway, so this is a pure
-            // backwards-compat preservation.
             if (spec.dpr - 1.0).abs() > f64::EPSILON {
                 argv.push(format_dpr(spec.dpr));
             }
@@ -5480,8 +5180,6 @@ static BROWSER_DAEMON_START_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new((
 #[cfg(target_os = "windows")]
 struct NativeBrowserLaunchFailure {
     error: std::io::Error,
-    // True only while this call might still have a live daemon or publish a
-    // daemon PID after returning; a reaped direct daemon has no such path.
     may_have_launched: bool,
 }
 
@@ -5539,9 +5237,6 @@ fn ensure_owned_browser_daemon_with_status(
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-    // Serialize the missing-PID check and direct spawn across callers. A
-    // second daemon for the same session would race on both lock files. The
-    // lock wait consumes the caller's startup budget just like readiness.
     let started = Instant::now();
     let _start_guard = loop {
         if started.elapsed() >= timeout {
@@ -5591,8 +5286,6 @@ fn ensure_owned_browser_daemon_with_status(
         if browser_daemon_version(session, &dir).as_ref() == Some(&expected_version) {
             return Ok((record, false));
         }
-        // A v0.24 daemon still has an unprotected stream endpoint. Terminate
-        // only its verified process before starting the secure native daemon.
         stop_owned_browser_daemon(session, &record, bin);
         if pid_alive(pid) {
             return Err(NativeBrowserLaunchFailure::after_launch(
@@ -5601,8 +5294,6 @@ fn ensure_owned_browser_daemon_with_status(
         }
     }
 
-    // Starting daemon mode directly lets the verified relay send the first
-    // `open` command only after the daemon is ready and identified.
     let mut cmd = std::process::Command::new(program);
     set_browser_owner_env(&mut cmd, session)
         .map_err(std::io::Error::other)
@@ -5639,8 +5330,6 @@ fn ensure_owned_browser_daemon_with_status(
                 if let Some(dir) = run_dir_for_session(session) {
                     cleanup_stale_browser_lock_files_in(&dir, session, child.id());
                 }
-                // AGENT_BROWSER_DAEMON runs in this direct child. try_wait
-                // reaped it, so no daemon can publish a PID after this call.
                 return Err(NativeBrowserLaunchFailure::confirmed_stopped(std::io::Error::other(
                     format!("Browser daemon exited before control startup: {status}"),
                 )));
@@ -5680,9 +5369,6 @@ fn ensure_owned_browser_daemon_with_status(
     }
 }
 
-/// Run the CLI against a private relay. The CLI resolves its control port a
-/// second time when it sends a command, so a listener check made before
-/// spawning it cannot authorize the connection it actually uses.
 #[cfg(target_os = "windows")]
 fn run_agent_browser_native(
     bin: &str,
@@ -5723,17 +5409,12 @@ fn run_agent_browser_native_with_status_expected(
 ) -> Result<NativeBrowserCommandOutput, NativeBrowserLaunchFailure> {
     let started = Instant::now();
     let (record, started_here) = ensure_owned_browser_daemon_with_status(bin, session, stream_port, timeout)?;
-    // Retain the verified process handle across command teardown so an exit
-    // check cannot accidentally observe a later occupant of the numeric PID.
     let retained = open_verified_browser_handle(&record, session);
     track_browser_daemon_before_command(session, bin, &record, started_here)
         .map_err(|error| NativeBrowserLaunchFailure {
             error,
             may_have_launched: !browser_daemon_exit_confirmed(&record, retained.as_ref()),
         })?;
-    // The first preset open must not silently move to a daemon that replaced
-    // the one verified by the manager before dispatch. The relay below pins
-    // CLI bytes to this checked record even if it exits a moment later.
     require_preset_dispatch_record(expected_identity, stream_port, &record)
         .map_err(|error| NativeBrowserLaunchFailure {
             error,
@@ -5856,7 +5537,6 @@ fn expire_relay_approval_before_send(state: &std::sync::atomic::AtomicU8) -> std
     }
 }
 
-/// Spawn the native CLI using the relay's private control directory.
 #[cfg(target_os = "windows")]
 fn run_agent_browser_native_raw(
     bin: &str,
@@ -5890,8 +5570,6 @@ fn run_agent_browser_native_raw(
     if screenshot_dispatch_deadline.is_some_and(|latest| Instant::now() >= latest) {
         return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, BrowserApprovalDispatchExpired));
     }
-    // Hard timeout + kill so a wedged agent-browser.exe can't block the
-    // calling task forever (issue #96).
     spawn_wait_collect_with_child(cmd, timeout, |child| relay.register_cli(child))
 }
 
@@ -5971,8 +5649,6 @@ fn connect_verified_browser_control(
     Ok((stream, process))
 }
 
-/// Query the server side of this established TCP connection. Checking its
-/// listener before connect would authorize a different peer after a restart.
 #[cfg(windows)]
 fn connected_control_peer_owned_by_pid(stream: &std::net::TcpStream, pid: u32) -> bool {
     connected_tcp_peer_pid(stream) == Some(pid)
@@ -6132,8 +5808,6 @@ impl VerifiedBrowserRelay {
             path,
         };
         let directory_guard = clack_private_fs::require_private_directory(&directory.path)?;
-        // Keep the port bound until the CLI has exited even if the worker
-        // thread fails. v0.44 uses only the published `.port` file.
         let listener_guard = listener.try_clone()?;
         let port = listener.local_addr()?.port();
         let mut file = clack_private_fs::create_new_file(&directory.port_file)?;
@@ -6141,8 +5815,6 @@ impl VerifiedBrowserRelay {
         file.sync_all()?;
         drop(file);
         clack_private_fs::require_private_file(&directory.port_file)?;
-        // Deny write/delete sharing for the CLI's entire lifetime. A changed
-        // valid `.port` file would otherwise redirect its next connection.
         let mut port_guard = std::fs::OpenOptions::new()
             .read(true)
             .share_mode(FILE_SHARE_READ)
@@ -6152,8 +5824,6 @@ impl VerifiedBrowserRelay {
         if contents.trim().parse::<u16>() != Ok(port) {
             return Err(std::io::Error::other("Browser relay port file changed during setup"));
         }
-        // The CLI checks these sidecars before reusing the relay endpoint.
-        // Without them it would try to stop and replace the relay as a daemon.
         write_private_relay_file(&directory.version_file, version.to_string().as_bytes())?;
         write_private_relay_file(&directory.config_file, br#"{"debug":false}"#)?;
         listener.set_nonblocking(true)?;
@@ -6286,7 +5956,7 @@ fn relay_browser_command(
         let read = client.read(&mut chunk)?;
         if read == 0 {
             if request.is_empty() {
-                return Ok(()); // CLI readiness probe
+                return Ok(());
             }
             return Err(std::io::Error::other("Incomplete browser command"));
         }
@@ -6522,9 +6192,6 @@ fn browser_confirmation_control_request(id: &str, approve: bool, listener_token:
     request
 }
 
-/// A confirmation must reach the daemon whose prompt the host displayed.
-/// The sidecar CLI can start another daemon if the socket disappears, so send
-/// on a connected peer whose kernel PID and owned record still match.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn send_verified_unix_browser_confirmation(
     socket_path: &std::path::Path,
@@ -6634,8 +6301,6 @@ fn run_browser_confirmation_decision(
             "Browser daemon changed since confirmation was requested".into()));
     }
     let action = if approve { "confirm" } else { "deny" };
-    // An approved replay can cold-launch and navigate, so it gets the open
-    // budget. A screenshot replay keeps the budget its dispatch deadline uses.
     let timeout = if pending.screenshot_dispatch_deadline.is_some() {
         ACTION_TIMEOUT
     } else {
@@ -6692,8 +6357,6 @@ fn run_browser_confirmation_decision(
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let decision = browser_confirmation_output(&output.stdout, output.status.success(), approve)
         .map_err(|error| BrowserConfirmationFailure::MaybeApplied(error, Some(current.clone())))?;
-    // A confirmed close deliberately shuts down the daemon before the reply
-    // can be observed. The caller verifies departure before retiring state.
     if approve && pending.closes_browser && matches!(&decision, BrowserConfirmationResponse::ResolvedClosed) {
         return Ok((current, decision));
     }
@@ -6743,7 +6406,6 @@ enum BrowserActionOutcome {
 
 struct BrowserActionFailure {
     message: String,
-    // A daemon may remain alive or publish its PID after this result.
     may_have_launched: bool,
 }
 
@@ -6794,7 +6456,6 @@ fn browser_action_completed(status_success: bool, stdout: &str) -> bool {
 }
 
 fn screenshot_output_text(stdout: &str) -> String {
-    // The CLI reports a saved path in plain text, sometimes with ANSI colors.
     let mut clean = String::new();
     let mut in_ansi = false;
     for c in stdout.chars() {
@@ -6946,7 +6607,7 @@ fn execute_agent_browser_action_with_binary(
             combined_stderr.push_str(&String::from_utf8_lossy(&out.stderr));
             if !out.status.success() {
                 all_ok = false;
-                break; // matches `cmd1 && cmd2` short-circuit semantics
+                break;
             }
         }
         (combined_stdout, combined_stderr, all_ok, previous_command_may_have_launched)
@@ -6994,16 +6655,12 @@ fn execute_agent_browser_action_with_binary(
         if let Some((dir, record, files)) = closing_files.as_ref() {
             finish_closed_browser_files(dir, session, record, files, Instant::now() + CLOSE_TIMEOUT);
         }
-        // The daemon may still be exiting after the CLI reports success.
-        // Keep its native-start record until a later guarded cleanup can
-        // inspect the daemon PID file and control endpoint.
         #[cfg(target_os = "linux")]
         retire_exited_provisional_browser_files(session);
     } else {
         let _ = track_current_browser_daemon(session);
     }
 
-    // For snapshot: detect useless ARIA result and fall back to DOM-based query
     if (action == "snapshot" || action == "accessibility_snapshot") && needs_dom_fallback(&stdout) {
         eprintln!("[codemux::browser] ARIA snapshot empty, falling back to DOM query");
         let dom_params = serde_json::json!({ "script": DOM_SNAPSHOT_SCRIPT });
@@ -7065,7 +6722,6 @@ fn execute_agent_browser_action_with_binary(
     } else if action == "snapshot" || action == "accessibility_snapshot" {
         serde_json::json!({ "tree": stdout })
     } else {
-        // For eval results, the native binary may wrap string values in quotes — strip them
         let result_str = if (action == "evaluate" || action == "eval") && stdout.trim().starts_with('"') {
             extract_eval_result(&stdout)
         } else {
@@ -7088,7 +6744,6 @@ fn execute_agent_browser_action(browser_id: &str, action: &str, params: serde_js
         .map_err(|error| error.message)
 }
 
-/// Used by `scripts/browser-benchmark`, which compiles this file directly.
 pub fn run_cli_action(browser_id: &str, action: &str, params: serde_json::Value, stream_port: u16) -> Result<BrowserAutomationResult, String> {
     execute_agent_browser_action(browser_id, action, params, stream_port)
 }
@@ -7213,9 +6868,6 @@ impl AgentBrowserManager {
         if let Some(entry) = sessions.get_mut(browser_id) {
             self.expire_confirmation_if_needed(browser_id, entry);
         }
-        // Keep this check under the session lock. Prompt polling may turn a
-        // pending token into a recovery guard, but must not pass between two
-        // separate command admission checks.
         let recovery = self.confirmation_recovery_required.lock().unwrap().contains_key(browser_id);
         let pending = sessions.get(browser_id).is_some_and(|entry|
             entry.confirmation_pending || entry.pending_confirmation.is_some()
@@ -7234,13 +6886,10 @@ impl AgentBrowserManager {
         Ok(())
     }
 
-    /// Create a manager and inspect persisted daemon records. Legacy numeric
-    /// PID files cannot establish ownership and never trigger process kills.
     pub fn new_with_cleanup() -> Self {
         Self::new_with_adoption()
     }
 
-    /// Public name for the new behavior. `new_with_cleanup` remains an alias.
     pub fn new_with_adoption() -> Self {
         // Retain dead records until the corresponding daemon files are
         // inspected at first use; eager deletion loses PID-reuse evidence.
@@ -7274,17 +6923,13 @@ impl AgentBrowserManager {
             return Ok(s.port);
         }
 
-        // Assign the next port from the counter, skipping ports owned by
-        // other sessions or by ghost listeners we can't see.
         let range_size = MAX_STREAM_PORT - DEFAULT_STREAM_PORT + 1;
         for _ in 0..range_size {
             let port = self.next_port.fetch_add(1, Ordering::Relaxed);
-            // Wrap around if we've gone past the range.
             if port > MAX_STREAM_PORT {
                 self.next_port.store(DEFAULT_STREAM_PORT, Ordering::Relaxed);
                 continue;
             }
-            // Check no other session already owns this port.
             if sessions.values().any(|s| s.port == port) {
                 continue;
             }
@@ -7322,7 +6967,6 @@ impl AgentBrowserManager {
         Err("All browser stream ports (9223-9299) are in use".to_string())
     }
 
-    /// Return the port allocated for a session, if any.
     pub async fn get_port(&self, session_key: &str) -> Option<u16> {
         self.sessions.lock().await.get(session_key).map(|s| s.port)
     }
@@ -7334,15 +6978,9 @@ impl AgentBrowserManager {
         }
     }
 
-    /// Authorize a stream bridge only for a live session tracked by this
-    /// manager. The identity is rechecked for every bridged request so a
-    /// closed browser cannot leave access to a later port occupant.
     pub(crate) async fn verified_stream_identity(&self, browser_id: &str) -> Result<BrowserStreamIdentity, String> {
         let session = session_name(browser_id).to_owned();
         validate_session_name(&session)?;
-        // Status probes must run while a long open/wait command owns the
-        // lifecycle gate. Check the published state again after verifying
-        // the daemon instead of making the pane wait for that command.
         let (port, generation) = {
             let sessions = self.sessions.lock().await;
             let stream = sessions.get(browser_id)
@@ -7428,9 +7066,6 @@ impl AgentBrowserManager {
             .filter(|identity| identity.port == port)
     }
 
-    /// Subscribing and checking readiness use the same session lock. A
-    /// confirmation parked during an upgrade either rejects the subscription
-    /// or notifies the bridge that already holds it.
     pub(crate) async fn subscribe_active_stream(&self, identity: BrowserStreamIdentity) -> Option<watch::Receiver<u64>> {
         let sessions = self.sessions.lock().await;
         if let Some((browser_id, stream)) = sessions.iter().find(|(_, stream)| stream.port == identity.port) {
@@ -7528,9 +7163,6 @@ impl AgentBrowserManager {
         if !expired {
             return;
         }
-        // The daemon does not expire its parked action with the host token.
-        // Retire the visible prompt, but keep its verified peer blocked until
-        // a verified resolution or close proves it cannot be replayed.
         self.guard_unresolved_confirmation(browser_id, entry);
         if let Some(id) = entry.pending_confirmation.as_ref().and_then(|pending| pending.details.id.clone()) {
             mark_uncertain_preset_confirmation(entry, &id);
@@ -7932,8 +7564,6 @@ impl AgentBrowserManager {
         }
     }
 
-    /// Reconcile a provisional `running` flag with the verified daemon after
-    /// a first or failed command. The lifecycle gate remains held by callers.
     async fn refresh_running_session(
         &self, browser_id: &str, session: &str, outcome: BrowserActionOutcome,
         details: Option<BrowserConfirmationDetails>,
@@ -7941,8 +7571,6 @@ impl AgentBrowserManager {
         let previous = self.sessions.lock().await.get(browser_id)
             .map(|entry| (entry.pid, entry.pid_start_time));
         let lookup_session = session.to_owned();
-        // Socket connect and process inspection may wait on the OS. Keep
-        // both off the async executor and outside the shared session map.
         let (record, confirmed_gone, endpoint_live) = tokio::task::spawn_blocking(move || {
             let record = live_owned_browser_record(&lookup_session);
             let confirmed_gone = previous.is_some_and(|(pid, start)| {
@@ -8071,9 +7699,6 @@ impl AgentBrowserManager {
             }
         }
 
-        // The launch shells out to agent-browser (which forks the daemon) and
-        // can block on a real page load — run it on a blocking thread with a
-        // hard timeout so it can never stall the async runtime (issue #96).
         let (record, outcome, details) = tokio::task::spawn_blocking(move || -> Result<(BrowserPidRecord, BrowserActionOutcome, Option<BrowserConfirmationDetails>), String> {
             require_owned_browser_session(&session)?;
             let bin = resolve_binary()?;
@@ -8081,8 +7706,6 @@ impl AgentBrowserManager {
 
             #[cfg(target_os = "windows")]
             let output = {
-                // `--executable-path` is a top-level flag — must come before
-                // the `open` subcommand or clap rejects it.
                 let mut argv: Vec<String> = windows_executable_path_args();
                 argv.extend([
                     "open".into(),
@@ -8185,9 +7808,6 @@ impl AgentBrowserManager {
         Ok(self.note_action_start(browser_id, action).await)
     }
 
-    /// Reset session state only after a completed agent-facing close. A
-    /// pre-dispatch failure can leave a parked confirmation on the daemon.
-    /// The port allocation / map entry stays intact.
     fn finish_closed_browser_entry(entry: &mut StreamSession) {
         entry.fail_pending_screenshot("Browser closed before screenshot approval completed");
         entry.running = false;
@@ -8224,8 +7844,6 @@ impl AgentBrowserManager {
         action: &str,
         result: &Result<(BrowserAutomationResult, BrowserActionOutcome), BrowserActionFailure>,
     ) {
-        // A JSON error may be returned as a payload after a failed exit, and
-        // a confirmation response may exit successfully before the action.
         if action == "close" {
             match result {
                 Ok((response, BrowserActionOutcome::Completed)) if browser_close_completed_response(response) => {
@@ -8344,9 +7962,6 @@ impl AgentBrowserManager {
         self.complete_screenshot_command_result(&wait_browser_id, dispatch, started_at).await
     }
 
-    /// Direct stream and OS input must share the confirmation lifecycle
-    /// gate with CLI actions. Otherwise input could pass a recovery check
-    /// just before a lost confirmation reply closes the session.
     pub(crate) async fn run_direct_input_action(
         &self, browser_id: &str, action: &str, params: serde_json::Value,
     ) -> Result<BrowserAutomationResult, String> {
@@ -8385,8 +8000,6 @@ impl AgentBrowserManager {
         }).await
     }
 
-    /// Read the cached preset result without running an action. Remote panes
-    /// use this to notice a host approval without receiving its prompt token.
     pub async fn preset_navigation_status(
         &self, browser_id: &str,
     ) -> Result<Option<BrowserPresetNavigationStatus>, String> {
@@ -8397,8 +8010,6 @@ impl AgentBrowserManager {
         let attempt = stream.preset_navigation.clone();
         let preset_prompt_pending = attempt.as_ref().is_some_and(|attempt| pending_preset_matches(stream, attempt));
         if (stream.confirmation_pending || stream.pending_confirmation.is_some()) && !preset_prompt_pending {
-            // A separate approval blocks navigation, but its prompt belongs
-            // to the host and must not be exposed through this status read.
             return Ok(Some(BrowserPresetNavigationStatus::ApprovalPending));
         }
         let Some(attempt) = attempt else { return Ok(None) };
@@ -8434,8 +8045,6 @@ impl AgentBrowserManager {
                 let matching = stream.preset_navigation.as_ref()
                     .is_some_and(|attempt| pending_preset_matches(stream, attempt));
                 if matching {
-                    // PID discovery may have completed while the prompt was
-                    // parked. Keep the same-process attempt on that generation.
                     if stream.pid == stream.preset_navigation.as_ref().map(|attempt| attempt.identity.pid)
                         && stream.pid_start_time == stream.preset_navigation.as_ref().map(|attempt| attempt.identity.start_time)
                         && stream.stream_generation != 0 {
@@ -8446,7 +8055,6 @@ impl AgentBrowserManager {
             }
         }
 
-        // Reverify before accepting a cached completion or issuing a new open.
         let identity = self.verified_stream_identity(browser_id).await?;
         {
             let mut sessions = self.sessions.lock().await;
@@ -8524,8 +8132,6 @@ impl AgentBrowserManager {
         self.require_no_pending_confirmation(browser_id).await?;
         let port = self.allocate_port(browser_id).await?;
         let browser_binary = self.browser_binary()?;
-        // Reject an invalid requested action before a configured viewport
-        // could launch a daemon for a command that will never run.
         #[cfg(windows)]
         let was_running = {
             build_agent_browser_argv_groups(&session, action, &params)?;
@@ -8564,8 +8170,6 @@ impl AgentBrowserManager {
             }
         }
 
-        // Run the (timeout-bounded) CLI work on a blocking thread so a slow
-        // agent-browser round-trip never stalls the async executor.
         let owned_browser_id = browser_id.to_string();
         let owned_action = action.to_string();
         let result = tokio::task::spawn_blocking(move || {
@@ -8607,8 +8211,6 @@ impl AgentBrowserManager {
         viewport_may_have_launched: bool,
         result: &Result<(BrowserAutomationResult, BrowserActionOutcome), BrowserActionFailure>,
     ) {
-        // The agent-facing "close" goes through run_command (not close()),
-        // so completed attempts must reset its state before the next open.
         let before_launch = result.as_ref().err().is_some_and(|error| !error.may_have_launched);
         if before_launch && !viewport_may_have_launched {
             if !was_running {
@@ -8665,8 +8267,6 @@ impl AgentBrowserManager {
         let session_for_command = session.clone();
         let bin = self.browser_binary()?;
 
-        // Keep both the CLI call and the later bounded file read off the
-        // async executor.
         let (stdout, status_success) = tokio::task::spawn_blocking(move || {
             capture_screenshot_with_binary(&session_for_command, port, &bin)
         })
@@ -8710,7 +8310,6 @@ impl AgentBrowserManager {
     async fn close_locked(&self, browser_id: &str) -> Result<(), String> {
         let session = session_name(browser_id).to_string();
 
-        // Step 1: pin a pending approval before retiring its session state.
         let (removed, recovery) = {
             let mut sessions = self.sessions.lock().await;
             if let Some(entry) = sessions.get_mut(browser_id) {
@@ -8725,8 +8324,6 @@ impl AgentBrowserManager {
             let recovery = self.confirmation_recovery_required.lock().unwrap().get(browser_id).cloned();
             (removed, recovery)
         };
-        // Capture the old control namespace before teardown can change the
-        // path selected by run_dir_for_session.
         let recovery_dir = recovery.as_ref().and_then(|_| run_dir_for_session(&session));
         #[cfg(not(target_os = "macos"))]
         let had_session = removed.is_some();
@@ -8742,8 +8339,6 @@ impl AgentBrowserManager {
                         record.pid == pid && record.start_time == start
                     })?
                 } else {
-                    // A provisional close may lack a tracked PID. Capture only
-                    // a live daemon whose control directory and owner match.
                     unambiguous_browser_pid_record_in(root, &session, |record| {
                         record.token == browser_owner_token()
                             && browser_process_uses_control_dir(record, &session, &dir)
@@ -8787,9 +8382,6 @@ impl AgentBrowserManager {
 
         self.restore_pending_close_session(browser_id, removed, shutdown_outcome).await?;
 
-        // Failed stream attempts keep their launch marker even after the
-        // taken port allocation is released. Closing the pane retries
-        // verified cleanup of any still-live daemon from those attempts.
         #[cfg(unix)]
         let had_failed_attempts = tokio::task::spawn_blocking({
             let session = session.clone();
@@ -8800,8 +8392,6 @@ impl AgentBrowserManager {
         #[cfg(not(unix))]
         let had_failed_attempts = false;
 
-        // Keep the ownership record if verified teardown failed so the
-        // process-exit sweep can retry stopping the same daemon.
         #[cfg(not(target_os = "macos"))]
         {
             if had_session || had_failed_attempts {
@@ -8825,9 +8415,6 @@ impl AgentBrowserManager {
                 .await;
             }
         }
-        // A daemon can exit between the first ownership check and the peer
-        // close. Retire only the files captured before teardown, and keep
-        // the record if a replacement endpoint or file appeared.
         #[cfg(target_os = "macos")]
         {
             let _ = had_failed_attempts;
@@ -8842,8 +8429,6 @@ impl AgentBrowserManager {
             }
         }
 
-        // Close is best-effort. A failed teardown must not let a later
-        // allocation attach to the daemon whose confirmation is unresolved.
         if let Some(recovery) = recovery {
             let expected = recovery.clone();
             let session_for_check = session.clone();
@@ -9070,8 +8655,6 @@ impl AgentBrowserManager {
         let expected_start = self.sessions.lock().await.get(browser_id).and_then(|entry| entry.pid_start_time);
         let lookup_session = session.to_owned();
         let record_missing = record.is_none();
-        // Process inspection and Unix socket connection can block. Do not
-        // hold up the async executor while checking whether a session exited.
         let departed = tokio::task::spawn_blocking(move || -> Result<Option<&'static str>, String> {
             let reused = expected_start.is_some_and(|start| {
                 process_start_time(expected_pid).is_some_and(|current| current != start)
@@ -9142,12 +8725,6 @@ impl AgentBrowserManager {
         #[cfg(not(windows))]
         self.settle_provisional_session(browser_id, &session, None).await;
 
-        // The per-session lifecycle gate serializes competing starts and
-        // commands for this session. A manager-wide gate would make starts
-        // for unrelated sessions wait after their callers were cancelled.
-        // Re-check running after acquiring that session gate.
-        // A tracked daemon might still have a live browser. Verify its
-        // listener and attachment before deciding whether to reuse it.
         if let Some(port) = self.get_port(browser_id).await {
             let (tracked, mut ready_pid, confirmation_pending) = {
                 let sessions = self.sessions.lock().await;
@@ -9200,8 +8777,6 @@ impl AgentBrowserManager {
                     return Ok(format!("ws://127.0.0.1:{port}"));
                 }
             }
-            // A dead socket or a live daemon without an attached browser
-            // cannot satisfy the stream. Reopen it below.
             self.require_no_pending_confirmation(browser_id).await?;
             self.sessions
                 .lock()
@@ -9218,8 +8793,6 @@ impl AgentBrowserManager {
                 });
         }
 
-        // A previous daemon for this session must be stopped before we assign
-        // a new stream port. Only a verified Codemux-owned daemon is eligible.
         self.require_no_pending_confirmation(browser_id).await?;
         let bin = {
             let session_for_close = session.clone();
@@ -9234,26 +8807,17 @@ impl AgentBrowserManager {
 
         let port = self.allocate_port(browser_id).await?;
 
-        // Launch the daemon, health-probe it, and capture
-        // its PID. Every step here shells out, sleeps, or blocks on a TCP
-        // probe, so the whole sequence runs on a blocking thread under hard
-        // timeouts so it can never stall the async runtime (issue #96).
         let session_after_launch = session.clone();
         let launch_result = tokio::task::spawn_blocking(move || -> Result<(bool, Option<BrowserPidRecord>, BrowserOpenOutcome), String> {
             if std::net::TcpListener::bind(("127.0.0.1", port)).is_err() {
                 return Err(format!("Browser stream port {port} was taken by another process"));
             }
 
-            // Launch browser via CLI. The v0.24.0 Rust daemon auto-starts and
-            // streaming is enabled by default when AGENT_BROWSER_STREAM_PORT is set.
             eprintln!(
                 "[codemux::browser] Starting browser session={} port={}",
                 session, port
             );
 
-            // Send stderr to a per-session log file under ~/.codemux/run/.
-            // Best-effort — if we can't open the log file we fall back to the
-            // inherited stderr so behavior matches the pre-fix baseline.
             let log_path = session_log_path(&session);
             let log_file = log_path.as_deref().and_then(open_session_log);
 
@@ -9262,8 +8826,6 @@ impl AgentBrowserManager {
                 let started = Instant::now();
                 let (record, started_here) = ensure_owned_browser_daemon(&bin, &session, port, OPEN_TIMEOUT)
                     .map_err(|error| format!("Browser daemon startup failed: {error}"))?;
-                // The daemon exists before the CLI issues `open`. Persist
-                // its identity now so failed opens remain visible to teardown.
                 track_browser_daemon_before_command(&session, &bin, &record, started_here)
                     .map_err(|error| format!("Cannot track browser daemon: {error}"))?;
                 let mut argv: Vec<String> = windows_executable_path_args();
@@ -9317,14 +8879,8 @@ impl AgentBrowserManager {
 
             #[cfg(windows)]
             {
-            // Probe the port up to ~5s; only mark
-            // running when we have actual evidence the daemon is alive.
             let port_alive = probe_stream_port(port, 25, Duration::from_millis(200));
 
-            // Capture the daemon's PID. agent-browser writes its PID file
-            // synchronously while initialising, so by the time the probe
-            // succeeds the file should exist. We try once before and once
-            // after to handle either ordering.
             let mut record = track_current_browser_daemon(&session);
             if record.is_none() {
                 std::thread::sleep(Duration::from_millis(100));
@@ -9367,8 +8923,6 @@ impl AgentBrowserManager {
                     });
                     return Err(error);
                 }
-                // The next attempt must choose a fresh port if another
-                // process claimed this allocation before the launch.
                 self.clear_failed_stream_allocation(browser_id, port).await;
                 return Err(error);
             }
@@ -9385,8 +8939,6 @@ impl AgentBrowserManager {
             BrowserAttachment::Inconclusive
         };
         if attachment != BrowserAttachment::Attached {
-            // Keep the verified PID with its allocation so pane close can
-            // retry attachment or teardown, even if the CLI exited first.
             self.sessions.lock().await.entry(browser_id.to_string()).and_modify(|entry| {
                 entry.running = false;
                 entry.browser_ready = false;
@@ -9419,10 +8971,6 @@ impl AgentBrowserManager {
         Ok(format!("ws://127.0.0.1:{port}"))
     }
 
-    /// Update the freshness timestamp on a session. Called from the
-    /// frontend whenever a frame is decoded so an external reaper task
-    /// (or an admin debug command) can tell live sessions from stuck
-    /// ones. No-op if the session was already removed.
     #[allow(dead_code)]
     pub async fn note_frame_seen(&self, session_key: &str) {
         let now = Some(Instant::now());
@@ -9433,24 +8981,11 @@ impl AgentBrowserManager {
             .and_modify(|s| s.last_seen_at = now);
     }
 
-    /// Return the session keys currently tracked in the in-memory map.
-    /// Used by the periodic orphan sweep (issue #126): the sweep only ever
-    /// considers sessions THIS app instance spawned, so it can never kill
-    /// a daemon belonging to another codemux instance.
     pub async fn session_keys(&self) -> Vec<String> {
         self.sessions.lock().await.keys().cloned().collect()
     }
 }
 
-/// Decide which tracked session keys are orphaned `ws-*` sessions.
-/// Only workspace-scoped names (`ws-` prefix) are eligible — user
-/// browser-pane sessions (`browser-NNN`) and the `default` session are
-/// never swept. A key survives if any live workspace still maps to it.
-///
-/// Pure and synchronous on purpose: it takes plain data (no lock guards,
-/// no I/O) so it's trivially unit-testable and callable from the lib.rs
-/// sweep loop without holding either the manager's or the state store's
-/// lock while deciding what to close.
 pub(crate) fn orphaned_ws_sessions(
     tracked_keys: &[String],
     live_names: &std::collections::HashSet<String>,
@@ -9482,8 +9017,6 @@ mod tests {
         }
     }
 
-    /// Keep the renamed test executable beside its DLLs and copy its
-    /// activation manifest, which CI installs under the original EXE name.
     #[cfg(windows)]
     fn windows_agent_browser_fixture_binary() -> WindowsFixtureBinary {
         let executable = std::env::current_exe().unwrap();
@@ -9773,8 +9306,6 @@ mod tests {
         let pid_file = TestBrowserPidFile::unowned(&session);
         let mgr = AgentBrowserManager::new();
         assert!(mgr.run_command(&session, "viewport", serde_json::json!({})).await.is_err());
-        // The ownership check failed before launch, so its provisional flag
-        // must not block a later attempt after the conflicting PID is gone.
         assert!(!mgr.sessions.lock().await.get(&session).unwrap().running);
         let spawn = mgr.spawn(&session).await;
         assert!(spawn.as_ref().is_err_and(|error| error.contains("already used by another process")), "{spawn:?}");
@@ -9962,13 +9493,8 @@ mod tests {
         manager.reconcile_action_attempt(&session, &session, "open", was_running, false, &result).await;
         assert!(!manager.sessions.lock().await.get(&session).unwrap().running);
 
-        // A now-available executable gets a fresh launch attempt. It exits
-        // without publishing a browser control endpoint, which must also
-        // release the provisional state after the direct child is reaped.
         let second_was_running = manager.note_action_start(&session, "open").await;
         assert!(!second_was_running);
-        // Exercise the direct-child exit path after the exact sidecar version
-        // gate, without starting a real daemon or weakening that gate.
         let fixture = tempfile::tempdir().unwrap();
         let source = fixture.path().join("exit_without_control.rs");
         let available = fixture.path().join("agent-browser-exit-fixture.exe");
@@ -10711,7 +10237,6 @@ mod tests {
         std::fs::write(&pid_path, pid.to_string()).unwrap();
         write_browser_pid_record(&record_path, &record).unwrap();
         let ephemeral = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        // The daemon uses fs::write, which can inherit a broader legacy ACL.
         std::fs::write(&port_path, ephemeral.local_addr().unwrap().port().to_string()).unwrap();
         let acl = std::process::Command::new("icacls")
             .arg(&port_path).args(["/grant", "*S-1-5-32-545:R"])
@@ -10909,20 +10434,11 @@ mod tests {
         assert!(require_owned_browser_session_in(session, temp.path()).is_ok());
     }
 
-    // ── External-process timeout guard (issue #96) ───────────────────
-    //
-    // These exercise the hard-timeout wrappers with OS built-ins
-    // (`sh`/`cmd`/`sleep`/`ping`) so they stay hermetic — no agent-browser
-    // binary required. The whole point of the feature is that a wedged
-    // child is killed, so a broken implementation fails fast (or trips the
-    // assertion), it does not hang the suite.
-
     #[test]
     fn action_timeout_open_and_wait_get_long_ceiling() {
         assert_eq!(action_timeout("open"), OPEN_TIMEOUT);
         assert_eq!(action_timeout("open_url"), OPEN_TIMEOUT);
         assert_eq!(action_timeout("wait"), OPEN_TIMEOUT);
-        // Snappy already-connected DOM actions get the shorter ceiling.
         assert_eq!(action_timeout("click"), ACTION_TIMEOUT);
         assert_eq!(action_timeout("screenshot"), ACTION_TIMEOUT);
         assert_eq!(action_timeout("snapshot"), ACTION_TIMEOUT);
@@ -10949,8 +10465,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn output_capture_with_timeout_kills_wedged_child_fast() {
-        // A 30s sleeper bounded to 300ms must return promptly with
-        // TimedOut — proving the child was killed, not waited out.
         let mut cmd = std::process::Command::new("sh");
         cmd.args(["-c", "sleep 30"]);
         let start = Instant::now();
@@ -11071,9 +10585,6 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn output_capture_with_timeout_kills_wedged_child_fast_windows() {
-        // `ping -n 30 127.0.0.1` sleeps ~29s; bound it to 500ms. This is
-        // the exact failure shape that hung `cargo test` on the Windows CI
-        // image before the timeout guard.
         let mut cmd = std::process::Command::new("cmd");
         cmd.args(["/C", "ping -n 30 127.0.0.1"]);
         let start = Instant::now();
@@ -11265,7 +10776,6 @@ mod tests {
         stream.preset_navigation.as_mut().unwrap().phase = PresetNavigationPhase::Completed;
         assert_eq!(begin_preset_navigation(&mut stream, identity, true), Some(BrowserPresetNavigationStatus::Completed));
 
-        // A replacement can reuse the port, but not its verified generation.
         let replacement = BrowserStreamIdentity { generation: 2, ..identity };
         assert_eq!(begin_preset_navigation(&mut stream, replacement, false), None);
         assert_eq!(stream.preset_navigation.as_ref().unwrap().identity, replacement);
@@ -11274,8 +10784,6 @@ mod tests {
         assert_eq!(begin_preset_navigation(&mut stream, same_process_new_generation, false), Some(BrowserPresetNavigationStatus::Failed));
         assert_eq!(begin_preset_navigation(&mut stream, same_process_new_generation, true), None);
 
-        // If the failed command left a replacement daemon at the same port,
-        // its first preset open must not inherit the old daemon's failure.
         let replaced_during_open = BrowserStreamIdentity {
             pid: 42, start_time: 200, generation: 4, ..same_process_new_generation
         };
@@ -11287,8 +10795,6 @@ mod tests {
         assert_eq!(stream.preset_navigation.as_ref().unwrap().identity, same_process_new_generation);
         assert_eq!(begin_preset_navigation(&mut stream, replaced_during_open, false), None);
 
-        // A successful open with an unknown command peer must not be
-        // replayed automatically, even after verifying a replacement.
         stream.preset_navigation = Some(PresetNavigationAttempt {
             identity: same_process_new_generation,
             phase: PresetNavigationPhase::FailedAmbiguous,
@@ -11319,8 +10825,6 @@ mod tests {
             assert!(settle_preset_navigation(stream, identity, Some(identity), phase, None));
         }
         let unresolved = manager.sessions.lock().await.get(&session).unwrap().preset_navigation.clone().unwrap();
-        // A status read cannot claim verification. Explicit retry rechecks
-        // the same daemon and caches completion for later remounts.
         assert_eq!(manager.preset_navigation_status(&session).await.unwrap(), None);
         assert_eq!(manager.ensure_preset_navigation(&session, "https://example.com".into(), true).await.unwrap(),
             BrowserPresetNavigationStatus::Completed);
@@ -11329,8 +10833,6 @@ mod tests {
 
         let mut sessions = manager.sessions.lock().await;
         let stream = sessions.get_mut(&session).unwrap();
-        // A newly verified daemon can perform its own first open, even if
-        // the previous completed command never passed its final probe.
         let new_generation = BrowserStreamIdentity { generation: identity.generation.wrapping_add(1), ..identity };
         stream.preset_navigation = Some(PresetNavigationAttempt {
             identity,
@@ -11360,14 +10862,10 @@ mod tests {
         let original = test_browser_record(identity.pid, identity.start_time, "a".repeat(32));
         let replacement = test_browser_record(42, 200, "a".repeat(32));
 
-        // This guard runs after Windows selects a daemon but before the
-        // private relay and CLI can send the preset command.
         assert!(require_preset_dispatch_record(Some(identity), identity.port, &original).is_ok());
         assert!(require_preset_dispatch_record(Some(identity), identity.port, &replacement).is_err());
         assert!(require_preset_dispatch_record(Some(identity), identity.port + 1, &original).is_err());
 
-        // A different daemon discovered only after the original command
-        // returns must not inherit the original command's completion.
         let later = BrowserStreamIdentity {
             pid: replacement.pid,
             start_time: replacement.start_time,
@@ -11392,8 +10890,6 @@ mod tests {
             ..original
         };
 
-        // The Unix CLI can select and open the replacement after the pane's
-        // precheck. If the final probe fails, its command peer is unknown.
         let (phase, response) = classify_completed_preset_verification(
             original, Err("transient listener lookup".into()), false,
         );
@@ -11475,8 +10971,6 @@ mod tests {
         );
         let prompt_id = pending.details.id.clone().unwrap();
 
-        // The pane verified the original, but the unbound Unix CLI selected
-        // the replacement and returned a pending approval for its open.
         {
             let mut sessions = manager.sessions.lock().await;
             let stream = sessions.get_mut(&session).unwrap();
@@ -11533,7 +11027,6 @@ mod tests {
         ).await.unwrap_err().contains("confirmation outcome is uncertain"));
         assert!(!manager.sessions.lock().await.get(&session).unwrap().browser_ready);
 
-        // Even a stale readiness write cannot publish the old capability.
         manager.sessions.lock().await.get_mut(&session).unwrap().browser_ready = true;
         assert!(manager.verified_stream_identity(&session).await.is_err());
         assert!(manager.verified_stream_identity_for_port(identity.port).await.is_none());
@@ -11550,8 +11043,6 @@ mod tests {
             .await.unwrap_err().contains("confirmation outcome is uncertain"));
 
         assert!(manager.close_locked(&session).await.unwrap_err().contains("recovery"));
-        // Unit-test close skips process shutdown. A still-live daemon cannot
-        // qualify as recovery, even after its session allocation is removed.
         assert!(manager.confirmation_recovery_required.lock().unwrap().contains_key(&session));
         assert!(manager.verified_stream_identity_for_port(identity.port).await.is_none());
         assert!(manager.subscribe_active_stream(identity).await.is_none());
@@ -11648,8 +11139,6 @@ mod tests {
         assert!(manager.close_locked(&session).await.unwrap_err().contains("recovery"));
         assert!(record_path.exists(), "an unverified close must retain the owner record");
 
-        // Test builds skip process shutdown. The retained record can release
-        // unpinned recovery once it belongs to this app and its PID has gone.
         write_browser_pid_record(&record_path, &record).unwrap();
         manager.close_locked(&session).await.unwrap();
         assert!(!manager.confirmation_recovery_required.lock().unwrap().contains_key(&session));
@@ -11758,7 +11247,6 @@ mod tests {
             .contains("close --json --session"));
         assert!(manager.confirmation_recovery_required.lock().unwrap().contains_key(&session));
 
-        // An already parked action must not receive a second close command.
         std::fs::remove_file(temp.path().join("agent-browser.called")).unwrap();
         let (manager, session, record, host_id) = preset_pending_fixture().await;
         *manager.test_browser_binary.lock().unwrap() = Some(launcher.to_string_lossy().into_owned());
@@ -12321,8 +11809,6 @@ mod tests {
             ..original
         };
 
-        // The unbound CLI may have sent the open to the replacement before
-        // timing out. No pending prompt or command reply reached the manager.
         let (phase, status, prompt_id) = classify_preset_noncompleted_outcome(None, None, false).unwrap();
         assert_eq!(phase, PresetNavigationPhase::FailedAmbiguous);
         assert_eq!(status, BrowserPresetNavigationStatus::Failed);
@@ -12360,8 +11846,6 @@ mod tests {
         manager.allow_test_stream_session(&session, old_port).await;
         let original = manager.verified_stream_identity(&session).await.unwrap();
 
-        // An unbound Unix open may have reached a daemon before its reply was
-        // lost. The old daemon then exits, so startup retires its port.
         let (phase, response) = classify_completed_preset_verification(
             original, Err("lost preset reply".into()), false,
         );
@@ -12393,7 +11877,6 @@ mod tests {
         }
         assert_eq!(manager.preset_navigation_status(&session).await.unwrap(),
             Some(BrowserPresetNavigationStatus::Failed));
-        // This returns the guarded result before invoking the CLI a second time.
         assert_eq!(manager.ensure_preset_navigation(&session, "https://example.com".into(), false).await.unwrap(),
             BrowserPresetNavigationStatus::Failed);
 
@@ -12605,8 +12088,6 @@ mod tests {
         assert_eq!(manager.preset_navigation_status(&session).await.unwrap(),
             Some(BrowserPresetNavigationStatus::Failed));
 
-        // The daemon exits and the stream gets a new port. The approved open
-        // may have run before its reply was lost, so reconnect cannot repeat it.
         manager.clear_stale_running_stream_allocation(&session, old_port).await;
         manager.next_port.store(old_port.saturating_add(1), Ordering::Relaxed);
         let new_port = manager.allocate_port(&session).await.unwrap();
@@ -12725,7 +12206,6 @@ mod tests {
         });
         manager.allow_test_stream_port(identity.port).await;
 
-        // An automation worker holds this gate during a long open/wait.
         let command = browser_lifecycle_gate(&session).lock_owned().await;
         let observed = tokio::time::timeout(
             Duration::from_secs(1),
@@ -12942,7 +12422,6 @@ mod tests {
         std::fs::write(&pid_path, record.pid.to_string()).unwrap();
         write_session_pid(&session, &record).unwrap();
 
-        // The CLI can report close success before the daemon has exited.
         retire_exited_provisional_browser_files(&session);
         assert_eq!(read_daemon_pid_file(&pid_path), Some(record.pid));
         assert_eq!(read_browser_pid_record(&record_path), Some(record.clone()));
@@ -12954,9 +12433,6 @@ mod tests {
         assert!(!record_path.exists());
     }
 
-    /// Drives `close` through the automation handler: a CLI that reports
-    /// success before its daemon exits must leave the ownership record, and a
-    /// later open must work once the old PID belongs to an unrelated process.
     #[cfg(target_os = "linux")]
     #[test]
     fn automation_close_handler_keeps_record_until_exit_and_reopens_after_pid_reuse() {
@@ -12972,7 +12448,6 @@ mod tests {
         std::fs::write(&pid_path, record.pid.to_string()).unwrap();
         write_session_pid(&session, &record).unwrap();
 
-        // The CLI records which daemon Codemux named, then reports success.
         let peers = temp.path().join("peers");
         let staged = temp.path().join("cli.tmp");
         std::fs::write(&staged, format!(
@@ -12995,7 +12470,6 @@ mod tests {
 
         daemon.kill().unwrap();
         daemon.wait().unwrap();
-        // The old daemon PID now names an unrelated live process.
         let reused = std::process::id();
         let reused_start = process_start_time(reused).unwrap();
         std::fs::write(&pid_path, reused.to_string()).unwrap();
@@ -13175,7 +12649,6 @@ mod tests {
             assert!(result.is_err(), "{action} {key}");
         }
 
-        // Free text keeps its exact value and sits where the CLI reads data.
         let fill = argv("fill", serde_json::json!({"selector": "#q", "value": "--json"})).unwrap();
         assert_eq!(fill, ["fill", "--session", "s", "#q", "--", "--json"]);
         let typed = argv("type_text", serde_json::json!({"text": "-v"})).unwrap();
@@ -13214,8 +12687,6 @@ mod tests {
 
     #[tokio::test]
     async fn generated_dotted_workspace_session_is_accepted() {
-        // The shape `state::stable_browser_session_name` gives "/workspaces/app.v2".
-        // This module is also compiled by the browser benchmark, without `state`.
         let session = "ws-app-v2-0123abcd";
         validate_session_name(session).unwrap();
         let manager = AgentBrowserManager::new();
@@ -13244,16 +12715,12 @@ mod tests {
     fn build_command_viewport_argv() {
         for (params, expected) in [
             (serde_json::json!({"width": 800, "height": 600}), "set viewport 800 600 --session"),
-            // Pre-preset callers (BrowserPane's ResizeObserver, old socket
-            // clients) send scale=1.0; it is omitted to keep argv unchanged.
             (serde_json::json!({"width": 800, "height": 600, "scale": 1.0}), "set viewport 800 600 --session"),
             // Retina DPR must be the 3rd positional arg or agent-browser only
             // resizes the box.
             (serde_json::json!({"width": 390, "height": 844, "scale": 3.0}), "set viewport 390 844 3 --session"),
-            // Preset names (CLI / MCP path) resolve via browser_viewport::parse_spec.
             (serde_json::json!({"preset": "mobile"}), "set viewport 390 844 3 --session"),
             (serde_json::json!({"preset": "reset"}), "set viewport 1280 800 --session"),
-            // Unknown presets fall back to defaults rather than fail mid-stream.
             (serde_json::json!({"preset": "iphone-99-pro-max-ultra"}), "set viewport 1280 720 --session"),
         ] {
             let cmd = build_action_args_for_test("s", "viewport", &params).unwrap();
@@ -13293,15 +12760,6 @@ mod tests {
         .unwrap();
         assert_eq!(groups.len(), 1, "open already waits for load");
 
-        // `windows_executable_path_args()` may prepend a global
-        // `--executable-path <path>` pair when Chrome / Brave / Edge is
-        // detected. The GitHub `windows-latest` runner ships Edge, so on
-        // CI this is always the case; on a developer box without any
-        // supported browser installed it's empty. The contract is: any
-        // global flags must precede the `open` subcommand, otherwise clap
-        // rejects them and agent-browser exits silently (the runtime bug
-        // the argv-position fix originally addressed). Assert both that
-        // `open` is present and that any `--executable-path` precedes it.
         let argv = &groups[0];
         let open_pos = argv
             .iter()
@@ -13452,29 +12910,18 @@ mod tests {
         drop(blocker);
     }
 
-    /// Regression test for the open→close→open gap: the agent-facing
-    /// "close" runs through run_command (not close()), so the session entry
-    /// used to keep running = true after a close. The second open then
-    /// skipped the fresh-launch default-viewport apply even though it booted
-    /// a brand-new daemon. Locks in the state transitions via the helpers
-    /// run_command itself calls, without shelling out to agent-browser.
     #[tokio::test]
     async fn close_resets_running_so_reopen_reapplies_default_viewport() {
         let mgr = AgentBrowserManager::new();
         mgr.allocate_port("ws-reopen").await.unwrap();
 
-        // First command on a fresh daemon: not yet running → default
-        // viewport would be applied.
         assert!(!mgr.note_action_start("ws-reopen", "open").await);
-        // Second command on the running daemon: no re-apply.
         assert!(mgr.note_action_start("ws-reopen", "open").await);
-        // Close sees a running daemon and must NOT flip the flag itself.
         assert!(mgr.note_action_start("ws-reopen", "close").await);
         assert!(
             mgr.note_action_start("ws-reopen", "close").await,
             "close must only read the running flag, not modify it",
         );
-        // After the close action completes, state resets...
         mgr.note_close_finished("ws-reopen").await;
         {
             let sessions = mgr.sessions.lock().await;
@@ -13482,21 +12929,16 @@ mod tests {
             assert!(!s.running);
             assert!(s.pid.is_none());
         }
-        // ...so the next open counts as a fresh daemon again and the
-        // default viewport would be re-applied.
         assert!(!mgr.note_action_start("ws-reopen", "open").await);
     }
 
     #[tokio::test]
     async fn close_releases_session() {
-        // An unstarted session must still leave the map, or leaked entries
-        // pin ports forever.
         let mgr = AgentBrowserManager::new();
         let p = mgr.allocate_port("ws-close-test").await.unwrap();
         assert!(mgr.get_port("ws-close-test").await.is_some());
         let _ = mgr.close("ws-close-test").await;
         assert!(mgr.get_port("ws-close-test").await.is_none(), "Session should be removed after close");
-        // Port range still works after release
         let p2 = mgr.allocate_port("ws-close-test-2").await.unwrap();
         assert!(p2 >= DEFAULT_STREAM_PORT && p2 <= MAX_STREAM_PORT);
         assert_ne!(p, p2, "New allocation should skip the (possibly still in-use) released port");
@@ -13544,15 +12986,6 @@ mod tests {
         }
     }
 
-    // ── Browser stream lifecycle regression tests ──
-    //
-    // These tests target only behavior that lives entirely in this
-    // module: pure helpers and the manager's public surface. The
-    // daemon-spawning paths (start_stream/spawn) are exercised in the
-    // existing manual-smoke flow and intentionally not unit-tested
-    // here — they would require staging an agent-browser binary inside
-    // CI's sandbox, which is out of scope.
-
     /// The Windows process-tree fallback must never target PID 0.
     #[cfg(windows)]
     #[test]
@@ -13568,50 +13001,25 @@ mod tests {
         assert!(!pid_alive(0));
     }
 
-    /// `probe_stream_port` returns true when there is a live TCP
-    /// listener on the port. We bind a `TcpListener` ourselves so the
-    /// test is self-contained and does not depend on agent-browser
-    /// running.
     #[test]
     fn probe_stream_port_succeeds_against_live_listener() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().unwrap().port();
-        // One attempt is enough — localhost handshake completes well
-        // under the 500ms connect timeout baked into the helper.
         assert!(probe_stream_port(port, 1, Duration::from_millis(0)));
         drop(listener);
     }
 
-    /// `probe_stream_port` returns false (not panic, not loop forever)
-    /// when no one is listening. Use port 1 — IANA-reserved, root-only
-    /// to bind on Unix, and free in CI containers, so we get a
-    /// reliable ECONNREFUSED.
     #[test]
     fn probe_stream_port_fails_when_nothing_is_listening() {
-        // Probe port 1 (IANA-reserved tcpmux, root-only to bind on Unix
-        // and unused in CI containers) for a reliable ECONNREFUSED. The
-        // earlier bind-an-ephemeral-port-then-drop-it approach was flaky
-        // under parallel test load: a merely-bound-then-dropped listener
-        // has no TIME_WAIT, so the OS could immediately hand the freed
-        // port to a concurrent test binding `127.0.0.1:0`, making the
-        // probe connect and this assertion fail. Port 1 is never bound
-        // by any test, so nothing races us.
         assert!(!probe_stream_port(1, 2, Duration::from_millis(10)));
     }
 
-    /// `allocate_port` must reject a port that something else is already
-    /// binding. We bind 9223
-    /// ourselves before the manager wakes up and assert the manager
-    /// hands out 9224+ instead.
     #[tokio::test]
     async fn allocate_port_skips_bound_ports() {
         // Bind the lowest port in the manager's range so the manager
         // is forced to skip past it. If the bind-test regresses to
         // Windows-only, this test fails on Linux/macOS.
         let blocker = std::net::TcpListener::bind(("127.0.0.1", DEFAULT_STREAM_PORT));
-        // If 9223 happens to be unavailable on the test host (another
-        // codemux instance running), skip the assertion rather than
-        // failing — the test is opportunistic.
         let Ok(blocker) = blocker else {
             eprintln!(
                 "[test] could not bind {DEFAULT_STREAM_PORT} — skipping allocate_port_skips_bound_ports"
@@ -13627,10 +13035,6 @@ mod tests {
         drop(blocker);
     }
 
-    /// Allocate, close, allocate, close — repeated 30 times — must
-    /// never exhaust the 9223–9299 range as long as no daemon
-    /// genuinely holds the port. Guards against the leak where an
-    /// alias was kept under a second key after `close()`.
     #[tokio::test]
     async fn many_allocate_close_cycles_do_not_exhaust_range() {
         let mgr = AgentBrowserManager::new();
@@ -13649,16 +13053,12 @@ mod tests {
         }
     }
 
-    /// `note_frame_seen` updates `last_seen_at` only for an existing
-    /// session and is a no-op for unknown keys (so the frontend can
-    /// fire-and-forget without races at teardown).
     #[tokio::test]
     async fn note_frame_seen_updates_only_tracked_sessions() {
         let mgr = AgentBrowserManager::new();
         mgr.note_frame_seen("ws-never-allocated").await;
         assert!(mgr.get_port("ws-never-allocated").await.is_none(), "must not insert");
         let _ = mgr.allocate_port("ws-frame-tracked").await.unwrap();
-        // Before: last_seen_at = None.
         let before = mgr
             .sessions
             .lock()
@@ -13679,13 +13079,8 @@ mod tests {
         );
     }
 
-    /// `session_pid_path` returns a path under the private record dir when
-    /// `HOME` is set. Sanity-check the layout so the safe-adoption
-    /// path can find files written here.
     #[test]
     fn session_pid_path_lives_under_run_dir() {
-        // Skip the test in environments where dirs::home_dir() can't
-        // resolve a home — CI sandboxes occasionally lack one.
         let Some(_home) = dirs::home_dir() else {
             eprintln!("[test] no home dir — skipping session_pid_path layout check");
             return;
@@ -14000,8 +13395,6 @@ mod tests {
         write_browser_pid_record(&record_path, &record).unwrap();
         assert_eq!(read_browser_pid_record(&record_path), Some(record));
 
-        // The caller has already verified the root process identity; here
-        // the listener owner must not masquerade as a d/ endpoint.
         assert_eq!(select_verified_legacy_browser_dir(
             temp.path(), &current, &session, &current.join(format!("{session}.pid")), false, pid,
         ), Some(temp.path().to_path_buf()));
@@ -14571,9 +13964,6 @@ mod tests {
     /// reconciliation path can actually use what we wrote.
     #[test]
     fn pid_file_round_trip_via_write_session_pid() {
-        // We write to the private codemux-records directory and read
-        // via session_pid_path (NOT the agent-browser-CLI's own PID
-        // file). Use a unique name so parallel test runs don't collide.
         let name = format!("ws-roundtrip-{}", std::process::id());
         let first = test_browser_record(12345, 100, "a".repeat(32));
         write_session_pid(&name, &first).unwrap();
@@ -14614,8 +14004,6 @@ mod tests {
     fn browser_process_identity_requires_session_token_and_start_time() {
         let temp = tempfile::tempdir().unwrap();
         let binary = temp.path().join("agent-browser");
-        // Some coreutils binaries dispatch by argv[0] and exit when copied
-        // under a different name, so keep a shell process alive instead.
         std::fs::copy(which::which("bash").unwrap(), &binary).unwrap();
         let session = "browser-identity-test";
         let token = "a".repeat(32);
@@ -15104,8 +14492,6 @@ mod tests {
         for connection in listener.incoming() {
             let Ok(mut stream) = connection else { continue };
             let mut request = String::new();
-            // Readiness probes connect and close at once; a reset or an empty
-            // read is not a request.
             if std::io::BufReader::new(&stream).read_line(&mut request).is_err() || request.is_empty() {
                 continue;
             }
@@ -15121,8 +14507,6 @@ mod tests {
         }
     }
 
-    /// Every Unix CLI command names the daemon its bytes may reach: this
-    /// app's verified daemon by PID and native start, otherwise `spawn`.
     #[cfg(target_os = "linux")]
     #[test]
     fn unix_cli_commands_name_only_the_verified_daemon_peer() {
@@ -15180,7 +14564,6 @@ mod tests {
             assert_eq!(peer_of(&command), Some(format!("{}:{start_time}", daemon.0.id())));
         }
 
-        // A live PID without this app's daemon markers is never named.
         std::fs::write(&staged, std::process::id().to_string()).unwrap();
         std::fs::rename(&staged, &pid_path).unwrap();
         let command = browser_action_command("/bin/false", &argv, &session, 9223).unwrap();
@@ -15324,20 +14707,13 @@ mod tests {
         assert!(daemon.0.try_wait().unwrap().is_none(), "unconfirmed close terminated the daemon");
         assert_eq!(read_browser_pid_record(&record_path), Some(record.clone()));
 
-        // A verified peer that accepted close remains ambiguous even if its
-        // version file disappears before the retry.
         std::fs::remove_file(&version_path).unwrap();
         assert_eq!(stop_owned_browser_daemon(&session, &record, ""), BrowserDaemonStopOutcome::Unconfirmed);
         assert_eq!(std::fs::read_to_string(&marker).unwrap().lines().count(), 2);
         assert!(daemon.0.try_wait().unwrap().is_none());
         assert_eq!(read_browser_pid_record(&record_path), Some(record.clone()));
 
-        // A versioned daemon remains protected even when its control path
-        // disappears. With neither a version nor a peer, the stale fallback
-        // can still stop the verified process.
         std::fs::remove_file(&socket).unwrap();
-        // Earlier pipe-capable builds own the same cleanup lease, so a daemon
-        // left running across an upgrade is protected too; `.1` is not.
         for version in MANAGED_CLEANUP_BROWSER_VERSIONS {
             std::fs::write(&version_path, version).unwrap();
             assert_eq!(stop_owned_browser_daemon(&session, &record, ""), BrowserDaemonStopOutcome::Unconfirmed,
@@ -15626,7 +15002,6 @@ mod tests {
         assert!(path.exists());
     }
 
-    /// Explains which check rejected a legacy daemon, for assertion messages.
     #[cfg(unix)]
     fn legacy_close_diagnostics(record: &BrowserPidRecord, session: &str) -> String {
         use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
@@ -15666,13 +15041,9 @@ mod tests {
         let staged = dir.join(format!("{session}.pid.tmp"));
         std::fs::write(&staged, std::process::id().to_string()).unwrap();
         std::fs::rename(&staged, dir.join(format!("{session}.pid"))).unwrap();
-        // The test kills this process once it has classified it.
         std::thread::sleep(Duration::from_secs(60));
     }
 
-    /// A daemon from the pre-auth build (no listener secret) is classified for
-    /// the migration-only close once its previous app has exited, and only
-    /// then; one with a secret still needs that token.
     #[cfg(unix)]
     #[test]
     fn verified_legacy_daemon_without_a_secret_is_classified_for_migration_close() {
@@ -15717,8 +15088,6 @@ mod tests {
             let pid_path = dir.join(format!("{session}.pid"));
             let started = Instant::now();
             while read_daemon_pid_file(&pid_path) != Some(daemon.0.id()) || UnixStream::connect(&socket).is_err() {
-                // Starting the fixture re-runs the test harness, which is slow
-                // on a loaded runner.
                 assert!(started.elapsed() < Duration::from_secs(30), "legacy fixture did not listen");
                 std::thread::sleep(Duration::from_millis(25));
             }
@@ -15925,9 +15294,6 @@ mod tests {
         assert!(!pid_path.exists(), "fixture published its PID before rollback");
 
         std::fs::write(&release, b"go").unwrap();
-        // Unlike a detached daemon, this fixture is our direct child. Reap it
-        // while rollback waits for process exit, so macOS can confirm exit
-        // before the inode-guarded cleanup runs.
         let status = std::thread::scope(|scope| {
             let rollback = scope.spawn(|| rollback_failed_unix_stream_open(&session, None, &attempt));
             let started = Instant::now();
@@ -15991,8 +15357,6 @@ mod tests {
         std::fs::write(&pid_path, record.pid.to_string()).unwrap();
         let replacement = UnixListener::bind(&socket_path).unwrap();
 
-        // The old CLI would resolve the replaced socket after validating the
-        // daemon. A marker also catches attempts to invoke that CLI at all.
         let marker = temp.path().join("close-called");
         let cli = temp.path().join("agent-browser-close-marker");
         std::fs::write(&cli, format!("#!/bin/sh\nprintf called > {}\n", shell_quote(marker.to_str().unwrap()))).unwrap();
@@ -16154,8 +15518,6 @@ mod tests {
         };
         write_session_pid(&session, &record).unwrap();
         assert!(!previous_app_has_exited(&record));
-        // A locally recorded PID does not authorize this pane to close a
-        // daemon that still belongs to another app instance.
         assert!(shutdown_record_owned_by_this_app(&session, Some(daemon.id())).is_none());
         assert!(daemon.try_wait().unwrap().is_none(), "pane shutdown targeted the foreign daemon");
 
@@ -16278,8 +15640,6 @@ mod tests {
         let manager = AgentBrowserManager::new();
         manager.allocate_port(&session).await.unwrap();
         assert!(!manager.note_action_start(&session, "get_styles").await);
-        // JSON error output is still returned to the caller, but its failed
-        // process status cannot establish that a browser attached.
         assert!(browser_action_has_usable_output(false, r#"{"error":"browser launch failed"}"#));
         let result = Ok((BrowserAutomationResult {
             request_id: "failed-json".into(),
@@ -16474,8 +15834,6 @@ mod tests {
             entry.pending_confirmation = Some(pending);
         }
 
-        // The initial capture used nearly all of the caller's 95-second
-        // budget, but the daemon's 60-second confirmation has just begun.
         let started_at = Instant::now() - (SCREENSHOT_TOTAL_TIMEOUT - Duration::from_millis(300));
         let wait = manager.register_pending_screenshot(
             &session, "slow-capture".into(), started_at, Duration::from_millis(20),
@@ -17028,8 +16386,6 @@ mod tests {
         assert!(retry.unwrap_err().contains("confirmation is pending"));
         assert!(manager.sessions.lock().await.get(&session).unwrap().confirmation_pending);
 
-        // A temporary failure to read this daemon's PID must not let spawn
-        // send another open and overwrite the pending request.
         std::fs::remove_file(&daemon_pid_path).unwrap();
         let uncertain = manager.spawn(&session).await.unwrap_err();
         assert!(uncertain.contains("confirmation is pending"));
@@ -17478,8 +16834,6 @@ mod tests {
         ).await.unwrap();
         let prompt = manager.pending_confirmation(&session).await.unwrap().unwrap();
 
-        // Even a direct stale-allocation request must not discard a parked
-        // action or its original screenshot caller.
         manager.clear_stale_running_stream_allocation(&session, port).await;
         assert_eq!(manager.get_port(&session).await, Some(port));
         assert_eq!(manager.pending_confirmation(&session).await.unwrap().unwrap().id, prompt.id);
@@ -18248,8 +17602,6 @@ mod tests {
         );
         let daemon_pid_path = run_dir_for_session(&session).unwrap().join(format!("{session}.pid"));
         std::fs::write(&daemon_pid_path, daemon.id().to_string()).unwrap();
-        // Another process wins the selected port after the bind check. The
-        // sidecar can still report a successful open on a fallback port.
         let other_listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = other_listener.local_addr().unwrap().port();
         let result = verify_unix_stream_after_open(&session, port, None, &attempt);
@@ -18290,9 +17642,6 @@ mod tests {
         clear_session_pid(&session);
     }
 
-    /// A live browser process with an unreadable environment makes every
-    /// marker scan inconclusive, so tests that expect a retirement must not
-    /// overlap the test that starts such a process.
     #[cfg(unix)]
     static MARKER_SCAN_FIXTURES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -18303,8 +17652,6 @@ mod tests {
         let session = format!("browser-settled-quarantine-{}", uuid::Uuid::new_v4().simple());
         let never_launched = uuid::Uuid::new_v4().simple().to_string();
         let live = uuid::Uuid::new_v4().simple().to_string();
-        // A launcher-like process that does not look like a daemon keeps its
-        // marker; an attempt with no process left is settled.
         let mut launcher = std::process::Command::new("sleep")
             .arg("30")
             .env("CODEMUX_BROWSER_OWNER", browser_owner_token())
@@ -18331,17 +17678,12 @@ mod tests {
         assert!(failed_stream_attempts().lock().unwrap().get(&session).is_none());
     }
 
-    /// sysinfo reports an unreadable environment as empty. A live launcher
-    /// whose environment cannot be read must keep its quarantine marker.
     #[cfg(target_os = "linux")]
     #[test]
     fn close_keeps_failed_stream_marker_when_process_environment_is_unreadable() {
         let _scan = MARKER_SCAN_FIXTURES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let session = format!("browser-unreadable-env-{}", uuid::Uuid::new_v4().simple());
         let attempt = uuid::Uuid::new_v4().simple().to_string();
-        // A non-dumpable process's /proc environ is owned by root, so this
-        // user's inspection of the launcher fails while it keeps running. The
-        // link gives it the launcher's process name.
         let temp = tempfile::tempdir().unwrap();
         let python = temp.path().join("agent-browser");
         std::os::unix::fs::symlink(which::which("python3").unwrap(), &python).unwrap();
@@ -18386,8 +17728,6 @@ mod tests {
         let port = manager.allocate_port(&session).await.unwrap();
         manager.clear_failed_stream_allocation(&session, port).await;
         assert!(manager.get_port(&session).await.is_none());
-        // Rollback could not confirm exit, so only the launch marker remains
-        // after its occupied port allocation was released.
         mark_failed_stream_attempt(&session, &attempt);
 
         manager.close(&session).await.unwrap();
@@ -18467,8 +17807,6 @@ mod tests {
             std::fs::write(path_for_writer, pid.to_string()).unwrap();
         });
 
-        // This is the failed start_stream branch: rollback initially sees no
-        // PID, then the detached daemon publishes it after the CLI is gone.
         assert!(!daemon_pid_path.exists());
         rollback_failed_unix_stream_open(&session, None, &attempt);
         writer.join().unwrap();
@@ -18523,8 +17861,6 @@ mod tests {
             "queued command entered while rollback could still stop its daemon"
         );
 
-        // The daemon appears after the failed launcher has started rollback.
-        // The waiting command must not run until this exact attempt is dead.
         let (_temp, mut daemon, _record) = browser_identity_fixture_with_attempt(
             &session, browser_owner_token(), Some(&daemon_attempt),
         );
@@ -18650,16 +17986,8 @@ mod tests {
         child.wait().unwrap();
     }
 
-    // ── Periodic orphan sweep helper (issue #126) ─────────────────────
-    //
-    // `orphaned_ws_sessions` is the pure decision function behind the
-    // background sweep in lib.rs. These tests pin its contract without
-    // needing the async manager, a real daemon, or app state.
-
     #[test]
     fn orphaned_ws_sessions_sweeps_only_dead_workspace_sessions() {
-        // User browser panes and the default session are never
-        // workspace-scoped, so they survive even when absent from `live`.
         let tracked = ["ws-live", "ws-orphan", "browser-7", "default"].map(String::from).to_vec();
         let live: std::collections::HashSet<String> = ["ws-live".to_string()].into_iter().collect();
         assert_eq!(orphaned_ws_sessions(&tracked, &live), vec!["ws-orphan".to_string()]);

@@ -1,11 +1,3 @@
-//! HTTP intake for webhook automations, merged into the Remote access
-//! listener (`web_remote::server::router`).
-//!
-//! `POST /hooks/automations/:webhook_id/:token` needs no paired-browser
-//! session: the URL token, plus the optional signature, is the credential.
-//! Everything past the HTTP shape is `webhook::accept_delivery`. The route
-//! answers as soon as the run is recorded and never waits for the agent.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,21 +17,13 @@ use crate::web_remote::ListenerLife;
 
 use super::webhook::{DeliveryRejection, WebhookRequest, MAX_WEBHOOK_BODY_BYTES};
 
-/// Requests one listener handles at once, from reading the body through
-/// validation. Extra requests are refused before their bodies are read, so
-/// at most this many bodies (each up to `MAX_WEBHOOK_BODY_BYTES`) are held in
-/// memory and at most this many validations (database lock, key-file read)
-/// occupy the blocking pool. Nothing queues.
 const MAX_IN_FLIGHT: usize = 8;
 
-/// How long an admitted sender may take to finish uploading its body.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
 struct Admission(Arc<Semaphore>);
 
-/// Path prefix of webhook URLs; the full path is
-/// `{WEBHOOK_PATH_PREFIX}/<webhook_id>/<token>`.
 pub const WEBHOOK_PATH_PREFIX: &str = "/hooks/automations";
 
 pub fn router<R: Runtime>() -> Router<AppHandle<R>> {
@@ -65,14 +49,9 @@ async fn receive<R: Runtime>(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    // Without a live listener (stopped, rebound, or a router built without
-    // one) nothing may run.
     let Some(Extension(life)) = life.filter(|Extension(life)| life.live()) else {
         return listener_gone();
     };
-    // Admit before reading the body, and refuse rather than queue, so a
-    // flood of uploads (no valid token needed to send one) cannot pile up
-    // buffered bodies. The slot is held until validation finishes.
     let Ok(slot) = slots.try_acquire_owned() else {
         let mut response = respond(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -108,12 +87,8 @@ async fn receive<R: Runtime>(
             .filter_map(|(name, value)| Some((name.as_str(), value.to_str().ok()?))),
         body.to_vec(),
     );
-    // The slot moves into the blocking task, so a sender that disconnects
-    // cannot free it while the work is still running.
     let dispatched = tauri::async_runtime::spawn_blocking(move || {
         let _slot = slot;
-        // Re-check after the upload: the listener may have been stopped
-        // meanwhile.
         if !life.live() {
             return None;
         }
@@ -147,7 +122,6 @@ async fn receive<R: Runtime>(
     }
 }
 
-/// 413 for a body over the limit; 400 for one that could not be read.
 fn body_error(error: axum::Error) -> Response {
     let too_large = std::error::Error::source(&error)
         .is_some_and(|source| source.is::<http_body_util::LengthLimitError>());
@@ -168,8 +142,6 @@ fn listener_gone() -> Response {
     respond(StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "Remote access is off" }))
 }
 
-/// HTTP status for each rejection. An unknown webhook and a wrong token
-/// both read as 404, so a caller can't probe which ids exist.
 fn rejection_status(rejection: &DeliveryRejection) -> StatusCode {
     match rejection {
         DeliveryRejection::NotFound => StatusCode::NOT_FOUND,
@@ -227,8 +199,6 @@ mod tests {
                 trigger_type: Some(AutomationTrigger::Webhook),
             })
             .unwrap();
-        // No project, so an accepted run fails fast at repo resolution and
-        // never launches an agent.
         app.manage(db);
         (
             Harness { app, shutdown: watch::channel(false).0 },
@@ -301,7 +271,6 @@ mod tests {
     #[tokio::test]
     async fn nothing_runs_once_remote_access_is_off() {
         let (app, id, token, automation_id) = app_with_webhook();
-        // The listener that serves the request has been stopped or replaced.
         app.shutdown.send_replace(true);
         let (status, _) =
             post_to(&app, &format!("{WEBHOOK_PATH_PREFIX}/{id}/{token}"), b"{}".to_vec()).await;
@@ -313,7 +282,6 @@ mod tests {
     async fn a_full_listener_refuses_without_reading_the_body() {
         let (app, id, token, automation_id) = app_with_webhook();
         let slots = Arc::new(Semaphore::new(1));
-        // Another request holds the only slot.
         let _held = slots.clone().try_acquire_owned().unwrap();
         let response = router_with_admission::<tauri::test::MockRuntime>(slots)
             .layer(Extension(ListenerLife(app.shutdown.subscribe())))

@@ -6,7 +6,6 @@ const MAX_LINE_BYTES = 2 * 1024 * 1024;
 const MAX_PENDING = 64;
 const REQUEST_TIMEOUT_MS = 120_000;
 
-/** Host responses stay readable while an asynchronous provider request is running. */
 export class Rpc {
   private nextId = 0;
   private closed = false;

@@ -43,12 +43,6 @@ use tokio::process::{Child, Command};
 use super::api::OpenCodeApi;
 use crate::execution::sanitize_gui_env_tokio;
 
-/// Default tool policy for the shared server. Every chat registers its tools
-/// as a `codemux_<id>` MCP server on this shared server, and only that chat's
-/// session is granted `codemux_<id>_*`, so other chats are not offered them.
-/// Agent rules in the user's config take precedence over this, so it is not
-/// what isolates chats: the gateway accepts a call only from the session its
-/// credential is bound to.
 pub(crate) const LEGACY_ASK_AGENT: &str = "codemux-ask";
 pub(crate) const CONFIG_CONTENT: &str = r#"{
     "permission": {"codemux_*": "deny"},
@@ -110,7 +104,6 @@ mod orphans {
         })
     }
 
-    /// The record directory, created private when missing.
     fn ensure_dir() -> Option<PathBuf> {
         use std::os::unix::fs::DirBuilderExt;
         let dir = dir();
@@ -121,7 +114,6 @@ mod orphans {
         private(&dir, true).then_some(dir)
     }
 
-    /// `starttime` from `/proc/<pid>/stat`: field 22, the 20th after `comm`.
     fn start_ticks(pid: u32) -> Option<u64> {
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
         stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()
@@ -137,8 +129,6 @@ mod orphans {
         let (Some(dir), Ok(json)) = (ensure_dir(), serde_json::to_vec(&record)) else {
             return;
         };
-        // Written whole, then renamed into place: `reap` never reads half a
-        // record.
         let staging = dir.join(format!(".{server}.json.tmp"));
         if std::fs::write(&staging, json).is_ok()
             && std::fs::rename(&staging, dir.join(format!("{server}.json"))).is_err()
@@ -217,7 +207,6 @@ mod orphans {
                 .unwrap();
             };
             let me = std::process::id();
-            // An owner start time that never matches: that owner crashed.
             write(orphan.id(), me, u64::MAX);
             write(owned.id(), me, start_ticks(me).unwrap());
             reap();
@@ -235,7 +224,6 @@ mod orphans {
         fn ignores_records_another_user_could_have_planted() {
             use std::os::unix::fs::PermissionsExt;
             use std::os::unix::process::CommandExt;
-            // A group leader, so a trusted record naming it would kill it.
             let mut victim = std::process::Command::new("/bin/sleep")
                 .arg("600")
                 .process_group(0)
@@ -249,14 +237,12 @@ mod orphans {
             })
             .unwrap();
             let scratch = tempfile::tempdir().unwrap();
-            // A shared, writable directory another user could have created.
             let shared = scratch.path().join("shared");
             std::fs::create_dir(&shared).unwrap();
             std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
             std::fs::write(shared.join("1.json"), &forged).unwrap();
             reap_in(&shared);
             assert!(shared.join("1.json").exists(), "an untrusted directory is not read");
-            // A symlink to a private directory is not trusted either.
             let real = scratch.path().join("real");
             std::fs::create_dir(&real).unwrap();
             std::fs::write(real.join("1.json"), &forged).unwrap();
@@ -264,7 +250,6 @@ mod orphans {
             std::os::unix::fs::symlink(&real, &link).unwrap();
             reap_in(&link);
             assert!(real.join("1.json").exists(), "a symlinked directory is not read");
-            // A record file another user can write is skipped.
             std::fs::set_permissions(real.join("1.json"), std::fs::Permissions::from_mode(0o666))
                 .unwrap();
             reap_in(&real);
@@ -284,71 +269,34 @@ mod orphans {
 /// `/tmp/<reference>/apps/server/src/provider/opencodeRuntime.ts:36`.
 pub const READY_PREFIX: &str = "opencode server listening";
 
-/// Default budget for the spawn → ready handshake. OpenCode usually
-/// prints the banner inside ~500 ms; 10 s is a generous cap so a
-/// debug-build binary or a busy machine still succeeds. Past this
-/// budget [`OpenCodeServer::spawn`] returns an error string the
-/// command surface forwards verbatim.
 pub const READY_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Bound the direct child's termination/reap so GUI quit cannot hang
-/// indefinitely if the OS fails to complete process termination.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Time the server's process group gets to exit after TERM before KILL.
 #[cfg(unix)]
 const TERMINATE_GRACE: Duration = Duration::from_secs(1);
 
-/// Length of the random server password. 32 alphanumeric characters
-/// = ~190 bits of entropy, vastly more than enough to make a
-/// loopback brute-force pointless. Locked here so tests can pin the
-/// shape without recomputing the constant.
 const SERVER_PASSWORD_LEN: usize = 32;
 
-/// Live handle to a running `opencode serve` child.
-///
-/// Drop the value to kill the server. Hold it for the duration of
-/// any session that talks to its HTTP endpoint.
 #[derive(Debug)]
 pub struct OpenCodeServer {
-    /// Each client holds a receiver and records its release time on drop.
     pub(super) clients: tokio::sync::watch::Sender<tokio::time::Instant>,
-    /// Owned until explicit termination/reap. Drop is only a fallback,
-    /// not proof that teardown completed.
     child: ServerProcess,
-    /// Stable URL extracted from the ready banner — usable as-is for
-    /// `reqwest` requests.
     base_url: String,
     api: OpenCodeApi,
-    /// Password that was set into `OPENCODE_SERVER_PASSWORD` for
-    /// this specific child. Bound to the server's lifetime: when the
-    /// server dies the password becomes meaningless.
     server_password: String,
 }
 
-// Task-scoped scheduling gate. It delays actual cleanup without replacing
-// the production kill/wait or its result, and disappears with its owner.
 #[cfg(test)]
 tokio::task_local! {
     pub(crate) static SHUTDOWN_GATE: (std::sync::Arc<tokio::sync::Notify>, std::sync::Arc<tokio::sync::Notify>);
 }
 
 impl OpenCodeServer {
-    /// Spawn `opencode serve` with a fresh random password and
-    /// resolve once the server prints its ready banner.
-    ///
-    /// Returns `Err` on:
-    ///
-    /// * spawn failure (`opencode` not on PATH or unable to launch);
-    /// * the binary exiting before printing the banner;
-    /// * the banner not arriving inside [`READY_TIMEOUT`].
     pub async fn spawn(binary_path: &Path) -> Result<Self, String> {
         Self::spawn_with_timeout(binary_path, READY_TIMEOUT).await
     }
 
-    /// Same as [`spawn`](Self::spawn) but exposes the timeout so
-    /// tests can pin a tight budget without waiting 10 s on every
-    /// failure path.
     pub async fn spawn_with_timeout(
         binary_path: &Path,
         ready_budget: Duration,
@@ -358,35 +306,16 @@ impl OpenCodeServer {
 
         #[cfg(target_os = "linux")]
         orphans::reap();
-        // NOTE: this is a single long-lived server shared by every OpenCode
-        // chat session, so per-session workspace env (CODEMUX_WORKSPACE_ID,
-        // CODEMUX_PANE_ID, …) can NOT be injected here the way it is for the
-        // per-session Claude/Codex sidecars — one env would be wrong for all
-        // but one workspace. OpenCode agents therefore rely on the
-        // control-layer cwd fallback (`resolve_workspace_id_by_cwd` in
-        // control.rs) to route `codemux browser open` to the right workspace.
         let mut cmd = Command::new(binary_path);
         cmd.args(["serve", "--hostname=127.0.0.1", "--port=0"]);
         cmd.env("OPENCODE_SERVER_PASSWORD", &server_password);
-        // v2 prefers OPENCODE_PASSWORD over the legacy alias. Bind both to
-        // this child so an ambient CLI/service password cannot override it.
         cmd.env("OPENCODE_PASSWORD", &server_password);
-        // Add Codemux's default permission to OpenCode's config. This is an
-        // overlay; it does not erase the user's global configuration.
         cmd.env("OPENCODE_CONFIG_CONTENT", CONFIG_CONTENT);
-        // The inline content is an overlay: OpenCode would still load a
-        // workspace's opencode.json and .opencode config and start its MCP
-        // servers before Codemux can ask for approval. Project MCP tools are
-        // instead supplied by the approval-gated registry gateway.
         cmd.env("OPENCODE_DISABLE_PROJECT_CONFIG", "true");
-        // OpenCode 2 reads this newer name first when both are present.
         cmd.env("OPENCODE_CONFIG_PROJECT_DISABLE", "true");
-        // The shared server runs every OpenCode chat's tools.
         cmd.env(crate::control_identity::AGENT_PROCESS_ENV, "opencode");
         cmd.stdin(Stdio::null());
         cmd.stdout(Stdio::piped());
-        // Nothing reads stderr, and an unread pipe would block the server
-        // once full — and every OpenCode chat with it.
         cmd.stderr(Stdio::null());
         cmd.kill_on_drop(true);
         #[cfg(unix)]
@@ -411,8 +340,6 @@ impl OpenCodeServer {
         let (base_url, api) = match url_result {
             Ok(Ok(found)) => found,
             Ok(Err(message)) => {
-                // Probe drained stdout before exiting — kill the
-                // child and surface the failure verbatim.
                 let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, child.terminate()).await;
                 return Err(message);
             }
@@ -434,9 +361,6 @@ impl OpenCodeServer {
         })
     }
 
-    /// Wait up to `budget` for the ready banner on `stdout`, and leave the
-    /// rest of stdout draining, owned by `child` so it stops with the
-    /// process however startup ends — even if this future is dropped.
     #[cfg(unix)]
     async fn read_banner(
         child: &mut ServerProcess,
@@ -445,9 +369,6 @@ impl OpenCodeServer {
     ) -> Result<Result<(String, OpenCodeApi), String>, tokio::time::error::Elapsed> {
         tokio::time::timeout(budget, async {
             let (base_url, api, rest) = await_ready_url(stdout).await?;
-            // Keep reading stdout after the banner too: dropping the reader
-            // closes the pipe, and the server's next write to stdout would
-            // fail instead.
             child.1 = Some(stdout_drain::Drain::start(rest));
             Ok((base_url, api))
         })
@@ -477,9 +398,6 @@ impl OpenCodeServer {
         .await
     }
 
-    /// Stable HTTP URL the server is listening on, e.g.
-    /// `http://127.0.0.1:38871`. Trailing slash already stripped to
-    /// match [`OpenCodeClientConfig::new`](super::client::OpenCodeClientConfig::new).
     pub fn base_url(&self) -> &str {
         &self.base_url
     }
@@ -488,21 +406,14 @@ impl OpenCodeServer {
         self.api
     }
 
-    /// Server password used for HTTP Basic auth. Always matches the
-    /// `OPENCODE_SERVER_PASSWORD` exported into the child's env at
-    /// spawn time.
     pub fn server_password(&self) -> &str {
         &self.server_password
     }
 
-    /// Best-effort PID of the running child. `None` after the child
-    /// has been reaped.
     pub fn pid(&self) -> Option<u32> {
         self.child.0.id()
     }
 
-    /// Terminate the owned process group/tree and reap its direct child.
-    /// Idempotent after a completed wait; Drop remains the error fallback.
     pub async fn shutdown(&mut self) -> Result<(), String> {
         #[cfg(test)]
         if let Ok((entered, release)) = SHUTDOWN_GATE.try_with(Clone::clone) {
@@ -525,9 +436,6 @@ impl OpenCodeServer {
 
 impl Drop for OpenCodeServer {
     fn drop(&mut self) {
-        // Logged on shutdown so a stuck-server diagnosis can confirm
-        // the right child was killed. `ServerProcess` does the actual
-        // cleanup — this is just a breadcrumb.
         if let Some(pid) = self.child.0.id() {
             eprintln!(
                 "[codemux::opencode] dropping OpenCodeServer (pid={pid}, url={})",
@@ -537,15 +445,6 @@ impl Drop for OpenCodeServer {
     }
 }
 
-/// The spawned `opencode serve` leader. On Unix it leads its own process
-/// group; every group signal below is sent while the leader is still
-/// unreaped (`Child::id` is `Some`), so its PID — the group ID — cannot have
-/// been recycled for an unrelated group.
-///
-/// It also owns the drain of its stdout after the ready banner. The drain
-/// lives and dies with the process: it is stopped on terminate and on drop,
-/// so a descendant still holding the pipe open cannot keep the drain (and
-/// the pipe) alive past the server.
 #[derive(Debug)]
 struct ServerProcess(Child, Option<stdout_drain::Drain>);
 
@@ -560,8 +459,6 @@ impl ServerProcess {
         }
     }
 
-    /// TERM the group, wait up to [`TERMINATE_GRACE`] for the leader, KILL
-    /// the group (descendants may ignore TERM or outlive the leader), reap.
     async fn terminate(&mut self) -> std::io::Result<()> {
         #[cfg(unix)]
         if let Some(pid) = self.0.id() {
@@ -610,7 +507,6 @@ fn signal_group(pid: u32, signal: libc::c_int) {
     unsafe { libc::kill(-(pid as libc::pid_t), signal) };
 }
 
-/// Resolve once the leader has exited, without reaping it (`WNOWAIT`).
 #[cfg(target_os = "linux")]
 async fn leader_exited(pid: u32) {
     loop {
@@ -630,19 +526,12 @@ async fn leader_exited(pid: u32) {
     }
 }
 
-/// Elsewhere on Unix, always allow the full grace period.
 #[cfg(all(unix, not(target_os = "linux")))]
 async fn leader_exited(_pid: u32) {
     std::future::pending::<()>().await
 }
 
-/// Read and discard a child's output until it closes, so the child never
-/// blocks on a full pipe.
-/// Reads and discards the server's stdout after the ready banner, so the
-/// server never blocks or fails on a full or closed pipe, and stops with the
-/// server even if a descendant still holds the pipe's write end.
 mod stdout_drain {
-    /// Unix: an async task, which aborting stops outright.
     #[cfg(unix)]
     #[derive(Debug)]
     pub(super) struct Drain(tokio::task::AbortHandle);
@@ -662,7 +551,6 @@ mod stdout_drain {
             self.0.abort();
         }
 
-        /// Whether the drain has stopped reading.
         #[cfg(test)]
         pub(super) fn finished(&self) -> impl Fn() -> bool {
             let handle = self.0.clone();
@@ -670,18 +558,11 @@ mod stdout_drain {
         }
     }
 
-    /// The longest startup line parsed for the banner, and the most startup
-    /// output kept for an error message.
     #[cfg(any(windows, test))]
     pub(super) const MAX_LINE: usize = 4096;
     #[cfg(any(windows, test))]
     const MAX_CAPTURED: usize = 8192;
 
-    /// Read startup output line by line until the ready banner. Lines are
-    /// scanned as bytes: a line longer than [`MAX_LINE`] is skipped to its
-    /// end without being parsed, and the rest are decoded leniently, so a
-    /// multibyte character cut by a buffer boundary never ends startup.
-    /// Memory stays bounded however chatty the output is.
     #[cfg(any(windows, test))]
     pub(super) fn scan_banner(
         reader: &mut impl std::io::BufRead,
@@ -703,7 +584,6 @@ mod stdout_drain {
             let used = part.len() + usize::from(newline.is_some());
             if !overlong {
                 if part.len() > MAX_LINE - line.len() {
-                    // Too long to be the banner; skip to the end of the line.
                     overlong = true;
                     line.clear();
                 } else {
@@ -739,20 +619,14 @@ mod stdout_drain {
         }
     }
 
-    /// The banner the reader thread found, or why it found none.
     #[cfg(windows)]
     pub(super) type Banner = tokio::sync::oneshot::Receiver<Result<(String, super::OpenCodeApi), String>>;
 
-    /// Windows: the pipe is read on a thread of its own — the banner, then
-    /// everything after it. Stopping sets a flag that keeps the thread from
-    /// starting another read, then cancels the read in progress with
-    /// `CancelIoEx` until the thread is seen to exit.
     #[cfg(windows)]
     #[derive(Debug)]
     pub(super) struct Drain {
         stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
         done: std::sync::Arc<std::sync::atomic::AtomicBool>,
-        /// Wakes the cancel thread; dropping it does too.
         stopping: std::sync::mpsc::Sender<()>,
     }
 
@@ -786,7 +660,6 @@ mod stdout_drain {
                 .name("opencode-stdout-cancel".into())
                 .spawn(move || {
                     use std::os::windows::io::AsRawHandle;
-                    // A stop, or the drain being dropped without one.
                     let _ = stopped.recv();
                     cancel_stop.store(true, Ordering::SeqCst);
                     let mut wait = std::time::Duration::from_millis(5);
@@ -822,7 +695,6 @@ mod stdout_drain {
             let (thread_stop, thread_done) = (stop.clone(), done.clone());
             let reader_thread = move || {
                 let mut reader = std::io::BufReader::new(reader);
-                // The banner first; its buffers live only inside the scan.
                 let result = scan_banner(&mut reader, &thread_stop);
                 let found = result.is_ok();
                 let _ = banner_tx.send(result);
@@ -830,7 +702,6 @@ mod stdout_drain {
                     thread_done.store(true, Ordering::SeqCst);
                     return;
                 }
-                // Then everything after it.
                 let mut buf = [0u8; 8192];
                 while !thread_stop.load(Ordering::SeqCst) {
                     #[cfg(test)]
@@ -859,9 +730,6 @@ mod stdout_drain {
             #[cfg(not(test))]
             let spawned = reader_builder.spawn(reader_thread);
             if let Err(e) = spawned {
-                // No reader will ever set `done`: set it here, wake the cancel
-                // thread so it sees that and exits, and wait for it, so a
-                // failed start leaves no thread or pipe handle behind.
                 done.store(true, Ordering::SeqCst);
                 drop(stopping);
                 let _ = canceller.join();
@@ -872,13 +740,10 @@ mod stdout_drain {
         }
 
         pub(super) fn stop(self) {
-            // The flag keeps the reader from starting another read; the
-            // cancel thread, already running, releases the one in progress.
             self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
             let _ = self.stopping.send(());
         }
 
-        /// Whether the reader thread has exited.
         #[cfg(test)]
         pub(super) fn finished(&self) -> impl Fn() -> bool {
             let done = self.done.clone();
@@ -887,18 +752,13 @@ mod stdout_drain {
     }
 }
 
-/// Test hook for the Windows reader thread: it hands over the thread's
-/// "exited" flag, so a test can watch it after startup itself has been
-/// dropped, and can pause the thread just before its first drain read.
 #[cfg(all(test, windows))]
 #[derive(Default)]
 pub(crate) struct DrainProbe {
     pub(crate) done: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pub(crate) pause_before_drain_read:
         Option<(tokio::sync::oneshot::Sender<()>, std::sync::mpsc::Receiver<()>)>,
-    /// Make the reader thread's spawn fail, after the cancel thread started.
     pub(crate) fail_reader_spawn: bool,
-    /// Set by the cancel thread as it exits.
     pub(crate) canceller_exited: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
@@ -907,10 +767,6 @@ tokio::task_local! {
     pub(crate) static DRAIN_PROBE: std::sync::Arc<std::sync::Mutex<DrainProbe>>;
 }
 
-/// Read lines from the child's stdout until the ready banner shows
-/// up or the stream closes. Only the *banner* triggers `Ok`; anything
-/// else is forwarded as part of the diagnostic on failure. On success the
-/// rest of the stream is handed back so the caller keeps draining it.
 #[cfg(unix)]
 async fn await_ready_url(
     stdout: tokio::process::ChildStdout,
@@ -974,15 +830,12 @@ mod tests {
     fn parse_ready_url_accepts_only_listening_banners() {
         for (line, expected) in [
             ("opencode server listening on http://127.0.0.1:38871", Some("http://127.0.0.1:38871")),
-            // OpenCode v2 banner.
             ("server listening on http://127.0.0.1:60977", Some("http://127.0.0.1:60977")),
             ("opencode server listening at https://example.test:8080/", Some("https://example.test:8080")),
-            // Some logger banners prepend a timestamp pad.
             ("   opencode server listening on http://127.0.0.1:9000", Some("http://127.0.0.1:9000")),
             ("", None),
             ("Warning: OPENCODE_SERVER_PASSWORD is not set", None),
             ("opencode something different", None),
-            // Prefix matches but no URL anywhere.
             ("opencode server listening on (no url)", None),
         ] {
             assert_eq!(parse_ready_url(line).as_deref(), expected, "{line:?}");
@@ -997,8 +850,6 @@ mod tests {
         assert_eq!(SERVER_PASSWORD_LEN, 32);
     }
 
-    /// Fake `opencode serve` that starts a TERM-ignoring descendant (an MCP
-    /// server or tool subprocess stand-in) and records its PID.
     #[cfg(target_os = "linux")]
     fn fake_server_with_descendant(banner: bool) -> (tempfile::TempDir, std::path::PathBuf) {
         use std::os::unix::fs::PermissionsExt;
@@ -1021,9 +872,6 @@ mod tests {
         (dir, script)
     }
 
-    /// A sibling test thread that forks while the script's write handle is
-    /// open keeps that handle until it execs, so executing the fresh script
-    /// can fail with ETXTBSY. Once one exec succeeds no writer is left.
     #[cfg(target_os = "linux")]
     fn wait_until_executable(script: &Path) {
         const ETXTBSY: i32 = 26;
@@ -1041,8 +889,6 @@ mod tests {
         panic!("fixture script stayed busy: {}", script.display());
     }
 
-    /// Wait for the descendant to stop; on failure kill it (we started it)
-    /// so a failing run does not leak a `sleep 600`.
     #[cfg(target_os = "linux")]
     async fn assert_descendant_stopped(dir: &Path) {
         let pid: i32 = std::fs::read_to_string(dir.join("pid"))
@@ -1050,7 +896,6 @@ mod tests {
             .trim()
             .parse()
             .unwrap();
-        // A reparented zombie awaiting its new parent's reap has stopped.
         let running = || {
             std::fs::read_to_string(format!("/proc/{pid}/stat"))
                 .ok()
@@ -1165,10 +1010,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn spawn_against_non_opencode_binary_times_out_or_reports_missing_banner() {
-        // `/bin/true` exits 0 with no stdout — should surface as
-        // either "ready_banner_missing" or "ready_timeout_…",
-        // depending on the schedule of the readline-vs-exit race.
-        // Both shapes are acceptable Stage 2 errors.
         let result =
             OpenCodeServer::spawn_with_timeout(Path::new("/bin/true"), Duration::from_millis(300))
                 .await;
@@ -1186,8 +1027,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let done = dir.path().join("done");
         let script = dir.path().join("fake-opencode");
-        // Far more than a pipe buffer on both streams, after the banner;
-        // `set -e` makes a failed write (a closed pipe) skip the marker.
         std::fs::write(
             &script,
             format!(
@@ -1243,15 +1082,11 @@ mod tests {
             .await
             .expect("the banner is enough to start");
         let drain = server.child.1.as_ref().expect("the drain is owned by the process").finished();
-        // Shut down only once the descendant has left the server's session
-        // (and so its process group) while holding the pipe.
         let escaped = |pid_file: &Path| -> bool {
             let Some(pid) = std::fs::read_to_string(pid_file).ok().and_then(|p| p.trim().parse::<u32>().ok())
             else {
                 return false;
             };
-            // Field 6 of /proc/<pid>/stat is the session id; the command
-            // name before it is parenthesised and may contain spaces.
             std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
                 stat.rsplit_once(')')
                     .and_then(|(_, rest)| rest.split_whitespace().nth(3))
@@ -1300,7 +1135,6 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(!drain(), "precondition: the drain is waiting on the open pipe");
 
-        // Stop only the drain: the server, and its write end, stay alive.
         server.child.stop_drain();
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         while !drain() && std::time::Instant::now() < deadline {
@@ -1318,8 +1152,6 @@ mod tests {
     async fn dropping_startup_before_the_banner_releases_the_read() {
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("fake-opencode.cmd");
-        // No banner; a `start /b` child inherits stdout and outlives the
-        // script, so the pipe stays open after the server process is gone.
         std::fs::write(
             &script,
             "@echo off\r\nstart \"\" /b ping -n 20 127.0.0.1\r\nping -n 60 127.0.0.1 >nul\r\n",
@@ -1331,7 +1163,6 @@ mod tests {
             probe.clone(),
             OpenCodeServer::spawn_with_timeout(&script, Duration::from_secs(60)),
         );
-        // Drop startup mid-wait.
         assert!(tokio::time::timeout(Duration::from_secs(2), startup).await.is_err());
 
         let done = probe.lock().unwrap().done.clone().expect("the reader started");
@@ -1368,14 +1199,11 @@ mod tests {
             .expect("the banner is enough to start");
         let done = probe.lock().unwrap().done.clone().unwrap();
 
-        // The reader is past its stop check, just before reading.
         tokio::time::timeout(Duration::from_secs(5), arrived_rx)
             .await
             .expect("timed out waiting for the reader")
             .expect("reader exited before its first drain read");
         server.child.stop_drain();
-        // Let the cancel loop run with nothing pending, then let the reader
-        // issue its read.
         tokio::time::sleep(Duration::from_millis(300)).await;
         release_tx.send(()).expect("reader exited before release");
 
@@ -1391,8 +1219,6 @@ mod tests {
     #[test]
     fn the_banner_is_found_after_long_and_multibyte_startup_lines() {
         let stop = std::sync::atomic::AtomicBool::new(false);
-        // A line whose multibyte characters cross every 4 KiB boundary, one
-        // far longer than any banner, invalid UTF-8, then the banner.
         let mut input = "é".repeat(3000).into_bytes();
         input.push(b'\n');
         input.extend("x".repeat(100_000).into_bytes());
@@ -1400,7 +1226,6 @@ mod tests {
         input.extend(b"\xff\xfe not utf-8\r\n");
         input.extend(b"opencode server listening on http://127.0.0.1:4096\n");
         input.extend(b"after the banner\n");
-        // A tiny buffer, so every line spans many reads.
         let mut reader = std::io::BufReader::with_capacity(7, std::io::Cursor::new(input));
 
         let (url, _api) = stdout_drain::scan_banner(&mut reader, &stop).expect("the banner");
@@ -1478,8 +1303,6 @@ mod tests {
             canceller_exited: Some(exited.clone()),
             ..DrainProbe::default()
         }));
-        // An owned runtime, shut down with a deadline before asserting, so a
-        // stuck join fails the test instead of hanging it at teardown.
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -1511,10 +1334,6 @@ mod tests {
     #[tokio::test]
     #[serial(opencode_path)]
     async fn spawn_live_binary_when_present() {
-        // Live smoke: when `opencode` is on PATH, exercise the full
-        // spawn → ready → drop pipeline against the real binary.
-        // Skipped on machines without it so CI / fresh worktrees
-        // stay green.
         let Ok(binary_path) = which::which("opencode") else {
             eprintln!(
                 "[opencode::server] skipping live spawn smoke — \
@@ -1527,7 +1346,6 @@ mod tests {
             .await
             .expect("live opencode must spawn");
 
-        // URL should look like `http://127.0.0.1:<port>`.
         assert!(
             server.base_url().starts_with("http://127.0.0.1:"),
             "unexpected base_url: {}",
@@ -1553,9 +1371,6 @@ mod tests {
             resp.status()
         );
 
-        // Drop kills the child via kill_on_drop — verify by
-        // grabbing the pid first then asserting the process is gone
-        // shortly after the drop.
         let pid = server.pid().expect("pid present");
         drop(server);
 

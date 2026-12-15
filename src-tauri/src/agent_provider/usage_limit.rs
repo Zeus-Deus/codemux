@@ -1,6 +1,3 @@
-//! Shared interpretation of provider limit errors. Timing must come from
-//! structured provider data; human-readable reset clocks are never guessed.
-
 use serde_json::Value;
 
 use super::{ProviderKind, ProviderRuntimeEvent, ThreadId};
@@ -110,8 +107,6 @@ fn retry_after_ms(value: &Value, now: i64) -> Option<i64> {
         .map(|at| at.timestamp_millis())
 }
 
-/// Absolute reset epochs or a Retry-After supplied with a terminal error.
-/// Retry-After is relative to receipt; passing the clock makes it testable.
 pub fn reported_reset_ms(payload: &Value, now: i64) -> Option<i64> {
     error_objects(payload)
         .filter_map(|object| {

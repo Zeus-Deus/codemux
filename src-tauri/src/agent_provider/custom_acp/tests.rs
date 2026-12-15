@@ -3,8 +3,6 @@ use serde_json::json;
 
 #[test]
 fn installed_dsh_acp_v1_specimen_preserves_json_encoded_model_and_resume_only() {
-    // Exact public initialize/configOptions projection of parent's credential-free
-    // installed DSH probe, not a reconstructed vendor example.
     let specimen: serde_json::Value = serde_json::from_str(include_str!(
         "../../../tests/fixtures/dsh_acp_v1_catalog.json"
     ))

@@ -1,11 +1,3 @@
-//! Tests for the workspace and worktree tools, `thread_launch` into a new
-//! worktree, and outside answers to approvals and questions, through the
-//! registry as every outside door calls it.
-//!
-//! A test that creates or closes a workspace or a worktree runs in an
-//! isolated child process (`test_isolation::isolated`): worktrees, the layout
-//! file and terminals then live in a private root, never in the developer's
-//! own Codemux state.
 use super::tests::{connector_caller, connector_off, fixture, mock_agent_provider, native_caller_fixture, settle_operation, web_remote_on};
 use super::{execute, registry, ClientName, ControlAccess, ControlCaller, ControlError, ErrorCode, NativeControlState};
 use crate::agent_provider::{
@@ -38,13 +30,10 @@ fn git(repo: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap().trim().to_string()
 }
 
-/// A connector client: off this computer, governed by `access`. Without a
-/// grant id it needs no live connector, which the network door tests cover.
 fn connector(access: ControlAccess) -> ControlCaller {
     ControlCaller { grant_id: None, ..ControlCaller::outside("workspace-tests".into(), "unused-grant".into(), access) }
 }
 
-/// A named local client, as `codemux mcp --client "Hermes Agent"` is.
 fn named(access: ControlAccess) -> ControlCaller {
     ControlCaller::local(Some(&ClientName::parse("Hermes Agent").unwrap()), access)
 }
@@ -60,15 +49,11 @@ fn refused(result: Result<Value, ControlError>, code: ErrorCode) -> ControlError
     error
 }
 
-/// Only in an isolated child, where this test is the only one running: a new
-/// workspace's terminal starts in this process, never as a terminal daemon
-/// launched from the test binary.
 fn without_terminal_daemon() {
     assert!(crate::test_isolation::isolated_root().is_some(), "call this only in an isolated child");
     std::env::set_var("CODEMUX_DISABLE_PTY_DAEMON", "1");
 }
 
-/// The shared fixture whose workspace folder is a git repository on `main`.
 async fn git_fixture() -> (App, Arc<MockAgentProvider>, tempfile::TempDir, String, PathBuf) {
     let (app, provider, root, workspace) = fixture().await;
     app.manage(crate::terminal::PtyState::default());
@@ -92,15 +77,12 @@ fn receipt(app: &App, caller: &ControlCaller, operation_id: &Value) -> crate::da
     app.state::<DatabaseStore>().control_operation(&caller.principal, operation_id.as_str().unwrap(), &epoch).unwrap().unwrap()
 }
 
-/// Holds the next receipted call's work until a permit is added.
 fn hold_next_work(app: &App) -> Arc<tokio::sync::Semaphore> {
     let barrier = Arc::new(tokio::sync::Semaphore::new(0));
     *app.state::<NativeControlState>().fixture_operation_barrier.lock().unwrap() = Some(barrier.clone());
     barrier
 }
 
-/// Returns once a call took the barrier from `hold_next_work`: it was admitted
-/// and its work is waiting for the permit.
 async fn work_is_held(app: &App) {
     tokio::time::timeout(Duration::from_secs(10), async {
         while app.state::<NativeControlState>().fixture_operation_barrier.lock().unwrap().is_some() {
@@ -111,14 +93,11 @@ async fn work_is_held(app: &App) {
     .expect("the call reaches its work");
 }
 
-/// No receipt was admitted under `key`: the refusal came before admission.
 fn no_receipt(app: &App, caller: &ControlCaller, key: &str, tool: &str) {
     let epoch = app.state::<NativeControlState>().epoch.clone();
     let found = app.state::<DatabaseStore>().control_operation_by_key(&caller.principal, key, tool, "", &epoch).unwrap();
     assert!(found.is_none(), "{key} was admitted: {found:?}");
 }
-
-// ── workspace_create ──────────────────────────────────────────────────────
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn workspace_create_reuses_open_folder_and_creates_new_in_background() {
@@ -149,7 +128,6 @@ async fn workspace_create_reuses_open_folder_and_creates_new_in_background() {
     let selected_folder = tempfile::tempdir().unwrap();
     let selected = call(&app, &owner, "workspace_create", json!({"path": selected_folder.path(), "select": true})).await.unwrap();
     assert_eq!(active(&app), selected["workspace_id"].as_str().unwrap(), "select focuses it");
-    // select only ever focuses: reopening the first folder leaves focus alone.
     call(&app, &owner, "workspace_create", json!({"path": root.path(), "select": null})).await.unwrap();
     assert_eq!(active(&app), selected["workspace_id"].as_str().unwrap());
 
@@ -183,8 +161,6 @@ async fn workspace_create_receipt_names_reserved_id_and_replays() {
     let other = tempfile::tempdir().unwrap();
     refused(call(&app, &owner, "workspace_create", json!({"path": other.path(), "client_request_id": "create-1"})).await, ErrorCode::RequestKeyConflict);
 
-    // A duplicate while the first call is still working sees its receipt,
-    // which already names the workspace it will create.
     let barrier = hold_next_work(&app);
     let held_args = json!({"path": other.path(), "client_request_id": "create-2"});
     let held = {
@@ -215,8 +191,6 @@ async fn workspace_create_reuse_overwrites_reserved_receipt_target() {
     assert_eq!((status["state"].clone(), status["workspace_id"].clone()), (json!("succeeded"), json!(workspace)));
 }
 
-/// A retry of a keyed create replays its receipt even once the folder it
-/// opened is gone: the folder is checked only on a new call.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn workspace_create_retry_replays_after_the_folder_is_gone() {
     if isolated(&format!("{MODULE}workspace_create_retry_replays_after_the_folder_is_gone")) {
@@ -227,7 +201,6 @@ async fn workspace_create_retry_replays_after_the_folder_is_gone() {
     let parent = tempfile::tempdir().unwrap();
     let cases = [
         (named(ControlAccess::FullAccess), parent.path().join("local"), "gone-local"),
-        // A connector client's folder must be under a known project root.
         (connector(ControlAccess::FullAccess), repo.join("connector"), "gone-connector"),
     ];
     for (caller, folder, key) in cases {
@@ -253,15 +226,11 @@ async fn workspace_create_retry_replays_after_the_folder_is_gone() {
         assert_eq!((retry["operation_id"].clone(), retry["workspace_id"].clone()), (created["operation_id"].clone(), created["workspace_id"].clone()), "{key}");
         assert_eq!(retry["replayed"], true, "{key}: {retry}");
         assert_eq!(count(&app), after, "{key}: a replay opens nothing");
-        // The key still binds its arguments.
         let other = folder.with_extension("missing");
         refused(call(&app, &caller, "workspace_create", json!({"path": other, "client_request_id": key})).await, ErrorCode::RequestKeyConflict);
     }
 }
 
-/// Two opens of one unopened folder under different keys make one
-/// workspace: the second gets the first's back, and only the first ran the
-/// create's terminal and setup scripts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_creates_of_one_folder_open_one_workspace() {
     if isolated(&format!("{MODULE}concurrent_creates_of_one_folder_open_one_workspace")) {
@@ -274,8 +243,6 @@ async fn concurrent_creates_of_one_folder_open_one_workspace() {
     let folder = tempfile::tempdir().unwrap();
     let before = count(&app);
 
-    // Both opens have looked for a workspace at the folder and found none
-    // before either goes on to make one.
     crate::commands::workspace::open_pause::line_up(folder.path(), 2);
     let first = spawn_call(&app, &owner, "workspace_create", &json!({"path": folder.path(), "client_request_id": "race-a"}));
     let second = spawn_call(&app, &owner, "workspace_create", &json!({"path": folder.path(), "client_request_id": "race-b"}));
@@ -296,7 +263,6 @@ async fn concurrent_creates_of_one_folder_open_one_workspace() {
     }
 }
 
-/// Every `.mcp.json` below `dir`, symlinks not followed.
 #[cfg(unix)]
 fn mcp_json_files(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
@@ -336,18 +302,13 @@ async fn workspace_lifecycle_writes_no_mcp_config() {
     git(&project, &["init", "-b", "main"]);
     git(&project, &["commit", "--allow-empty", "-m", "first"]);
 
-    // A workspace in a project under HOME, with its terminal and setup run.
     let created = call(&app, &owner, "workspace_create", json!({"path": project})).await.unwrap();
     assert_eq!(created["created"], true, "{created}");
-    // A workspace at HOME itself: the folder that leaked into every project.
     let at_home = call(&app, &owner, "workspace_create", json!({"path": home})).await.unwrap();
-    // A worktree workspace.
     let worktree = call(&app, &owner, "worktree_create", json!({"repo_path": repo, "branch": "no-mcp"})).await.unwrap();
     let worktree_cwd = PathBuf::from(worktree["cwd"].as_str().unwrap());
-    // Reopening an open folder.
     let reopened = call(&app, &owner, "workspace_create", json!({"path": project})).await.unwrap();
     assert_eq!(reopened["created"], false, "{reopened}");
-    // Codemux's own terminal plugin lives in its data dir, never in a folder.
     let plugin = crate::claude_plugin::local_plugin_dir().expect("the terminal plugin is ready").to_path_buf();
     assert!(!plugin.starts_with(&home) && !plugin.starts_with(&repo), "{plugin:?}");
 
@@ -358,7 +319,6 @@ async fn workspace_lifecycle_writes_no_mcp_config() {
     for opened in [&created, &at_home, &worktree] {
         call(&app, &owner, "workspace_close", json!({"workspace_id": opened["workspace_id"]})).await.unwrap();
     }
-    // The startup cleanup finds nothing to do on a clean machine.
     let report = crate::mcp_cleanup::run(&home, dirs::config_dir().as_deref(), [project.clone(), worktree_cwd.clone(), repo.clone()]);
     assert_eq!(report, crate::mcp_cleanup::Report::default());
 
@@ -371,11 +331,6 @@ async fn workspace_lifecycle_writes_no_mcp_config() {
     }
 }
 
-/// A folder the startup cleanup never saw: an older build wrote a `codemux`
-/// entry into its parent. Opening it removes that entry before its terminal
-/// starts, so a Claude typed there never loads it. The shell's own startup
-/// file records what it found.
-/// Unix only: the probe uses Bash startup files and a redirected HOME.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn opening_a_folder_cleans_an_old_entry_above_it_before_its_terminal_starts() {
@@ -411,8 +366,6 @@ async fn opening_a_folder_cleans_an_old_entry_above_it_before_its_terminal_start
     call(&app, &owner, "workspace_close", json!({"workspace_id": created["workspace_id"]})).await.unwrap();
 }
 
-// ── access ────────────────────────────────────────────────────────────────
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn workspace_lifecycle_requires_full_access() {
     let (app, _provider, root, workspace) = fixture().await;
@@ -431,7 +384,6 @@ async fn workspace_lifecycle_requires_full_access() {
     assert!(call(&app, &reader, "workspace_list", json!({})).await.unwrap()["workspaces"].is_array());
     assert_eq!(call(&app, &reader, "workspace_info", json!({"workspace_id": workspace})).await.unwrap()["workspace_id"], workspace);
 
-    // A chat without a full-access ceiling cannot change the machine either.
     let (app, _provider, root, workspace, _thread, _authority, actor) = native_caller_fixture("default").await;
     let chat = super::native::qualify(app.handle(), &actor).await.unwrap();
     for (tool, args) in [
@@ -468,8 +420,6 @@ async fn connector_workspace_create_is_limited_to_known_roots() {
     assert_eq!(count(&app), before + 1);
 }
 
-// ── workspace_info and workspace_list ─────────────────────────────────────
-
 #[tokio::test]
 async fn workspace_info_defaults_to_focus_only_for_local_callers() {
     let (app, _provider, _root, workspace) = fixture().await;
@@ -495,7 +445,6 @@ async fn workspace_info_defaults_to_focus_only_for_local_callers() {
 async fn workspace_list_summary_and_full() {
     let (app, _provider, _root, _workspace) = fixture().await;
     let state = app.state::<AppStateStore>();
-    // Workspaces thread tools cannot target, next to a local one.
     let mut snapshot = state.snapshot();
     let locals: Vec<String> = snapshot.workspaces.iter().map(|w| w.workspace_id.0.clone()).collect();
     let local = snapshot.workspaces[0].clone();
@@ -520,7 +469,6 @@ async fn workspace_list_summary_and_full() {
         let mut keys: Vec<&str> = row.as_object().unwrap().keys().map(String::as_str).collect();
         keys.sort();
         assert_eq!(keys, ["branch", "cwd", "native_control_available", "parent_workspace_id", "project_root", "title", "workspace_id", "worktree_path"]);
-        // A row is controllable exactly when thread tools accept it.
         let id = row["workspace_id"].as_str().unwrap();
         let accepted = super::service::workspace(app.handle(), id, true).is_ok();
         assert_eq!(row["native_control_available"], accepted, "{id}");
@@ -535,8 +483,6 @@ async fn workspace_list_summary_and_full() {
     assert_eq!(call(&app, &owner, "workspace_list", json!({"detail": null})).await.unwrap(), summary, "null reads as the default");
     refused(call(&app, &owner, "workspace_list", json!({"detail": "everything"})).await, ErrorCode::InvalidArguments);
 }
-
-// ── workspace_close ───────────────────────────────────────────────────────
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn workspace_close_receipt_replays_after_close() {
@@ -579,13 +525,10 @@ async fn connector_workspace_close_refuses_force_delete() {
     assert!(error.message.contains("only available on this computer"), "{error}");
     no_receipt(&app, &full, "force", "workspace_close");
     assert!(app.state::<AppStateStore>().find_workspace(&workspace).is_some());
-    // Removal itself is allowed, under the desktop's own guards.
     let root_delete = json!({"workspace_id": workspace, "delete_worktree": true, "client_request_id": "root-delete"});
     let error = refused(call(&app, &full, "workspace_close", root_delete.clone()).await, ErrorCode::WorkspaceCloseRefused);
     assert!(error.message.contains("cannot be deleted"), "{error}");
     assert!(app.state::<AppStateStore>().find_workspace(&workspace).is_some(), "a refused close closes nothing");
-    // The refusal came after admission, so its key holds a failed receipt: a
-    // retry returns that receipt as data, as every keyed tool's retry does.
     let retry = call(&app, &full, "workspace_close", root_delete).await.expect("a failed receipt is data");
     assert_eq!(retry["state"], "failed", "{retry}");
     assert_eq!(retry["error"]["code"], "workspace_close_refused", "{retry}");
@@ -631,8 +574,6 @@ async fn workspace_close_keeps_a_branch_holding_the_only_copy_of_its_commits() {
         assert_eq!(git(&repo, &["rev-parse", "worker"]), tip, "{key}: the branch keeps the commit");
     }
 
-    // The default branch now holds the commit, so deleting the branch loses
-    // nothing.
     git(&repo, &["merge", "--ff-only", "worker"]);
     let closed = call(&app, &full, "workspace_close", close(&id, "connector-merged")).await.unwrap();
     assert_eq!((closed["closed"].clone(), closed["worktree_removed"].clone()), (json!(true), json!(true)), "{closed}");
@@ -676,7 +617,6 @@ async fn workspace_close_keeps_commits_only_a_detached_head_holds() {
         assert_eq!(git(&cwd, &["rev-parse", "HEAD"]), only, "{key}: the checkout keeps the commit");
     }
 
-    // A branch holds the commit now, so removing the checkout loses nothing.
     git(&repo, &["branch", "saved", &only]);
     let closed = call(&app, &full, "workspace_close", json!({"workspace_id": id, "delete_worktree": true, "client_request_id": "connector-saved"})).await.unwrap();
     assert_eq!(closed["worktree_removed"], true, "{closed}");
@@ -684,9 +624,6 @@ async fn workspace_close_keeps_commits_only_a_detached_head_holds() {
     assert_eq!(git(&repo, &["rev-parse", "saved"]), only);
 }
 
-/// A new worktree detached at the default branch's tip: its HEAD holds no
-/// commit of its own, so a close's pre-flight passes. Returns its workspace
-/// and checkout.
 async fn detached_worktree(app: &App, owner: &ControlCaller, repo: &Path, branch: &str) -> (String, PathBuf) {
     let created = call(app, owner, "worktree_create", json!({"repo_path": repo, "branch": branch, "layout": "empty"})).await.unwrap();
     let cwd = PathBuf::from(created["cwd"].as_str().unwrap());
@@ -694,18 +631,12 @@ async fn detached_worktree(app: &App, owner: &ControlCaller, repo: &Path, branch
     (created["workspace_id"].as_str().unwrap().to_string(), cwd)
 }
 
-/// The close's teardown runs in the checkout after its pre-flight, and can
-/// commit, as a checkpoint script does. A commit it made on a detached HEAD
-/// keeps the checkout of a close that is not forced: the close stands and
-/// says why the worktree stayed. A branch asked to go that gained a commit
-/// only it holds stays the same way, and the close says so.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn workspace_close_keeps_commits_its_teardown_made() {
     if isolated(&format!("{MODULE}workspace_close_keeps_commits_its_teardown_made")) {
         return;
     }
     let (app, _provider, _root, _workspace, repo) = git_fixture().await;
-    // Every checkout of the repository commits on teardown.
     save_scripts(&app, &repo, json!({"teardown": ["git -c commit.gpgsign=false commit --allow-empty -m checkpoint"]}));
     let owner = named(ControlAccess::FullAccess);
     let full = connector(ControlAccess::FullAccess);
@@ -720,7 +651,6 @@ async fn workspace_close_keeps_commits_its_teardown_made() {
     let only = git(&cwd, &["rev-parse", "HEAD"]);
     assert_eq!(git(&repo, &["for-each-ref", "--contains", &only]), "", "the premise: no ref holds it");
 
-    // On its branch, asked to delete it: the checkout goes, the branch stays.
     let created = call(&app, &owner, "worktree_create", json!({"repo_path": repo, "branch": "branch-teardown", "layout": "empty"})).await.unwrap();
     let (id, cwd) = (created["workspace_id"].as_str().unwrap(), PathBuf::from(created["cwd"].as_str().unwrap()));
     let close = json!({"workspace_id": id, "delete_worktree": true, "delete_branch": true, "client_request_id": "branch-teardown"});
@@ -731,9 +661,6 @@ async fn workspace_close_keeps_commits_its_teardown_made() {
     assert_eq!(git(&repo, &["log", "-1", "--format=%s", "branch-teardown"]), "checkpoint", "the branch keeps the commit");
 }
 
-/// A worker still running in the checkout can commit after the close's
-/// pre-flight, until the close stops it. A commit it made on a detached HEAD
-/// keeps the checkout too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn workspace_close_keeps_a_detached_commit_made_while_it_closed() {
     if isolated(&format!("{MODULE}workspace_close_keeps_a_detached_commit_made_while_it_closed")) {
@@ -744,7 +671,6 @@ async fn workspace_close_keeps_a_detached_commit_made_while_it_closed() {
     let full = connector(ControlAccess::FullAccess);
     let (id, cwd) = detached_worktree(&app, &owner, &repo, "detached-worker").await;
 
-    // Paused once the workspace left app state, before its agents stop.
     let (reached, release) = crate::commands::workspace::close_pause::pause(&id);
     let args = json!({"workspace_id": id, "delete_worktree": true, "client_request_id": "detached-worker"});
     let close = spawn_call(&app, &full, "workspace_close", &args);
@@ -759,11 +685,6 @@ async fn workspace_close_keeps_a_detached_commit_made_while_it_closed() {
     assert_eq!(git(&cwd, &["log", "-1", "--format=%s"]), "late work", "the checkout keeps the commit");
 }
 
-// ── worktree_create ───────────────────────────────────────────────────────
-
-/// A bare origin seeded from `seed`, cloned into the fixture repository,
-/// then advanced by one commit the clone has not fetched. Returns the local
-/// and origin tips.
 fn advance_origin(parent: &Path, repo: &Path) -> (String, String) {
     let origin = parent.join("origin.git");
     git(parent, &["clone", "--bare", repo.to_str().unwrap(), origin.to_str().unwrap()]);
@@ -806,7 +727,6 @@ async fn registry_worktree_create_receipt_reserves_id_adopts_and_honours_origin_
     assert_eq!((replay["operation_id"].clone(), replay["replayed"].clone()), (created["operation_id"].clone(), json!(true)));
     assert_eq!(count(&app), after);
 
-    // The open checkout of an existing branch is adopted, not duplicated.
     let adopted = call(&app, &owner, "worktree_create", json!({"repo_path": repo, "branch": "feat-a", "new_branch": false, "layout": "empty"})).await.unwrap();
     assert_eq!((adopted["adopted"].clone(), adopted["workspace_id"].clone()), (json!(true), json!(id)));
     assert_eq!(count(&app), after);
@@ -827,7 +747,6 @@ async fn registry_worktree_create_receipt_reserves_id_adopts_and_honours_origin_
     let outside = tempfile::tempdir().unwrap();
     git(outside.path(), &["init", "-b", "main"]);
     refused(call(&app, &full, "worktree_create", json!({"repo_path": outside.path(), "branch": "x", "layout": "empty"})).await, ErrorCode::UnknownProjectRoot);
-    // Connector clients branch from the project root, wherever in it they point.
     std::fs::create_dir(repo.join("src")).unwrap();
     let from_sub = call(&app, &full, "worktree_create", json!({"repo_path": repo.join("src"), "branch": "connector-branch", "layout": "empty"})).await.unwrap();
     assert_eq!(from_sub["cwd"], crate::git::conventional_worktree_path(&repo.canonicalize().unwrap(), "connector-branch").unwrap().display().to_string(), "{from_sub}");
@@ -836,9 +755,6 @@ async fn registry_worktree_create_receipt_reserves_id_adopts_and_honours_origin_
     refused(call(&app, &owner, "worktree_create", json!({"repo_path": repo, "branch": "-x"})).await, ErrorCode::InvalidArguments);
 }
 
-/// A call whose caller goes away (an HTTP client disconnecting, a proxy
-/// timing out) only stops waiting. The checkout is still made, claimed and
-/// recorded: no orphan checkout, no receipt left running.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn worktree_create_finishes_when_the_caller_goes_away() {
     if isolated(&format!("{MODULE}worktree_create_finishes_when_the_caller_goes_away")) {
@@ -872,8 +788,6 @@ async fn worktree_create_finishes_when_the_caller_goes_away() {
 #[tokio::test]
 async fn connector_worktree_create_refuses_presets() {
     let (app, _provider, root, _workspace) = fixture().await;
-    // An invalid branch stops every call that passes the preset rule before
-    // anything is created.
     let preset = json!({"repo_path": root.path(), "branch": "-not-a-branch", "agent_preset_id": "claude"});
     let prompted = json!({"repo_path": root.path(), "branch": "-not-a-branch", "agent_preset_id": "claude", "initial_prompt": "Fix the parser"});
     for args in [&preset, &prompted] {
@@ -882,16 +796,12 @@ async fn connector_worktree_create_refuses_presets() {
         refused(call(&app, &named(ControlAccess::FullAccess), "worktree_create", args.clone()).await, ErrorCode::InvalidArguments);
         refused(call(&app, &ControlCaller::trusted(), "worktree_create", args.clone()).await, ErrorCode::InvalidArguments);
     }
-    // Without a preset nothing launches (a prompt alone is dropped), so the
-    // connector client is past that rule.
     for args in [json!({"repo_path": root.path(), "branch": "-not-a-branch"}), json!({"repo_path": root.path(), "branch": "-not-a-branch", "initial_prompt": "Fix the parser"})] {
         refused(call(&app, &connector(ControlAccess::FullAccess), "worktree_create", args).await, ErrorCode::InvalidArguments);
     }
     let description = registry::tools_for(&connector(ControlAccess::FullAccess)).into_iter().find(|tool| tool.name == "worktree_create").unwrap().description;
     assert!(description.contains("Presets are available only on this computer; without one, initial_prompt is ignored"), "{description}");
 }
-
-// ── thread_launch into a new worktree ─────────────────────────────────────
 
 fn launch_args(workspace: &str, key: &str, worktree: Value) -> Value {
     json!({
@@ -907,8 +817,6 @@ async fn thread_launch_worktree_is_one_idempotent_background_call() {
     }
     let (app, provider, _root, workspace, repo) = git_fixture().await;
     let main = git(&repo, &["rev-parse", "HEAD"]);
-    // The root checkout sits on another branch with its own commit, so a
-    // worktree forked from HEAD instead of the default branch would show.
     git(&repo, &["checkout", "-b", "side"]);
     git(&repo, &["commit", "--allow-empty", "-m", "side only"]);
     let side = git(&repo, &["rev-parse", "HEAD"]);
@@ -947,7 +855,6 @@ async fn thread_launch_worktree_is_one_idempotent_background_call() {
     changed["worktree"]["base"] = json!("side");
     refused(call(&app, &owner, "thread_launch", changed).await, ErrorCode::RequestKeyConflict);
 
-    // Without a branch, the title names one that is free.
     let named_branch = settle_operation(&app, &call(&app, &owner, "thread_launch", launch_args(&workspace, "wt-titled", json!({}))).await.unwrap()).await;
     assert_eq!(named_branch["result"]["worktree"]["branch"], "fix-the-parser", "{named_branch}");
 }
@@ -1011,20 +918,11 @@ async fn thread_launch_worktree_keeps_checkout_when_start_fails() {
     assert!(crate::git::conventional_worktree_path(&repo, "kept").unwrap().exists());
 }
 
-// ── authority withdrawn while queued on the lifecycle lock ───────────────
-//
-// A checkout removal holds the lifecycle lock exclusively for as long as its
-// delete takes, and an open holds it shared. A lifecycle call queued behind
-// either must ask again for its caller's authority once it gets the lock:
-// the owner may have revoked the grant meanwhile.
-
-/// Runs a call in a task of its own, as a door does.
 fn spawn_call(app: &App, caller: &ControlCaller, tool: &'static str, args: &Value) -> tokio::task::JoinHandle<Result<Value, ControlError>> {
     let (handle, caller, args) = (app.handle().clone(), caller.clone(), args.clone());
     tokio::spawn(async move { execute(&handle, &caller, tool, args).await })
 }
 
-/// The receipt a keyed call was admitted under, once it is.
 async fn admitted(app: &App, caller: &ControlCaller, tool: &str, args: &Value) -> Value {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
@@ -1038,14 +936,10 @@ async fn admitted(app: &App, caller: &ControlCaller, tool: &str, args: &Value) -
     .expect("the call is admitted")
 }
 
-/// Nothing a lifecycle call does before the lock takes this long. Whatever it
-/// reached, it must not go on once the grant is gone.
 async fn reach_the_lock() {
     tokio::time::sleep(Duration::from_millis(500)).await;
 }
 
-/// A receipt once it settled, read directly: a revoked caller can no longer
-/// ask for it.
 async fn settled(app: &App, caller: &ControlCaller, operation_id: &Value) -> crate::database::agent_control::OperationReceipt {
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
@@ -1165,11 +1059,9 @@ async fn workspace_close_revoked_while_queued_on_the_lifecycle_lock_deletes_noth
     let caller = connector_caller(&app, "queued-close-client", "queued-close-grant", ControlAccess::FullAccess).await;
     let args = json!({"workspace_id": closing, "delete_worktree": true, "delete_branch": true, "client_request_id": "queued-close"});
 
-    // An open holds the lock shared, so the removal waits for it.
     let opening = crate::worktree_cleanup::opening_guard().await;
     let queued = spawn_call(&app, &caller, "workspace_close", &args);
     let running = admitted(&app, &caller, "workspace_close", &args).await;
-    // The close itself does not wait for the lock: the workspace goes first.
     tokio::time::timeout(Duration::from_secs(10), async {
         while state.find_workspace(&closing).is_some() {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1189,9 +1081,6 @@ async fn workspace_close_revoked_while_queued_on_the_lifecycle_lock_deletes_noth
     connector_off(&app);
 }
 
-/// The close's dirty-checkout pre-flight reads git. A requester whose
-/// authority was withdrawn meanwhile does not get to stop the workspace's
-/// Hermes chats either.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn workspace_close_withdrawn_during_its_preflight_stops_no_hermes_chat() {
     if isolated(&format!("{MODULE}workspace_close_withdrawn_during_its_preflight_stops_no_hermes_chat")) {
@@ -1250,8 +1139,6 @@ async fn workspace_close_withdrawn_during_its_preflight_stops_no_hermes_chat() {
 // close waits. Each command is repository content and can take long, so none
 // may start once the requester's grant is gone.
 
-/// A command that marks `started` in its folder, then waits for `release`
-/// there (at most 10 s).
 fn held_command(started: &str) -> String {
     format!("touch {started}; i=0; while [ ! -e release ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done")
 }
@@ -1271,7 +1158,6 @@ async fn appears(path: &Path) {
     .unwrap_or_else(|_| panic!("{} appears", path.display()));
 }
 
-/// How each setup ends, as the desktop is told: (event, payload).
 fn setup_outcomes(app: &App) -> tokio::sync::mpsc::UnboundedReceiver<(&'static str, Value)> {
     use tauri::Listener;
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
@@ -1290,13 +1176,11 @@ async fn worktree_setup_revoked_during_a_command_starts_no_further_command() {
         return;
     }
     let (app, _provider, _root, _workspace, repo) = git_fixture().await;
-    // The new checkout uses the scripts saved in local Settings.
     save_scripts(&app, &repo, json!({"setup": [held_command("setup-started"), "touch setup-second"]}));
     let mut outcomes = setup_outcomes(&app);
     let caller = connector_caller(&app, "setup-client", "setup-grant", ControlAccess::FullAccess).await;
     let args = json!({"repo_path": repo, "branch": "setup-revoked", "layout": "empty", "client_request_id": "setup-revoked"});
 
-    // The create returns while its setup still runs.
     let created = call(&app, &caller, "worktree_create", args).await.unwrap();
     assert_eq!(created["state"], "succeeded", "{created}");
     let cwd = PathBuf::from(created["cwd"].as_str().unwrap());
@@ -1331,7 +1215,6 @@ async fn workspace_close_revoked_during_teardown_leaves_the_workspace_open() {
         .unwrap()
         .bind_to_workspace(&app.state::<DatabaseStore>(), &closing)
         .unwrap();
-    // A chat in the workspace, which closing it would stop.
     let chat = call(&app, &ControlCaller::trusted(), "thread_launch", json!({
         "workspace_id": closing, "client_request_id": "teardown-chat", "provider": "claude", "permission_mode": "default",
     })).await.unwrap();
@@ -1354,10 +1237,6 @@ async fn workspace_close_revoked_during_teardown_leaves_the_workspace_open() {
     connector_off(&app);
 }
 
-/// A new workspace's setup outlives the call: a paired device's connection
-/// and a chat's turn end normally before it does, and its background check
-/// lets it run on. Revoking the device, or the person stopping the chat,
-/// stops it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn setup_checkpoint_outlives_a_connection_and_a_turn_but_not_revocation_or_stop() {
     let (app, _provider, _root, _workspace, thread, authority, actor) = native_caller_fixture("default").await;
@@ -1390,9 +1269,6 @@ async fn setup_checkpoint_outlives_a_connection_and_a_turn_but_not_revocation_or
     authority.revoke();
 }
 
-/// Turning Remote Access off withdraws every paired device at once, as
-/// switching the network door off withdraws every grant: setup a device's
-/// call left running stops, while the device itself stays paired.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn setup_checkpoint_stops_once_remote_access_is_turned_off() {
     let (app, _provider, _root, _workspace) = fixture().await;
@@ -1409,10 +1285,6 @@ async fn setup_checkpoint_stops_once_remote_access_is_turned_off() {
     assert!(db.web_remote_get_session("paired").is_some_and(|session| session.approved && !session.revoked));
 }
 
-/// An in-app chat's `workspace_launch` returns before the new workspace's
-/// setup runs. The end of the chat's turn leaves that setup running; the
-/// person stopping the chat while the setup waits to start means no setup
-/// command starts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn workspace_launch_setup_outlives_the_turn_but_not_a_stop() {
     if isolated(&format!("{MODULE}workspace_launch_setup_outlives_the_turn_but_not_a_stop")) {
@@ -1426,7 +1298,6 @@ async fn workspace_launch_setup_outlives_the_turn_but_not_a_stop() {
         let repo = root.path().to_path_buf();
         git(&repo, &["init", "-b", "main"]);
         git(&repo, &["commit", "--allow-empty", "-m", "first"]);
-        // The new checkout uses the scripts saved in local Settings.
         save_scripts(&app, &repo, json!({"setup": ["touch setup-first"]}));
         let mut outcomes = setup_outcomes(&app);
         let branch = if stopped { "launch-stopped" } else { "launch-turn-ended" };
@@ -1443,8 +1314,6 @@ async fn workspace_launch_setup_outlives_the_turn_but_not_a_stop() {
         let result = crate::mcp::registry::HostTools::call(&host, &caller, "mcp__codemux__workspace_launch", &args).unwrap();
         assert_eq!(result["isError"], false, "{result}");
 
-        // The workspace appears once the create made it, just before its
-        // setup starts waiting.
         let created = tokio::time::timeout(Duration::from_secs(15), async {
             loop {
                 let found = app.state::<AppStateStore>().snapshot().workspaces.into_iter()
@@ -1458,7 +1327,6 @@ async fn workspace_launch_setup_outlives_the_turn_but_not_a_stop() {
         .await
         .expect("the launch creates its workspace");
         if stopped {
-            // Stop, as the person presses it in the chat.
             crate::commands::agent_chat::agent_chat_interrupt_turn(app.handle().clone(), ProviderKind::Claude, ThreadId(thread.clone()), None)
                 .await
                 .unwrap();
@@ -1479,8 +1347,6 @@ async fn workspace_launch_setup_outlives_the_turn_but_not_a_stop() {
         }
     }
 }
-
-// ── outside answers: approvals and questions ──────────────────────────────
 
 async fn launched(app: &App, key: &str, workspace: &str, mode: &str) -> String {
     let receipt = call(app, &ControlCaller::trusted(), "thread_launch", json!({
@@ -1508,11 +1374,9 @@ async fn connector_respond_cannot_allow_always() {
     assert!(error.message.contains("allow_always"), "{error}");
     no_receipt(&app, &full, "always", "thread_respond");
     assert!(!provider.calls.snapshot().iter().any(|call| matches!(call, MockCall::RespondToRequest(_, _))));
-    // A local client at full access still may; it is on this computer.
     let local = call(&app, &named(ControlAccess::FullAccess), "thread_respond", respond("local-always", "allow_always")).await.unwrap();
     assert_eq!(local["state"], "accepted", "{local}");
     let _ = settle_once(&app, &named(ControlAccess::FullAccess), &local).await;
-    // The connector client can still allow once.
     app.state::<NativeControlState>().observe_event(&Event::RequestOpened {
         thread_id: ThreadId(thread.clone()), turn_id: TurnId("approval-turn".into()),
         request_id: RequestId("second-request".into()), request_kind: "tool".into(),
@@ -1524,7 +1388,6 @@ async fn connector_respond_cannot_allow_always() {
     assert_eq!(settle_once(&app, &full, &once).await["state"], "succeeded");
 }
 
-/// `settle_operation` reads receipts as the owner; these belong to other principals.
 async fn settle_once(app: &App, caller: &ControlCaller, receipt: &Value) -> Value {
     let id = receipt["operation_id"].clone();
     tokio::time::timeout(Duration::from_secs(15), async {
@@ -1540,8 +1403,6 @@ async fn settle_once(app: &App, caller: &ControlCaller, receipt: &Value) -> Valu
     .unwrap()
 }
 
-/// Run `turn` on `thread`, reply, ask one question, then end the turn: the
-/// shape of a worker stopping to ask.
 fn ask(app: &App, thread: &str, turn: &str, question: &str) {
     let id = |text: &str| (ThreadId(thread.into()), TurnId(text.into()));
     forward_event(app.handle(), Event::SessionStateChanged { thread_id: id(turn).0, status: SessionStatus::Running { active_turn: id(turn).1 } });
@@ -1560,8 +1421,6 @@ fn ask(app: &App, thread: &str, turn: &str, question: &str) {
     forward_event(app.handle(), Event::TurnCompleted { thread_id: id(turn).0, turn_id: id(turn).1, status: TurnStatus::Success, usage: None });
 }
 
-/// Run `turn` on `thread` to its end with one reply: the run an answer
-/// continues.
 fn reply(app: &App, thread: &str, turn: &str, text: &str) {
     let (thread_id, turn_id) = (ThreadId(thread.into()), TurnId(turn.into()));
     forward_event(app.handle(), Event::SessionStateChanged { thread_id: thread_id.clone(), status: SessionStatus::Running { active_turn: turn_id.clone() } });
@@ -1609,8 +1468,6 @@ async fn outside_answer_resolves_a_question_and_the_wait_returns_done() {
     let woken = waiter.await.unwrap().unwrap();
     assert_eq!(woken["pending"]["questions"], json!([]), "the answer wakes the waiter: {woken}");
 
-    // The run that asked is over; the answer's result comes from the run
-    // thread_answer names. Until that run ends, waiting on it is not done.
     let mut follow = target.clone();
     follow["turn_id"] = answered["turn_id"].clone();
     follow["timeout_ms"] = json!(200);
@@ -1622,7 +1479,6 @@ async fn outside_answer_resolves_a_question_and_the_wait_returns_done() {
     assert_eq!((done["state"].clone(), done["turn_id"].clone()), (json!("done"), json!("native-turn")), "{done}");
     assert_eq!(done["final_text"], "SQLite it is: the schema is in place.");
 
-    // One submission per key: a retry replays, a new key finds it closed.
     let retry = call(&app, &bot, "thread_answer", answer(&workspace, &thread, "answer-1", "storage")).await.unwrap();
     assert_eq!((retry["operation_id"].clone(), retry["replayed"].clone()), (answered["operation_id"].clone(), json!(true)));
     refused(call(&app, &bot, "thread_answer", answer(&workspace, &thread, "answer-2", "storage")).await, ErrorCode::QuestionClosed);
@@ -1644,9 +1500,6 @@ async fn outside_answer_resolves_a_question_and_the_wait_returns_done() {
     no_receipt(&app, &bot, "answer-4", "thread_answer");
 }
 
-/// An answer being delivered, or one the provider never confirmed, keeps the
-/// question in pending.questions. Another answer is refused for that reason,
-/// not as "already answered", so a client does not loop between the two.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unsettled_answer_keeps_the_question_open_and_refuses_another() {
     let (app, _, _root, workspace) = fixture().await;
@@ -1674,10 +1527,6 @@ async fn unsettled_answer_keeps_the_question_open_and_refuses_another() {
     assert!(!provider.calls.snapshot().iter().any(|call| matches!(call, MockCall::AnswerQuestion(..))), "nothing reached the worker");
 }
 
-/// Records what each answer that reached the worker asked of the thread's
-/// mode. Like Codex, it authorizes each answer at its dispatch boundary;
-/// `hold_next_answer` keeps one waiting just before that, as the outbound
-/// lock or `thread/read` can.
 struct ModeRecorder {
     inner: Arc<MockAgentProvider>,
     overrides: Mutex<Vec<Option<String>>>,
@@ -1689,7 +1538,6 @@ impl ModeRecorder {
         Self { inner, overrides: Mutex::new(Vec::new()), held: Mutex::new(None) }
     }
 
-    /// The first notify fires once the next answer waits; the second lets it go on.
     fn hold_next_answer(&self) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
         let (waiting, release) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
         *self.held.lock().unwrap() = Some((waiting.clone(), release.clone()));
@@ -1736,7 +1584,6 @@ async fn supervised_answer_cannot_change_permission_mode() {
     ask(&app, &planning, "t1", "approach");
     let bot = named(ControlAccess::Supervised);
 
-    // The tool has no way to ask for a mode change.
     let mut leave_plan = answer(&workspace, &planning, "leave-plan", "approach");
     leave_plan["permission_mode_override"] = json!("acceptEdits");
     let error = refused(call(&app, &bot, "thread_answer", leave_plan).await, ErrorCode::InvalidArguments);
@@ -1749,12 +1596,10 @@ async fn supervised_answer_cannot_change_permission_mode() {
     let record = app.state::<DatabaseStore>().get_agent_chat_session(&planning).unwrap();
     assert_eq!(record.permission_mode.as_deref(), Some("plan"), "the thread is still planning");
 
-    // A supervised client cannot drive a full-access worker by answering it either.
     let unbounded = launched(&app, "full-launch", &workspace, "bypassPermissions").await;
     ask(&app, &unbounded, "t1", "scope");
     refused(call(&app, &bot, "thread_answer", answer(&workspace, &unbounded, "full-answer", "scope")).await, ErrorCode::PermissionCeiling);
     assert_eq!(recorder.overrides.lock().unwrap().len(), 1);
-    // Chats do not answer for the person.
     let (app, _, _root, workspace, thread, _authority, actor) = native_caller_fixture("bypassPermissions").await;
     let chat = super::native::qualify(app.handle(), &actor).await.unwrap();
     refused(super::service::thread_answer(app.handle(), &chat, answer(&workspace, &thread, "chat-answer", "q")).await, ErrorCode::PermissionDenied);
@@ -1903,17 +1748,11 @@ async fn reaches(gate: &tokio::sync::Notify, what: &str) {
     tokio::time::timeout(Duration::from_secs(10), gate.notified()).await.unwrap_or_else(|_| panic!("the answer never reached {what}"));
 }
 
-/// An outside answer keeps its caller's authority until it reaches the
-/// worker. Revoking the connector grant, or pausing the network door, while
-/// the answer waits in delivery stops it there with that refusal's own code,
-/// and the person can still answer the question.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn answer_waiting_in_delivery_stops_when_the_grant_is_revoked_or_paused() {
     let (app, _, _root, workspace) = fixture().await;
     let recorder = Arc::new(ModeRecorder::new(Arc::new(MockAgentProvider::new(ProviderKind::Claude))));
     app.state::<crate::commands::agent_chat::ProviderRegistry>().set_claude(recorder.clone()).await;
-    // The connector never changes a live grant's client or access, so the
-    // refusal for a grant that no longer matches its caller is checked on its own.
     let thread = launched(&app, "changed-launch", &workspace, "default").await;
     super::tests::connector_caller(&app, "changed-client", "changed-grant", ControlAccess::FullAccess).await;
     let caller = ControlCaller::outside("changed-client".into(), "changed-grant".into(), ControlAccess::Supervised);
@@ -1937,7 +1776,6 @@ async fn answer_waiting_in_delivery_stops_when_the_grant_is_revoked_or_paused() 
         }
         release.notify_one();
 
-        // Codemux refused it, not the worker: answering again would not help.
         let error = answering.await.unwrap().expect_err("the answer must be refused");
         assert_eq!(error.code, code, "{case}: {error}");
         assert!(recorder.overrides.lock().unwrap().is_empty(), "{case}: the answer never reached the worker");
@@ -1947,9 +1785,6 @@ async fn answer_waiting_in_delivery_stops_when_the_grant_is_revoked_or_paused() 
     super::tests::connector_off(&app);
 }
 
-/// A supervised answer stops in delivery once its worker would run beyond
-/// the supervised ceiling: the person switched the thread to full access,
-/// or the live worker's mode no longer matches the saved one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn supervised_answer_waiting_in_delivery_stops_when_the_worker_mode_widens() {
     let (app, _, _root, workspace) = fixture().await;
@@ -1975,9 +1810,6 @@ async fn supervised_answer_waiting_in_delivery_stops_when_the_worker_mode_widens
     assert!(recorder.overrides.lock().unwrap().is_empty(), "no answer reached the worker");
 }
 
-/// An answer to a thread whose worker exited resumes the worker first.
-/// Revoking the grant while the worker starts stops the answer before it is
-/// handed to the worker.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn answer_waiting_on_worker_startup_stops_when_the_grant_is_revoked() {
     use crate::agent_provider::AgentProvider;
@@ -1995,7 +1827,6 @@ async fn answer_waiting_on_worker_startup_stops_when_the_grant_is_revoked() {
     assert_eq!(launched["state"], "succeeded", "{launched}");
     let thread = launched["thread_id"].as_str().unwrap().to_string();
     ask(&app, &thread, "t1", "storage");
-    // The worker exited; its conversation can still be resumed.
     codex.stop_session(ThreadId(thread.clone())).await.unwrap();
     app.state::<DatabaseStore>().set_agent_chat_sdk_session_id(&thread, "codex-conversation").unwrap();
     let bot = super::tests::connector_caller(&app, "startup-client", "startup-grant", ControlAccess::FullAccess).await;
@@ -2011,10 +1842,6 @@ async fn answer_waiting_on_worker_startup_stops_when_the_grant_is_revoked() {
     super::tests::connector_off(&app);
 }
 
-/// An answer's authority is checked before it resumes an exited worker, not
-/// only once the worker is up: an answer held before the resume starts no
-/// worker once the grant is revoked. A worker that fails to start refused
-/// the answer itself, and the caller may answer again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn answer_held_before_resume_starts_no_worker_once_the_grant_is_revoked() {
     use crate::agent_provider::AgentProvider;
@@ -2043,9 +1870,6 @@ async fn answer_held_before_resume_starts_no_worker_once_the_grant_is_revoked() 
     assert!(error.message.starts_with("The worker did not take the answer"), "{error}");
     let started = starts();
 
-    // Holding the thread's dispatch lock keeps the answer just before the
-    // resume, once it has claimed the question. The gate lives only while
-    // someone holds it, so keep it until the answer has its own.
     let gate = app.state::<NativeControlState>().thread_gate(&thread);
     let held = gate.dispatch.clone().lock_owned().await;
     let answering = answer_in_background(&app, &bot, answer(&workspace, &thread, "held-answer", "storage"));
@@ -2065,8 +1889,6 @@ async fn answer_held_before_resume_starts_no_worker_once_the_grant_is_revoked() 
     super::tests::connector_off(&app);
 }
 
-// ── thread lifecycle: open, rename, close, delete, search ────────────────
-
 fn thread_args(workspace: &str, thread: &str, key: &str) -> Value {
     json!({"workspace_id": workspace, "thread_id": thread, "client_request_id": key})
 }
@@ -2085,7 +1907,6 @@ async fn thread_open_rebinds_a_closed_thread_without_taking_focus() {
     let thread = launched(&app, "open-launch", &workspace, "default").await;
     let pane = pane_of(&app, &thread).unwrap();
     app.state::<AppStateStore>().close_pane(&pane).unwrap();
-    // The person looks at another thread's tab meanwhile.
     let watched = launched(&app, "open-watched", &workspace, "default").await;
     let watched_tab = active_tab(&app, &workspace);
     assert!(!watched_tab.is_empty() && pane_of(&app, &watched).is_some());
@@ -2118,7 +1939,6 @@ async fn thread_open_rebinds_a_closed_thread_without_taking_focus() {
     let sent = call(&app, &bot, "thread_send", send).await.unwrap();
     assert_eq!(settle_once(&app, &bot, &sent).await["state"], "succeeded", "a reopened thread takes messages");
 
-    // Read-only callers cannot, and a thread above the caller's ceiling stays closed.
     for reader in [named(ControlAccess::ReadOnly), connector(ControlAccess::ReadOnly)] {
         refused(call(&app, &reader, "thread_open", thread_args(&workspace, &thread, "open-3")).await, ErrorCode::AccessDenied);
     }
@@ -2197,9 +2017,6 @@ async fn thread_delete_needs_full_access_and_stops_the_session_first() {
     refused(call(&app, &owner, "thread_delete", thread_args(&workspace, &thread, "delete-2")).await, ErrorCode::ThreadNotFound);
 }
 
-/// A close succeeds once the session stopped, not when the pane went: a
-/// reopen and send right after it are never stopped by the close's own
-/// cleanup. A stop the provider refused fails the close.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn thread_close_settles_only_once_the_session_stopped() {
     use crate::agent_provider::AgentProvider;
@@ -2216,8 +2033,6 @@ async fn thread_close_settles_only_once_the_session_stopped() {
     assert_eq!((closed["state"].clone(), closed["closed"].clone()), (json!("succeeded"), json!(true)), "{closed}");
     assert!(!provider.has_session(&ThreadId(thread.clone())).await, "the session stopped before the close succeeded");
 
-    // Right away: reopen. No stop of the close is still on its way to the
-    // reopened thread's next session.
     let stops = || provider.calls.snapshot().iter().filter(|call| matches!(call, MockCall::StopSession(_))).count();
     assert_eq!(stops(), 1);
     call(&app, &bot, "thread_open", thread_args(&workspace, &thread, "close-wait-open")).await.unwrap();
@@ -2229,9 +2044,6 @@ async fn thread_close_settles_only_once_the_session_stopped() {
     assert!(error.message.contains("did not stop"), "{error}");
 }
 
-/// A delete holds the thread from closing its pane through deleting it: an
-/// open that arrives while its session stops binds no pane, and finds the
-/// thread gone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn thread_delete_lets_no_open_in_while_the_session_stops() {
     use crate::agent_provider::AgentProvider;
@@ -2257,10 +2069,6 @@ async fn thread_delete_lets_no_open_in_while_the_session_stops() {
     assert!(!provider.has_session(&ThreadId(thread.clone())).await);
 }
 
-/// A check for `open_thread_pane_checked` that, the first time it is asked,
-/// reports that the open got there and waits for the test to let it go on.
-/// It blocks only its own worker: `block_in_place` hands the rest of the
-/// runtime's work to the other.
 fn first_check_waits() -> (impl Fn() -> Result<(), String> + Send + 'static, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
     let (reached, arrived) = std::sync::mpsc::channel();
     let (go, wait) = std::sync::mpsc::channel::<()>();
@@ -2282,9 +2090,6 @@ async fn arrives(arrived: std::sync::mpsc::Receiver<()>) {
         .expect("the open reaches its check");
 }
 
-/// An open that found the thread's pane before a delete closed it binds no
-/// new pane while the delete still runs: it takes the lock the delete holds
-/// and then finds the thread gone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn thread_open_that_saw_the_pane_before_a_delete_binds_none_after_it() {
     use crate::agent_provider::AgentProvider;
@@ -2314,9 +2119,6 @@ async fn thread_open_that_saw_the_pane_before_a_delete_binds_none_after_it() {
     assert!(!provider.has_session(&ThreadId(thread.clone())).await);
 }
 
-/// An open binding a new pane keeps the thread's gate, not only its lock: a
-/// delete that arrives meanwhile finds that gate and waits, rather than a
-/// fresh one whose lock is free.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn thread_delete_waits_for_an_open_binding_a_pane() {
     let (app, _provider, _root, workspace) = fixture().await;
@@ -2341,9 +2143,6 @@ async fn thread_delete_waits_for_an_open_binding_a_pane() {
     assert!(app.state::<DatabaseStore>().get_agent_chat_session(&thread).is_none());
 }
 
-/// A close that finds the pane already gone still settles only once no
-/// worker runs: it joins a stop still pending, and stops a worker an earlier
-/// close failed to stop.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn thread_close_without_a_pane_settles_once_the_session_stopped() {
     use crate::agent_provider::AgentProvider;
@@ -2351,7 +2150,6 @@ async fn thread_close_without_a_pane_settles_once_the_session_stopped() {
     let thread = launched(&app, "close-race-launch", &workspace, "default").await;
     let bot = connector(ControlAccess::Supervised);
 
-    // The first close's stop cannot start while the thread's activity lock is held.
     let activity = crate::commands::agent_chat::delegation_activity_lock(&thread).lock_owned().await;
     let first = spawn_call(&app, &bot, "thread_close", &thread_args(&workspace, &thread, "close-race-1"));
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -2368,8 +2166,6 @@ async fn thread_close_without_a_pane_settles_once_the_session_stopped() {
     assert_eq!(second.await.unwrap().unwrap()["closed"], false);
     assert!(!provider.has_session(&ThreadId(thread.clone())).await, "the session stopped before either close succeeded");
 
-    // A close whose stop failed leaves the worker running and no pane; the
-    // next close stops it.
     let thread = launched(&app, "close-fail-launch", &workspace, "default").await;
     assert!(provider.has_session(&ThreadId(thread.clone())).await);
     provider.fail_next_stop(crate::agent_provider::ProviderError::RpcError { message: "synthetic stop failure".into() });
@@ -2384,8 +2180,6 @@ async fn thread_close_without_a_pane_settles_once_the_session_stopped() {
     assert_eq!(crate::checkout_claims::refuse_in(&checkout, None), Ok(()), "once it stopped, its checkout may go");
 }
 
-/// A delete after a close whose stop failed stops the surviving worker and
-/// frees its checkout, as a retried close does.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn thread_delete_after_a_failed_stop_frees_the_checkout() {
     use crate::agent_provider::AgentProvider;
@@ -2407,16 +2201,12 @@ async fn thread_delete_after_a_failed_stop_frees_the_checkout() {
     assert_eq!(crate::checkout_claims::refuse_in(&checkout, None), Ok(()), "once it stopped, its checkout may go");
 }
 
-/// A close that finds no pane joins an earlier close's stop that has not run
-/// yet before it stops the session itself, so that stop cannot run after
-/// this close settled and stop a session reopened since.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn thread_close_without_a_pane_joins_an_earlier_stop_not_yet_run() {
     use crate::agent_provider::AgentProvider;
     let (app, provider, _root, workspace) = fixture().await;
     let thread = launched(&app, "join-stop-launch", &workspace, "default").await;
     app.state::<AppStateStore>().close_pane(&pane_of(&app, &thread).unwrap()).unwrap();
-    // An earlier close's stop, claimed but not yet run.
     let (mut earlier, _) = crate::checkout_claims::begin_stops(vec![(thread.clone(), Some(workspace.clone()), None)]);
     let closing = spawn_call(&app, &connector(ControlAccess::Supervised), "thread_close", &thread_args(&workspace, &thread, "join-stop-close"));
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -2453,9 +2243,6 @@ async fn thread_close_refused_after_admission_cancels_nothing() {
     assert!(pane_of(&app, &thread).is_some(), "the thread stays open");
 }
 
-/// An open that waited for the thread's dispatch lock is judged as things are
-/// once it holds it: a thread whose mode rose above the caller's ceiling
-/// meanwhile stays closed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn thread_open_checks_the_mode_again_after_waiting() {
     let (app, _provider, _root, workspace) = fixture().await;
@@ -2476,9 +2263,6 @@ async fn thread_open_checks_the_mode_again_after_waiting() {
     assert!(pane_of(&app, &thread).is_none(), "the thread stays closed");
 }
 
-/// The lifecycle tools ask what the guarded thread tools ask: a supervised
-/// caller cannot rename, close or reopen a live full-access worker whose
-/// persisted mode only says supervised.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lifecycle_tools_see_through_a_persisted_mode_to_a_live_full_access_worker() {
     use crate::agent_provider::AgentProvider;
@@ -2496,7 +2280,6 @@ async fn lifecycle_tools_see_through_a_persisted_mode_to_a_live_full_access_work
     refused(call(&app, &bot, "thread_close", thread_args(&workspace, &thread, "disguise-close")).await, ErrorCode::PermissionStateUnconfirmed);
     no_receipt(&app, &bot, "disguise-close", "thread_close");
     assert!(pane_of(&app, &thread).is_some() && provider.has_session(&ThreadId(thread.clone())).await, "the worker keeps running");
-    // Closed in the app without stopping its worker: still not reopened.
     app.state::<AppStateStore>().close_pane(&pane_of(&app, &thread).unwrap()).unwrap();
     refused(call(&app, &bot, "thread_open", thread_args(&workspace, &thread, "disguise-open")).await, ErrorCode::PermissionStateUnconfirmed);
     assert!(pane_of(&app, &thread).is_none());
@@ -2527,8 +2310,6 @@ async fn outside_thread_search_spans_open_workspaces() {
     refused(call(&app, &reader, "thread_search", json!({"query": "   "})).await, ErrorCode::InvalidArguments);
     assert!(provider.calls.snapshot().is_empty(), "searching starts no provider");
 }
-
-// ── thread_respond answers to user-input requests ────────────────────────
 
 fn user_input(app: &App, thread: &str, request: &str) {
     app.state::<NativeControlState>().observe_event(&Event::RequestOpened {
@@ -2593,7 +2374,6 @@ async fn thread_respond_answers_user_input_requests_for_supervised_callers() {
     let status = call(&app, &ControlCaller::trusted(), "thread_status", target).await.unwrap();
     assert_eq!(status["pending_approvals"], json!([]), "{status}");
 
-    // Answers are for questions; a tool approval still takes a decision.
     app.state::<NativeControlState>().observe_event(&Event::RequestOpened {
         thread_id: ThreadId(thread.clone()), turn_id: TurnId("input-turn".into()),
         request_id: RequestId("tool-request".into()), request_kind: "tool".into(),
@@ -2605,8 +2385,6 @@ async fn thread_respond_answers_user_input_requests_for_supervised_callers() {
         "request_id": status["pending_approvals"][0]["request_id"], "answers": ["yes"]});
     refused(call(&app, &named(ControlAccess::FullAccess), "thread_respond", tool).await, ErrorCode::InvalidArguments);
 }
-
-// ── workspace archive and projects ───────────────────────────────────────
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn workspace_archive_and_unarchive_replay_and_need_full_access() {
@@ -2651,7 +2429,6 @@ async fn workspace_archive_and_unarchive_replay_and_need_full_access() {
     assert_eq!((retry["workspace_id"].clone(), retry["replayed"].clone()), (json!(restored_id), json!(true)), "a retry replays, not archive_not_found");
 }
 
-/// Archives a plain folder workspace; returns the folder and its archive id.
 async fn archived_folder(app: &App, root: &Path, name: &str) -> (PathBuf, String) {
     let folder = root.join(name);
     std::fs::create_dir(&folder).unwrap();
@@ -2665,8 +2442,6 @@ fn workspaces_at(app: &App, folder: &Path) -> usize {
     app.state::<AppStateStore>().snapshot().workspaces.iter().filter(|w| w.cwd == cwd).count()
 }
 
-/// Two restores of one entry under different keys, both waiting on the
-/// lifecycle lock: one workspace, so one terminal and one setup.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn simultaneous_restores_of_one_archive_make_one_workspace() {
     if isolated(&format!("{MODULE}simultaneous_restores_of_one_archive_make_one_workspace")) {
@@ -2700,9 +2475,6 @@ async fn simultaneous_restores_of_one_archive_make_one_workspace() {
     assert!(app.state::<AppStateStore>().find_archived_workspace(&archive_id).is_none());
 }
 
-/// A restore waiting on the lifecycle lock asks the caller's grant again
-/// once it holds it: revoked meanwhile, it creates nothing and keeps the
-/// entry.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn workspace_unarchive_revoked_while_queued_on_the_lifecycle_lock_restores_nothing() {
     if isolated(&format!("{MODULE}workspace_unarchive_revoked_while_queued_on_the_lifecycle_lock_restores_nothing")) {
@@ -2729,9 +2501,6 @@ async fn workspace_unarchive_revoked_while_queued_on_the_lifecycle_lock_restores
     connector_off(&app);
 }
 
-/// A restore that adopts a worktree in place asks the caller's grant again
-/// after its git read: revoked during the read, it creates no workspace, so
-/// no terminal or setup starts, and the entry stays.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn workspace_unarchive_revoked_during_the_worktree_git_read_adopts_nothing() {
     if isolated(&format!("{MODULE}workspace_unarchive_revoked_during_the_worktree_git_read_adopts_nothing")) {
@@ -2746,7 +2515,6 @@ async fn workspace_unarchive_revoked_during_the_worktree_git_read_adopts_nothing
     let imported = state.create_empty_workspace_at_path(checkout.clone()).0;
     state.set_workspace_worktree(&imported, checkout.display().to_string(), "adopted".into());
     state.set_workspace_project_root(&imported, repo.display().to_string());
-    // An archive records the branch the workspace shows.
     crate::commands::workspace::populate_git_info(&state, &imported, &checkout);
     let archived = call(&app, &connector(ControlAccess::FullAccess), "workspace_archive", json!({"workspace_id": imported})).await.unwrap();
     let archive_id = archived["archive_id"].as_str().unwrap().to_string();
@@ -2783,7 +2551,6 @@ async fn project_list_and_clone_make_a_known_project() {
     let sources = tempfile::tempdir().unwrap();
     let origin = sources.path().join("tool.git");
     git(sources.path(), &["clone", "--bare", &repo.display().to_string(), &origin.display().to_string()]);
-    // file:///C:/… on Windows, as git there reads it.
     let origin_path = origin.display().to_string().replace('\\', "/");
     let url = format!("file://{}{origin_path}", if origin_path.starts_with('/') { "" } else { "/" });
     let parent = tempfile::tempdir().unwrap();

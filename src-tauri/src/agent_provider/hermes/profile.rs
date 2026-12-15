@@ -1,4 +1,3 @@
-//! Version 1 of the read-only Hermes profile layout contract. Never reads profile contents.
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -10,7 +9,6 @@ pub struct Profile {
     pub root: PathBuf,
     pub id: String,
     pub home: PathBuf,
-    /// Filesystem identity detects replacement at the same pathname without writing a marker.
     pub identity: String,
 }
 
@@ -79,7 +77,6 @@ fn identity(path: &Path) -> Result<String, String> {
     }
 }
 
-/// Canonical executable path for a configured installation (bare names use PATH).
 pub fn resolve_installation(installation: &Path) -> Result<PathBuf, String> {
     if installation.components().count() == 1 {
         which::which(installation).map_err(|_| {
@@ -158,8 +155,6 @@ pub fn discover(installation: &Path, root: &Path) -> Result<Vec<Profile>, String
 #[cfg(test)]
 mod tests {
     use super::*;
-    /// The first-run landing reads `setup_required:` as "Hermes isn't set up
-    /// here" and may then ask to connect an agent; other failures stay unknown.
     #[test]
     fn hermes_not_installed_is_setup_required() {
         let tmp = tempfile::tempdir().unwrap();

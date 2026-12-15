@@ -194,8 +194,6 @@ def load_api(input):
     source, home = Path(options["source"]).resolve(), Path(options["stateDir"]).resolve()
     if sys.version_info < (3, 14) or not (source / "run_agent.py").is_file() or sys.prefix == sys.base_prefix:
         raise ManagedError("setup_required: select an already prepared Hermes Python 3.14 environment and source with CODEMUX_HERMES_PYTHON and CODEMUX_HERMES_SOURCE")
-    # A clean source environment is required. Official startup recovery must
-    # never repair a personal installation on behalf of a managed attempt.
     if (source / ".env").exists() or any((source / name).exists() for name in (".update-incomplete", ".lazy-refresh-incomplete")):
         raise ManagedError("setup_required: managed Hermes source must have no repository .env or pending update recovery")
     home.mkdir(parents=True, exist_ok=True)
@@ -245,7 +243,6 @@ class Runtime:
         model = result.get("served_model", result.get("model"))
         if isinstance(model, str) and model:
             value["model"] = model
-        # Hermes's estimated_cost_usd is not a provider invoice reading.
         return value
 
     def catalog(self):
@@ -268,7 +265,6 @@ class Runtime:
                 raise ManagedError("Managed tool name collides with Hermes registry")
             name = tool["name"]
 
-            # Capture one name per registration; no identities come from model args.
             def bind(tool_name):
                 def call(arguments, **kwargs):
                     if self.active is None or self.closed or self.cancelled.is_set():

@@ -16,10 +16,6 @@ use serde_json::Value;
 
 use crate::agent_provider::ApprovalDecision;
 
-// ---------------------------------------------------------------------------
-// Method names — kept as constants so a typo fails at compile time.
-// ---------------------------------------------------------------------------
-
 pub const METHOD_START_SESSION: &str = "start-session";
 pub const METHOD_SEND_TURN: &str = "send-turn";
 pub const METHOD_STEER_TURN: &str = "steer-turn";
@@ -28,28 +24,16 @@ pub const METHOD_SET_MODEL: &str = "set-model";
 pub const METHOD_SET_PERMISSION_MODE: &str = "set-permission-mode";
 pub const METHOD_RESPOND_TO_REQUEST: &str = "respond-to-request";
 pub const METHOD_STOP_SESSION: &str = "stop-session";
-/// Run `/compact` on an idle session's live query (see `idle_compaction`).
 pub const METHOD_COMPACT_IDLE: &str = "compact-idle";
 pub const METHOD_PROBE_INSTALLED: &str = "probe-installed";
 pub const METHOD_PROBE_AUTHENTICATED: &str = "probe-authenticated";
 
-// ---------------------------------------------------------------------------
-// Request params — client → sidecar
-// ---------------------------------------------------------------------------
-
-/// Params for the sidecar's `start-session` RPC.
-///
-/// Every optional field is skipped on serialization when `None` so
-/// the wire payload stays small and the sidecar's strict field
-/// validation does not see spurious nulls.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartSessionParams {
     pub thread_id: String,
-    /// Only local, workspace-bound queries can join a shared SDK helper.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pane_id: Option<String>,
-    /// Workspace display metadata can change after the first turn.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -82,28 +66,14 @@ pub struct StartSessionParams {
     pub path_to_claude_code_executable: PathBuf,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extra_args: Option<serde_json::Map<String, Value>>,
-    /// Stage 3 — tools to register with the SDK as the in-process
-    /// `codemux` virtual MCP server. Each entry is one tool from the
-    /// MCP runtime registry, with its prefixed name. Empty when the
-    /// runtime has nothing to expose, or when the provider was
-    /// constructed without an `mcp_registry`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp_tools: Vec<McpToolEntry>,
-    /// A stdio MCP server on the machine the sidecar runs on, registered
-    /// as `codemux` for this session only. Set for sessions on a device or
-    /// a remote task host, which get that host's `codemux-remote mcp` and
-    /// none of this computer's tools; never for managed attempts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host_mcp_server: Option<HostMcpServer>,
-    /// Codemux instructions the sidecar appends to Claude Code's system
-    /// prompt. See `session::system_prompt_append`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub append_system_prompt: Option<String>,
 }
 
-/// A stdio MCP server the sidecar registers for one session, on the
-/// machine the sidecar runs on. A leading `~/` is that machine's home; when
-/// nothing executable is there, the sidecar runs the file name from PATH.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostMcpServer {
@@ -112,15 +82,10 @@ pub struct HostMcpServer {
 }
 
 impl HostMcpServer {
-    /// A device's own `codemux-remote mcp` for the daemon state in its
-    /// default directory: the copy the device bootstrap installs, else the
-    /// `codemux-remote` on the device's PATH, the order `ssh::exec` uses.
     pub fn device() -> Self {
         Self { command: "~/.local/bin/codemux-remote".into(), args: vec!["mcp".into()] }
     }
 
-    /// The `codemux-remote mcp` at `codemux_remote` for the daemon state
-    /// in `state_dir`.
     pub fn codemux_remote(codemux_remote: &std::path::Path, state_dir: &std::path::Path) -> Self {
         Self {
             command: codemux_remote.display().to_string(),
@@ -129,14 +94,8 @@ impl HostMcpServer {
     }
 }
 
-/// Method name for Stage 4 dynamic tool refresh. The Claude session
-/// listens to `McpRegistry::subscribe_status()`; on every transition
-/// it re-collects tools and pushes them via this RPC. Idempotent —
-/// the sidecar calls `query.setMcpServers(...)` with the latest
-/// snapshot.
 pub const METHOD_UPDATE_MCP_TOOLS: &str = "update-mcp-tools";
 
-/// Wire shape of `update-mcp-tools` request params.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateMcpToolsParams {
@@ -144,10 +103,6 @@ pub struct UpdateMcpToolsParams {
     pub mcp_tools: Vec<McpToolEntry>,
 }
 
-/// Wire shape of a single MCP tool registration. Mirrored on the
-/// sidecar side as `RegisteredMcpTool` (`mcp-bridge.ts`). The
-/// `prefixed_name` is what the agent sees and what permission rules
-/// key on; `input_schema` is opaque JSON Schema we forward verbatim.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpToolEntry {
@@ -167,9 +122,6 @@ pub struct SendTurnParams {
     pub prompt_id: uuid::Uuid,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_override: Option<String>,
-    /// Inline image attachments. Empty list serializes verbatim so the
-    /// sidecar's strict shape validator can branch on length without
-    /// special-casing missing keys.
     #[serde(default)]
     pub images: Vec<SendTurnImage>,
 }
@@ -181,14 +133,10 @@ pub struct SendTurnParams {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SendTurnImage {
-    /// Media type — "image/png", "image/jpeg", "image/webp", "image/gif".
     pub media_type: String,
-    /// Standard (non-URL-safe) base64 of the raw bytes.
     pub data_base64: String,
 }
 
-/// Guidance pushed into the running turn. `uuid` is echoed back in the
-/// `user_message_uuids` of the `result` whose turn consumed it.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SteerTurnParams {
@@ -220,10 +168,6 @@ pub struct SetPermissionModeParams {
     pub mode: String,
 }
 
-/// Sidecar wire form of an approval decision. Mirrors what the
-/// sidecar's `permissions.ts` expects: either an `allow` (optional
-/// `updatedInput` / `updatedPermissions`) or a `deny` (required
-/// `message`, optional `interrupt`).
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SidecarDecision {
@@ -290,16 +234,11 @@ pub struct StopSessionParams {
     pub thread_id: String,
 }
 
-// ---------------------------------------------------------------------------
-// Response shapes — sidecar → client
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartSessionResponse {
     pub thread_id: String,
     pub path_to_claude_code_executable: PathBuf,
-    /// Older helpers lack thread-scoped MCP callbacks and stay private.
     #[serde(default)]
     pub routed_sessions: bool,
 }
@@ -318,7 +257,6 @@ pub struct ProbeInstalledResponse {
     pub installed: bool,
     #[serde(default)]
     pub version: Option<String>,
-    /// Installed, but `claude --version` timed out or failed.
     #[serde(default)]
     pub unresponsive: bool,
 }
@@ -326,7 +264,6 @@ pub struct ProbeInstalledResponse {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProbeAuthenticatedResponse {
-    /// `"authenticated"` | `"unauthenticated"` | `"unknown"`.
     pub status: String,
     #[serde(default)]
     pub message: Option<String>,
@@ -334,11 +271,6 @@ pub struct ProbeAuthenticatedResponse {
     pub auth_label: Option<String>,
 }
 
-// ---------------------------------------------------------------------------
-// Notifications — sidecar → client
-// ---------------------------------------------------------------------------
-
-/// Structured error payload carried on `session-error` notifications.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct SidecarError {
     #[serde(default)]
@@ -374,9 +306,6 @@ pub enum SidecarNotification {
         tool_name: String,
         tool_input: Value,
         plugin_bridge_target: bool,
-        /// Claude's own tool-use identifier, forwarded so the runtime can
-        /// merge a permission request with its originating tool_use row.
-        /// `None` when the sidecar did not populate `toolUseId`.
         tool_use_id: Option<String>,
         kind: String,
     },
@@ -399,11 +328,6 @@ pub enum SidecarNotification {
         thread_id: String,
         reason: String,
     },
-    /// The sidecar ended the SDK query's active turn in response to an
-    /// explicit `interrupt` RPC. Unlike `session-ended {reason:
-    /// "interrupted"}` (a spontaneous abort that tears the session down),
-    /// this notification means the session survives — the next send-turn
-    /// transparently rebuilds a resumed query.
     TurnInterrupted {
         thread_id: String,
     },
@@ -411,20 +335,10 @@ pub enum SidecarNotification {
         thread_id: String,
         error: SidecarError,
     },
-    /// Sidecar observed the SDK's internal session_id on an incoming
-    /// message. Stable for the life of the session; the adapter
-    /// stashes it as the resume cursor.
     SdkSessionId {
         thread_id: String,
         session_id: String,
     },
-    /// The sidecar could not resume the persisted SDK session (its
-    /// on-disk conversation JSONL was gone), so it transparently rebuilt
-    /// a FRESH query with no `resume` and replayed the user's turn. The
-    /// stale cursor must be cleared: `state.sdk_session_id` is reset and
-    /// the persisted id is dropped. The rebuilt query emits a new
-    /// `sdk-session-id` shortly after, which re-populates both. The
-    /// replayed turn stays `Running` until its real `result` lands.
     ResumeFallback {
         thread_id: String,
         stale_session_id: Option<String>,
@@ -436,10 +350,6 @@ pub enum SidecarNotification {
 }
 
 impl SidecarNotification {
-    /// Best-effort classify-and-decode. Never fails — unknown or
-    /// malformed payloads land in
-    /// [`SidecarNotification::Unknown`] so the translator can surface
-    /// them as a `RuntimeWarning`.
     pub fn from_method_params(method: &str, params: Value) -> Self {
         fn field_string(v: &Value, name: &str) -> String {
             v.get(name)
@@ -517,21 +427,10 @@ impl SidecarNotification {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
-
-    // ─── Stage 6 — image attachments ───
-    // The wire contract: each image is a `{mediaType, dataBase64}`
-    // pair on the `images` array, alongside the existing text. The
-    // sidecar TS code converts these to Anthropic SDK `image/base64`
-    // content blocks; the Rust adapter is responsible for the
-    // base64 encoding so the JSON-RPC frame stays text-only.
 
     #[test]
     fn send_turn_serializes_empty_images_array_when_no_images() {
@@ -547,8 +446,6 @@ mod tests {
         assert_eq!(v["threadId"], "t1");
         assert_eq!(v["text"], "hi");
         assert_eq!(v["promptId"], uuid::Uuid::nil().to_string());
-        // Empty list still serializes as a key — the sidecar's
-        // strict shape validator branches on length, not presence.
         assert_eq!(v["images"], json!([]));
     }
 
@@ -627,14 +524,6 @@ mod tests {
 
     #[test]
     fn respond_to_request_params_serialize_each_decision_wire_shape() {
-        // Locks what actually hits the sidecar's stdin: the outer
-        // camelCase wrapper plus each decision's nested shape. Absent
-        // keys matter — `skip_serializing_if` keeps "not provided" from
-        // becoming `null` (the SDK falls back to the original toolInput
-        // when `updatedInput` is omitted), and the SDK distinguishes
-        // `updatedPermissions: []` (allow for session) from omission
-        // (allow once). "Allow always" forwards the opaque
-        // `PermissionUpdate[]` back as a JSON array.
         let rule = json!({
             "type": "addRules",
             "rules": [{"toolName": "Bash"}],
@@ -753,8 +642,6 @@ mod tests {
 
     #[test]
     fn notification_from_method_classifies_resume_fallback() {
-        // The sidecar may not know the stale id (e.g. it was never
-        // observed). `staleSessionId` absent → `None`.
         for (params, expected) in [
             (json!({"threadId": "t", "staleSessionId": "uuid-stale"}), Some("uuid-stale")),
             (json!({"threadId": "t"}), None),

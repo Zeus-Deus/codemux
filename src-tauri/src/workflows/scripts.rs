@@ -48,8 +48,6 @@ impl WorkflowScriptRuntime {
         self.running.lock().is_ok_and(|set| set.contains(id))
     }
 
-    /// Observe real completion of owned script threads; the caller chooses a
-    /// deadline. A blocked thread is never treated as safely aborted.
     pub async fn drain_active(&self) -> Result<(), String> {
         loop {
             let idle = self.idle.notified();
@@ -118,8 +116,6 @@ impl WorkflowScriptRuntime {
                     })
             }))
             .unwrap_or_else(|_| Err("Workflow script runtime panicked".into()));
-            // The shutdown checkpoint owns durable paused state. A late script
-            // result must neither revive it nor wait for database publication.
             if service.ensure_runtime_active().is_err() {
                 drop(cleanup);
                 return;
@@ -371,8 +367,6 @@ impl ScriptHost {
             call.op.as_str(),
             "add_tasks" | "cancel" | "retire" | "replace" | "message" | "phase"
         ) {
-            // Read-your-writes must precede delivery of a mutation response.
-            // The background event consumer may still be processing its wake.
             let latest = self.service.snapshot(&self.run_id)?;
             self.snapshots.send_if_modified(|current| {
                 if current.revision >= latest.revision {
@@ -382,8 +376,6 @@ impl ScriptHost {
                 true
             });
         }
-        // Newly completed observations follow all replayed deliveries. This
-        // preserves Promise.race / completion-dependent branches on restart.
         loop {
             let notified = self.replay_changed.notified();
             if self
@@ -508,8 +500,6 @@ impl ScriptHost {
                             if text.len() > 4096 {
                                 return Err("Workflow log line exceeds 4096 bytes".into());
                             }
-                            // A journaled log is evidence; it does not become a
-                            // provider turn or a broadcast of private transcripts.
                             return Ok(json!({"text":text}));
                         }
                         _ => return Err("Unknown workflow operation".into()),
@@ -1115,8 +1105,6 @@ mod tests {
         service.latch_shutdown();
         let joined = tokio::time::timeout(Duration::from_secs(1), &mut task).await;
         let promptly = joined.is_ok();
-        // Even a failing regression joins its owned blocking thread after the
-        // fixture's finite wall-time limit; aborting it would not stop QuickJS.
         let result = match joined {
             Ok(result) => result.unwrap(),
             Err(_) => tokio::time::timeout(Duration::from_secs(6), task).await.unwrap().unwrap(),
@@ -1168,8 +1156,6 @@ mod tests {
         });
         let first = execute(service.clone(), &run.id, 1000).await.unwrap();
         assert_eq!(first, json!("fast"));
-        // Both tasks are already terminal; replay must still choose the original
-        // winner rather than whichever cached wait is evaluated first now.
         assert_eq!(
             execute(service.clone(), &run.id, 1000).await.unwrap(),
             first

@@ -1,21 +1,3 @@
-// MCP server child process runtime.
-//
-// Step 9 Stage 2 — spawns a stdio MCP child via the existing
-// `JsonRpcChild` helper, walks the MCP 2024-11-05 handshake, queries
-// `tools/list`, and returns a handle the registry stores. Headless: no
-// agent integration here. Stage 3 wires Claude SDK to actually USE the
-// tools registered through this path.
-//
-// Wire sequence (per MCP spec):
-//   client → initialize         { protocolVersion, capabilities, clientInfo }
-//   server → response           { protocolVersion, capabilities, serverInfo }
-//   client → notifications/initialized
-//   client → tools/list
-//   server → response           { tools: [{ name, description?, inputSchema }] }
-//
-// Errors from any step short-circuit to `McpServerStatus::Errored` with
-// the underlying message and (when available) the child's stderr tail.
-
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -29,21 +11,12 @@ use crate::json_rpc_child::{JsonRpcChild, RpcChildError, SpawnConfig};
 use super::http_client::{HttpMcpClient, HttpRequestAdmission};
 use super::{McpConfigSource, McpServerConfig, McpTransport};
 
-/// The revision this client offers in `initialize`. A server answers with it
-/// or with another revision it supports; Codemux's own `codemux mcp` accepts
-/// it among `mcp::protocol::SUPPORTED_PROTOCOL_VERSIONS`.
 pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 
-/// Handshake budget. Generous because npx-launched servers may pull
-/// dependencies on first run (network-bound).
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Default per-request timeout once the handshake completes. Stage 3
-/// callers (`tools/call`) override this per call.
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// A fresh browser daemon may need 30 s for its viewport plus 60 s to open
-/// the page. Leave room for startup and the 105 s control exchange.
 pub(crate) const BROWSER_RELAY_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub(crate) fn tool_call_timeout(is_codemux_self: bool, tool: &str) -> Duration {
@@ -54,8 +27,6 @@ fn select_tool_call_timeout(is_codemux_self: bool, tool: &str, ordinary: Duratio
     if is_codemux_self && tool.starts_with("browser_") { browser } else { ordinary }
 }
 
-/// Both transports use the same per-tool budget. The override belongs to
-/// built-in tools, never to third-party servers with similar tool names.
 pub(super) async fn relay_tool_call(
     child: Option<&JsonRpcChild>, remote: Option<&HttpMcpClient>, params: Value, budget: Duration,
 ) -> Result<Value, String> {
@@ -70,19 +41,13 @@ pub(super) async fn relay_tool_call(
     }
 }
 
-/// Tool descriptor as stored in the registry. The unprefixed `name` is
-/// what we send back to the server in `tools/call`; `prefixed_name` is
-/// what the agent sees so collisions across MCP servers are impossible.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpTool {
-    /// Raw name as the server returned it.
     pub name: String,
-    /// `mcp__<server-id>__<name>`. Used as the agent-facing identifier.
     pub prefixed_name: String,
     pub description: Option<String>,
     pub input_schema: Value,
-    /// `McpServerConfig.id` of the server this tool came from.
     pub server_id: String,
 }
 
@@ -93,9 +58,6 @@ pub struct McpServerInfo {
     pub version: String,
 }
 
-/// Lifecycle state. Mirrors what the Settings UI surfaces as a status
-/// dot. `Errored` carries a short user-facing message; the registry
-/// keeps the detailed stderr tail separately for tooltips.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -103,28 +65,19 @@ pub struct McpServerInfo {
     rename_all_fields = "camelCase"
 )]
 pub enum McpServerStatus {
-    /// Config loaded, child not yet spawned. The default after parsing.
     Discovered,
-    /// Defined by the project's own files and not yet approved for this
-    /// project, or changed since. Never spawned or contacted in this state
-    /// (see `mcp::project_trust`). `summary` is what approving would start.
     #[serde(rename = "needsApproval")]
     NeedsApproval {
         fingerprint: String,
         summary: String,
     },
-    /// Child spawned, handshake in progress.
     Starting,
-    /// `initialize` + `tools/list` succeeded; ready for `tools/call`.
     Running {
         tool_count: usize,
     },
-    /// Spawn or handshake failed. `message` is short; `stderr_tail` (on
-    /// `McpServerHandle`) carries the details.
     Errored {
         message: String,
     },
-    /// Gracefully shut down via `stop_server`.
     Stopping,
     Stopped,
 }
@@ -135,25 +88,14 @@ impl McpServerStatus {
     }
 }
 
-/// One running (or once-running) MCP child plus everything we need to
-/// dispatch tool calls and surface UI state. Handles are kept in
-/// `McpRegistry`'s map keyed by `config.id`.
 pub struct McpServerHandle {
     pub config: McpServerConfig,
     pub status: McpServerStatus,
     pub tools: Vec<McpTool>,
     pub server_info: Option<McpServerInfo>,
-    /// epoch-ms when this handle entered `Running`. `None` while the
-    /// handshake is still in flight or after errors.
     pub started_at_ms: Option<i64>,
-    /// `Some` when the child is alive. `None` after `stop_server` or
-    /// when the spawn itself failed.
     pub child: Option<Arc<JsonRpcChild>>,
-    /// Streamable-HTTP client for remote MCP servers.
     pub remote: Option<Arc<HttpMcpClient>>,
-    /// Last 8 KB of the child's stderr captured before exit (or while
-    /// alive when JsonRpcChild surfaces it via ChildExited). Used for
-    /// the Settings-row error tooltip.
     pub stderr_tail: Option<String>,
 }
 
@@ -172,11 +114,6 @@ impl McpServerHandle {
     }
 }
 
-/// Spawn a single MCP server and walk the full handshake. On success the
-/// returned handle has `status = Running { tool_count }` and `tools`
-/// populated. On failure status is `Errored { message }` and `child` is
-/// `None` (we drop the child handle so the watchdog reaps it).
-///
 pub async fn start_mcp_server(config: McpServerConfig) -> McpServerHandle {
     start_mcp_server_cancellable(config, None, (), None).await
 }
@@ -188,8 +125,6 @@ pub(crate) async fn start_mcp_server_cancellable<G: Send>(
     http_admission: Option<HttpRequestAdmission>,
 ) -> McpServerHandle {
     if matches!(config.transport, McpTransport::Http) {
-        // Each outbound request acquires its own approval gate in the HTTP
-        // transport. The connection and response must not hold registry locks.
         drop(spawn_guards);
         return tokio::select! {
             biased;
@@ -213,10 +148,6 @@ pub(crate) async fn start_mcp_server_cancellable<G: Send>(
         };
     }
 
-    // Build SpawnConfig. We deliberately don't sanitize the GUI env because
-    // MCP servers are the user's own installs and may legitimately need
-    // DISPLAY etc. for headed use cases. If this becomes a problem the
-    // registry can grow a per-server option.
     let spawn = SpawnConfig {
         program: PathBuf::from(&config.command),
         args: config.args.clone(),
@@ -239,10 +170,6 @@ pub(crate) async fn start_mcp_server_cancellable<G: Send>(
     drop(spawn_guards);
     let child = match spawned {
         Ok(c) => {
-            // The built-in server (the Codemux source marks it, see
-            // `codemux_self_config`) relays in-app chats' Codemux tools to the
-            // control socket only after the registry applied the chat's
-            // ceiling, so the socket may give it Machine-class commands.
             if config.sources.contains(&McpConfigSource::Codemux) {
                 if let Some(pid) = c.pid() {
                     crate::control_identity::register_relay_process(pid);
@@ -291,7 +218,6 @@ pub(crate) async fn start_mcp_server_cancellable<G: Send>(
             }
         }
         Err(err) => {
-            // Tear down the child so its watchdog reaps the process.
             let stderr_tail = stderr_tail_from(&err);
             let shutdown = child.shutdown().await;
             let retained = if shutdown.is_err() { Some(child) } else { None };
@@ -422,7 +348,6 @@ async fn handshake(
     child: &Arc<JsonRpcChild>,
     config: &McpServerConfig,
 ) -> Result<(McpServerInfo, Vec<McpTool>), RpcChildError> {
-    // 1. initialize
     let init_response = child
         .request_with_timeout(
             "initialize",
@@ -449,8 +374,6 @@ async fn handshake(
     Ok((server_info, tools))
 }
 
-/// Fetch every page atomically. Reject looping cursors rather than publishing
-/// a partial catalog or keeping a refresh alive forever.
 pub async fn list_stdio_tools(
     child: &JsonRpcChild,
     config: &McpServerConfig,
@@ -533,10 +456,6 @@ fn parse_config_tools(response: &Value, config: &McpServerConfig) -> Vec<McpTool
     tools
 }
 
-/// Provider-safe ASCII identifiers. Altered names receive a hash of the full
-/// original, so truncation and replacement do not silently alias two tools.
-/// Reserve 14 bytes for Claude's `mcp__codemux__` envelope so the full
-/// model-facing name remains within 64 bytes.
 pub fn plugin_tool_name(prefix: &str, name: &str) -> String {
     use sha2::{Digest, Sha256};
     let original = format!("{prefix}__{name}");
@@ -617,9 +536,6 @@ pub fn prefix_tool_name(server_name: &str, tool_name: &str) -> String {
     format!("mcp__{}__{}", server_name, tool_name)
 }
 
-/// Aggregate enabled servers' tools across the whole registry. The 50
-/// cap per `step-9` research lives at the registry layer; here we
-/// just yield everything we have.
 pub fn aggregate_tools(handles: &HashMap<String, McpServerHandle>) -> Vec<McpTool> {
     let mut out = Vec::new();
     for h in handles.values() {
@@ -677,7 +593,6 @@ mod tests {
     }
 
     fn injected_relay_budget(builtin: bool) -> Duration {
-        // Use short injected budgets to exercise the ordinary and browser limits.
         select_tool_call_timeout(builtin, "browser_wait", Duration::from_millis(100), Duration::from_millis(300))
     }
 
@@ -745,7 +660,6 @@ for line in sys.stdin:
             let result = tokio::time::timeout(Duration::from_secs(2), relay_tool_call(
                 None, Some(&remote), json!({"name":"browser_wait","arguments":{"text":"ready"}}), injected_relay_budget(builtin),
             )).await;
-            // Release the fixture even when the outer guard detects a hang.
             let _ = release.send(());
             let result = result.unwrap();
             if succeeds {
@@ -781,8 +695,6 @@ for line in sys.stdin:
             ]
         });
         let tools = parse_tools_list(&response, "srv-1", "github");
-        // Two valid: "search" and "noschema". The empty-name and
-        // no-name entries are dropped.
         assert_eq!(tools.len(), 2);
         assert_eq!(tools[0].prefixed_name, "mcp__github__search");
         assert_eq!(tools[0].description.as_deref(), Some("Search."));
@@ -875,7 +787,6 @@ for line in sys.stdin:
         h2.status = McpServerStatus::Errored {
             message: "x".into(),
         };
-        // Even with phantom tools, errored servers contribute nothing.
         h2.tools.push(McpTool {
             name: "phantom".into(),
             prefixed_name: "mcp__b__phantom".into(),

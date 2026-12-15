@@ -16,24 +16,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
 
-// ---------------------------------------------------------------------------
-// MCP tool definition
-// ---------------------------------------------------------------------------
-
-/// One of the stdio server's own tools.
 struct McpTool {
     name: &'static str,
     description: &'static str,
     input_schema: Value,
 }
 
-/// A tool as `tools/list` serves it: one of the server's own tools, or a
-/// control-plane registry tool, whose text need not be static.
 struct StdioTool {
     name: Cow<'static, str>,
     description: Cow<'static, str>,
     input_schema: Value,
-    /// MCP behaviour hints. Registry tools carry them; legacy tools never did.
     annotations: Option<Value>,
 }
 
@@ -61,9 +53,6 @@ impl From<registry::ToolDefinition> for StdioTool {
 
 pub(crate) const REMOTE_DELEGATE_TOOL: &str = "delegate_remote_task";
 
-/// The stdio server's own tools. Processes that serve an agent see exactly
-/// these; elsewhere a registry tool that shares one of these names replaces
-/// it (see [`stdio_tools`]).
 pub(crate) const LEGACY_TOOL_NAMES: [&str; 62] = [
     "delegation_targets", REMOTE_DELEGATE_TOOL, "task_status", "task_cancel",
     "browser_navigate", "browser_snapshot", "browser_accessibility_snapshot", "browser_click", "browser_fill",
@@ -105,14 +94,6 @@ pub(crate) fn remote_delegation_tools_for_test() -> Vec<crate::mcp::runtime::Mcp
         .collect()
 }
 
-/// What `tools/list` serves. A process started from an obsolete written
-/// config gets nothing. A process that serves an agent (the agent marker)
-/// gets exactly the legacy tools. Any other caller gets the legacy tools the
-/// registry does not serve and its access can run, then the registry's
-/// outside catalog for that access. The count stays the same as registry
-/// tools take over legacy names.
-///
-/// Pure: only [`run_mcp_server_with`] reads the env and options.
 fn stdio_tools(obsolete: bool, agent: bool, access: ControlAccess) -> Vec<StdioTool> {
     if obsolete {
         return Vec::new();
@@ -132,14 +113,12 @@ fn stdio_tools(obsolete: bool, agent: bool, access: ControlAccess) -> Vec<StdioT
     tools
 }
 
-/// The stdio server's own tools ([`LEGACY_TOOL_NAMES`], in that order).
 fn legacy_tools() -> Vec<McpTool> {
     vec![
         McpTool {name:"delegation_targets",description:"List SSH remote hosts the user granted for delegate_remote_task (host/existing-checkout/provider/mode targets). For remote delegation only: an empty list says nothing about local delegation. To delegate to local child chats, use delegate_task. Grants are immutable to agents. Available only in an actual Codex/Claude adapter; generic MCP metadata is not authority.",input_schema:json!({"type":"object","properties":{},"additionalProperties":false})},
         McpTool {name:REMOTE_DELEGATE_TOOL,description:"Delegate a SELF-CONTAINED coding task to a user-granted SSH remote host checkout from delegation_targets. Remote hosts only; use delegate_task for local child chats. Supply only the needed goal/context, never credentials or full conversation history. Returns a durable task receipt promptly; the backend follows asynchronously and delivers its specific final result when this parent is idle. Continue local work or end the turn; do not busy-poll. Exact client_request_id retries dedupe; changed reuse is rejected. Only receiver-native Codex/Claude execution is currently supported.",input_schema:json!({"type":"object","properties":{"target_id":{"type":"string"},"prompt":{"type":"string","maxLength":32000},"title":{"type":"string"},"model":{"type":["string","null"]},"effort":{"type":["string","null"]},"client_request_id":{"type":"string","description":"Stable per-parent request identity. Reuse only for the identical task request."}},"required":["target_id","prompt","client_request_id"],"additionalProperties":false})},
         McpTool {name:"task_status",description:"Read this native parent's cached remote task and actual native events after an optional cursor. No launch and no remote busy-poll: the coordinator follows in the background. Use on demand, not in a tight waiting loop.",input_schema:json!({"type":"object","properties":{"task_id":{"type":"string"},"cursor":{"type":"integer","minimum":0}},"required":["task_id"],"additionalProperties":false})},
         McpTool {name:"task_cancel",description:"Persist a stop request for this native parent's remote task. Offline stop remains unconfirmed until the receiver acknowledges cancellation. Suppresses result wakes. Cannot authorize targets or cancel another parent's task.",input_schema:json!({"type":"object","properties":{"task_id":{"type":"string"}},"required":["task_id"],"additionalProperties":false})},
-        // -- Browser tools --
         McpTool {
             name: "browser_navigate",
             description: "Navigate the browser pane to a URL",
@@ -206,7 +185,6 @@ fn legacy_tools() -> Vec<McpTool> {
                 "properties": {}
             }),
         },
-        // -- Coordinate-based vision tools (Tier 2: CDP via stream WS) --
         McpTool {
             name: "browser_click_at",
             description: "Click at pixel coordinates (x, y) on the browser viewport via CDP. Works on iframes, shadow DOM, canvas, most websites. Take a browser_screenshot first. If this fails on Cloudflare Turnstile or anti-bot captchas, escalate to browser_click_os.",
@@ -270,7 +248,6 @@ fn legacy_tools() -> Vec<McpTool> {
                 "required": ["start_x", "start_y", "end_x", "end_y"]
             }),
         },
-        // -- OS-level input tools (Tier 3: kernel events via ydotool) --
         McpTool {
             name: "browser_click_os",
             description: "Click at viewport coordinates using OS-level kernel input (ydotool). Produces real mouse events indistinguishable from human clicks with correct screenX/screenY in all frames. Use when browser_click_at fails on Cloudflare Turnstile or aggressive anti-bot systems. Requires ydotool + ydotoold running, and the browser must be visible (not headless).",
@@ -296,7 +273,6 @@ fn legacy_tools() -> Vec<McpTool> {
                 "required": ["text"]
             }),
         },
-        // -- Browser info tools (v0.24.0) --
         McpTool {
             name: "browser_get_styles",
             description: "Get the computed CSS styles for an element. Returns all CSS properties and their computed values. Use snapshot refs (e.g. \"@e4\") or CSS selectors.",
@@ -378,7 +354,6 @@ fn legacy_tools() -> Vec<McpTool> {
                 "properties": {}
             }),
         },
-        // -- Workspace tools --
         McpTool {
             name: "workspace_list",
             description: "List all open workspaces with their IDs, paths, and git info",
@@ -405,7 +380,6 @@ fn legacy_tools() -> Vec<McpTool> {
                 }
             }),
         },
-        // -- Automation tools --
         McpTool {
             name: "automation_list",
             description: "List all automations (scheduled agent runs) for the signed-in user.",
@@ -507,7 +481,6 @@ fn legacy_tools() -> Vec<McpTool> {
                 "required": ["automation_id"]
             }),
         },
-        // -- Pane tools --
         McpTool {
             name: "pane_list",
             description: "List all panes in the active workspace",
@@ -536,7 +509,6 @@ fn legacy_tools() -> Vec<McpTool> {
                 }
             }),
         },
-        // -- Attached conversation history tools --
         McpTool {
             name: "conversation_read",
             description: "Read a provider-neutral conversation handoff source in chronological pages. Use the conversation_id included in an attached handoff. Returns only visible user messages and top-level assistant prose; hidden reasoning, raw tool payloads, requests, and subagent internals are excluded. Start without cursor, then pass next_cursor until it is null.",
@@ -563,7 +535,6 @@ fn legacy_tools() -> Vec<McpTool> {
                 "required": ["conversation_id", "query"]
             }),
         },
-        // -- Notification tools --
         McpTool {
             name: "notify",
             description: "Send a notification to the user in the Codemux notification panel",
@@ -576,7 +547,6 @@ fn legacy_tools() -> Vec<McpTool> {
                 "required": ["message"]
             }),
         },
-        // -- Git tools --
         McpTool {
             name: "git_status",
             description: "Get the list of changed files (git status --porcelain)",
@@ -625,7 +595,6 @@ fn legacy_tools() -> Vec<McpTool> {
                 "properties": {}
             }),
         },
-        // -- Terminal tools (Phase 1 vexis-agent integration) --
         McpTool {
             name: "terminal_write",
             description: "Write text to a Codemux terminal pane. The text is sent verbatim to the PTY's stdin — include a trailing newline if you want a command to execute. Without a `session_id`, writes to the currently focused pane's session.",
@@ -699,7 +668,6 @@ fn legacy_tools() -> Vec<McpTool> {
                 }
             }),
         },
-        // -- Delegation primitives (Phase 1.5 vexis-agent integration) --
         McpTool {
             name: "worktree_create",
             description: "Create a git worktree + Codemux workspace in one atomic call, optionally launching an agent inside and notifying the user to enter a starting prompt manually. Mirrors the in-app branch-picker \"Fork → \" flow. Does ALL of: `git worktree add` under ~/.codemux/worktrees/<repo>/<branch>, workspace state hydration with the requested layout, PTY spawn, setup-script run, and (if `agent_preset_id` is set) launching the preset's CLI. A starting prompt is never written into a terminal command; Codemux notifies the user to enter it in the agent after launch. Returns the new `workspace_id`. Pair with `preset_list` first if you need to know which agent presets are installed.",
@@ -781,7 +749,6 @@ fn legacy_tools() -> Vec<McpTool> {
                 "properties": {}
             }),
         },
-        // -- Lifecycle + issue tools (Phase 1.6 vexis-agent integration) --
         McpTool {
             name: "workspace_close",
             description: "Close a workspace by id. Runs teardown scripts and terminates PTYs. Optionally also removes the underlying git worktree. Protected project-root checkouts can NEVER have their files deleted through this tool — `delete_worktree: true` on such a workspace errors; use `workspace_archive` instead to close it restorably.",
@@ -916,7 +883,6 @@ fn legacy_tools() -> Vec<McpTool> {
                 "required": ["number"]
             }),
         },
-        // -- Visual replies --
         McpTool {
             name: "html_render",
             description: HTML_RENDER_DESCRIPTION,
@@ -945,27 +911,16 @@ fn legacy_tools() -> Vec<McpTool> {
     ]
 }
 
-/// Largest page `html_render` accepts. The page lives in the chat
-/// transcript as the tool call's input, so it is bounded like one.
 const HTML_RENDER_MAX_BYTES: usize = 512 * 1024;
 const HTML_RENDER_MAX_TITLE_CHARS: usize = 200;
 
-/// `html_render` as the MCP registry lists it to agent chats: Codemux's own
-/// server runs under the name `codemux` (see `mcp::codemux_self`).
 pub const HTML_RENDER_REGISTRY_NAME: &str = "mcp__codemux__html_render";
 
-/// Session instructions for agent chats that can call `html_render`. The tool
-/// description alone is not enough: Claude lists MCP tools by name only until
-/// it searches for one, so without this an agent writes the page to a file
-/// and never shows it.
 pub const HTML_RENDER_GUIDANCE: &str = "Show requested pages and useful charts, tables, diagrams or mockups inline with Codemux MCP `html_render` before your final reply. \
 Pass self-contained HTML. Always render the page even if you also link the file. The page appears above your reply, so skip announcements and repetition.";
 
-/// `suggest_tasks` as host tools are listed to agent chats.
 pub const SUGGEST_TASKS_REGISTRY_NAME: &str = "mcp__codemux__suggest_tasks";
 
-/// Codemux's session instructions per tool, in the order they are appended.
-/// A chat gets a block only when it lists that tool.
 const TOOL_GUIDANCE: [(&str, &str); 5] = [
     (HTML_RENDER_REGISTRY_NAME, HTML_RENDER_GUIDANCE),
     (
@@ -986,9 +941,6 @@ const TOOL_GUIDANCE: [(&str, &str); 5] = [
     ),
 ];
 
-/// The guidance blocks for the tools a chat lists (registry names, e.g.
-/// `mcp__codemux__html_render`), joined by a blank line, or `None` when
-/// it lists none of them.
 pub fn tool_guidance<'a>(registry_names: impl IntoIterator<Item = &'a str>) -> Option<String> {
     let listed: Vec<&str> = registry_names.into_iter().collect();
     let blocks: Vec<&str> = TOOL_GUIDANCE
@@ -999,9 +951,6 @@ pub fn tool_guidance<'a>(registry_names: impl IntoIterator<Item = &'a str>) -> O
     (!blocks.is_empty()).then(|| blocks.join("\n\n"))
 }
 
-/// Agent-facing contract for `html_render`. The variable names mirror
-/// `htmlRenderThemeVariables` in `src/lib/agent-chat/html-render.ts`, which
-/// injects them into the page; keep the two lists in sync.
 const HTML_RENDER_DESCRIPTION: &str = concat!(
     "Show a finished HTML page (chart, dashboard, table, diagram, mockup) inline in this Codemux chat thread, above your final text reply; call it before writing that reply. ",
     "The reader already sees the page, so the reply should not announce it or restate it: add only what the page doesn't say. ",
@@ -1020,8 +969,6 @@ const HTML_RENDER_DESCRIPTION: &str = concat!(
     "Style everything with these variables rather than fixed colors so the page matches the app in light and dark themes."
 );
 
-/// Check an `html_render` call. The page itself needs no storage: the chat
-/// transcript keeps the call's input, and the client renders it from there.
 fn html_render_result(arguments: &Value) -> Result<Value, String> {
     let title = arguments
         .get("title")
@@ -1052,75 +999,46 @@ fn html_render_result(arguments: &Value) -> Result<Value, String> {
     ))
 }
 
-// ---------------------------------------------------------------------------
-// MCP protocol handling
-// ---------------------------------------------------------------------------
-
-/// What stdio that serves an agent tells the model: those processes list no
-/// registry tools. It promises nothing about the app being reachable; a call
-/// made while Codemux is not running says so.
 const AGENT_INSTRUCTIONS: &str = "Codemux tools for the Codemux workspace this agent runs in. Native thread control is unavailable on this connection; it requires a separate authorized controller connection.";
 
-/// What a `codemux mcp` started from an obsolete written config tells the
-/// model, in place of any tools.
 const OBSOLETE_INSTRUCTIONS: &str = "This Codemux MCP server was started from an obsolete config entry that an older Codemux wrote automatically (it sets CODEMUX_MCP_PROVIDER_ORIGIN). It offers no tools and refuses every call. The entry is safe to delete; current Codemux removes such entries on its own. To use Codemux from this client on purpose, register `codemux mcp --client <name>` yourself.";
 
-/// The refusal every call to such a server gets.
 const OBSOLETE_CALL_DENIED: &str =
     "obsolete_config: this Codemux MCP entry was written automatically by an older Codemux and is disabled; delete it, or register `codemux mcp --client <name>` on purpose";
 
 const SERVER_INFO: ServerInfo = ServerInfo { name: "codemux", version: env!("CARGO_PKG_VERSION") };
 
-/// The refusal a process that serves an agent gets for a registry tool.
 const PROVIDER_CONTROL_DENIED: &str =
     "provider_control_denied: provider MCP cannot use trusted native-controller tools";
 
-/// Command-line options for `codemux mcp`.
 #[derive(Debug, Clone, Default)]
 pub struct McpServerOptions {
-    /// `--client`: the name the caller goes by.
     pub client: Option<String>,
-    /// `--access`: the most the caller may do.
     pub access: Option<ControlAccess>,
 }
 
-/// Who this `codemux mcp` serves, fixed when it starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct StdioCaller {
-    /// Started from a config file an older Codemux wrote into a folder
-    /// (`CODEMUX_MCP_PROVIDER_ORIGIN` without a current agent marker). Such a
-    /// file reaches whatever agent happens to run below that folder, so the
-    /// process serves nothing.
     obsolete: bool,
-    /// Runs under an agent Codemux started (`CODEMUX_AGENT_PROCESS`): a chat's
-    /// shared registry child, or Claude Code in a Codemux terminal.
     agent: bool,
-    /// The most this process may do (`--access`, default full access).
     access: ControlAccess,
 }
 
 impl StdioCaller {
-    /// `var` stands in for the process env, so tests never read it. A real
-    /// agent marker wins over the legacy one.
     fn from_env(var: impl Fn(&str) -> Option<OsString>, access: ControlAccess) -> Self {
         let agent = var(AGENT_PROCESS_ENV).is_some();
         let obsolete = !agent && var(control_identity::LEGACY_PROVIDER_ORIGIN_ENV).is_some();
         Self { obsolete, agent, access }
     }
 
-    /// Such a process lists legacy tools only and is refused registry tools:
-    /// an agent controls threads through its own chat's tools.
     fn serves_an_agent(self) -> bool {
         self.agent
     }
 }
 
-/// Which side of `codemux mcp` runs a tool call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ToolKind {
-    /// A control-plane registry tool, run in the app through socket `tool_call`.
     Registry,
-    /// One of the server's own tools, run on the legacy lane.
     Legacy,
 }
 
@@ -1128,11 +1046,8 @@ enum ToolKind {
 /// model sees; a JSON-RPC error only for a tool the app does not know.
 type RunTool = Arc<dyn Fn(ToolKind, CallToolParams) -> BoxFuture<'static, Result<Value, RpcError>> + Send + Sync>;
 
-/// Records `clientInfo.name` as this process's client name; the first usable
-/// name wins, so `--client` beats it.
 type NameClient = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
-/// The request handler behind `codemux mcp`.
 struct StdioServer {
     caller: StdioCaller,
     name_client: NameClient,
@@ -1177,8 +1092,6 @@ impl StdioServer {
         .to_value()
     }
 
-    /// The stateless era's description of this server: the revisions of both
-    /// eras, and the same capabilities and instructions as `initialize`.
     fn discover(&self) -> Value {
         DiscoverResult { tools_list_changed: None, server_info: SERVER_INFO, instructions: Some(self.instructions()) }
             .to_value()
@@ -1208,24 +1121,16 @@ impl StdioServer {
             Ok(call) => call,
             Err(error) => return Reply::Now(Err(error)),
         };
-        // A cached catalog must not reach around the empty list: local tools
-        // (git, `html_render`) are refused here too.
         if self.caller.obsolete {
             return Reply::Now(Ok(protocol::error_result(OBSOLETE_CALL_DENIED.to_owned())));
         }
         if self.caller.serves_an_agent() {
-            // Legacy twins keep their legacy implementation here.
             if registry::relay_refuses(&call.name) {
                 return Reply::Now(Err(RpcError::invalid_request(PROVIDER_CONTROL_DENIED)));
             }
         } else if let Some((_, spec)) = registry::served(&call.name, Audience::Outside) {
-            // Registry tools are built for concurrent callers, so a long
-            // `thread_wait` never holds up `thread_status` or `thread_interrupt`.
             return Reply::Later { future: (self.run)(ToolKind::Registry, call), parks: spec.may_wait() };
         }
-        // The app checks every command that reaches it; this covers the
-        // tools that run here (local git, `html_render`) and answers the
-        // rest without a round trip.
         if let Err(error) = control_identity::stdio_permits(&call.name, &call.arguments, self.caller.access) {
             return Reply::Now(Ok(protocol::error_result(error.to_string())));
         }
@@ -1240,16 +1145,10 @@ impl StdioServer {
             "ping" => Reply::Now(Ok(json!({}))),
             "tools/list" => Reply::Now(Ok(self.tools_list())),
             "tools/call" => self.tools_call(&request.params),
-            // Includes a `server/discover` that names no stateless revision:
-            // method-not-found with the probe's id tells the client to fall
-            // back to `initialize`.
             method => Reply::Now(Err(RpcError::method_not_found(method))),
         }
     }
 
-    /// A stateless-era request. With no handshake, each request names its own
-    /// client; the first name still wins. Tools run exactly as they do for
-    /// initialize-era clients, and every result is marked complete.
     fn modern_request(&self, request: Request, modern: ModernRequest) -> Reply {
         if let Some(client) = &modern.client_info {
             (self.name_client)(&client.name);
@@ -1260,7 +1159,6 @@ impl StdioServer {
                 Reply::Now(Ok(protocol::cacheable(self.tools_list(), protocol::TOOLS_LIST_TTL_MS, CacheScope::Private)))
             }
             "tools/call" => self.tools_call(&request.params),
-            // `ping` is not part of the stateless era.
             method => return Reply::Now(Err(RpcError::method_not_found(method))),
         };
         reply.map_result(|result| protocol::complete_result(result, SERVER_INFO))
@@ -1268,8 +1166,6 @@ impl StdioServer {
 }
 
 impl Handler for StdioServer {
-    /// Each request picks its era: one process serves initialize-era and
-    /// stateless-era clients side by side.
     fn request(&self, request: Request) -> Reply {
         match Era::of(&request.method, &request.params) {
             Ok(Era::Legacy) => self.legacy_request(request),
@@ -1279,7 +1175,6 @@ impl Handler for StdioServer {
     }
 }
 
-/// The runner `codemux mcp` uses.
 fn run_tool(kind: ToolKind, call: CallToolParams) -> BoxFuture<'static, Result<Value, RpcError>> {
     match kind {
         ToolKind::Registry => Box::pin(relay_registry_call(call)),
@@ -1287,11 +1182,6 @@ fn run_tool(kind: ToolKind, call: CallToolParams) -> BoxFuture<'static, Result<V
     }
 }
 
-/// Runs the server's own tools one at a time, in arrival order, as the
-/// sequential server always did: the browser, pane and git tools act on shared
-/// app state, and every in-app chat shares one `codemux mcp` child. The queue
-/// has no bound, as the sequential server's input had none: a burst of calls
-/// waits its turn instead of failing.
 struct LegacyLane {
     jobs: mpsc::UnboundedSender<LegacyJob>,
 }
@@ -1302,8 +1192,6 @@ struct LegacyJob {
 }
 
 tokio::task_local! {
-    // Keep transport recovery state out of the public tool result. Reads,
-    // including workspace lookup for local git, never pause mutations.
     static LEGACY_PENDING_MUTATION: std::cell::RefCell<Option<tokio::sync::watch::Receiver<bool>>>;
 }
 
@@ -1312,10 +1200,6 @@ impl LegacyLane {
         let (jobs, mut queue) = mpsc::unbounded_channel::<LegacyJob>();
         tokio::spawn(LEGACY_PENDING_MUTATION.scope(std::cell::RefCell::new(None), async move {
             while let Some(LegacyJob { call, reply }) = queue.recv().await {
-                // A request cancelled while queued is skipped. One cancelled
-                // while running still runs to the end: dropping it would not
-                // stop its `git` child or the app-side handler, so the next
-                // job would overlap it.
                 if reply.is_closed() {
                     continue;
                 }
@@ -1328,8 +1212,6 @@ impl LegacyLane {
                     continue;
                 }
                 let name = call.name.clone();
-                // A panicking tool must not end the lane: every later legacy
-                // call would fail while the process still looks healthy.
                 let result = AssertUnwindSafe(async { run(ToolKind::Legacy, call).await })
                     .catch_unwind()
                     .await
@@ -1340,39 +1222,21 @@ impl LegacyLane {
         Self { jobs }
     }
 
-    /// Queues `call` at once, so jobs run in the order `submit` is called.
-    /// Dropping the returned future before the job starts skips it; once it
-    /// has started, it finishes and its result is discarded.
     fn submit(&self, call: CallToolParams) -> BoxFuture<'static, Result<Value, RpcError>> {
         let (reply, result) = oneshot::channel();
-        // A failed send drops `reply`, so the receiver reports it below.
         let _ = self.jobs.send(LegacyJob { call, reply });
         Box::pin(async move { result.await.unwrap_or_else(|_| Err(RpcError::internal("The tool worker stopped"))) })
     }
 }
 
-// ---------------------------------------------------------------------------
-// Tool call handler
-// ---------------------------------------------------------------------------
-
-/// The scroll-`amount` (ticks) value to embed in a `scroll_at` browser action,
-/// as an INTEGER JSON number. The receiver reads it with `Value::as_i64`, which
-/// returns `None` for a float-backed number — so emitting it via `as_f64`
-/// (`3.0`) silently pinned every MCP scroll to the default 3. The CLI path
-/// emits an integer; this matches it. Defaults to 3 (per the tool schema).
 fn scroll_amount_value(arguments: &Value) -> Value {
     json!(arguments.get("amount").and_then(Value::as_i64).unwrap_or(3))
 }
 
-/// The split `direction` string for the pane-split MCP tools. Matches the
-/// app-wide convention enforced by the pane renderer (PaneNode.tsx) and every
-/// in-app Split control: "horizontal" lays panes out in columns (new pane to
-/// the RIGHT), "vertical" in rows (new pane BELOW). The tools previously sent
-/// the inverted strings, so agent-driven splits went the opposite way asked.
 fn pane_split_direction(tool: &str) -> &'static str {
     match tool {
         "pane_split_down" => "vertical",
-        _ => "horizontal", // pane_split_right
+        _ => "horizontal",
     }
 }
 
@@ -1397,32 +1261,19 @@ fn resolve_workspace_id(meta: Option<&Value>, env_fallback: Option<String>) -> S
         .unwrap_or_default()
 }
 
-/// Run one of the server's own tools. Registry tools never get here:
-/// `StdioServer::tools_call` relays or refuses them first.
 async fn handle_tool_call(call: CallToolParams) -> Value {
     let CallToolParams { name: tool_name, arguments, meta } = call;
 
-    // Workspace ID for workspace-scoped routing (browser session binding,
-    // git cwd). Caller-tagged `_meta` first, env second.
     let workspace_id =
         resolve_workspace_id(meta.as_ref(), std::env::var("CODEMUX_WORKSPACE_ID").ok());
-    // Best-effort cwd so the control layer can resolve the owning workspace
-    // by path when this MCP server's `CODEMUX_WORKSPACE_ID` env is missing
-    // (covers MCP callers whose env wasn't injected). Empty string on error;
-    // see `resolve_workspace_id_by_cwd` in control.rs.
     let cwd = std::env::current_dir()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
-    // Shared `browser_automation` params builder — attaches the routing
-    // fields (env `workspace_id` plus the `cwd` fallback hint) to every
-    // browser tool's `action` in one place so the two can't drift apart
-    // per-tool.
     let browser_params =
         |action: Value| json!({ "workspace_id": &workspace_id, "cwd": &cwd, "action": action });
 
     let result = match tool_name.as_str() {
         "delegation_targets" | REMOTE_DELEGATE_TOOL | "task_status" | "task_cancel" => Err("Native-only delegation tool: use the actual Codex/Claude adapter context. Generic stdio MCP and caller-supplied metadata cannot authorize a parent.".into()),
-        // -- Browser tools --
         "browser_navigate" => {
             let url = arguments.get("url").and_then(Value::as_str).unwrap_or_default();
             call_socket("browser_automation", browser_params(json!({ "kind": "open", "url": url })))
@@ -1472,7 +1323,6 @@ async fn handle_tool_call(call: CallToolParams) -> Value {
             .await
         }
 
-        // -- Coordinate-based vision tools --
         "browser_click_at" => {
             let x = arguments.get("x").and_then(Value::as_f64).unwrap_or(0.0);
             let y = arguments.get("y").and_then(Value::as_f64).unwrap_or(0.0);
@@ -1504,7 +1354,6 @@ async fn handle_tool_call(call: CallToolParams) -> Value {
             let ey = arguments.get("end_y").and_then(Value::as_f64).unwrap_or(0.0);
             call_socket("browser_automation", browser_params(json!({ "kind": "drag", "start_x": sx, "start_y": sy, "end_x": ex, "end_y": ey }))).await
         }
-        // -- OS-level input tools --
         "browser_click_os" => {
             let x = arguments.get("x").and_then(Value::as_f64).unwrap_or(0.0);
             let y = arguments.get("y").and_then(Value::as_f64).unwrap_or(0.0);
@@ -1518,7 +1367,6 @@ async fn handle_tool_call(call: CallToolParams) -> Value {
             call_socket("browser_automation", browser_params(action)).await
         }
 
-        // -- Browser info tools (v0.24.0) --
         "browser_get_styles" => {
             let selector = arguments.get("selector").and_then(Value::as_str).unwrap_or_default();
             call_socket("browser_automation", browser_params(json!({ "kind": "get_styles", "selector": selector }))).await
@@ -1536,18 +1384,10 @@ async fn handle_tool_call(call: CallToolParams) -> Value {
             call_socket("browser_automation", browser_params(json!({ "kind": "eval", "script": script }))).await
         }
         "browser_viewport" => {
-            // Validate locally so an agent gets a typed error with the
-            // preset list instead of a generic "Unknown action" bounce
-            // from the agent-browser subprocess. The `_configured`
-            // variant resolves 'reset' to the user's
-            // `browser.default_viewport` setting when present.
             let preset_arg = arguments.get("preset").and_then(Value::as_str).unwrap_or("");
             let dpr = arguments.get("dpr").and_then(Value::as_f64);
             match crate::browser_viewport::parse_spec_configured(preset_arg, dpr) {
                 Ok(spec) => {
-                    // Shared socket-action builder — see cli.rs for the
-                    // matching call site. Both surfaces MUST go through
-                    // this helper so the wire payload stays in sync.
                     let action = crate::browser_viewport::socket_action(spec);
                     let result = call_socket("browser_automation", browser_params(action)).await;
                     result.map(|data| json!({
@@ -1581,8 +1421,6 @@ async fn handle_tool_call(call: CallToolParams) -> Value {
                     })
                 })
                 .collect();
-            // `reset` reports the *actual* reset target — the user's
-            // configured `browser.default_viewport` when set.
             let reset_spec = crate::browser_viewport::configured_default_spec();
             Ok(json!({
                 "presets": json_presets,
@@ -1595,7 +1433,6 @@ async fn handle_tool_call(call: CallToolParams) -> Value {
             }))
         }
 
-        // -- Workspace tools --
         "workspace_list" => {
             call_socket("get_app_state", json!({})).await.map(|data| {
                 let workspaces = data.get("workspaces").cloned().unwrap_or(json!([]));
@@ -1630,7 +1467,6 @@ async fn handle_tool_call(call: CallToolParams) -> Value {
             call_socket("create_workspace", params).await
         }
 
-        // -- Automation tools --
         "automation_list" => call_socket("automation_list", json!({})).await,
         "automation_get" => {
             call_socket("automation_get", json!({ "id": arguments.get("id") })).await
@@ -1680,7 +1516,6 @@ async fn handle_tool_call(call: CallToolParams) -> Value {
             .await
         }
 
-        // -- Pane tools --
         "pane_list" => {
             call_socket("get_app_state", json!({})).await.map(|data| {
                 let workspaces = data.get("workspaces").and_then(Value::as_array);
@@ -1715,7 +1550,6 @@ async fn handle_tool_call(call: CallToolParams) -> Value {
             call_socket("split_pane", json!({ "pane_id": pane_id, "direction": direction })).await
         }
 
-        // -- Attached conversation history --
         "conversation_read" => {
             let conversation_id = arguments.get("conversation_id").and_then(Value::as_str).unwrap_or_default();
             if conversation_id.is_empty() {
@@ -1754,17 +1588,12 @@ async fn handle_tool_call(call: CallToolParams) -> Value {
             }
         }
 
-        // -- Notification tools --
         "notify" => {
             let message = arguments.get("message").and_then(Value::as_str).unwrap_or_default();
             let level = arguments.get("level").and_then(Value::as_str).unwrap_or("attention");
             call_socket("notify", json!({ "message": message, "level": level })).await
         }
 
-        // -- Git tools (shell out) --
-        // A caller's file name goes after `--`, so git reads it as a path,
-        // never an option: `--output=<file>` would make `git diff` write
-        // that file, even through a read-only connection.
         "git_status" => run_git(&["status", "--porcelain"], &workspace_id).await,
         "git_diff" => {
             let file = arguments.get("file").and_then(Value::as_str);
@@ -1782,12 +1611,10 @@ async fn handle_tool_call(call: CallToolParams) -> Value {
         }
         "git_commit" => {
             let message = arguments.get("message").and_then(Value::as_str).unwrap_or_default();
-            // `-m` takes the next argument as the message, whatever it starts with.
             run_git(&["commit", "-m", message], &workspace_id).await
         }
         "git_push" => run_git(&["push"], &workspace_id).await,
 
-        // -- Terminal / workspace / status / ports (Phase 1) --
         "terminal_write" => {
             let data = arguments.get("data").and_then(Value::as_str).unwrap_or_default();
             let session_id = arguments.get("session_id").and_then(Value::as_str);
@@ -1827,7 +1654,6 @@ async fn handle_tool_call(call: CallToolParams) -> Value {
             call_socket("port_list", params).await
         }
 
-        // -- Delegation primitives (Phase 1.5) --
         "worktree_create" => {
             let repo_path = arguments
                 .get("repo_path")
@@ -1842,11 +1668,6 @@ async fn handle_tool_call(call: CallToolParams) -> Value {
             } else if branch.is_empty() {
                 Err("worktree_create: missing required argument 'branch'".to_string())
             } else {
-                // Build params lazily so the socket arm's defaults (a new
-                // branch, the repository's default branch, one terminal)
-                // fire when the brain omits them. Passing them explicitly
-                // here would freeze the defaults on the MCP side and
-                // make future changes harder to coordinate.
                 let mut params = json!({
                     "repo_path": repo_path,
                     "branch": branch,
@@ -1901,7 +1722,6 @@ async fn handle_tool_call(call: CallToolParams) -> Value {
         }
         "preset_list" => call_socket("get_presets", json!({})).await,
 
-        // -- Lifecycle + issue tools (Phase 1.6) --
         "workspace_close" => {
             let workspace_id = arguments
                 .get("workspace_id")
@@ -1996,7 +1816,6 @@ async fn handle_tool_call(call: CallToolParams) -> Value {
             }
         }
 
-        // -- Visual replies --
         "html_render" => html_render_result(&arguments),
 
         _ => Err(format!("Unknown tool: {tool_name}")),
@@ -2008,7 +1827,6 @@ async fn handle_tool_call(call: CallToolParams) -> Value {
     }
 }
 
-/// A string result as it is; anything else as pretty JSON.
 fn legacy_text(data: Value) -> String {
     match data {
         Value::String(text) => text,
@@ -2016,14 +1834,6 @@ fn legacy_text(data: Value) -> String {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Automation argument helper
-// ---------------------------------------------------------------------------
-
-/// Assemble the `AutomationInput` object the control socket expects from
-/// the flat arguments an MCP `automation_create` / `automation_update`
-/// call provides. Missing optional fields fall back to sensible
-/// defaults; the control handler runs the authoritative validation.
 fn automation_input_from_args(arguments: &Value) -> Value {
     json!({
         "name": arguments.get("name").and_then(Value::as_str).unwrap_or_default(),
@@ -2039,10 +1849,6 @@ fn automation_input_from_args(arguments: &Value) -> Value {
             .unwrap_or(10),
     })
 }
-
-// ---------------------------------------------------------------------------
-// Socket bridge
-// ---------------------------------------------------------------------------
 
 async fn call_socket(command: &str, params: Value) -> Result<Value, String> {
     let response: ControlResponse = mcp_socket_request(ControlRequest {
@@ -2070,18 +1876,12 @@ fn mcp_socket_error(error: crate::control::McpControlError) -> String {
     message
 }
 
-/// Runs a registry tool in the app through socket `tool_call`, so every door
-/// shares one dispatcher, and returns its CallToolResult as the app built it.
 async fn relay_registry_call(call: CallToolParams) -> Result<Value, RpcError> {
     let CallToolParams { name, arguments, meta } = call;
     let request = ControlRequest {
         command: "tool_call".into(),
         params: json!({ "name": name, "arguments": arguments }),
     };
-    // A refusal this client raised itself keeps its code (`server_too_old`
-    // when a narrowed client meets an app that ignores `--access`, which a
-    // retry cannot fix). Failures before admission are `app_unavailable`;
-    // failures after admission keep the non-retryable `outcome_unknown` code.
     let response = match mcp_socket_request(request).await {
         Ok(response) => response,
         Err(detail) => return Ok(registry::mcp_error(&ControlError::from_text(detail, ErrorCode::AppUnavailable))),
@@ -2090,18 +1890,12 @@ async fn relay_registry_call(call: CallToolParams) -> Result<Value, RpcError> {
         return Ok(response.data.unwrap_or(Value::Null));
     }
     let text = response.error.unwrap_or_else(|| "Unknown error".to_string());
-    // A running app older than this binary (the package was upgraded and the
-    // app not restarted yet) has no `tool_call`. Answer the way that app
-    // would have: bare socket aliases as before, legacy twins with their
-    // legacy result (vexis-agent's `workspace_info {}` keeps working).
     if text == "Unknown control command: tool_call" {
         if registry::is_socket_alias(&name) {
             let result = call_socket(&name, arguments).await.map_err(ControlError::from);
             return Ok(registry::mcp_result(&name, result));
         }
         if is_legacy_tool(&name) {
-            // The legacy arm runs here, so it gets the local gate every
-            // legacy call meets before the legacy lane.
             let access = control_identity::client_access().unwrap_or(ControlAccess::FullAccess);
             if let Err(error) = control_identity::stdio_permits(&name, &arguments, access) {
                 return Ok(protocol::error_result(error.to_string()));
@@ -2116,17 +1910,7 @@ async fn relay_registry_call(call: CallToolParams) -> Result<Value, RpcError> {
     Ok(registry::mcp_error(&error))
 }
 
-// ---------------------------------------------------------------------------
-// Git helper (shell out in workspace cwd)
-// ---------------------------------------------------------------------------
-
-/// `workspace_id` is the already-resolved id from `handle_tool_call`
-/// (per-call `_meta` first, env fallback second — see
-/// `resolve_workspace_id`), so git tools route to the same workspace the
-/// browser tools bind to. Empty means "no workspace known" and falls
-/// through to the process cwd.
 async fn get_workspace_cwd(workspace_id: &str) -> Result<String, String> {
-    // Map the workspace id to its path via app state.
     if !workspace_id.is_empty() {
         let response = call_socket("get_app_state", json!({})).await?;
         if let Some(workspaces) = response.get("workspaces").and_then(Value::as_array) {
@@ -2146,7 +1930,6 @@ async fn get_workspace_cwd(workspace_id: &str) -> Result<String, String> {
         }
         return Err(format!("Workspace '{workspace_id}' is not open"));
     }
-    // An unscoped client works in the directory it was launched in.
     std::env::current_dir()
         .map(|p| p.to_string_lossy().to_string())
         .map_err(|e| format!("Cannot determine workspace directory: {e}"))
@@ -2170,16 +1953,9 @@ async fn run_git(args: &[&str], workspace_id: &str) -> Result<Value, String> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Main MCP server loop (stdio transport)
-// ---------------------------------------------------------------------------
-
-/// Serve `codemux mcp` on stdin and stdout until stdin closes.
 pub async fn run_mcp_server_with(options: McpServerOptions) -> Result<(), String> {
     // Log to stderr so it doesn't interfere with the JSON-RPC protocol on stdout.
     eprintln!("[codemux::mcp] MCP server starting (stdio transport)");
-    // Before any line is read: `--client` beats the client's own
-    // `clientInfo.name`, and every socket call carries both.
     if let Some(name) = &options.client {
         control_identity::set_client_name(name);
     }
@@ -2193,10 +1969,6 @@ pub async fn run_mcp_server_with(options: McpServerOptions) -> Result<(), String
     eprintln!("[codemux::mcp] MCP server shutting down (stdin closed)");
     served
 }
-
-// ---------------------------------------------------------------------------
-// Codemux's own MCP command
-// ---------------------------------------------------------------------------
 
 /// A durable command for `codemux mcp`, for the terminal Claude plugin and
 /// the copy-paste commands Settings shows. `current_exe()` points inside a
@@ -2214,11 +1986,6 @@ pub(crate) fn codemux_mcp_command() -> String {
         .unwrap_or_else(|| "codemux".to_string())
 }
 
-/// Whether a provider config's MCP entry runs this Codemux's MCP server,
-/// whatever the entry is called: a Codemux executable whose command line
-/// parses to `codemux mcp`, so root flags before it count
-/// (`codemux --client codex mcp`). `own` is this app's executable, as
-/// Settings offers it ([`codemux_mcp_command`]).
 pub(crate) fn runs_codemux_mcp(command: &str, args: &[&str], own: &Path) -> bool {
     use clap::Parser;
     is_codemux_executable(command, own)
@@ -2226,24 +1993,15 @@ pub(crate) fn runs_codemux_mcp(command: &str, args: &[&str], own: &Path) -> bool
             .is_ok_and(|cli| matches!(cli.command, Some(crate::cli::CommandSet::Mcp { .. })))
 }
 
-/// `codemux` by name on any platform (`codemux.exe`, an install path), or
-/// this app's own executable under another name (an AppImage).
 fn is_codemux_executable(command: &str, own: &Path) -> bool {
     let path = Path::new(command);
     let named = path.file_stem().and_then(|stem| stem.to_str()).is_some_and(|stem| stem.eq_ignore_ascii_case("codemux"));
     named || std::fs::canonicalize(path).is_ok_and(|path| std::fs::canonicalize(own).is_ok_and(|own| own == path))
 }
 
-/// Linux names a running binary that an upgrade replaced or removed
-/// `<path> (deleted)`. The install path is the one to launch: after an
-/// upgrade it holds the new binary.
 pub fn install_path(running: &Path) -> &Path {
     running.to_str().and_then(|path| path.strip_suffix(" (deleted)")).map_or(running, Path::new)
 }
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
@@ -2259,18 +2017,14 @@ mod tests {
         assert_eq!(install_path(Path::new("/opt/x (deleted)/codemux")), Path::new("/opt/x (deleted)/codemux"), "only a trailing suffix");
     }
 
-    /// An outside caller at full access: no legacy marker, no agent marker.
     fn outside() -> StdioCaller {
         StdioCaller { obsolete: false, agent: false, access: ControlAccess::FullAccess }
     }
 
-    /// Tests never name the test process's own client.
     fn unnamed() -> NameClient {
         Arc::new(|_: &str| false)
     }
 
-    /// A server with the real tool runner for `caller`. Calls that reach the
-    /// control socket are not made here.
     fn server_for(caller: StdioCaller) -> StdioServer {
         StdioServer::with_runner(caller, unnamed(), Arc::new(run_tool))
     }
@@ -2283,8 +2037,6 @@ mod tests {
         tools.iter().map(|tool| tool.name.as_ref()).collect()
     }
 
-    /// Feed one JSON-RPC message to `server` and wait for its reply, as the
-    /// stdio loop would. `None` for a notification.
     async fn rpc(server: &StdioServer, message: Value) -> Option<Value> {
         let error_id = message.get("id").and_then(RequestId::from_value);
         let request = match protocol::parse(message) {
@@ -2304,7 +2056,6 @@ mod tests {
         json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": name, "arguments": arguments } })
     }
 
-    /// The work behind a deferred reply, and whether it parks.
     fn later(reply: Reply) -> (BoxFuture<'static, Result<Value, RpcError>>, bool) {
         match reply {
             Reply::Later { future, parks } => (future, parks),
@@ -2323,8 +2074,6 @@ mod tests {
     #[tokio::test]
     async fn review_s1_provider_stdio_has_no_trusted_native_controller_route() {
         if std::env::var_os("CODEMUX_REVIEW_STDIO_CHILD").is_none() {
-            // Process-owned marker, never mutable global test environment or
-            // caller-controlled request metadata. This invokes only this test.
             let result = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["mcp_server::tests::review_s1_provider_stdio_has_no_trusted_native_controller_route", "--exact", "--nocapture"])
                 .env(AGENT_PROCESS_ENV, "1").env("CODEMUX_REVIEW_STDIO_CHILD", "1").output().unwrap();
@@ -2347,32 +2096,20 @@ mod tests {
 
     #[test]
     fn scroll_amount_reaches_receiver_as_i64() {
-        // The receiver (stream_input handle_vision_action) reads `amount` with
-        // Value::as_i64, which rejects float-backed numbers. The emitted value
-        // must therefore be an integer JSON number.
         let v = scroll_amount_value(&json!({ "amount": 10 }));
         assert_eq!(
             v.as_i64(),
             Some(10),
             "MCP scroll amount must survive the receiver's as_i64 read"
         );
-        // Absent → the documented default of 3.
         assert_eq!(scroll_amount_value(&json!({})).as_i64(), Some(3));
     }
 
     #[test]
     fn pane_split_tools_match_in_app_direction_convention() {
-        // PaneNode.tsx renders "horizontal" as gridTemplateColumns (new pane to
-        // the right) and "vertical" as gridTemplateRows (new pane below); every
-        // in-app Split-right control sends "horizontal". The MCP tools must
-        // match (they were inverted).
         assert_eq!(pane_split_direction("pane_split_right"), "horizontal");
         assert_eq!(pane_split_direction("pane_split_down"), "vertical");
     }
-
-    // -----------------------------------------------------------------------
-    // Tool registry tests
-    // -----------------------------------------------------------------------
 
     #[test]
     fn legacy_tool_names_are_pinned() {
@@ -2382,12 +2119,6 @@ mod tests {
         assert!(!is_legacy_tool("thread_launch") && !is_legacy_tool("nope"));
     }
 
-    /// Outside stdio at full access: every legacy tool the registry does not
-    /// take over, then the registry's whole outside catalog. Computed rather
-    /// than pinned, because it moves with the registry: a twin replaces its
-    /// legacy tool one for one, and a tool with no legacy twin, such as
-    /// `thread_answer`, adds one. The pins live in
-    /// `legacy_tool_names_are_pinned` (62) and the catalog snapshot.
     fn full_access_outside_tool_count() -> usize {
         let kept = LEGACY_TOOL_NAMES.iter().filter(|name| registry::served(name, Audience::Outside).is_none()).count();
         kept + registry::list(&CallerView::outside(ControlAccess::FullAccess)).len()
@@ -2395,14 +2126,9 @@ mod tests {
 
     #[test]
     fn tool_registry_has_all_tools() {
-        // Registry tools take over the legacy tools they share a name with,
-        // and a full-access caller is offered every other legacy tool.
         let tools = stdio_tools(false, false, ControlAccess::FullAccess);
         assert_eq!(tools.len(), full_access_outside_tool_count());
         let names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
-        // Pins the contract exposed to integrations (vexis-agent's brain
-        // runtime, mobile/desktop viewport testing, delegation and lifecycle
-        // primitives): any drop or rename breaks them.
         for name in [
             "browser_navigate", "browser_click", "browser_fill", "browser_screenshot",
             "browser_get_styles", "browser_wait", "browser_evaluate",
@@ -2426,8 +2152,6 @@ mod tests {
 
     #[test]
     fn tool_schemas_are_objects_with_string_required_lists() {
-        // Every tool any stdio caller is offered: the outside listing plus
-        // the legacy definitions it replaces.
         let mut tools = stdio_tools(false, false, ControlAccess::FullAccess);
         tools.extend(legacy_tools().into_iter().map(StdioTool::from));
         for tool in tools {
@@ -2444,14 +2168,9 @@ mod tests {
         }
     }
 
-    // -----------------------------------------------------------------------
-    // Workspace-id resolution
-    // -----------------------------------------------------------------------
-
     #[test]
     fn workspace_id_prefers_valid_call_meta_over_env_fallback() {
         let key = crate::mcp::WORKSPACE_META_KEY;
-        // Empty or non-string `_meta` values fall back to the env id.
         for (meta, env, expected) in [
             (Some(json!({ key: "ws-from-meta" })), Some("ws-from-env"), "ws-from-meta"),
             (None, Some("ws-from-env"), "ws-from-env"),
@@ -2467,10 +2186,6 @@ mod tests {
         }
     }
 
-    // -----------------------------------------------------------------------
-    // Protocol handling (async)
-    // -----------------------------------------------------------------------
-
     #[tokio::test]
     async fn dispatch_initialize() {
         let resp = rpc(&server(), json!({
@@ -2483,7 +2198,6 @@ mod tests {
         assert_eq!(result["capabilities"], json!({ "tools": {} }));
     }
 
-    /// A server whose client name goes to `slot` instead of the process.
     fn named_server(slot: &Arc<std::sync::OnceLock<String>>) -> StdioServer {
         let slot = Arc::clone(slot);
         let name: NameClient = Arc::new(move |raw: &str| control_identity::adopt_name(&slot, raw));
@@ -2503,7 +2217,6 @@ mod tests {
         })).await.unwrap();
         assert_eq!(resp["result"]["protocolVersion"], "2025-11-25");
         assert_eq!(slot.get().map(String::as_str), Some("Hermes Agent"), "clientInfo names the client");
-        // The first name sticks; an offer the server does not speak gets the latest.
         let resp = rpc(&server, json!({
             "jsonrpc": "2.0", "id": 2, "method": "initialize",
             "params": {"protocolVersion": "2026-07-28", "clientInfo": {"name": "other", "version": "1"}}
@@ -2525,8 +2238,6 @@ mod tests {
         }
     }
 
-    /// A stateless-era (2026-07-28) request: `params` plus the `_meta`
-    /// envelope dual-era SDKs stamp on every request.
     fn modern(id: u64, method: &str, mut params: Value) -> Value {
         params["_meta"] = json!({
             "io.modelcontextprotocol/protocolVersion": "2026-07-28",
@@ -2540,8 +2251,6 @@ mod tests {
         json!({ "name": "codemux", "version": env!("CARGO_PKG_VERSION") })
     }
 
-    /// The `stateless_*` tests check stateless serving. With the kill switch
-    /// off every request is initialize-era, which the other tests cover.
     fn stateless_era_off() -> bool {
         if !protocol::MODERN_ERA_ENABLED {
             eprintln!("skipped: the stateless era is switched off (mcp::protocol::MODERN_ERA_ENABLED)");
@@ -2580,7 +2289,6 @@ mod tests {
             return;
         }
         let Gated { server, .. } = gated_server();
-        // An initialize-era client first, then a stateless one, interleaved.
         let init = rpc(&server, json!({
             "jsonrpc": "2.0", "id": 1, "method": "initialize",
             "params": {"protocolVersion": "2025-06-18", "clientInfo": {"name": "vexis", "version": "1"}}
@@ -2596,7 +2304,6 @@ mod tests {
         assert_eq!((listed["ttlMs"].as_u64(), listed["cacheScope"].as_str()), (Some(300_000), Some("private")));
         assert_eq!(listed["_meta"]["io.modelcontextprotocol/serverInfo"], server_info());
 
-        // Legacy-lane and registry tools both answer stateless calls, marked complete.
         for (id, name, text) in [(4, "pane_list", "pane_list"), (5, "thread_status", "thread_status (registry)")] {
             let resp = rpc(&server, modern(id, "tools/call", json!({ "name": name, "arguments": {} }))).await.unwrap();
             assert_eq!(resp["result"]["content"][0]["text"], text, "{resp}");
@@ -2605,13 +2312,11 @@ mod tests {
             let legacy = rpc(&server, tools_call(id + 10, name, json!({}))).await.unwrap();
             assert_eq!(legacy["result"], json!({ "content": [{ "type": "text", "text": text }] }), "{legacy}");
         }
-        // A wait still parks on the stateless path.
         let (_, parks) = later(server.request(match protocol::parse(modern(6, "tools/call", json!({ "name": "thread_wait" }))) {
             Ok(Incoming::Request(request)) => request,
             other => panic!("{other:?}"),
         }));
         assert!(parks);
-        // Tool failures stay tool results.
         let read_only = gated_server_for(
             StdioCaller { access: ControlAccess::ReadOnly, ..outside() },
             Arc::default(),
@@ -2662,7 +2367,6 @@ mod tests {
             let resp = rpc(&server, modern(3, method, json!({}))).await.unwrap();
             assert_eq!(resp["error"]["code"], -32601, "{method}");
         }
-        // `initialize` always selects the initialize era, whatever `_meta` says.
         let init = rpc(&server, modern(4, "initialize", json!({ "protocolVersion": "2025-11-25" }))).await.unwrap();
         assert_eq!(init["result"]["protocolVersion"], "2025-11-25");
         assert!(init["result"].get("resultType").is_none());
@@ -2672,7 +2376,6 @@ mod tests {
     async fn dispatch_tools_list() {
         let resp = rpc(&server(), json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})).await.unwrap();
         let tools = resp["result"]["tools"].as_array().unwrap();
-        // `tools/list` serves what `stdio_tools` builds for this caller.
         assert_eq!(tools.len(), full_access_outside_tool_count());
         for tool in tools {
             assert!(tool.get("name").is_some());
@@ -2712,18 +2415,13 @@ mod tests {
         }
     }
 
-    /// A server for routing tests whose runner logs each call's name when it
-    /// starts and when it finishes.
     struct Gated {
         server: StdioServer,
-        /// `git_status` waits for this.
         gate: Arc<tokio::sync::Notify>,
         started: Arc<Mutex<Vec<String>>>,
         finished: Arc<Mutex<Vec<String>>>,
     }
 
-    /// `git_status` waits for the gate, `boom` panics, everything else
-    /// finishes at once.
     fn gated_server() -> Gated {
         let gate = Arc::new(tokio::sync::Notify::new());
         let started = Arc::new(Mutex::new(Vec::new()));
@@ -2756,7 +2454,6 @@ mod tests {
         Gated { server: StdioServer::with_runner(caller, unnamed(), run), gate, started, finished }
     }
 
-    /// Lets other tasks run until `done` holds, for at most 2 s.
     async fn until(done: impl Fn() -> bool) {
         for _ in 0..200 {
             if done() {
@@ -2786,7 +2483,6 @@ mod tests {
                 Ok(protocol::text_result(call.name))
             })
         }));
-        // Each later call is quicker, so any overlap would reorder them.
         let calls: Vec<_> = [("git_status", 60), ("pane_list", 30), ("notify", 0)]
             .into_iter()
             .enumerate()
@@ -2808,13 +2504,11 @@ mod tests {
     async fn registry_tools_bypass_the_legacy_lane() {
         let Gated { server, gate, started, .. } = gated_server();
         let (legacy, legacy_parks) = later(server.request(request(1, "git_status", json!({}))));
-        // Let the lane pick the legacy job up; it then blocks on the gate.
         until(|| !started.lock().unwrap().is_empty()).await;
         assert_eq!(*started.lock().unwrap(), ["git_status"]);
         let (status, status_parks) = later(server.request(request(2, "thread_status", json!({}))));
         let (_, wait_parks) = later(server.request(request(3, "thread_wait", json!({}))));
         assert_eq!((legacy_parks, status_parks, wait_parks), (false, false, true), "only waits park");
-        // The registry call finishes while the legacy job is still blocked.
         let status = tokio::time::timeout(Duration::from_secs(2), status).await.expect("not held by the legacy lane");
         assert_eq!(status.unwrap()["content"][0]["text"], "thread_status (registry)");
         assert_eq!(*started.lock().unwrap(), ["git_status", "thread_status"]);
@@ -2826,8 +2520,6 @@ mod tests {
         StdioCaller { obsolete, agent, access }
     }
 
-    /// A tool's access class: the registry's for registry tools, otherwise
-    /// the legacy classification.
     fn class_of(tool: &StdioTool) -> crate::agent_control::Access {
         match &tool.annotations {
             Some(_) => registry::lookup(&tool.name).map(|(_, spec)| spec.access()),
@@ -2886,13 +2578,11 @@ mod tests {
     async fn client_name_comes_from_flag_then_client_info() {
         let initialize = |name: &str| json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
             "params": {"protocolVersion": "2025-11-25", "clientInfo": {"name": name, "version": "1"}}});
-        // `--client` is applied before the server reads its first line.
         let flagged = Arc::new(std::sync::OnceLock::new());
         assert!(control_identity::adopt_name(&flagged, "hermes"));
         let server = named_server(&flagged);
         rpc(&server, initialize("Claude Code")).await.unwrap();
         assert_eq!(flagged.get().map(String::as_str), Some("hermes"), "the flag beats clientInfo");
-        // Without the flag, the first usable clientInfo name wins.
         let unflagged = Arc::new(std::sync::OnceLock::new());
         let server = named_server(&unflagged);
         rpc(&server, initialize("  ")).await.unwrap();
@@ -2952,18 +2642,12 @@ mod tests {
         move |key| pairs.iter().find(|(k, _)| *k == key).map(|(_, v)| OsString::from(v))
     }
 
-    /// A `codemux mcp` started from a stale `.mcp.json` an older Codemux
-    /// wrote (legacy marker, no agent marker) lists nothing, says the entry
-    /// is obsolete, and refuses every call, including the ones that would
-    /// run locally and a guessed registry tool, so a cached catalog cannot
-    /// reach around the empty list.
     #[tokio::test]
     async fn legacy_written_entry_serves_nothing_and_refuses_every_call() {
         const LEGACY: &str = control_identity::LEGACY_PROVIDER_ORIGIN_ENV;
         assert_eq!(LEGACY, "CODEMUX_MCP_PROVIDER_ORIGIN");
         let stale = StdioCaller::from_env(env(&[(LEGACY, "1")]), ControlAccess::FullAccess);
         assert_eq!(stale, caller(true, false, ControlAccess::FullAccess));
-        // A real agent marker wins: a managed child keeps its tools.
         assert_eq!(
             StdioCaller::from_env(env(&[(LEGACY, "1"), (AGENT_PROCESS_ENV, "1")]), ControlAccess::FullAccess),
             caller(false, true, ControlAccess::FullAccess)
@@ -2988,9 +2672,6 @@ mod tests {
         assert!(!instructions.contains("browser"), "{instructions}");
     }
 
-    /// An intentional registration keeps working whether or not it names
-    /// itself: `codemux mcp` and `codemux mcp --client x` are outside
-    /// controllers, with the full outside catalog.
     #[test]
     fn bare_and_named_registrations_stay_controllers() {
         let bare = StdioCaller::from_env(env(&[]), ControlAccess::FullAccess);
@@ -3017,7 +2698,6 @@ mod tests {
             assert_eq!(refused["error"]["code"], -32600, "{name}: {refused}");
             assert!(refused["error"]["message"].as_str().unwrap().starts_with("provider_control_denied: "), "{refused}");
         }
-        // A legacy twin keeps its legacy implementation.
         let listed = rpc(&server, tools_call(2, "workspace_list", json!({}))).await.unwrap();
         assert_eq!(listed["result"]["content"][0]["text"], "workspace_list", "{listed}");
         assert_eq!(*started.lock().unwrap(), ["workspace_list"], "refused calls never ran");
@@ -3046,7 +2726,6 @@ mod tests {
         if crate::test_isolation::isolated("mcp_server::tests::stdio_registry_calls_report_app_unavailable_without_codemux") {
             return;
         }
-        // Nothing listens in this child's private runtime dir.
         let reply = rpc(&server(), tools_call(1, "operation_status", json!({"operation_id": "x"}))).await.unwrap();
         let result = &reply["result"];
         assert_eq!(result["isError"], true, "{reply}");
@@ -3060,9 +2739,6 @@ mod tests {
         if crate::test_isolation::isolated("mcp_server::tests::narrowed_stdio_reports_an_old_app_as_server_too_old") {
             return;
         }
-        // `codemux mcp --access supervised` against an app that predates
-        // `client.access`: the client refuses rather than run at full access,
-        // and says so in a way a retry loop stops on.
         control_identity::set_client_access(ControlAccess::Supervised);
         let seen = old_app_socket(1);
         let server = server_for(StdioCaller { access: ControlAccess::Supervised, ..outside() });
@@ -3074,10 +2750,6 @@ mod tests {
         assert_eq!(*seen.lock().unwrap(), ["status"], "only the version probe reaches the old app");
     }
 
-    /// A control socket like an app from before `tool_call`, speaking
-    /// control protocol `version`: it answers every line of a connection in
-    /// order (`get_app_state` and the bare aliases succeed), and records each
-    /// command.
     #[cfg(unix)]
     fn old_app_socket(version: u32) -> Arc<Mutex<Vec<String>>> {
         let path = crate::control::control_socket_path().unwrap();
@@ -3118,9 +2790,6 @@ mod tests {
         if crate::test_isolation::isolated("mcp_server::tests::narrowed_stdio_holds_a_legacy_fallback_to_its_access") {
             return;
         }
-        // An app that enforces `--access` but has no `tool_call`: the legacy
-        // twin a registry call falls back to meets the same local gate as a
-        // legacy call, so a read-only client never asks for a workspace.
         control_identity::set_client_access(ControlAccess::ReadOnly);
         let seen = old_app_socket(2);
         let server = server_for(StdioCaller { access: ControlAccess::ReadOnly, ..outside() });
@@ -3131,7 +2800,6 @@ mod tests {
         assert!(text.starts_with("access_denied: This connection is read-only"), "{text}");
         assert_eq!(*seen.lock().unwrap(), ["status", "tool_call"], "create_workspace never reached the app");
 
-        // A read the access allows still falls back.
         let info = rpc(&server, tools_call(2, "workspace_info", json!({}))).await.unwrap();
         assert!(info["result"]["content"][0]["text"].as_str().unwrap().contains("\"ws-1\""), "{info}");
         assert_eq!(*seen.lock().unwrap(), ["status", "tool_call", "status", "tool_call", "status", "get_app_state"]);
@@ -3147,20 +2815,17 @@ mod tests {
         let server = server();
         let text = |reply: &Value| reply["result"]["content"][0]["text"].as_str().unwrap().to_owned();
 
-        // vexis-agent's call: the focused workspace's legacy snapshot.
         let info = rpc(&server, tools_call(1, "workspace_info", json!({}))).await.unwrap();
         let snapshot: Value = serde_json::from_str(&text(&info)).unwrap();
         assert_eq!(snapshot["workspace_id"], "ws-1", "{info}");
         assert_eq!(snapshot["surfaces"], json!([{"surface_id": "s1"}]));
         assert!(info["result"].get("structuredContent").is_none(), "the legacy shape: {info}");
 
-        // Every legacy twin the registry serves falls back the same way.
         let list = rpc(&server, tools_call(2, "workspace_list", json!({}))).await.unwrap();
         let listed: Value = serde_json::from_str(&text(&list)).unwrap();
         assert_eq!(listed["workspaces"].as_array().unwrap().len(), 2, "{list}");
         assert!(text(&list).contains("\n"), "pretty legacy text: {list}");
 
-        // Bare aliases answer as the old app's own commands.
         let threads = rpc(&server, tools_call(3, "thread_list", json!({"workspace_id": "ws-1"}))).await.unwrap();
         assert_eq!(threads["result"]["isError"], false, "{threads}");
         assert_eq!(threads["result"]["structuredContent"], json!({"threads": []}));
@@ -3198,7 +2863,6 @@ mod tests {
         let Gated { server, gate, started, finished } = gated_server();
         let (first, _) = later(server.request(request(1, "git_status", json!({}))));
         until(|| !started.lock().unwrap().is_empty()).await;
-        // Cancel it mid-run, then queue the next job.
         drop(first);
         let (second, _) = later(server.request(request(2, "pane_list", json!({}))));
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -3236,7 +2900,6 @@ mod tests {
                 let mut lines = BufReader::new(reader).lines();
                 assert!(lines.next_line().await.unwrap().unwrap().contains("notify"));
                 started.send(()).unwrap();
-                // App-side mutation keeps running after the caller times out.
                 finish_backend.notified().await;
                 if reply_late {
                     writer.write_all(b"{\"ok\":true,\"protocol_version\":2,\"data\":null,\"error\":null}\n").await.unwrap();
@@ -3245,13 +2908,10 @@ mod tests {
                     None
                 }
             };
-            // Completion or EOF releases the same lane, without reconnecting MCP.
             let (stream, _) = listener.accept().await.unwrap();
             let (reader, mut writer) = tokio::io::split(stream);
             BufReader::new(reader).lines().next_line().await.unwrap().unwrap();
             writer.write_all(b"{\"ok\":true,\"protocol_version\":2,\"data\":null,\"error\":null}\n").await.unwrap();
-            // In the late-reply case, the original socket stays open until
-            // the next mutation completes: recovery must not rely on EOF.
             drop(late_writer);
         });
         let runs = Arc::new(AtomicUsize::new(0));
@@ -3283,7 +2943,6 @@ mod tests {
                 })
             })
         });
-        // In-app agents route reads and writes through the same legacy lane.
         let server = StdioServer::with_runner(caller(false, true, ControlAccess::FullAccess), unnamed(), run);
         let (first, _) = later(server.request(request(1, "notify", json!({}))));
         let (second, _) = later(server.request(request(2, "notify", json!({}))));
@@ -3393,7 +3052,6 @@ mod tests {
                 "Missing native delegation tool: {name}"
             );
         }
-        // An empty grant list must not read as "local delegation is off".
         for name in ["delegation_targets", REMOTE_DELEGATE_TOOL] {
             let description = &tools.iter().find(|tool| tool.name == name).unwrap().description;
             assert!(description.contains("SSH remote host"), "{description}");
