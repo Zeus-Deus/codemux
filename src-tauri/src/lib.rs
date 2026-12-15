@@ -439,14 +439,12 @@ mod pr_publication_wiring_tests {
     fn actual_callers_capture_before_io_and_use_guarded_publication() {
         let source = include_str!("lib.rs");
         let source = &source[source.rfind("pub fn run() {").unwrap()..];
-        let poll = source
-            .split("let state: tauri::State<'_, state::AppStateStore> = pr_handle.state();")
-            .nth(1)
-            .unwrap();
-        let poll = poll
-            .split("if changed {\n                        // Coalesced")
-            .next()
-            .unwrap();
+        let (_, poll) = source
+            .split_once("= pr_handle.state();")
+            .expect("PR poll setup");
+        let (poll, _) = poll
+            .split_once("state::schedule_emit_app_state(&pr_handle);")
+            .expect("PR poll publication");
         let poll: String = poll.chars().filter(|c| !c.is_whitespace()).collect();
         let capture = poll
             .find("letworkspaces=state.workspace_pr_poll_lookups();")
@@ -455,15 +453,13 @@ mod pr_publication_wiring_tests {
         assert!(poll.contains("publish_workspace_pr_batch(&state"));
         assert!(poll.contains("state.publish_workspace_pr_lookup("));
         assert!(!poll.contains("state.update_workspace_prs("));
-        let command = include_str!("commands/github.rs");
-        let refresh = command
-            .split("pub async fn refresh_workspace_pr<")
-            .nth(1)
-            .unwrap()
-            .split("/// List issues by repo path")
-            .next()
-            .unwrap();
-        assert!(refresh.contains("refresh_workspace_pr_with_lookup("));
+        let (_, command) = include_str!("commands/github.rs")
+            .split_once("pub async fn refresh_workspace_pr<")
+            .expect("workspace PR refresh command");
+        let (refresh, _) = command.split_once("\n}").expect("end of refresh command");
+        assert!(refresh
+            .lines()
+            .any(|line| line.trim_start().starts_with("refresh_workspace_pr_with_lookup(")));
     }
 }
 

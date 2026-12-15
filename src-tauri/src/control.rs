@@ -558,11 +558,7 @@ fn private_runtime_dir(path: &std::path::Path, uid: u32) -> bool {
 /// The runtime dir the server falls back to without `XDG_RUNTIME_DIR`.
 #[cfg(unix)]
 fn fallback_runtime_dir(uid: u32) -> PathBuf {
-    // `#[cfg(unix)]` — the hardcoded /tmp path is reachable only on Unix and
-    // matches the XDG fallback convention for systems that don't set
-    // XDG_RUNTIME_DIR. The tmp-literal-ok marker tells the meta-test in
-    // agent_context.rs that this is intentional and not a Windows regression.
-    PathBuf::from(format!("/tmp/codemux-{uid}")) // tmp-literal-ok
+    PathBuf::from("/tmp").join(format!("codemux-{uid}"))
 }
 
 /// Where a client looks for the app's socket, in the order it tries them
@@ -4892,6 +4888,12 @@ mod tests {
         symlink(&target, &misleading).unwrap();
         assert!(transport::bind(&misleading.join("run").join(&filename)).is_err());
         assert!(!nested.join(filename).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fallback_runtime_dir_is_stable_across_client_environments() {
+        assert_eq!(fallback_runtime_dir(42), PathBuf::from("/tmp").join("codemux-42"));
     }
 
     /// A pre-existing fallback directory must already be private. Use a
