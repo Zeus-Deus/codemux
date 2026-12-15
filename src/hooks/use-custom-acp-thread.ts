@@ -3,7 +3,6 @@ import { useCustomAcpEvents } from "./use-custom-acp-events";
 import { useEffect } from "react";
 import { customAcpUnavailable, selectedAcpCatalog, useCustomAcp } from "@/stores/custom-acp-store";
 
-/** Restoring identity is a read-only operation; no process starts here. */
 export function useCustomAcpThread(threadId: string | null | undefined, active: boolean) {
   const warning = useCustomAcpEvents(active);
   const state = useCustomAcp();

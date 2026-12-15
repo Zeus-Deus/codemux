@@ -18,9 +18,7 @@ import { useSyncExternalStore } from "react";
 const GROUP_TIMEOUT_MS = 400;
 
 let active = false;
-/** Cards currently open. The phase cannot expire while one is still up. */
 let openCount = 0;
-/** The most recently opened card's "close yourself" callback, or null. */
 let supersede: (() => void) | null = null;
 let expiryTimer = 0;
 const listeners = new Set<() => void>();
@@ -36,11 +34,6 @@ function subscribe(listener: () => void) {
   };
 }
 
-/**
- * Whether a hover card opened recently enough that the next one should skip
- * its delay. Read this at the moment a card opens — the `use*` hook below is
- * for rendering the delay prop, this is for the imperative decision.
- */
 export function isHoverCardGroupActive(): boolean {
   return active;
 }
@@ -75,8 +68,6 @@ export function registerOpenHoverCard(onSuperseded: () => void): () => void {
     active = true;
     emit();
   }
-  // After this card is counted, so retiring the previous one cannot briefly
-  // drop the group to zero and schedule an expiry mid-sweep.
   previous?.();
 
   let released = false;
@@ -94,7 +85,6 @@ export function registerOpenHoverCard(onSuperseded: () => void): () => void {
   };
 }
 
-/** Subscribing form, for deriving a card's `openDelay` prop. */
 export function useHoverCardGroupActive(): boolean {
   return useSyncExternalStore(
     subscribe,

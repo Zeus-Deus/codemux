@@ -1,4 +1,3 @@
-/* No source code, credentials, API replies, or workspace data are cached. */
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (event) =>
   event.waitUntil(self.clients.claim()),
@@ -7,9 +6,7 @@ self.addEventListener("push", (event) => {
   let payload = {};
   try {
     payload = event.data?.json() ?? {};
-  } catch {
-    /* show a safe generic notification */
-  }
+  } catch {}
   const url = new URL("/", self.location.origin);
   if (typeof payload.host === "string")
     url.searchParams.set("device", payload.host);
@@ -25,14 +22,12 @@ self.addEventListener("push", (event) => {
         // Android draws the status-bar badge from this image's alpha only.
         badge: "/icons/badge-96.png",
         tag: payload.tag || "codemux-update",
-        // A newer event for the same tag replaces the old one; still alert.
         renotify: true,
         data: { url: url.href },
       })
       .then(updateAppBadge),
   );
 });
-/** Mirror the number of unread notifications on the app icon, where supported. */
 async function updateAppBadge() {
   const nav = self.navigator;
   if (!nav || typeof nav.setAppBadge !== "function") return;
@@ -42,9 +37,7 @@ async function updateAppBadge() {
         ? (await self.registration.getNotifications()).length
         : 1;
     await (shown > 0 ? nav.setAppBadge(shown) : nav.clearAppBadge?.());
-  } catch {
-    /* the badge is decoration */
-  }
+  } catch {}
 }
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
@@ -52,9 +45,7 @@ self.addEventListener("notificationclick", (event) => {
   try {
     const candidate = new URL(event.notification.data?.url);
     if (candidate.origin === self.location.origin) url = candidate;
-  } catch {
-    /* safe home route */
-  }
+  } catch {}
   event.waitUntil(
     (async () => {
       const windows = await self.clients.matchAll({
@@ -62,9 +53,6 @@ self.addEventListener("notificationclick", (event) => {
         includeUncontrolled: true,
       });
       await updateAppBadge();
-      // Reuse an open Codemux window rather than stacking a second app window:
-      // focus it and let the page route the link. The page re-checks the
-      // device, so a workspace ID never opens on a different connected host.
       const target =
         windows.find((client) => client.url === url.href) ??
         windows.find((client) => client.focused) ??
@@ -80,8 +68,6 @@ self.addEventListener("notificationclick", (event) => {
     })(),
   );
 });
-// Same origin as the app, so the inline script can read the palette the app
-// stored for its own boot and paint this page (and the status bar) in it.
 const OFFLINE_PAGE = `<!doctype html>
 <html lang="en">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">

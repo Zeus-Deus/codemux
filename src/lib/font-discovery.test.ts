@@ -39,7 +39,6 @@ describe("font discovery", () => {
         value: queryLocalFonts,
       });
 
-      // The denied fallback is shared while it is fresh, then re-asked.
       expect(await discoverInstalledFontFamilies()).not.toContain("Berkeley Mono");
       expect(await discoverInstalledFontFamilies()).not.toContain("Berkeley Mono");
       expect(queryLocalFonts).toHaveBeenCalledTimes(1);

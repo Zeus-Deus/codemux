@@ -1,11 +1,3 @@
-/**
- * App-level keyboard shortcuts that should be intercepted before reaching
- * xterm.js or other focused components. When the terminal has focus, these
- * keys are blocked from the terminal and bubble up to window-level handlers.
- *
- * Dynamically derived from the keybind registry + user overrides.
- */
-
 import { resolveKeybinds } from "@/hooks/use-resolved-keybinds";
 import { parseKeyCombo, normalizeKeyName } from "@/lib/keybind-utils";
 import { allKeybindEntries } from "@/lib/keybind-registry";
@@ -13,7 +5,7 @@ import { isAppShortcutApplicable } from "@/lib/app-shortcut-applicability";
 
 export interface AppShortcut {
   actionId: string;
-  key: string; // event.key (lowercase)
+  key: string;
   ctrl: boolean;
   shift: boolean;
   alt: boolean;
@@ -22,7 +14,6 @@ export interface AppShortcut {
 let _cached: AppShortcut[] = [];
 let _lastOverrides: Record<string, string> | null = null;
 
-/** Rebuild the app shortcut list from current overrides. Called by use-keyboard-shortcuts. */
 let _lastEntries: readonly unknown[] | null = null;
 
 export function updateAppShortcuts(overrides: Record<string, string>) {
@@ -58,7 +49,6 @@ export function updateAppShortcuts(overrides: Record<string, string>) {
   _cached = shortcuts;
 }
 
-// Initialize with defaults on module load
 updateAppShortcuts({});
 
 /**
@@ -67,9 +57,6 @@ updateAppShortcuts({});
  * to let the event bubble (return false) or keep it (return true).
  */
 export function isAppShortcut(event: KeyboardEvent): boolean {
-  // Normalize the raw event key the same way the cached key was derived
-  // (via parseKeyCombo's canonical names) — otherwise Space, whose
-  // event.key is " ", never matches its cached "space" entry.
   const key = normalizeKeyName(event.key).toLowerCase();
   const shortcut = _cached.find(
     (s) =>

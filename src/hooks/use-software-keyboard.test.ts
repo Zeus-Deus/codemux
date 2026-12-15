@@ -51,7 +51,6 @@ describe("createSoftwareKeyboardStore", () => {
     expect(store.getSnapshot()).toBe(false);
     resize({ width: 844, height: 390, innerHeight: 390, scale: 1 });
     expect(store.getSnapshot()).toBe(false);
-    // Back in portrait the earlier full height is still the reference.
     resize({ width: 390, height: 500, innerHeight: 500 });
     expect(store.getSnapshot()).toBe(true);
   });

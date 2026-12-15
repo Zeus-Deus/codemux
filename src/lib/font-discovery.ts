@@ -65,8 +65,6 @@ function measuredWidth(fontFamily: string): number | null {
   return ctx.measureText(PROBE_TEXT).width;
 }
 
-/** Metric probing avoids document.fonts.check(), which reports true when an
- * unknown family simply falls back and therefore cannot actually detect it. */
 export function isFontFamilyAvailable(family: string): boolean {
   const normalized = normalizeFontFamily(family);
   if (!normalized) return false;
@@ -116,8 +114,6 @@ export function normalizeDiscoveredFamilies(families: readonly string[]): string
 type LocalFontRecord = { family?: unknown };
 type LocalFontQuery = () => Promise<readonly LocalFontRecord[]>;
 
-/** How long a fallback catalog stands in before another open re-asks. Long
- * enough that four pickers opening together share one answer. */
 const FALLBACK_CACHE_MS = 30_000;
 
 interface Discovery {
@@ -141,10 +137,7 @@ async function enumerateOrProbe(): Promise<{
         ),
         enumerated: true,
       };
-    } catch {
-      // Permission denied is a normal outcome, and a later grant should still
-      // reach the picker without a restart.
-    }
+    } catch {}
   }
   return {
     families: normalizeDiscoveredFamilies(
@@ -163,8 +156,6 @@ async function enumerateOrProbe(): Promise<{
 export function discoverInstalledFontFamilies(): Promise<readonly string[]> {
   const active = discovery;
   if (active && Date.now() < active.retryAfter) return active.families;
-  // In flight, every caller shares the same request; the settled result then
-  // decides whether it is kept for the session or allowed to expire.
   const entry: Discovery = { families: Promise.resolve([]), retryAfter: Number.POSITIVE_INFINITY };
   entry.families = enumerateOrProbe().then(({ families, enumerated }) => {
     entry.retryAfter = enumerated ? Number.POSITIVE_INFINITY : Date.now() + FALLBACK_CACHE_MS;

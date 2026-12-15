@@ -42,7 +42,6 @@ it("tracks the keyboard viewport once per frame, ignores pinch zoom, and cleans 
     viewport.dispatchEvent(new Event("resize"));
     viewport.dispatchEvent(new Event("scroll"));
   });
-  // The resize and the iOS viewport scroll share one frame.
   expect(frames).toHaveLength(1);
   flush();
   expect(root.dataset.keyboard).toBe("true");

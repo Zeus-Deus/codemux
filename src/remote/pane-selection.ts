@@ -6,7 +6,6 @@ import { remoteViewHost } from "./client-view";
 import { isRemoteClient } from "@/components/remote/is-remote-client";
 import { containsPane } from "@/lib/pane-navigation";
 
-// Re-exported so `@/tauri/commands` keeps importing it from here.
 export { containsPane };
 
 type Selection = { tab: string; pane?: string };
@@ -50,9 +49,7 @@ export function rememberRemotePane(
       `codemux.remote.panes:${remoteViewHost()}`,
       JSON.stringify(selections),
     );
-  } catch {
-    /* optional */
-  }
+  } catch {}
 }
 export function projectWorkspace(
   workspace: WorkspaceSnapshot,
@@ -94,7 +91,6 @@ export function projectRemotePanes(
   read();
   let changed = false;
   const workspaces = snapshot.workspaces.map((w) => {
-    // Seed once so a later desktop selection cannot move this client.
     selections[w.workspace_id] ??= { tab: w.active_tab_id };
     const projected = projectWorkspace(w, selections[w.workspace_id]);
     const surface = projected.surfaces.find(

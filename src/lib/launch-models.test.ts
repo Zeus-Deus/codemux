@@ -82,8 +82,6 @@ describe("GEMINI_MODELS", () => {
 
 describe("MODEL_SEARCH_THRESHOLD", () => {
   it("is large enough that Claude/Codex lists stay flat", () => {
-    // Claude and Codex ship well under 10 models; OpenCode's federated
-    // list blows past it. The threshold gates the search input.
     expect(MODEL_SEARCH_THRESHOLD).toBeGreaterThanOrEqual(8);
   });
 });

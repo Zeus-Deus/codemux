@@ -17,10 +17,6 @@ export const UTILITY_SETTING_KEYS = {
 
 export type UtilityAgentMode = "auto" | "custom";
 
-/** Effort a utility pass should run at. Codex's Luna tier defaults to a
- *  reasoning level that costs more than the summarisation is worth, so the
- *  utility path pins it to `low` wherever that is offered; every other model
- *  keeps the provider's own default. */
 export function utilityEffortFor(
   provider: AgentChatProviderKind,
   modelId: string,
@@ -88,15 +84,6 @@ export function utilitySelectionFromStores(): UtilityModelSelection | null {
   return { provider, model, effort };
 }
 
-/**
- * The CLI and model a one-shot text job (a commit message, a PR's title
- * and description) runs on.
- *
- * An explicit commit-message CLI wins; otherwise the Utility agent
- * supplies the provider. Its model only rides along when the provider
- * matches, so an override CLI is never handed another provider's model
- * name (`claude --model <codex model>` fails every run).
- */
 export function aiTextCliSelection(
   config:
     | { ai_commit_message_cli: string | null; ai_commit_message_model: string | null }

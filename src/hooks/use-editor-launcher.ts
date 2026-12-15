@@ -9,12 +9,6 @@ import {
 } from "@/stores/synced-settings-store";
 import { openInEditor } from "@/tauri/commands";
 
-/**
- * "Open the active workspace in an editor": the detected editors, the
- * user's default (seeded with the first detected one), and an `open` that
- * also makes the chosen editor the new default. Shared by the legacy title
- * bar's launcher and the Workspace details card.
- */
 export function useEditorLauncher() {
   const editors = useDetectedEditors();
   const [isLoading, setIsLoading] = useState(false);
@@ -65,7 +59,6 @@ export function useEditorLauncher() {
     workspacePath: workspacePath ?? null,
     isLoading,
     open,
-    /** Nothing to open, or nothing to open it with. */
     unavailable: editors.length === 0 || !workspacePath,
   };
 }

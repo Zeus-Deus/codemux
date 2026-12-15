@@ -22,10 +22,6 @@ const queryClient = new QueryClient({
   },
 });
 
-// Dev only: the mock's pull-request toast triggers need to make the
-// shared overview query refetch, and the query client is the only thing
-// that can do that. `import.meta.env.DEV` is statically false in
-// production, so this block is not in the shipped bundle.
 if (import.meta.env.DEV) {
   (window as unknown as { __codemuxQueryClient: QueryClient }).__codemuxQueryClient =
     queryClient;
@@ -46,9 +42,6 @@ function startDevPerformanceSweepAfterMount(): void {
   }
   void import("./dev/performance-sweep")
     .then(({ startPerformanceSweep }) => {
-      // The harness renders its own visible failure state and logs the full
-      // developer error; consume the rejection here to avoid an unhandled
-      // promise while preserving that evidence.
       void startPerformanceSweep().catch(() => undefined);
     })
     .catch((error) => {
@@ -56,8 +49,6 @@ function startDevPerformanceSweepAfterMount(): void {
     });
 }
 
-/** Plugins load after the first render and never block it. The loader is
- *  its own chunk, so a plugin-free start pays one small dynamic import. */
 function startPluginsAfterMount(): void {
   void import("./contrib/boot")
     .then(({ startPlugins }) => startPlugins())
@@ -69,9 +60,6 @@ function mountApp() {
     <React.StrictMode>
       <QueryClientProvider client={queryClient}>
         <ReducedMotionProvider>
-          {/* A short wait before the first tooltip keeps a pointer sweeping the
-              dense title bar from flashing a chain of them; once one is open,
-              its neighbours show immediately for the skip window. */}
           <TooltipProvider delayDuration={300} skipDelayDuration={300}>
             <App />
           </TooltipProvider>
@@ -82,7 +70,6 @@ function mountApp() {
   markStartup("react-mounted");
   startDevPerformanceSweepAfterMount();
   startPluginsAfterMount();
-  // Dismiss after React has painted its first frame
   requestAnimationFrame(() => requestAnimationFrame(() => {
     markStartup("first-paint");
     dismissSplash();

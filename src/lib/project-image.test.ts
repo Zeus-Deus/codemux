@@ -39,11 +39,9 @@ describe("resolveImageUrl", () => {
       isFavicon: false,
       domain: null,
     });
-    // Extension with a trailing query string is still recognised.
     const ico = "https://example.com/fav.ico?x=1";
     expect(resolveImageUrl(ico).isFavicon).toBe(false);
     expect(resolveImageUrl(ico).url).toBe(ico);
-    // …and so is one with a trailing fragment.
     const frag = "https://example.com/logo.png#section";
     expect(resolveImageUrl(frag).isFavicon).toBe(false);
     expect(resolveImageUrl(frag).url).toBe(frag);
@@ -70,8 +68,6 @@ describe("resolveImageUrl", () => {
       "https://www.google.com/s2/favicons?domain=codemux.com&sz=128&v=123",
     );
 
-    // A different token yields a different URL, so the WebView re-fetches
-    // instead of serving the previously cached favicon.
     const b = resolveImageUrl("codemux.com", "456");
     expect(b.url).not.toBe(a.url);
   });

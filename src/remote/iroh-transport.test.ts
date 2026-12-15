@@ -37,7 +37,6 @@ class FakeIrohStream implements IrohByteStream {
     this.wake(null);
   }
 
-  // ── test drivers ──
   deliver(bytes: Uint8Array): void {
     if (this.waiting) this.wake(bytes);
     else this.queued.push(bytes);
@@ -52,7 +51,6 @@ class FakeIrohStream implements IrohByteStream {
     rej?.(err);
   }
 
-  /** Decode every frame written to the stream so far. */
   writtenFrames(): Array<{ kind: number; text: string }> {
     const d = new FrameDecoder();
     for (const w of this.written) d.push(w);
@@ -128,7 +126,7 @@ describe("IrohWebSocket handshake", () => {
       nonce: "nonce-xyz",
       browser_key: "test-key",
     });
-    expect(h.opened).toBe(0); // not open until welcome
+    expect(h.opened).toBe(0);
     h.stream.deliver(welcome());
     await tick();
     expect(h.opened).toBe(1);
@@ -202,7 +200,6 @@ describe("IrohWebSocket message surfacing", () => {
     h.ws.send('{"t":"invoke","id":1,"cmd":"ping"}');
     await tick();
     const frames = h.stream.writtenFrames();
-    // frame[0] = hello-account, frame[1] = the invoke
     expect(frames).toHaveLength(2);
     expect(frames[1].kind).toBe(KIND_TEXT);
     expect(JSON.parse(frames[1].text)).toMatchObject({ t: "invoke", id: 1 });

@@ -19,18 +19,6 @@ import {
 } from "@/tauri/commands";
 import { randomUUID } from "@/lib/uuid";
 
-/**
- * Stage a persisted GUI conversation as a provider-neutral handoff.
- *
- * The source thread id is the durable reference; its title is presentation
- * only, so renaming a chat cannot break an already-staged mention. Shared by
- * the live pane and the draft surface so both enforce the same limits and
- * surface the same "no Utility agent" nudge.
- *
- * `threadId` / `workspaceId` are nullable because the draft surface only gains
- * a workspace once its target points at one; the returned callback is a no-op
- * until both are known.
- */
 export function useAttachSessionHandoff(
   threadId: string | null,
   workspaceId: string | null,

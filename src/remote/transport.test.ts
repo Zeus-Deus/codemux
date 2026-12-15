@@ -416,7 +416,6 @@ describe("liveness", () => {
   }
 
   afterEach(() => {
-    // Drop the per-test override so jsdom's own getter shows through again.
     delete (document as { visibilityState?: unknown }).visibilityState;
   });
 
@@ -430,11 +429,9 @@ describe("liveness", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(probes(ws)).toHaveLength(1);
 
-    // Half-open: the socket never fires onclose on its own.
     await vi.advanceTimersByTimeAsync(9_000);
     expect(rec.statuses).toEqual(["connected"]);
     await vi.advanceTimersByTimeAsync(1_000);
-    // Detected 15s after the last frame.
     expect(rec.statuses).toEqual(["connected", "reconnecting"]);
     expect(ws.onmessage).toBeNull();
 
@@ -449,9 +446,7 @@ describe("liveness", () => {
 
     await vi.advanceTimersByTimeAsync(6_000);
     expect(probes(ws)).toHaveLength(1);
-    // Not the probe's reply, just traffic queued ahead of it.
     ws.recvText({ t: "event", event: "x", payload: null });
-    // Silence resumes, so the next probe goes out 5s later; still not 10s past it.
     await vi.advanceTimersByTimeAsync(12_000);
     expect(probes(ws)).toHaveLength(2);
     expect(rec.statuses).toEqual(["connected"]);
@@ -466,7 +461,6 @@ describe("liveness", () => {
 
     await vi.advanceTimersByTimeAsync(6_000);
     expect(probes(ws)).toHaveLength(1);
-    // Past the idle probe timeout, but the big reply could still be arriving.
     await vi.advanceTimersByTimeAsync(30_000);
     expect(rec.statuses).toEqual(["connected"]);
 
@@ -517,7 +511,6 @@ describe("liveness", () => {
     vi.useFakeTimers();
     const { transport } = newTransport();
     const ws1 = await connect(transport);
-    // Back the delay off to 4s: drop, fail one reconnect, drop again.
     ws1.drop();
     await vi.advanceTimersByTimeAsync(1_000);
     FakeWebSocket.instances[1].drop();
@@ -539,7 +532,6 @@ describe("liveness", () => {
 });
 
 describe("connection attempt deadlines", () => {
-  /** A fetch whose ticket requests hang until the test answers them. */
   function stallingFetch() {
     const requests: Array<{ signal?: AbortSignal; answer: (ticket: string) => void }> = [];
     const fetchImpl = vi.fn(
@@ -565,17 +557,14 @@ describe("connection attempt deadlines", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(requests[0].signal?.aborted).toBe(true);
 
-    // Normal 1s backoff, then a fresh request that does answer.
     await vi.advanceTimersByTimeAsync(1_000);
     expect(requests).toHaveLength(2);
     requests[1].answer("fresh");
-    // Reading the ticket body can take more than a few microtask turns.
     await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
     expect(FakeWebSocket.instances[0].url).toContain("ticket=fresh");
     FakeWebSocket.instances[0].open();
     await connected;
 
-    // The abandoned request answering late opens nothing.
     requests[0].answer("stale");
     await flushMicrotasks();
     expect(FakeWebSocket.instances).toHaveLength(1);
@@ -606,7 +595,6 @@ describe("connection attempt deadlines", () => {
     void transport.connect().catch(() => {});
     await flushMicrotasks();
 
-    // A fresh attempt is left alone.
     window.dispatchEvent(new Event("online"));
     expect(requests).toHaveLength(1);
 
@@ -636,7 +624,6 @@ describe("connection attempt deadlines", () => {
     expect(stuck.onopen).toBeNull();
     expect(FakeWebSocket.instances).toHaveLength(2);
 
-    // The abandoned socket's open deadline no longer fires.
     await vi.advanceTimersByTimeAsync(11_000);
     expect(FakeWebSocket.instances).toHaveLength(2);
   });
@@ -652,7 +639,6 @@ describe("compression negotiation", () => {
 });
 
 describe("compressed frames", () => {
-  /** A body long enough to be worth compressing and full of back-references. */
   const bigPayload = { items: Array(8).fill("repeatable-payload") };
 
   it("resolves a pending invoke from a 0x02 text envelope", async () => {
@@ -761,8 +747,6 @@ describe("compressed frames", () => {
     const ws2 = FakeWebSocket.instances[1];
     ws2.open();
 
-    // A new connection restarts the server's deflate stream, so the client
-    // must have thrown its dictionary away too.
     const stream2 = new FakeDeflateStream();
     ws2.recvBinary(
       await buildCompressedTextFrame(stream2, {
@@ -800,7 +784,6 @@ const GOLDEN_UNIT =
 const GOLDEN_PTY_UNIT = "\x1b[2J\x1b[H$ ls -la\r\ntotal 0\r\n";
 const GOLDEN_CB = 77;
 const GOLDEN_IDX = 9;
-/** One connection's stream: text, the same text again, a `0x01` frame, ~100KB. */
 const GOLDEN_FRAMES = [
   "AgAAAM/MzMEJgDAMRuFd/rNdIKuIh9AGBaUNJigSurseHKKnd3jwBRwEuaQ6pr8EVk3m7JLyxnWV8j3l52hcQIG7nbspZzHQvPQewyAvAAAA//8=",
   "AgAAAM/czIEAAAAAAJD/ax8GZAgAAAD//w==",
@@ -810,9 +793,6 @@ const GOLDEN_FRAMES = [
 
 describe("golden frames from the real server compressor", () => {
   it("inflates a recorded connection stream to exact bytes", () => {
-    // `new Uint8Array(…)` around every expectation: `TextEncoder` hands back a
-    // Node-realm typed array, and `toEqual` treats cross-realm views as
-    // unequal even when every byte matches.
     const enc = (s: string) => new Uint8Array(new TextEncoder().encode(s));
     const expected: Array<[number, Uint8Array]> = [
       [0x02, enc(GOLDEN_UNIT.repeat(3))],
@@ -836,15 +816,11 @@ describe("golden frames from the real server compressor", () => {
       expect(out).toEqual(want);
     });
 
-    // Frame 1 is frame 0's payload again: only the shared dictionary makes it
-    // that small, and only a client holding the same dictionary can read it.
     expect(GOLDEN_FRAMES[1].length).toBeLessThan(GOLDEN_FRAMES[0].length / 2);
   });
 
   it("cannot read a golden frame out of order", () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
-    // Proof the test above depends on the retained dictionary rather than on
-    // each frame being self-contained.
     expect(new FrameInflater().decode(base64Frame(GOLDEN_FRAMES[3]))).toBeNull();
     expect(errors).toHaveBeenCalled();
     errors.mockRestore();
@@ -874,10 +850,6 @@ describe("malformed compressed frames", () => {
     return { transport, ws, rec, errors, fetch };
   }
 
-  /**
-   * Assert the poison tore the socket down, then run the backoff timer and
-   * hand back the socket the retry opened.
-   */
   async function expectEscalation(
     ws: FakeWebSocket,
     rec: Recorder,
@@ -903,7 +875,6 @@ describe("malformed compressed frames", () => {
     expect(errors).toHaveBeenCalled();
 
     const ws2 = await expectEscalation(ws, rec, fetch);
-    // The reconnect reset the inflater, so the new connection's stream decodes.
     const stream = new FakeDeflateStream();
     ws2.recvBinary(await buildCompressedTextFrame(stream, body));
     expect(rec.events).toEqual([{ event: "ping", payload: { n: 1 } }]);
@@ -943,8 +914,6 @@ describe("malformed compressed frames", () => {
 
   it("rejects an absurd declared length without allocating for it", async () => {
     const { ws, rec, errors, fetch } = await connectSilenced();
-    // 4 GiB. Allocating first would throw a RangeError straight out of
-    // `onmessage` (leaving the stream desynced but unpoisoned) or wreck the tab.
     expect(() =>
       ws.recvBinary(buildCompressedFrame(0x02, 0xffffffff, new Uint8Array([0x00]))),
     ).not.toThrow();
@@ -958,17 +927,11 @@ describe("malformed compressed frames", () => {
     ws.recvBinary(buildCompressedFrame(0x02, 40, new Uint8Array([0xff, 0x13])));
     const errorsAfterPoison = errors.mock.calls.length;
 
-    // A real socket keeps delivering for a tick or two after `close()`. Those
-    // frames were compressed against a dictionary the client no longer shares,
-    // so they are dropped without a second log line — the reconnect is already
-    // in flight.
     const stream = new FakeDeflateStream();
     ws.recvBinary(await buildCompressedTextFrame(stream, body));
     expect(rec.events).toEqual([]);
     expect(errors.mock.calls.length).toBe(errorsAfterPoison);
 
-    // Plain text and `0x01` frames never touched the inflate stream, so they
-    // are still parsed on the way out.
     ws.recvText(body);
     ws.recvBinary(buildBinaryFrame(1, 0, new Uint8Array([5])));
     expect(rec.events).toHaveLength(1);

@@ -67,9 +67,7 @@ export function snapshotDiagnostics(snapshot: AppStateSnapshot | null): Snapshot
   let payloadBytes = 0;
   try {
     payloadBytes = new TextEncoder().encode(JSON.stringify(snapshot)).byteLength;
-  } catch {
-    // A malformed debug fixture should not prevent the rest of the report.
-  }
+  } catch {}
   return {
     payloadBytes,
     workspaces: snapshot.workspaces.length,

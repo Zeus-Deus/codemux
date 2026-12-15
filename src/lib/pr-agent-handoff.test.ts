@@ -2,8 +2,6 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { WorkspaceSnapshot } from "@/tauri/types";
 import { PartialPresetLaunchError } from "@/lib/partial-preset-launch";
 
-// ── Command layer ──
-
 const mockApplyPreset = vi.fn().mockResolvedValue(undefined);
 const mockActivateTab = vi.fn().mockResolvedValue(undefined);
 const mockCreateTab = vi.fn().mockResolvedValue("tab-1");
@@ -134,8 +132,6 @@ beforeEach(() => {
   usePrAgentRunsStore.getState().clear();
 });
 
-// ── Prompt composition ────────────────────────────────────────────────
-
 describe("buildHandoffPrompt — failing check", () => {
   const task: HandoffTask = {
     kind: "failing-check",
@@ -154,7 +150,6 @@ describe("buildHandoffPrompt — failing check", () => {
     expect(prompt).toContain("web-checks (windows-latest)");
     expect(prompt).toContain("AssertionError: expected 2 calls, received 1");
     expect(prompt).toContain("https://github.com/acme/app/actions/runs/9");
-    // Asks for the smallest relevant verification, not the whole suite.
     expect(prompt).toContain("smallest relevant check");
     expect(prompt).toContain("AGENTS.md");
     expect(prompt).toMatch(/push to `fix-windows-shutdown`/);
@@ -209,8 +204,6 @@ describe("buildHandoffPrompt — review thread", () => {
 
   it("offers the host comment command only when a CLI is real", () => {
     expect(buildHandoffPrompt(req(task))).toContain("gh pr comment 285");
-    // No resolve-thread command exists at any layer, so the prompt must
-    // not promise one.
     expect(buildHandoffPrompt(req(task))).toContain("leave that to the reviewer");
 
     const noCli = buildHandoffPrompt(req(task, { cli: null, providerKind: "unknown" }));
@@ -236,8 +229,6 @@ describe("buildHandoffPrompt — conflicts", () => {
   });
 });
 
-// ── Preset resolution ─────────────────────────────────────────────────
-
 describe("pickAgentPreset", () => {
   const p = (over: Record<string, unknown>) =>
     ({ id: "x", name: "x", pinned: true, kind: "cli", commands: ["agent"], ...over }) as never;
@@ -254,15 +245,11 @@ describe("pickAgentPreset", () => {
   });
 
   it("never picks a chat-agent or unpinned preset", () => {
-    // `apply_preset` refuses chat_agent presets outright, and an
-    // unpinned one is one the user took off their own launcher.
     expect(pickAgentPreset([p({ id: "a", kind: "chat_agent" })], "a")).toBeNull();
     expect(pickAgentPreset([p({ id: "a", pinned: false })], "a")).toBeNull();
     expect(pickAgentPreset([p({ id: "builtin-shell", commands: [] })], "builtin-shell")).toBeNull();
   });
 });
-
-// ── Route selection ───────────────────────────────────────────────────
 
 const CHECK_TASK: HandoffTask = {
   kind: "failing-check",
@@ -360,9 +347,9 @@ describe("handOffToAgent — routes", () => {
     expect(args[1]).toBe("fix-windows-shutdown");
     expect(args[2]).toBe(false);
     expect(args[3]).toBe("single");
-    expect(args[5]).toBeNull(); // no prompt in the terminal launch
-    expect(args[6]).toBeNull(); // the command is sent only after workspace creation
-    expect(args[7]).toBe(285); // prNumber
+    expect(args[5]).toBeNull();
+    expect(args[6]).toBeNull();
+    expect(args[7]).toBe(285);
     expect(Object.values(useChatDraftStore.getState().draftsById)[0].inputDraft).toBe(out.prompt);
     expect(mockApplyPreset).toHaveBeenCalledWith(
       "ws-new", "builtin-claude", "current_terminal", null, null, true, "tab-default",
@@ -518,8 +505,6 @@ describe("handOffToAgent — routes", () => {
 
     const out = await handOffToAgent(req(CHECK_TASK));
 
-    // Adoption drops the prompt and preset on the backend side; the
-    // handoff must not let the instruction evaporate.
     expect(out.route).toBe("adopted");
     expect(mockApplyPreset).toHaveBeenCalledTimes(1);
     expect(mockApplyPreset).toHaveBeenCalledWith(
@@ -560,12 +545,9 @@ describe("handOffToAgent — routes", () => {
       handOffToAgent(req(CHECK_TASK, { pr: { ...PR, head_branch: null } })),
     ).rejects.toThrow(/head branch/);
     expect(mockCreateWorktree).not.toHaveBeenCalled();
-    // The timeline is a record of what happened, not of what was tried.
     expect(usePrAgentRunsStore.getState().runs).toEqual([]);
   });
 });
-
-// ── The local record the Timeline merges ──
 
 describe("handOffToAgent — the run it records", () => {
   beforeEach(() => usePrAgentRunsStore.getState().clear());
@@ -581,14 +563,12 @@ describe("handOffToAgent — the run it records", () => {
     expect(runs).toHaveLength(1);
     expect(runs[0]).toMatchObject({
       kind: "failing-check",
-      // The check name is what the card shows.
       summary: "rust (ubuntu-latest)",
       promptNotSent: true,
       workspaceId: "ws-here",
       threadTabId: "tab-1",
       prNumber: 285,
     });
-    // Never invented — the agent has written nothing yet.
     expect(runs[0].files).toBeUndefined();
   });
 

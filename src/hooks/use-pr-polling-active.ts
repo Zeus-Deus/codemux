@@ -1,6 +1,5 @@
 import { useSyncExternalStore } from "react";
 
-/** A visible window left unattended should stop spending the host's quota. */
 export const PR_POLL_IDLE_MS = 6 * 60_000;
 
 const listeners = new Set<() => void>();
@@ -56,7 +55,6 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
-/** Shared by every PR surface; mounting another observer does not restart the idle clock. */
 export function usePrPollingActive(): boolean {
   return useSyncExternalStore(
     subscribe,

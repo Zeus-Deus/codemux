@@ -54,9 +54,6 @@ describe("fetchProviderAuth", () => {
     expect(getCachedProviderAuth("/repo", "gitlab")).toBeNull();
   });
 
-  /// A signed-out or unsupported answer is the state the user is about to
-  /// fix. Caching it would hide the recovery for a minute — the same rule
-  /// the review panel's repo check has always followed.
   it("never caches an unusable verdict", async () => {
     mockCheckProviderAuth.mockResolvedValue(
       ready({ authenticated: false, username: null }),
@@ -85,9 +82,6 @@ describe("fetchProviderAuth", () => {
       installed: false,
       authenticated: false,
       username: null,
-      // A probe that failed knows nothing about what the host can do,
-      // and the backend refuses undeclared operations — so this is the
-      // safe answer, not a degraded one.
       operations: NO_OPERATIONS,
     });
   });

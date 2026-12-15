@@ -91,8 +91,6 @@ describe("ConnectScreen", () => {
 });
 
 describe("bootstrapRemote connect loop", () => {
-  /** Open the page from a pairing link that the desktop must approve.
-   *  `approvedByNow` is what the desktop answers when the browser withdraws. */
   function openPendingPairingLink(approvedByNow = false) {
     window.history.replaceState(null, "", "/#pair=abc");
     const fetchMock = vi.fn((url: string, _init?: RequestInit) =>
@@ -125,7 +123,6 @@ describe("bootstrapRemote connect loop", () => {
     expect(shim.transports[0].close).toHaveBeenCalled();
     expect(loadSession()).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
-    // The desktop is told, so it stops asking about this browser.
     const [[, init]] = withdrawCalls(fetchMock);
     expect(init?.headers).toEqual({ Authorization: "Bearer t1" });
   });
@@ -168,7 +165,6 @@ describe("bootstrapRemote connect loop", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(shim.transports[0].close).not.toHaveBeenCalled();
 
-    // The next ticket poll connects.
     shim.transports[0].settle.resolve();
     await done;
     expect(loadSession()).not.toBeNull();

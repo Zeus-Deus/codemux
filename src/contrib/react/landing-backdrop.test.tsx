@@ -59,7 +59,6 @@ describe("LandingBackdropHost", () => {
     expect(pulses).toEqual([[40, 60]]);
     expect(calm!()).not.toBeNull();
 
-    // Turning the plugin off removes the wrapper again.
     act(() => off());
     expect(container.firstElementChild?.tagName).toBe("MAIN");
   });
@@ -75,7 +74,6 @@ describe("LandingBackdropHost", () => {
       off = registry.register({ id: "test:calm", area: LANDING_BACKDROP_AREA, render: Backdrop });
     });
     const { getByTestId } = render(<Landing />);
-    // Scroll events from inside the landing bubble to the host in capture.
     fireEvent.scroll(getByTestId("landing"));
     expect(calls).toBe(1);
     act(() => off());

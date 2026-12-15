@@ -18,27 +18,15 @@
  * the source of truth.
  */
 
-/** Injectable seams for the snapshot fetch (defaults use browser globals). */
 export interface SnapshotFetchDeps {
   fetchImpl?: typeof fetch;
-  /** Abort the request after this many ms. Kept bounded so a hung fetch never
-   *  stalls the seed path — the WS invoke self-heals regardless. */
   timeoutMs?: number;
 }
 
-/** The `app_state` value carried by the snapshot envelope. Opaque here — it is
- *  handed back verbatim as the `get_app_state` result, so the shim needs no
- *  knowledge of its shape. */
 export type SnapshotSeed = unknown;
 
 const DEFAULT_TIMEOUT_MS = 8000;
 
-/**
- * Fetch `/api/snapshot` and return its `app_state` payload, or `null` on any
- * failure (non-2xx, network error, timeout, malformed/empty body, wrong
- * `api_version`). The returned value is used verbatim as the seed for the
- * first `get_app_state`.
- */
 export async function fetchSnapshot(
   baseUrl: string,
   getToken: () => string | null,
@@ -56,7 +44,6 @@ export async function fetchSnapshot(
       method: "GET",
       headers,
       credentials: "include",
-      // Live state — never serve a cached copy.
       cache: "no-store",
       signal: controller.signal,
     });
@@ -65,8 +52,6 @@ export async function fetchSnapshot(
       api_version?: unknown;
       app_state?: unknown;
     };
-    // Only a well-formed, version-matched envelope with an object `app_state`
-    // is allowed to seed the store; anything else falls back to the WS path.
     if (
       body == null ||
       typeof body !== "object" ||
@@ -78,7 +63,6 @@ export async function fetchSnapshot(
     }
     return body.app_state;
   } catch {
-    // Network error, abort/timeout, or non-JSON body — harmless, fall back.
     return null;
   } finally {
     clearTimeout(timer);

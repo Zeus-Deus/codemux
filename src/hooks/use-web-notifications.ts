@@ -24,8 +24,6 @@ import { isRemoteClient } from "@/components/remote/is-remote-client";
  *  `src-tauri/src/notifications.rs`. */
 export const NOTIFICATION_EVENT = "notification";
 
-/** Snake_case payload from `NotificationPayload` in
- *  `src-tauri/src/notifications.rs`. */
 export interface WebNotificationPayload {
   title: string;
   body: string;
@@ -36,16 +34,6 @@ export interface WebNotificationPayload {
 
 export type NotificationDelivery = "web" | "toast";
 
-/**
- * Decide how to surface a notification on the web remote client. Pure so the
- * matrix (permission × API availability × tab visibility) is unit-testable.
- *
- * - No Web Notifications API (insecure origin, old browser) → always toast.
- * - Permission granted AND the tab is hidden → a real OS notification (the
- *   user isn't looking, so a system-level nudge is the useful signal).
- * - Otherwise (permission denied/default, or the tab is already visible) →
- *   an in-app toast.
- */
 export function chooseNotificationDelivery(input: {
   apiAvailable: boolean;
   permission: NotificationPermission | null;
@@ -81,8 +69,6 @@ function showWebNotification(payload: WebNotificationPayload): void {
       void openNotificationTarget(payload);
     };
   } catch {
-    // Some engines throw if the API exists but construction is disallowed
-    // (e.g. permission revoked between check and use) — fall back to a toast.
     showToast(payload);
   }
 }
@@ -93,8 +79,6 @@ export function useWebNotifications(): void {
 
     let unlisten: UnlistenFn | undefined;
     let cancelled = false;
-    // Permission belongs to the explicit install/notification button. Requesting
-    // it from an incoming event loses iOS user activation and surprises users.
     const handle = async (payload: WebNotificationPayload) => {
       const apiAvailable = webNotificationsAvailable();
       const permission = apiAvailable ? Notification.permission : null;
@@ -107,7 +91,6 @@ export function useWebNotifications(): void {
         pageHidden,
       });
 
-      // A subscribed device receives the backend push; avoid a second alert.
       if (delivery === "web" && await currentSubscription().catch(() => null)) return;
       if (delivery === "web") {
         showWebNotification(payload);

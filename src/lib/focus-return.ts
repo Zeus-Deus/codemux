@@ -9,14 +9,12 @@ import { selectActiveWorkspaceId, useAppStore } from "@/stores/app-store";
  * in the composer the user was working in.
  */
 
-/** The element that has focus, or null when nothing does (`<body>`). */
 export function currentFocus(): HTMLElement | null {
   if (typeof document === "undefined") return null;
   const el = document.activeElement;
   return el instanceof HTMLElement && el !== document.body ? el : null;
 }
 
-/** True when focus has fallen out of the page's controls. */
 export function focusIsLost(): boolean {
   return currentFocus() === null;
 }
@@ -25,9 +23,6 @@ function isShown(el: HTMLElement): boolean {
   return el.getClientRects().length > 0 && !el.closest("[inert]");
 }
 
-/** The message field of the pane the user is working in: the active pane's
- *  composer, else the first one on screen (the new-chat landing has none
- *  inside a pane). */
 export function activeComposerInput(): HTMLElement | null {
   if (typeof document === "undefined") return null;
   const inputs = [...document.querySelectorAll<HTMLElement>("[data-composer-input]")].filter(isShown);
@@ -43,13 +38,10 @@ export function activeComposerInput(): HTMLElement | null {
   return inActivePane ?? inputs[0];
 }
 
-/** On touch screens, focusing a text field raises the on-screen keyboard,
- *  so focus is only ever handed back there, never moved into a field. */
 export function isTouchScreen(): boolean {
   return typeof window !== "undefined" && (window.matchMedia?.("(pointer: coarse)").matches ?? false);
 }
 
-/** The composer to land in when nothing better is left, if any. */
 export function composerFallback(): HTMLElement | null {
   return isTouchScreen() ? null : activeComposerInput();
 }
@@ -60,19 +52,10 @@ function tryFocus(el: HTMLElement | null): boolean {
   return document.activeElement === el;
 }
 
-/**
- * Focus `origin` if it is still on the page and can take focus, otherwise the
- * active composer (not on touch screens). Returns whether anything took focus.
- */
 export function restoreFocus(origin: HTMLElement | null): boolean {
   return tryFocus(origin) || tryFocus(composerFallback());
 }
 
-/**
- * Focus the first of `find`'s candidates that takes focus once it renders, checking each frame for about a
- * second (Settings and the shell behind it load lazily). Stands down as soon
- * as anything else has focus, so a click or a keystroke in the meantime wins.
- */
 export function focusWhenRendered(
   find: () => ReadonlyArray<HTMLElement | null>,
   frames = 60,

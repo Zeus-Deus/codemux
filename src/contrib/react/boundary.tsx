@@ -12,17 +12,13 @@ interface ContribRenderProps<P> {
   props?: P;
 }
 
-/** Mount a contribution's render as a component, so its hooks and errors
- *  belong to the contribution rather than the surface that hosts it. */
 export function ContribRender<P extends object>({ render, props }: ContribRenderProps<P>) {
   return createElement(render as (p: P) => ReactNode, props ?? ({} as P));
 }
 
 interface BoundaryProps {
   children: ReactNode;
-  /** Contribution id (`<pluginId>:<localId>`); names the plugin in the chip. */
   id: string;
-  /** `chip`: a tiny inline fallback for bars; `block`: a padded row. */
   variant?: "chip" | "block" | "silent";
 }
 
@@ -30,11 +26,6 @@ interface BoundaryState {
   error: Error | null;
 }
 
-/**
- * The blast wall between plugin render code and the app. A throwing
- * contribution degrades to a small "Plugin X failed" chip with Retry in its
- * own slot; the surrounding surface and every other plugin keep working.
- */
 export class ContribBoundary extends Component<BoundaryProps, BoundaryState> {
   state: BoundaryState = { error: null };
 
@@ -46,8 +37,6 @@ export class ContribBoundary extends Component<BoundaryProps, BoundaryState> {
     console.error(`[plugins] ${this.props.id} failed to render`, error, info.componentStack);
   }
 
-  // A boundary reused for a different contribution (switching panes or
-  // pages) starts clean: one plugin's crash never sticks to another.
   componentDidUpdate(prev: BoundaryProps) {
     if (prev.id !== this.props.id && this.state.error) this.setState({ error: null });
   }

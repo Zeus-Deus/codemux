@@ -3,14 +3,6 @@ import { initGitRepoNoCommit, refreshWorkspaceGitInfo } from "@/tauri/commands";
 import { toast } from "@/lib/toast";
 import type { WorkspaceSnapshot } from "@/tauri/types";
 
-/**
- * Non-git projects are first-class in Codemux: any folder can be opened
- * as a project and runs in plain-directory mode (no worktrees, diffs, or
- * checkpoints). These helpers power the explicit, opt-in "Initialize
- * Git" affordance that replaces the old silent degradation — we never
- * `git init` a user's folder without a click.
- */
-
 /** Whether the "no git" state + "Initialize Git" affordance applies to
  *  this workspace. True only for local standard project workspaces whose
  *  directory is known to not be a git repo:
@@ -48,9 +40,6 @@ export function showNoGitState(
   );
 }
 
-/** Run `git init` on the workspace's project folder, then refresh its
- *  git info so `is_git` flips (and the git UI lights up) immediately
- *  instead of waiting for the polling loop. */
 export function useInitializeGit(workspace: WorkspaceSnapshot | null) {
   const [initializing, setInitializing] = useState(false);
 

@@ -10,8 +10,6 @@ export interface SplitLine {
   right: DiffLine | null;
 }
 
-// Structural metadata never collides with hunk content, because every
-// in-hunk content line starts with `+`, `-`, or a space. Safe to skip anywhere.
 const STRUCTURAL_PREFIXES = [
   "diff ",
   "index ",
@@ -24,15 +22,8 @@ const STRUCTURAL_PREFIXES = [
   "\\ No newline",
 ];
 
-// `--- ` and `+++ ` are file headers ONLY outside a hunk body. Inside a hunk
-// they are content: a deleted source line `-- x` renders as `--- x`, and an
-// added line `++ x` renders as `+++ x`. Skipping those as metadata silently
-// dropped the change and desynced every following line number.
 const FILE_HEADER_PREFIXES = ["--- ", "+++ "];
 
-/**
- * Parse unified diff text into structured lines.
- */
 export function parseDiff(text: string): DiffLine[] {
   if (!text) return [];
   const lines: DiffLine[] = [];
@@ -43,8 +34,6 @@ export function parseDiff(text: string): DiffLine[] {
   // Either terminator — a diff produced on a Windows host carries CRLF,
   // and the \r would otherwise survive into the rendered line content.
   for (const raw of text.split(/\r?\n/)) {
-    // A new file's metadata block resets hunk context. In git output the
-    // `diff ` line always precedes that file's `--- `/`+++ ` headers.
     if (raw.startsWith("diff ")) {
       inHunk = false;
     }
@@ -88,11 +77,6 @@ export function parseDiff(text: string): DiffLine[] {
   return lines;
 }
 
-/**
- * Build side-by-side line pairs for split view.
- * Pairs deletions (left) with additions (right) in change blocks.
- * Context lines appear on both sides. Unpaired lines get null on the other side.
- */
 export function buildSplitPairs(lines: DiffLine[]): SplitLine[] {
   const pairs: SplitLine[] = [];
   let i = 0;
@@ -112,7 +96,6 @@ export function buildSplitPairs(lines: DiffLine[]): SplitLine[] {
       continue;
     }
 
-    // Collect consecutive del/add block
     const dels: DiffLine[] = [];
     const adds: DiffLine[] = [];
 

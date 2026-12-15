@@ -1,18 +1,3 @@
-/**
- * Hosted-relay bootstrap UI + orchestration.
- *
- * Rendered when the client is served from the hosted origin (see
- * `isHostedOrigin`). It walks the {@link HostedFlow} state machine —
- * **sign in → pick a device → connect over iroh** — and, once a device is
- * selected, wires the account device-registry into {@link installShim} via the
- * iroh {@link createIrohConnection} seams so the entire existing web client then
- * runs over the iroh pipe unchanged.
- *
- * The screens reuse the standalone pairing aesthetic (shared styles exported
- * from `bootstrap-ui.tsx`) and the Stage-A password derivation
- * (`deriveAuthSecret`), so the hosted flow looks and feels like the LAN pairing
- * flow it replaces.
- */
 import React from "react";
 import {
   BootstrapOverlay,
@@ -53,21 +38,13 @@ import { useRemoteConnectionStore } from "./remote-connection-store";
 const WASM_UNAVAILABLE_COPY =
   "Relay client unavailable — build it with scripts/build-iroh-wasm.sh, then redeploy.";
 
-/**
- * Entry point for the hosted flow. Resolves once the app is connected over iroh
- * (so `main.tsx` can mount React); before that it owns a standalone overlay for
- * sign-in / device-pick / connecting.
- */
 export async function bootstrapHosted(): Promise<void> {
   const base = apiBaseUrl();
   const registry = new DeviceRegistry({ baseUrl: base });
   const overlay = new BootstrapOverlay();
   const connection = useRemoteConnectionStore.getState();
 
-  // Warm the wasm client in the background so a missing artifact surfaces fast.
-  void loadIrohDialer().catch(() => {
-    /* handled at connect time */
-  });
+  void loadIrohDialer().catch(() => {});
 
   let phase: "connecting" | "live" = "connecting";
 
@@ -121,7 +98,6 @@ export async function bootstrapHosted(): Promise<void> {
     },
     async completeGithubSignIn(code) {
       const session = await exchangeAuthCode({ apiBase: base, code });
-      // Adopt the bearer exactly as the email/password path does, then list.
       registry.setToken(session.token);
       return registry.listDevices();
     },
@@ -168,7 +144,6 @@ export async function bootstrapHosted(): Promise<void> {
     flow.failSignIn(ret.message);
   }
 
-  // Initial paint (covers the "none" case; resume/fail above already emitted).
   overlay.render(
     <HostedScreen state={flow.getState()} flow={flow} apiHost={hostOf(base)} />,
   );
@@ -200,8 +175,6 @@ export async function connectOverIroh(args: ConnectArgs): Promise<void> {
     let stopped = false;
     let waitingApproval = false;
     let lastError: string | null = null;
-    // Bound the whole startup, including WASM loading, grant minting and dial.
-    // Live reconnects retain the transport's normal indefinite retry policy.
     function timeout(): void {
       finish(new Error(waitingApproval
         ? `Approval on ${args.device.name} timed out. Approve this browser in Remote access, then try again.`
@@ -260,7 +233,6 @@ export async function connectOverIroh(args: ConnectArgs): Promise<void> {
             if (!waitingApproval) {
               waitingApproval = true;
               window.clearTimeout(timer);
-              // Keep the first approval deadline across offline/pending transitions.
               if (approvalTimer === null) {
                 approvalTimer = window.setTimeout(timeout, 5 * 60_000);
               }
@@ -322,9 +294,6 @@ function hostOf(url: string): string {
   }
 }
 
-// ── Screens ─────────────────────────────────────────────────────────
-
-/** Exported for the screen tests; `bootstrapHosted` is the only caller. */
 export function HostedScreen(props: {
   state: HostedState;
   flow: HostedFlow;
@@ -367,15 +336,6 @@ export function HostedScreen(props: {
   );
 }
 
-/**
- * Page-level identity for the hosted client.
- *
- * Someone who follows a link to the hosted origin without an account lands on
- * this screen first, so it has to say what it is before it asks for
- * credentials. The mark and wordmark show on every bootstrap phase; the line
- * of context only while signed out, where it is the only thing explaining the
- * page.
- */
 function HostedHeader(props: { tagline: boolean }): React.ReactElement {
   return (
     <header style={headerStyle}>
@@ -392,11 +352,6 @@ function HostedHeader(props: { tagline: boolean }): React.ReactElement {
   );
 }
 
-/**
- * The way out for a visitor with no account and no connected machine: a link
- * back to the marketing site, and the one command that makes a desktop show up
- * in the picker behind this form.
- */
 function SignedOutFooter(): React.ReactElement {
   return (
     <div style={footerStyle}>
@@ -414,12 +369,6 @@ function SignedOutFooter(): React.ReactElement {
   );
 }
 
-/**
- * Codemux bracket-fork logomark, inline so the pre-app screen still ships no
- * external assets (`src/assets/codemux-logomark.svg` is a fixed near-white and
- * would vanish on a stored light palette). Strokes take `currentColor`; the two
- * fork nodes take the ember accent, the one brand colour the card already uses.
- */
 function CodemuxMark(): React.ReactElement {
   const ember = "var(--accent-ember, oklch(0.705 0.152 47))";
   return (
@@ -529,7 +478,6 @@ function SignInForm(props: {
   );
 }
 
-/** GitHub logo mark (inline SVG — the bundle ships no external assets). */
 function GithubMark(): React.ReactElement {
   return (
     <svg
@@ -673,8 +621,6 @@ function Spinner(props: { title: string; detail: string }): React.ReactElement {
   );
 }
 
-// ── Local styles ────────────────────────────────────────────────────
-
 const columnStyle: React.CSSProperties = {
   display: "flex",
   flexDirection: "column",
@@ -695,8 +641,6 @@ const wordmarkRowStyle: React.CSSProperties = {
   gap: 8,
 };
 
-/** The one step up the scale from {@link titleStyle}: this is the page, the
- *  card titles below it are sections of it. */
 const wordmarkStyle: React.CSSProperties = {
   fontSize: 17,
   fontWeight: 600,
@@ -810,7 +754,6 @@ const deviceRowStyle: React.CSSProperties = {
   borderRadius: 9,
 };
 
-/** Coarse "last seen" label for the device list. */
 function relativeSeen(iso: string): string {
   const then = Date.parse(iso);
   if (Number.isNaN(then)) return "";

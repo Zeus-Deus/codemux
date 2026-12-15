@@ -1,8 +1,3 @@
-/**
- * `?nativeTools=1`: a seeded Codex turn whose tool calls use the app-server
- * item envelopes the backend forwards verbatim (`commandExecution`,
- * `fileChange`, `mcpToolCall`, `dynamicToolCall`). Synthetic data only.
- */
 export function codexNativeToolEnvelopes(threadId: string, turnId: string): object[] {
   const out: object[] = [];
   const item = (body: object) =>

@@ -45,7 +45,6 @@ interface FooterPinsState {
   pins: FooterPin[];
   togglePin: (id: FooterActionId) => void;
   movePin: (id: FooterActionId, offset: -1 | 1) => void;
-  /** Move `id` into the slot currently held by `overId` (drag-and-drop). */
   reorderPin: (id: FooterActionId, overId: FooterActionId) => void;
   setIcon: (id: FooterActionId, iconId?: FooterIconId) => void;
   reset: () => void;
@@ -101,16 +100,12 @@ export const useFooterPinsStore = create<FooterPinsState>()(
         setItem: (key, value) => {
           try {
             localStorage.setItem(key, value);
-          } catch {
-            /* Keep working when browser storage is unavailable. */
-          }
+          } catch {}
         },
         removeItem: (key) => {
           try {
             localStorage.removeItem(key);
-          } catch {
-            /* No storage. */
-          }
+          } catch {}
         },
       })),
       partialize: (state) => ({ pins: state.pins }),

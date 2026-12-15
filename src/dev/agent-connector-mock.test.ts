@@ -15,7 +15,6 @@ afterEach(() => { vi.clearAllMocks(); });
 
 type Mock = ReturnType<typeof createAgentConnectorMock>;
 const read = (mock: Mock) => mock.handlers.agent_connector_status({}) as AgentConnectorStatus;
-/** A fresh mock with network connections on and its listener bound. */
 function listening(changed = vi.fn()) {
   const mock = createAgentConnectorMock(changed);
   mock.handlers.agent_connector_set_config({ enabled: true, publicOrigin: null });
@@ -137,7 +136,6 @@ it.each(["status", "approve", "complete", "exchange"] as const)("invalidates obs
   if (boundary === "complete" || boundary === "exchange") mock.handlers.agent_connector_approve({ requestId: id, access: "read_only" });
   if (boundary === "exchange") mock.continuePendingClient(id);
   const moved = mock.handlers.agent_connector_set_config({ enabled: true, publicOrigin: null, port: 5432 }) as AgentConnectorStatus;
-  // A loopback issuer names the port, so every grant bound to the old one ends.
   expect(moved).toMatchObject({ port: 5432, revokedGrants: 1, clients: [], mcpUrl: "http://127.0.0.1:5432/mcp" });
   if (boundary === "status") expect(read(mock).pending).toEqual([]);
   else if (boundary === "approve") expect(() => mock.handlers.agent_connector_approve({ requestId: id, access: "read_only" })).toThrow(/no longer/i);
@@ -177,7 +175,6 @@ it.each(["disable", "origin change"] as const)("clears every outstanding authori
   const written = mock.handlers.agent_connector_set_config({ enabled: change !== "disable", publicOrigin: change === "disable" ? null : "https://new.example.test" }) as AgentConnectorStatus;
   const status = read(mock);
   expect(status.pending).toEqual([]);
-  // Turning network connections off pauses grants; a new address ends them.
   expect(status.clients).toHaveLength(change === "disable" ? 1 : 0);
   expect(written.revokedGrants).toBe(change === "disable" ? 0 : 1);
   mock.handlers.agent_connector_set_config({ enabled: true, publicOrigin: status.publicOrigin });
@@ -247,12 +244,10 @@ it("failListener reports a sanitized error, stops the URL and blocks approval", 
   expect(changed).toHaveBeenCalledTimes(1);
   expect(read(mock)).toMatchObject({ listenerRunning: false, bindError: "bind 127.0.0.1:4378: Address already in use", localUrl: null, mcpUrl: null, port: 4378 });
   expect(() => mock.handlers.agent_connector_approve({ requestId: id, access: "read_only" })).toThrow(/unavailable/i);
-  // Retrying the same busy port keeps failing; another port binds.
   mock.handlers.agent_connector_set_config({ enabled: true, publicOrigin: null });
   expect(read(mock).bindError).toMatch(/in use/);
   mock.handlers.agent_connector_set_config({ enabled: true, publicOrigin: null, port: 5000 });
   expect(read(mock)).toMatchObject({ listenerRunning: true, bindError: null, port: 5000, localUrl: "http://127.0.0.1:5000/mcp" });
-  // A failure is only an error while network connections are on.
   mock.failListener("bind 127.0.0.1:5000: Address already in use");
   mock.handlers.agent_connector_set_config({ enabled: false, publicOrigin: null });
   expect(read(mock)).toMatchObject({ listenerRunning: false, bindError: null });
@@ -283,10 +278,8 @@ it("issues a synthetic token once and lists it as a token client", () => {
   expect(status.clients).toEqual([expect.objectContaining({ id: issued.clientId, grantId: issued.grantId, kind: "token", clientName: "hermes-bot",
     label: "hermes-bot", callbackOrigin: null, access: "supervised", renews: false, expiresAt: issued.expiresAt })]);
   expect(JSON.stringify(status)).not.toContain(issued.token);
-  // The same label (in any case) rotates that bot's token and keeps its client id and first spelling.
   const again = mock.handlers.agent_connector_issue({ label: "Hermes-Bot", access: "read_only", expiresInHours: 48 }) as AgentConnectorIssuedToken;
   expect(again).toMatchObject({ clientId: issued.clientId, label: "hermes-bot", replaced: true, access: "read_only" });
-  // A new grant, so a reveal of the earlier token can tell it no longer works.
   expect(again.grantId).not.toBe(issued.grantId);
   expect(read(mock).clients).toEqual([expect.objectContaining({ id: issued.clientId, grantId: again.grantId, clientName: "hermes-bot", label: "hermes-bot" })]);
   expect(again.token).not.toBe(issued.token);
@@ -336,7 +329,6 @@ it("revokes every sign-in and token at once, withdraws unexchanged approvals and
   expect(changed).toHaveBeenCalledTimes(1);
   expect(read(mock).clients).toEqual([]);
   expect(read(mock).pending.map((request) => request.id)).toEqual([waiting, denied]);
-  // An approval that already reached the client can no longer mint a grant.
   expect(() => mock.exchangePendingClient(continued)).toThrow(/No synthetic exchange/);
   expect(read(mock).clients).toEqual([]);
 });

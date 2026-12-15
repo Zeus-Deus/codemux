@@ -59,28 +59,19 @@ const ARTIFACT_PATHS = resolveIrohWasmArtifactPaths(
   import.meta.env.VITE_CODEMUX_RELEASE_TAG,
 );
 
-/** One open stream as exposed by the wasm-bindgen glue. `read` resolves to the
- *  next chunk, or `null`/`undefined` at EOF. */
 interface WasmStream {
   write(data: Uint8Array): Promise<void>;
   read(): Promise<Uint8Array | null | undefined>;
   close(): void;
 }
 
-/** The shape the wasm-bindgen glue module exposes (see `iroh-wasm/src/lib.rs`).
- *  `default` is the wasm-bindgen init (`__wbg_init`, which takes an options
- *  object `{module_or_path}` in the pinned 0.2.126 glue); `connect` dials a node
- *  and opens a bi-stream. */
 interface WasmModule {
   default(options?: { module_or_path: string }): Promise<unknown>;
   connect(nodeId: string, relayUrl?: string): Promise<WasmStream>;
 }
 
-/** Import a module by a runtime specifier. Injectable so tests can simulate a
- *  present or absent artifact without a real dynamic import. */
 export type WasmImporter = (specifier: string) => Promise<unknown>;
 
-/** Default importer: a genuinely dynamic import the bundler leaves external. */
 const defaultImporter: WasmImporter = (specifier) =>
   import(/* @vite-ignore */ specifier);
 
@@ -107,7 +98,6 @@ export function loadIrohDialer(
   return dialerPromise;
 }
 
-/** Reset the memo (tests). */
 export function __resetIrohDialer(): void {
   dialerPromise = null;
 }

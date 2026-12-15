@@ -2,9 +2,7 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
 interface PendingSave {
-  /** Live buffer while the captured version is being saved. */
   draft: string;
-  /** The tab after a successful write, or undefined if the write failed or the tab was replaced. */
   done: Promise<EditorTabState | undefined>;
 }
 
@@ -18,13 +16,9 @@ export interface EditorTabState {
   filePath: string | null;
   baselineContent: string;
   isDirty: boolean;
-  /** Unsaved buffer of an unmounted editor. Kept in memory only. */
   suspendedDraft?: string;
   pendingSave?: PendingSave;
-  /** Shared by close requests once the backend close is committed. */
   closing?: Promise<unknown>;
-  /** Transient request from a source reference. Omitted from persistence.
-   *  `endColumn` (exclusive) selects the range from `column`, e.g. a search hit. */
   revealRequest?: { line: number; column?: number; endColumn?: number; nonce: number };
 }
 
@@ -84,7 +78,6 @@ export const useEditorStore = create<EditorStore>()(
         })),
 
       setDirty: (tabId, dirty) => {
-        // Persist writes even when an updater returns the unchanged state.
         if (get().tabs[tabId]?.isDirty === dirty) return;
         set((s) => ({
           tabs: {
@@ -105,8 +98,6 @@ export const useEditorStore = create<EditorStore>()(
         const previous = tab.pendingSave?.done;
         let resolve!: (savedTab?: EditorTabState) => void;
         const done = new Promise<EditorTabState | undefined>((release) => { resolve = release; });
-        // All saves for this open file share its current buffer. Each write
-        // waits for its predecessor before checking the disk version.
         const pending = tab.pendingSave ?? { draft, done };
         pending.done = done;
         if (!tab.pendingSave) {
@@ -118,7 +109,6 @@ export const useEditorStore = create<EditorStore>()(
           ownsTab,
           finish(written) {
             const tab = get().tabs[tabId];
-            // Closing the tab or changing files detaches the old save.
             if (tab?.pendingSave === pending) {
               const baselineContent = written ?? tab.baselineContent;
               const isDirty = pending.draft !== baselineContent;
@@ -142,14 +132,12 @@ export const useEditorStore = create<EditorStore>()(
         const tab = get().tabs[tabId];
         const pending = tab?.pendingSave;
         if (!pending) return tab;
-        // Another Ctrl+S may extend the queue while a close waits on disk.
         let tail: PendingSave["done"];
         let saved: EditorTabState | undefined;
         do {
           tail = pending.done;
           saved = await tail;
         } while (tail !== pending.done);
-        // The closer verifies this snapshot still belongs to the live tab.
         return saved?.isDirty ? undefined : saved;
       },
 
@@ -163,8 +151,6 @@ export const useEditorStore = create<EditorStore>()(
           throw new Error("Review the file and save any unsaved changes before closing the tab.");
         }
 
-        // Mark the editor read-only before dispatching the IPC in the next
-        // microtask. Its completion belongs only to this instance of the tab.
         const closing: Promise<unknown> = Promise.resolve().then(() => {
           if (get().tabs[tabId]?.closing === closing) return closeOnBackend();
         });
@@ -205,13 +191,6 @@ export const useEditorStore = create<EditorStore>()(
           };
         }),
 
-      /**
-       * Consume the request a pane just applied. Without this the request
-       * sticks around and replays on every remount of the pane — the right
-       * panel mounts only the active pane, so every tab switch would reset
-       * the cursor and re-centre the scroll. The nonce is matched so a newer
-       * citation that landed between the reveal and this call survives.
-       */
       clearReveal: (tabId, nonce) =>
         set((s) => {
           const current = s.tabs[tabId];

@@ -26,7 +26,6 @@ export const useAiCommitStore = create<AiCommitStore>()((set, get) => ({
   getGeneration: (workspaceId) => get().generations[workspaceId],
 
   requestGeneration: (workspaceId, cwd, cli, model) => {
-    // The entry owns this request; clearing or replacing it invalidates late replies.
     const request: GenerationEntry = { status: "generating" };
     set((s) => ({
       generations: {

@@ -27,7 +27,6 @@ describe("DeviceRegistry.signIn", () => {
     expect(reg.isSignedIn).toBe(false);
     await reg.signIn("me@example.com", "derived-secret");
     expect(reg.isSignedIn).toBe(true);
-    // The sign-in body carried the derived secret as the password, not raw text.
     const body = JSON.parse(calls[0].init!.body as string);
     expect(body).toEqual({ email: "me@example.com", password: "derived-secret" });
 
@@ -59,7 +58,7 @@ describe("DeviceRegistry.listDevices", () => {
             platform: "macos",
             lastSeenAt: "2026-07-13T00:00:00Z",
           },
-          { id: "d2" }, // missing nodeId/name → dropped
+          { id: "d2" },
           "garbage",
         ],
       }),

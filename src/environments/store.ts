@@ -3,7 +3,6 @@ import { create } from "zustand";
 import type { RegisteredDevice } from "@/remote/device-registry";
 import type { AppStateSnapshot } from "@/tauri/types";
 
-/** This backend's identity (`environment_info`). */
 export interface EnvironmentDescriptor {
   id: string;
   name: string;
@@ -12,13 +11,6 @@ export interface EnvironmentDescriptor {
   sharing: boolean;
 }
 
-/**
- * Where a connection to another environment stands.
- * - `pending-approval`: the machine has not yet approved this device.
- * - `offline`: the machine is unreachable; the client keeps retrying.
- * - `revoked`: the machine blocked this browser; Retry is a requester action.
- * - `unauthorized`: the account session ended or the client must be updated.
- */
 export type EnvironmentStatus =
   | "connecting"
   | "connected"
@@ -28,24 +20,19 @@ export type EnvironmentStatus =
   | "revoked"
   | "unauthorized";
 
-/** One of the account's other machines, live. */
 export interface EnvironmentView {
   device: RegisteredDevice;
   status: EnvironmentStatus;
   pendingBrowserLabel: string | null;
-  /** The transport is up, but its cached state is awaiting confirmation. */
   awaitingSnapshot?: boolean;
-  /** Last app state received from the machine; kept while it is offline. */
   appState: AppStateSnapshot | null;
   error: string | null;
 }
 
 interface EnvironmentsState {
   self: EnvironmentDescriptor | null;
-  /** Other machines by their stable environment id (`deviceId`). */
   environments: Record<string, EnvironmentView>;
   setSelf(self: EnvironmentDescriptor | null): void;
-  /** Replace the catalog: unknown machines are added, missing ones removed. */
   setCatalog(devices: RegisteredDevice[]): void;
   update(id: string, patch: Partial<Omit<EnvironmentView, "device">>): void;
   reset(): void;
@@ -72,8 +59,6 @@ export const useEnvironmentsStore = create<EnvironmentsState>((set) => ({
       if (!existing) return state;
       const next = { ...existing, ...patch };
       if (next.status !== "pending-approval") next.pendingBrowserLabel = null;
-      // A snapshot from a restarted or older backend is accepted; within one
-      // backend instance a lower revision is a stale delivery.
       const incoming = patch.appState;
       const current = existing.appState;
       if (

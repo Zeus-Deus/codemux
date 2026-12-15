@@ -92,10 +92,6 @@ describe("randomUUID", () => {
 // go through `@/lib/uuid` — or carry its own inline guard.
 describe("no bare crypto.randomUUID call sites in src/", () => {
   const SRC = resolve(__dirname, "..");
-  // Qualified forms throw in exactly the same way, so `window.`,
-  // `globalThis.` and `self.` are guarded too — and with no negative
-  // lookbehind any other receiver is caught as well, which is the safe
-  // direction for a regression guard.
   const BARE = /\b(?:(?:window|globalThis|self)\.)?crypto\.randomUUID\(/;
 
   function collect(dir: string, out: string[]): string[] {
@@ -120,7 +116,6 @@ describe("no bare crypto.randomUUID call sites in src/", () => {
       const lines = readFileSync(file, "utf8").split("\n");
       lines.forEach((line, i) => {
         if (!BARE.test(line)) return;
-        // An inline guard on the same line is fine.
         if (line.includes('"randomUUID" in crypto')) return;
         if (line.includes("typeof crypto")) return;
         offenders.push(`${file}:${i + 1}: ${line.trim()}`);

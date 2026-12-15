@@ -10,10 +10,8 @@ export function clearInstallPrompt() {
   installPrompt = null;
 }
 
-/** Routes a notification tap that the service worker handed to this window. */
 type NotificationNavigator = (url: URL) => void;
 let notificationNavigator: NotificationNavigator | null = null;
-/** The live app claims notification taps; until then they reload into the link. */
 export function setNotificationNavigator(navigate: NotificationNavigator | null) {
   notificationNavigator = navigate;
 }
@@ -28,8 +26,6 @@ export function handleServiceWorkerMessage(data: unknown) {
     return;
   }
   if (url.origin !== location.origin) return;
-  // Before the app is live (sign-in, device picker) the bootstrap reads the
-  // link from the URL, so a plain navigation is the reliable path.
   if (notificationNavigator) notificationNavigator(url);
   else location.assign(url.href);
 }
@@ -40,7 +36,6 @@ function clearAppBadge() {
   void nav.clearAppBadge?.().catch(() => {});
 }
 
-/** Bootstrap outside React so the sign-in screen also gets phone-safe sizing. */
 export function initializeBrowserApp() {
   if ("__TAURI_INTERNALS__" in window) return;
   window.addEventListener("beforeinstallprompt", (event) => {
@@ -56,7 +51,6 @@ export function initializeBrowserApp() {
   };
   update();
   media.addEventListener("change", update);
-  // Seeing the app counts as reading what the icon badge announced.
   clearAppBadge();
   document.addEventListener("visibilitychange", clearAppBadge);
   if ("serviceWorker" in navigator) {

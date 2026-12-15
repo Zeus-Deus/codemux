@@ -2,8 +2,6 @@ import { COPY_FAILED_MESSAGE, copyToClipboard } from "@/lib/clipboard";
 import { toast } from "@/lib/toast";
 import { useChatDraftStore } from "@/stores/chat-draft-store";
 
-/** A terminal launch does not send the task. Keep it beside the workspace
- * and offer an immediate copy action even when the new workspace takes focus. */
 export function saveWorkspacePrompt(
   workspaceId: string,
   prompt: string,

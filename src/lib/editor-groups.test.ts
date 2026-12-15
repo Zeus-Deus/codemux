@@ -35,7 +35,6 @@ describe("groupEditors", () => {
   });
 
   it("preserves the order each editor came in within its group", () => {
-    // Simulates the backend returning candidates in its declared order
     const detected = [
       makeEditor("code"),
       makeEditor("cursor"),

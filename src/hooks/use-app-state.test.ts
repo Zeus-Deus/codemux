@@ -139,8 +139,6 @@ describe("useAppStateInit — activation snapshots bypass the debounce", () => {
   });
 
   afterEach(() => {
-    // Unmount: a still-mounted hook keeps subscribing to the store, so a
-    // later test's resync would be serviced by several listeners at once.
     cleanup();
     vi.useRealTimers();
     resetStore();
@@ -148,7 +146,6 @@ describe("useAppStateInit — activation snapshots bypass the debounce", () => {
 
   async function mountListener() {
     renderHook(() => useAppStateInit());
-    // `useTauriEvent` subscribes in an effect and resolves a promise.
     await act(async () => {
       await Promise.resolve();
     });
@@ -163,7 +160,6 @@ describe("useAppStateInit — activation snapshots bypass the debounce", () => {
       deliverSnapshot!(makeAppState("ws-B"));
     });
 
-    // No timer has run: the commit happened in the delivery task itself.
     expect(useAppStore.getState().appState?.active_workspace_id).toBe("ws-B");
     expect(useAppStore.getState().pendingActiveWorkspaceId).toBeNull();
   });
@@ -183,8 +179,6 @@ describe("useAppStateInit — activation snapshots bypass the debounce", () => {
   });
 
   it("is not starved by a stream of background emits", async () => {
-    // A trailing-edge debounce reschedules on every event, so under sustained
-    // churn the activation snapshot would otherwise never commit.
     await mountListener();
     useAppStore.getState().beginPendingActivation("ws-B");
 
@@ -198,7 +192,6 @@ describe("useAppStateInit — activation snapshots bypass the debounce", () => {
 
     expect(useAppStore.getState().appState?.active_workspace_id).toBe("ws-B");
 
-    // The superseded debounce timer must not fire a stale commit afterwards.
     act(() => {
       vi.advanceTimersByTime(64);
     });
@@ -372,13 +365,11 @@ describe("useAppStateInit — lifecycle boundaries", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const startup = vi.spyOn(await import("@/lib/perf/interaction-trace"), "markStartup");
     try {
-      // The signed-out store still holds the previous session's baseline.
       useAppStore.getState().setAppState({ ...makeAppState("ws-A"), snapshot_revision: 4 });
       let resolveRetry!: (snapshot: AppStateSnapshot) => void;
       getAppStateMock
         .mockRejectedValueOnce(new Error("reconnecting"))
         .mockReturnValueOnce(new Promise((resolve) => { resolveRetry = resolve; }))
-        // With the backend idle, the next read returns the current revision again.
         .mockResolvedValueOnce({ ...makeAppState("ws-B"), snapshot_revision: 5 });
       const { rerender } = renderHook(({ skip }) => useAppStateInit(skip), { initialProps: { skip: true } });
       rerender({ skip: false });
@@ -444,7 +435,6 @@ describe("useAppStateInit — lifecycle boundaries", () => {
     getAppStateMock.mockReturnValueOnce(new Promise((done) => { resolveOld = done; }));
     act(() => { useAppStore.getState().requestResync(); });
     first.unmount();
-    // Explicitly open a distinct window as a resumed runtime does.
     useAppStore.getState().endResync();
     const second = renderHook(() => useAppStateInit());
     getAppStateMock.mockReturnValueOnce(new Promise((done) => { resolveNew = done; }));
@@ -457,8 +447,6 @@ describe("useAppStateInit — lifecycle boundaries", () => {
     second.unmount();
   });
 });
-
-// ── Domain deltas + revision heartbeat (Phase 6) ────────────────────────
 
 describe("useAppStateInit — deltas, gaps and the revision heartbeat", () => {
   const gitDelta: AppStateDelta = {
@@ -586,19 +574,14 @@ describe("useAppStateInit — deltas, gaps and the revision heartbeat", () => {
       deliverDelta!({ revision: 11, delta: gitDelta });
     });
 
-    // No timer advanced between delivery and assertion.
     expect(useAppStore.getState().appState!.workspaces[0].git_branch).toBe("feature");
     expect(useAppStore.getState().lastSeenRevision).toBe(11);
   });
 
   it("flushes a debounced snapshot before applying a delta, so ordering holds", async () => {
-    // The snapshot was delivered first and carries the lower revision.
-    // Committing it after the delta would leave the baseline behind the
-    // stream and make the delta look like a gap.
     await mountListeners();
     act(() => {
       deliverSnapshot!(snapshotAt(10));
-      // Still inside the coalescing window — nothing committed yet.
       deliverDelta!({ revision: 11, delta: gitDelta });
     });
 
@@ -621,7 +604,6 @@ describe("useAppStateInit — deltas, gaps and the revision heartbeat", () => {
     });
     getAppStateMock.mockClear();
 
-    // A forward gap buys a short window before it costs a full snapshot.
     act(() => {
       deliverDelta!({ revision: 14, delta: gitDelta });
     });
@@ -632,8 +614,6 @@ describe("useAppStateInit — deltas, gaps and the revision heartbeat", () => {
     });
     expect(getAppStateMock).toHaveBeenCalledTimes(1);
 
-    // Deltas arriving while the fetch is out are buffered, not dropped: they
-    // may be stamped above the revision the snapshot reports.
     act(() => {
       deliverDelta!({ revision: 21, delta: gitDelta });
     });
@@ -645,7 +625,6 @@ describe("useAppStateInit — deltas, gaps and the revision heartbeat", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    // 14 was below the baseline and dropped with it; 21 replayed on top.
     expect(useAppStore.getState().lastSeenRevision).toBe(21);
     expect(useAppStore.getState().resyncInFlight).toBe(false);
   });
@@ -658,7 +637,6 @@ describe("useAppStateInit — deltas, gaps and the revision heartbeat", () => {
     });
     getAppStateMock.mockClear();
 
-    // The delta overtook the snapshot it belongs behind.
     act(() => {
       deliverDelta!({ revision: 12, delta: gitDelta });
       deliverSnapshot!(snapshotAt(11));
@@ -668,7 +646,6 @@ describe("useAppStateInit — deltas, gaps and the revision heartbeat", () => {
     expect(useAppStore.getState().lastSeenRevision).toBe(12);
     expect(useAppStore.getState().appState!.workspaces[0].git_branch).toBe("feature");
 
-    // The window closed on its own, so no timer can still open a resync.
     act(() => {
       vi.advanceTimersByTime(DELTA_REORDER_WINDOW_MS * 2);
     });
@@ -684,8 +661,6 @@ describe("useAppStateInit — deltas, gaps and the revision heartbeat", () => {
     });
     getAppStateMock.mockClear();
 
-    // Level or behind (unstamped: the plain number is the only signal) —
-    // nothing to do.
     act(() => {
       deliverRevision!({ revision: 10 });
       deliverRevision!({ revision: 9 });
@@ -697,7 +672,6 @@ describe("useAppStateInit — deltas, gaps and the revision heartbeat", () => {
     });
     expect(getAppStateMock).toHaveBeenCalledTimes(1);
 
-    // Single-flight: a second heartbeat while the fetch is out adds nothing.
     act(() => {
       deliverRevision!({ revision: 13 });
     });
@@ -713,14 +687,6 @@ describe("useAppStateInit — deltas, gaps and the revision heartbeat", () => {
     expect(getAppStateMock).not.toHaveBeenCalled();
   });
 
-  // ── Backend restart (the live-restart web-remote freeze) ──
-  //
-  // The revision counter restarts at 0 with the process. A web-remote page
-  // outlives that restart, so `payload.revision > lastSeenRevision` — the
-  // whole heartbeat condition — is FALSE for every heartbeat the new backend
-  // sends, and the one mechanism that exists to notice "we are behind" never
-  // fires. The page froze with a heartbeat arriving every minute.
-
   it("resyncs on a heartbeat from a restarted backend even though its revision is LOWER", async () => {
     await mountListeners();
     act(() => {
@@ -729,13 +695,11 @@ describe("useAppStateInit — deltas, gaps and the revision heartbeat", () => {
     });
     getAppStateMock.mockClear();
 
-    // The same instance at a lower revision is simply stale.
     act(() => {
       deliverRevision!({ revision: 499, instance: "instance-1" });
     });
     expect(getAppStateMock).not.toHaveBeenCalled();
 
-    // The restarted backend is at revision 4 — far below the 500 we hold.
     act(() => {
       deliverRevision!({ revision: 4, instance: "instance-2" });
     });
@@ -743,10 +707,6 @@ describe("useAppStateInit — deltas, gaps and the revision heartbeat", () => {
   });
 
   it("the reseeded snapshot after a restart applies and rebases the counter", async () => {
-    // The reconnect path: `reseedOnReconnect` refetches and pushes the result
-    // through this same `app-state-changed` handler. Before the instance
-    // token, that snapshot's low revision read as stale and was dropped —
-    // the page kept rendering the pre-restart world.
     await mountListeners();
     act(() => {
       deliverSnapshot!({ ...snapshotAt(500, "ws-A"), snapshot_instance: "instance-1" });
@@ -765,9 +725,6 @@ describe("useAppStateInit — deltas, gaps and the revision heartbeat", () => {
   });
 
   it("deltas from the restarted backend flow again once the reseed lands", async () => {
-    // End to end: restart → reseed → the next contiguous delta applies. This
-    // is the property the freeze actually denied — not just one snapshot, but
-    // every update afterwards.
     await mountListeners();
     act(() => {
       deliverSnapshot!({ ...snapshotAt(500), snapshot_instance: "instance-1" });
@@ -799,8 +756,6 @@ describe("useAppStateInit — activation arrives as a delta", () => {
   };
 
   beforeEach(() => {
-    // `performance` and rAF are faked too so the trace's double-rAF paint
-    // stamp and its span arithmetic run on the same clock as the timers.
     vi.useFakeTimers({
       toFake: [
         "setTimeout",
@@ -876,11 +831,10 @@ describe("useAppStateInit — activation arrives as a delta", () => {
       mark(id, "click");
       mark(id, "invoke-start");
       useAppStore.getState().beginPendingActivation("ws-B");
-      // Optimistic paint lands before the backend answers.
       markOpenInteraction("pane-mounted", { target: "ws-B" });
       markOpenInteraction("pane-content-ready", { target: "ws-B", meta: { paneKind: 1 } });
       markOpenInteraction("pane-interactive", { target: "ws-B", meta: { paneKind: 1 } });
-      vi.advanceTimersByTime(40); // double-rAF → painted
+      vi.advanceTimersByTime(40);
       mark(id, "invoke-returned");
       vi.advanceTimersByTime(20);
       deliverDelta!({ revision: 11, delta: activation });
@@ -890,8 +844,6 @@ describe("useAppStateInit — activation arrives as a delta", () => {
     expect(traces).toHaveLength(1);
     expect(traces[0].complete).toBe(true);
     expect(traces[0].abandoned).toBe(false);
-    // `state-committed` is the closing phase; both marks must be present for
-    // the trace to close on the delta rather than the 3 s post-paint grace.
     const phases = traces[0].marks.map((m) => m.phase);
     expect(phases).toContain("snapshot-received");
     expect(phases).toContain("state-committed");
@@ -912,18 +864,13 @@ describe("useAppStateInit — activation arrives as a delta", () => {
       markOpenInteraction("pane-mounted", { target: "ws-B" });
       markOpenInteraction("pane-content-ready", { target: "ws-B", meta: { paneKind: 1 } });
       markOpenInteraction("pane-interactive", { target: "ws-B", meta: { paneKind: 1 } });
-      vi.advanceTimersByTime(40); // double-rAF → painted
+      vi.advanceTimersByTime(40);
       mark(id, "invoke-returned");
-      // Revision 12 arrives before 11 — held in the reorder buffer, not applied.
       deliverDelta!({ revision: 12, delta: activation });
     });
     expect(useAppStore.getState().lastSeenRevision).toBe(10);
     expect(getTraces()).toHaveLength(0);
 
-    // The gap fills; draining commits the activation and the trace closes on
-    // the message that actually committed it — the snapshot, stamped with the
-    // DRAINED active id rather than its own stale one. This snapshot is not
-    // itself a confirming one, so it rides the ordinary coalescing window.
     act(() => {
       deliverSnapshot!(snapshotAt(11));
       vi.advanceTimersByTime(16);
@@ -951,7 +898,6 @@ describe("useAppStateInit — activation arrives as a delta", () => {
         delta: { domain: "pane_status", pane_id: "p", status: "working" },
       });
     });
-    // Still open: a pane-status delta is not the confirming state event.
     expect(getTraces()).toHaveLength(0);
     abandonInteraction(id);
   });

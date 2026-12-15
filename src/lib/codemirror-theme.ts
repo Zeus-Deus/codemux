@@ -5,19 +5,8 @@ import type { Extension } from "@codemirror/state";
 import type { ThemeColors } from "@/tauri/types";
 import { schemeForBackground, type ThemeScheme } from "@/lib/themes";
 
-/** Mirrors style-mod's `StyleSpec` (nested selectors + declarations). */
 type ThemeSpec = { [propOrSelector: string]: string | number | ThemeSpec | null };
 
-/**
- * A translucent tint that always steps *away* from the canvas.
- *
- * `--accent` is a surface token, not a highlight: it sits one notch off the
- * background, which on a dark palette means lighter (and reads as a tint) but
- * on a light one means barely-off-white — stone-50 over white leaves nothing
- * to see. Mixing ink into the canvas instead moves in whichever direction the
- * scheme runs, at a lower percentage because ink at full strength carries far
- * more weight than a neighbouring surface does.
- */
 function wash(scheme: ThemeScheme, strength: number): string {
   return scheme === "dark"
     ? `color-mix(in srgb, var(--accent) ${strength}%, transparent)`
@@ -34,9 +23,6 @@ function wash(scheme: ThemeScheme, strength: number): string {
  */
 export function buildEditorThemeSpec(theme: ThemeColors): Record<string, ThemeSpec> {
   const scheme = schemeForBackground(theme.background);
-  // Opaque, not a wash: `drawSelection()` stacks the selection layer over the
-  // active-line fill, and a translucent selection would read as two different
-  // colors on the caret's own line.
   const selection =
     scheme === "dark"
       ? "var(--accent)"
@@ -131,10 +117,6 @@ export function buildEditorThemeSpec(theme: ThemeColors): Record<string, ThemeSp
 }
 
 export function buildEditorTheme(theme: ThemeColors): Extension[] {
-  // The palette's canvas decides the flag; CodeMirror's own base themes key
-  // their `&light`/`&dark` rules (matching brackets, special chars, the
-  // fallback caret) off it, and every extension reads it through
-  // `EditorView.darkTheme`.
   const scheme = schemeForBackground(theme.background);
   const editorTheme = EditorView.theme(buildEditorThemeSpec(theme), {
     dark: scheme === "dark",

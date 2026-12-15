@@ -11,7 +11,6 @@ function ipcClone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
-/** Deep freeze so any accidental mutation of the inputs throws. */
 function deepFreeze<T>(value: T): T {
   if (value && typeof value === "object") {
     for (const v of Object.values(value)) deepFreeze(v);
@@ -37,7 +36,6 @@ describe("shareStructural — identity fast paths", () => {
       pane_statuses: { p1: "idle", p2: "working" },
     });
     const next = deepFreeze(ipcClone(prev));
-    // Sanity: next really is all-fresh refs.
     expect(next).not.toBe(prev);
     expect(next.workspaces).not.toBe(prev.workspaces);
     expect(next.workspaces[0]).not.toBe(prev.workspaces[0]);
@@ -71,7 +69,6 @@ describe("shareStructural — primitives & type mismatch", () => {
     }
     const prev = new Box(1);
     const next = new Box(1);
-    // Different refs, non-plain → next.
     expect(shareStructural(prev, next)).toBe(next);
   });
 });
@@ -97,25 +94,19 @@ describe("shareStructural — nested subtree sharing", () => {
       ],
     });
 
-    // Fresh-ref clone with exactly one leaf changed: w1's pane p1 status.
     const nextRaw = ipcClone(prev);
     nextRaw.workspaces[0].pane_statuses.p1 = "working";
     const next = deepFreeze(nextRaw);
 
     const result = shareStructural(prev, next);
 
-    // Top ref is new (something changed).
     expect(result).not.toBe(prev);
-    // The changed workspace is a new ref...
     expect(result.workspaces[0]).not.toBe(prev.workspaces[0]);
     expect(result.workspaces[0].pane_statuses).not.toBe(
       prev.workspaces[0].pane_statuses,
     );
-    // ...but its UNCHANGED surfaces keep prev identity.
     expect(result.workspaces[0].surfaces).toBe(prev.workspaces[0].surfaces);
-    // ...and the untouched workspace keeps prev identity entirely.
     expect(result.workspaces[1]).toBe(prev.workspaces[1]);
-    // Data correctness: result is deep-equal to next.
     expect(result).toEqual(next);
     expect(result.workspaces[0].pane_statuses.p1).toBe("working");
   });
@@ -140,7 +131,6 @@ describe("shareStructural — nested subtree sharing", () => {
     });
 
     const nextRaw = ipcClone(prev);
-    // Change only the deeply-nested pane "c".
     (nextRaw.root.children[1] as { children: { title: string }[] }).children[1].title =
       "C2";
     const next = deepFreeze(nextRaw);
@@ -148,13 +138,10 @@ describe("shareStructural — nested subtree sharing", () => {
     const result = shareStructural(prev, next) as typeof prev;
 
     expect(result).not.toBe(prev);
-    // Sibling branch "a" untouched → shared.
     expect(result.root.children[0]).toBe(prev.root.children[0]);
-    // Inner split changed (its child c changed) → new ref...
     const prevInner = prev.root.children[1] as { children: unknown[] };
     const resInner = result.root.children[1] as { children: unknown[] };
     expect(resInner).not.toBe(prevInner);
-    // ...but the unchanged sibling "b" inside it is shared.
     expect(resInner.children[0]).toBe(prevInner.children[0]);
     expect(result).toEqual(next);
   });
@@ -172,7 +159,6 @@ describe("shareStructural — arrays", () => {
     const result = shareStructural(prev, next);
     expect(result).not.toBe(prev);
     expect(result.workspaces).not.toBe(prev.workspaces);
-    // Existing elements keep identity even though the array ref changed.
     expect(result.workspaces[0]).toBe(prev.workspaces[0]);
     expect(result.workspaces[1]).toBe(prev.workspaces[1]);
     expect(result).toEqual(next);
@@ -202,8 +188,6 @@ describe("shareStructural — arrays", () => {
     const next = deepFreeze(nextRaw);
 
     const result = shareStructural(prev, next);
-    // Reordered: each index's content differs from prev's element at that
-    // index, so nothing at those indices is shared, and the array ref is new.
     expect(result.list).not.toBe(prev.list);
     expect(result.list[0]).not.toBe(prev.list[0]);
     expect(result.list[1]).not.toBe(prev.list[1]);
@@ -237,7 +221,6 @@ describe("shareStructural — Record<string, ...> key changes", () => {
     expect(Object.keys(result)).toEqual(["toString"]);
   });
 
-  // Covers optional IPC fields (e.g. project_uid) appearing or disappearing.
   it.each([
     ["added", { p1: "idle" }, { p1: "idle", p2: "working" }],
     ["removed", { p1: "idle", p2: "working" }, { p1: "idle" }],
@@ -264,7 +247,6 @@ describe("shareStructural — Record<string, ...> key changes", () => {
     const result = shareStructural(prev, next);
     expect(result.statuses).not.toBe(prev.statuses);
     expect(result.statuses.p1).not.toBe(prev.statuses.p1);
-    // Unchanged sibling value keeps identity.
     expect(result.statuses.p2).toBe(prev.statuses.p2);
     expect(result).toEqual(next);
   });

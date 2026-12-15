@@ -15,10 +15,8 @@ import type { TunnelStatus } from "@/tauri/events";
  * `tunnelStatusKind`): a healthy tunnel needs no chrome.
  */
 interface TunnelStatusStore {
-  /** Keyed by workspace_id. Absent = unknown (local, or never pushed). */
   byWorkspace: Record<string, TunnelStatus>;
   setStatus: (workspaceId: string, status: TunnelStatus) => void;
-  /** Drop a workspace's status (e.g. on pull-back / close). */
   clear: (workspaceId: string) => void;
 }
 

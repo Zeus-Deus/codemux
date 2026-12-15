@@ -68,7 +68,6 @@ describe("useSkillsSyncStatus", () => {
     const { result } = renderHook(() => useSkillsSyncStatus());
     await act(async () => {});
 
-    // The background sync finishes while its events have no listener yet.
     vi.mocked(skillsSyncStatus).mockResolvedValue(idle);
     await act(async () => { registration.resolve(() => {}); });
 
@@ -80,8 +79,6 @@ describe("useSkillsSyncStatus", () => {
     const { result } = renderHook(() => useSkillsSyncStatus());
     await act(async () => {});
 
-    // The wrapper announces syncing before path enumeration and before
-    // the engine changes its snapshot. The status command still returns idle.
     emitStatus({ state: "syncing", startedAtMillis: 100 });
     await act(async () => {});
 
@@ -122,7 +119,6 @@ describe("useSkillsSyncStatus", () => {
       pending.reject(new Error("IPC unavailable"));
     });
 
-    // The command has settled even though its status read is still pending.
     expect(result.current.isSyncing).toBe(false);
     await act(async () => {
       reconciliation.resolve(idle);

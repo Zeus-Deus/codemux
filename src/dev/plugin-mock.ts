@@ -1,8 +1,3 @@
-/**
- * Dev-mock handlers for every `plugins_*` command. The mock has no file
- * system: the plugins folder is empty unless `?plugins=hello` seeds one disk
- * plugin from source, which exercises the real blob loader in a browser.
- */
 type Args = Record<string, unknown>;
 type Handler = (args: Args) => unknown;
 
@@ -19,13 +14,6 @@ export default {
 };
 `;
 
-/**
- * Computer use driver fixtures, chosen with `?computerUse=`: `missing`
- * (default), `ready`, `warning` (ready, with a doctor warning), `incompatible`,
- * `setup` (an OS permission is missing), `failed` (the first install download
- * fails) or `unsupported` (no managed install on this platform). Paths and
- * versions are example data.
- */
 function computerUseMock(push: (channel: unknown, message: unknown) => void): Record<string, Handler> {
   const scenario = new URLSearchParams(location.search).get("computerUse") ?? "missing";
   const managed = "/mock/codemux-dev/tools/cua-driver/0.21.0-linux-x86_64/cua-driver";
@@ -115,7 +103,6 @@ export function pluginMockHandlers(push: (channel: unknown, message: unknown) =>
     plugins_startup_checkpoint: () => null,
     plugins_resume: () => null,
     plugins_set_event_tap: () => null,
-    // No live sessions in the mock: every thread reads as having none.
     plugins_chat_status: () => null,
     plugins_chat_request_compaction: () => ({ started: false, reason: "no_session" }),
     plugins_catalog: () => ({

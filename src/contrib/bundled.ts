@@ -1,11 +1,3 @@
-/**
- * Bundled plugins: `src/plugins/<id>/`, built with the app, always Official.
- *
- * `meta.ts` is read eagerly (id, name, description, defaultEnabled) so the
- * plugin can show in Settings. `plugin.ts(x)` is a separate lazy chunk that
- * is imported only when the plugin is on: a disabled bundled plugin's code is
- * never fetched or evaluated.
- */
 import { activatePlugin, markLoading, reportPluginError, unloadPlugin } from "./activation";
 import type { CodemuxPlugin } from "./plugin";
 import {
@@ -21,7 +13,6 @@ export interface BundledPluginMeta {
   name: string;
   description?: string;
   version?: string;
-  /** Default false: a bundled plugin ships off unless it says otherwise. */
   defaultEnabled?: boolean;
 }
 
@@ -41,7 +32,6 @@ export interface BundledEntry {
   load: Loader;
 }
 
-/** Discovery is pure data; nothing is imported here. */
 export function bundledEntries(
   metaModules: Record<string, { default: BundledPluginMeta }> = metas,
   loaderModules: Record<string, Loader> = loaders,
@@ -83,7 +73,6 @@ async function activateBundled(entry: BundledEntry): Promise<void> {
     if (!plugin || plugin.id !== entry.meta.id || typeof plugin.register !== "function") {
       throw new Error(`src/plugins/${entry.meta.id}/plugin has no valid default export`);
     }
-    // Switched off while the chunk was loading.
     if (!pluginActive(entry.meta.id, entry.meta.defaultEnabled ?? false)) {
       patchPlugin(entry.meta.id, { status: "disabled" });
       return;
@@ -96,7 +85,6 @@ async function activateBundled(entry: BundledEntry): Promise<void> {
   }
 }
 
-/** Publish every bundled plugin's row and import only the enabled ones. */
 export async function adoptBundledPlugins(entries = bundledEntries()): Promise<void> {
   const jobs: Promise<void>[] = [];
   for (const entry of entries) {

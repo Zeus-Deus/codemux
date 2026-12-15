@@ -22,14 +22,10 @@ import { createJSONStorage, persist } from "zustand/middleware";
  * serialised payload is deterministic across reloads.
  */
 interface TitlebarPinsState {
-  /** Sorted array of preset ids pinned to the title bar. */
   pinnedIds: string[];
 
-  /** Toggle a preset id. Idempotent in pairs — odd number of toggles
-   *  flips membership. */
   toggleTitlebarPin: (presetId: string) => void;
 
-  /** True iff the preset id is currently pinned to the title bar. */
   isTitlebarPinned: (presetId: string) => boolean;
 }
 

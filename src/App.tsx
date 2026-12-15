@@ -102,9 +102,6 @@ function App() {
     if (isAuthenticated && cloudLogin) useChatGptStore.setState({ cloudLogin: false });
   }, [isAuthenticated, cloudLogin]);
 
-  // Paint from the local auth/settings cache first. AppShell explicitly tells
-  // us when the useful shell (not the interim login/loading frame) has painted;
-  // remote work is started by that callback below.
   useEffect(() => {
     markStartup("local-session-start");
     void useAuthStore
@@ -113,18 +110,12 @@ function App() {
       .finally(() => markStartup("local-session-ready"));
   }, []);
 
-  // Verification runs on every invocation — the pending-verification retry
-  // schedule and later session boundaries (a second account signing in after
-  // a sign-out) depend on it. The startup trace marks fire once per process,
-  // not once per retry tick.
   const handleShellFirstPaint = useCallback(() => {
     const firstRun = !postPaintStartupBegan.current;
     if (firstRun) {
       postPaintStartupBegan.current = true;
       markStartup("remote-session-start");
     }
-    // A local ChatGPT connection is not a cloud session. Signed-out refresh
-    // would replace the locally bootstrapped settings with cloud defaults.
     if (useAuthStore.getState().sessionStatus === "signed-out") return;
     const refreshed = useAuthStore.getState().refreshSession();
     void (firstRun
@@ -132,32 +123,19 @@ function App() {
       : refreshed);
   }, []);
 
-  // A non-expired token may have no cached user yet. There is no AppShell to
-  // report its first paint in that state, so the painted login frame owns the
-  // same guarded post-paint verification path.
   usePostPaintPendingSessionRefresh(
     isLoading,
     sessionStatus,
     handleShellFirstPaint,
   );
 
-  // Listen for auth state changes from Tauri (OAuth callback, token expiry)
   useAuthEvents();
   useAsyncQuestionAttention();
 
-  // Bridge SSH tunnel health into the tunnel-status store so remote
-  // workspaces can show a "Reconnecting…" / "Connection lost" pill.
   useTunnelStatusEvents();
 
-  // Skills sync engine triggers: kick a sync after sync becomes
-  // available and after the file watcher reports `skills-changed`
-  // (debounced). Engine itself serializes concurrent calls.
   useSkillsSync();
 
-  // Cache $HOME at App mount. Downstream selectors (project-group
-  // labelling, future Step-5 home-rooted chat detection) compare
-  // project_root against this value — without it, home-rooted
-  // workspaces render under the literal path basename.
   useEffect(() => {
     void (async () => {
       try {
@@ -169,11 +147,8 @@ function App() {
     })();
   }, []);
 
-  // Only initialize app state and shortcuts when authenticated
   useAppStateInit(!(isAuthenticated || localMode));
   useKeyboardShortcuts();
-  // Ctrl+Shift+J ranks blocked workspaces by how long they have waited, so
-  // their status marks must keep updating while the sidebar is collapsed.
   useWorkspaceStatusTracking();
   useScrollbackSerializer();
   useFeatureFlagsInit();
@@ -186,21 +161,13 @@ function App() {
   useWorktreeCleanupToast();
   useActiveWorkspacePersistenceErrors();
   useAgentChatWarnings();
-  // Default short Linux wheel glides; native WebKit animation stays off.
   useSmoothScrollingInit();
-  // Ask the backend which renderer it ended up on, so composited-only UI
-  // effects (the transcript edge-fade) switch themselves off when the webview
-  // is running CPU-rendered.
   useRendererModeInit();
   // WebKitGTK otherwise paints the virtualized boxes between selected chat
   // messages. Keep native selection semantics and paint exact text ranges.
   useTranscriptSelectionHighlight();
-  // Web remote client only: bridge backend `notification` events into the
-  // browser (Web Notifications API with a toast fallback). No-op on desktop.
   useWebNotifications();
-  // Desktop only: clicking a native agent notification opens that agent.
   useNotificationActivate();
-  // Desktop only: live connections to the account's other machines.
   useEnvironmentRuntime(isAuthenticated);
 
   if (isLoading || (!isAuthenticated && (!localReady || !localMode || cloudLogin))) {
@@ -220,7 +187,6 @@ function App() {
           <RenameWorkspaceDialog />
         </LazyBoundary>
       )}
-      {/* App-level so it layers over Settings and the full-screen pages too. */}
       {showShortcutsSheet && (
         <LazyBoundary
           label="keyboard shortcuts"
@@ -230,9 +196,6 @@ function App() {
           <ShortcutsSheet />
         </LazyBoundary>
       )}
-      {/* App-level, not a child of the Appearance page: both of its doors —
-          the palette's create/paste rows and Appearance's Customize button —
-          live on surfaces that replace each other. */}
       {themeStudioRequest && (
         <LazyBoundary
           label="Theme Studio"
@@ -251,7 +214,6 @@ function App() {
           <CloseGuardDialog />
         </LazyBoundary>
       )}
-      {/* App-level: opened from the cleanup toast and Settings → Archive. */}
       {worktreeCleanupOpen && (
         <LazyBoundary
           label="worktree cleanup"
@@ -262,8 +224,6 @@ function App() {
         </LazyBoundary>
       )}
       <UpdateToast />
-      {/* Web remote client only: the in-app path browser that stands in for
-          the native OS file dialog. Never mounted on desktop. */}
       {isRemoteClient() && remotePathRequest && (
         <LazyBoundary
           label="remote path picker"
@@ -273,24 +233,12 @@ function App() {
           <RemotePathPicker />
         </LazyBoundary>
       )}
-      {/* Web remote client only: the loud reconnecting/offline banner. The
-          quiet connected state lives as a chip in the title bar. Never
-          mounted on desktop. */}
       {isRemoteClient() && <RemoteConnectionBanner />}
-      {/* Two toasts and one link index — see `pr-events.ts`. Renders
-          nothing, and sits above the full-screen destinations so it keeps
-          watching from every screen. */}
       <PrEventWatcher />
-      {/* App-level so the size shortcuts answer on Settings and the other
-          full-screen pages too, which replace the shell. */}
       <InterfaceSizeHud />
-      {/* Isolated platform plugins: palette actions, side panels, chat
-          statuses and the start page. Boundaried, so a fault here only
-          costs plugin UI. Renders nothing visible itself. */}
       <ContribBoundary id="platform-plugins" variant="silent">
         <PlatformPluginContributions />
       </ContribBoundary>
-      {/* Plugin floating UI and headless components. Nothing without one. */}
       <Slot area={APP_OVERLAY_AREA} variant="silent" />
       <Toaster />
     </>

@@ -1,9 +1,3 @@
-/**
- * Composer integration for plugins: registers each mounted composer for
- * `host.composer`, turns `composer.actions` into "+" menu rows, and mounts
- * the accessory/footer slots. With no plugin enabled the rows are [] and the
- * slots render nothing.
- */
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, type RefObject } from "react";
 import { Puzzle } from "lucide-react";
 import type { SlashCommandItem } from "@/lib/agent-chat/slash-commands";
@@ -19,7 +13,6 @@ export interface PluginComposerBinding {
   id: string;
   workspaceId: string | null;
   threadId: string | null;
-  /** Call from the composer's focus handler. */
   markFocused: () => void;
 }
 

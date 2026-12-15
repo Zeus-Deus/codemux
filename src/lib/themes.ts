@@ -60,21 +60,8 @@ export const ANSI_SLOTS = [
 export type AnsiSlot = (typeof ANSI_SLOTS)[number];
 export type AnsiPalette = Readonly<Record<AnsiSlot, string>>;
 
-/**
- * Whether a palette paints dark ink on a light canvas or the reverse.
- *
- * This is derived from the background, never declared: a file that says
- * `"dark"` over a white canvas is simply wrong about itself, and the
- * palette is the thing the user actually sees.
- */
 export type ThemeScheme = "light" | "dark";
 
-/**
- * The luminance above which a canvas is a *light* canvas.
- *
- * 0.28 is the same threshold the generator used when it refused light
- * backgrounds outright, kept so no existing dark theme changes classification.
- */
 const LIGHT_SCHEME_LUMINANCE = 0.28;
 
 export function schemeForBackground(color: string): ThemeScheme {
@@ -91,7 +78,6 @@ export interface ThemeDefinition {
   managed?: boolean;
   seeds?: { background: string; accent: string };
   source?: "generated" | "shadcn" | "vscode" | "json";
-  /** Exact terminal cursor and selection from a desktop palette; derived when absent. */
   terminal?: { cursor: string; selectionForeground: string; selectionBackground: string };
 }
 
@@ -164,15 +150,6 @@ const DEFAULT_ANSI: AnsiPalette = {
   brightWhite: "#ffffff",
 };
 
-/**
- * ANSI for a light terminal.
- *
- * The default foreground/background swap when the scheme does, but the named
- * slots must not: `black` still has to be dark and `white` still has to be
- * light, or every program that prints `\e[30m` becomes unreadable. Only the
- * *lightness* of the coloured slots moves, down to roughly L 0.55 so each one
- * clears 4:1 on a white canvas.
- */
 const LIGHT_ANSI: AnsiPalette = {
   black: "#1c1917",
   red: "#c23f3f",
@@ -183,8 +160,6 @@ const LIGHT_ANSI: AnsiPalette = {
   cyan: "#1a7f8e",
   white: "#d6d3d1",
   brightBlack: "#78716c",
-  // "Bright" on a light canvas means *more present*, which is darker and a
-  // touch more saturated — a lighter variant would simply disappear.
   brightRed: "#a83232",
   brightGreen: "#25753f",
   brightYellow: "#8a5a00",
@@ -240,16 +215,6 @@ export const BUILT_IN_THEMES: readonly ThemeDefinition[] = [
     ansi: DEFAULT_ANSI,
   },
   {
-    /**
-     * Graphite's light twin: the shadcn stone light ramp Codemux already
-     * shipped (dead in `:root` because the runtime bridge always won) plus
-     * Graphite's ember brand.
-     *
-     * The brand accent is ember at L 0.58 rather than Graphite's 0.705 —
-     * `oklch(0.705 0.152 47)` only reaches 2.76:1 on white, and `brandAccent`
-     * has to work as inline code and as a status dot directly on the canvas.
-     * `oklch(0.58 0.152 47)` is the same hue and chroma at 4.55:1.
-     */
     id: "graphite-light",
     label: "Graphite Light",
     scheme: "light",
@@ -265,17 +230,12 @@ export const BUILT_IN_THEMES: readonly ThemeDefinition[] = [
       secondary: "oklch(0.97 0.001 106.424)",
       secondaryForeground: "oklch(0.216 0.006 56.043)",
       muted: "oklch(0.97 0.001 106.424)",
-      // Darker than the preset's 0.553 so muted text still clears 4.5:1 on
-      // the off-white rail and on chip fills, not only on the white canvas.
       mutedForeground: "oklch(0.49 0.013 58.071)",
       accent: "oklch(0.97 0.001 106.424)",
       accentForeground: "oklch(0.216 0.006 56.043)",
       border: "oklch(0.923 0.003 48.717)",
       input: "oklch(0.923 0.003 48.717)",
       ring: "oklch(0.709 0.01 56.259)",
-      // The rail still recedes, so on a white canvas it is the *darker*
-      // surface — the same inversion the dark themes make in the other
-      // direction.
       sidebar: "oklch(0.972 0.001 106.4)",
       sidebarForeground: "oklch(0.147 0.004 49.25)",
       sidebarPrimary: "oklch(0.58 0.152 47)",
@@ -289,11 +249,6 @@ export const BUILT_IN_THEMES: readonly ThemeDefinition[] = [
     ansi: LIGHT_ANSI,
   },
   {
-    /**
-     * A near-black neutral with one cool accent that means "needs you". The
-     * sidebar is the darkest surface, the panel a step above it, floating
-     * panels a step above that.
-     */
     id: "carbon",
     label: "Carbon",
     scheme: "dark",
@@ -328,11 +283,6 @@ export const BUILT_IN_THEMES: readonly ThemeDefinition[] = [
     ansi: ansi({ black: "#0b0c0e", white: "#d9dce1", brightBlack: "#5b616b", blue: "#7b8cff", brightBlue: "#9aa7ff" }),
   },
   {
-    /**
-     * Carbon's light twin: a warm off-white window around a white panel.
-     * Selection on the sidebar lifts to white; on the panel it is a grey
-     * fill, because white on white would vanish.
-     */
     id: "daylight",
     label: "Daylight",
     scheme: "light",
@@ -351,8 +301,6 @@ export const BUILT_IN_THEMES: readonly ThemeDefinition[] = [
       mutedForeground: "#4a4a47",
       accent: "#e6e6e3",
       accentForeground: "#111111",
-      // A touch lighter than the sidebar's line: on the white panel the
-      // same grey reads as a heavy rule.
       border: "#e4e4e1",
       input: "#bebeb9",
       ring: "#686864",
@@ -635,18 +583,9 @@ function solveLightness(base: Oklch, against: string, minimum: number, direction
   return rgbToHex(oklchToRgb({ ...base, L: best }));
 }
 
-/**
- * The quietest readable text ink for a palette: muted ink pulled toward the
- * canvas, but only as far as it still clears 4.5:1 on every surface text
- * sits on (canvas, rail, card, popover, selected rows). Imported and generated palettes put
- * muted ink anywhere from 4.5:1 to 8:1, so a fixed mix would either fail the
- * floor or barely move; solving it per palette keeps one meaning everywhere.
- */
 export function subtleForeground(roles: Pick<ThemeRoleMap, "background" | "sidebar" | "card" | "popover" | "accent" | "sidebarAccent" | "mutedForeground">): string {
   const ink = parseHex(normalizeColor(roles.mutedForeground) ?? "#000000")!;
   const canvas = parseHex(normalizeColor(roles.background) ?? "#000000")!;
-  // Selected and highlighted rows (menu/palette `accent`, rail
-  // `sidebarAccent`) keep their metadata, so they count as surfaces too.
   const surfaces = [roles.background, roles.sidebar, roles.card, roles.popover, roles.accent, roles.sidebarAccent]
     .map((surface) => normalizeColor(surface, normalizeColor(roles.background) ?? "#000000") ?? "#000000");
   const mix = (weight: number) => rgbToHex({
@@ -655,8 +594,6 @@ export function subtleForeground(roles: Pick<ThemeRoleMap, "background" | "sideb
     b: ink.b * weight + canvas.b * (1 - weight),
   });
   const readable = (color: string) => surfaces.every((surface) => contrastRatio(color, surface) >= 4.5);
-  // Never quieter than 80% of the way to muted: below that, subtle stops
-  // reading as text and starts reading as disabled.
   for (let weight = 0.8; weight < 1; weight += 0.02) {
     const candidate = mix(weight);
     if (readable(candidate)) return candidate;
@@ -664,20 +601,8 @@ export function subtleForeground(roles: Pick<ThemeRoleMap, "background" | "sideb
   return rgbToHex(ink);
 }
 
-/**
- * How far a selected or hovered row's fill must stand off the surface it sits
- * on. Quiet on purpose — selection is a soft fill, not an outline — but never
- * so quiet that it vanishes, which a white accent on a white panel would.
- */
 export const SELECTED_FILL_CONTRAST = 1.1;
 
-/**
- * The selected/hover fill for a set of surfaces: the palette's own `fill`
- * when it already stands off every one of them, otherwise that fill pulled
- * toward the ink just far enough. Imported palettes often ship an accent
- * that matches their popover or canvas exactly, so a fixed role is not
- * enough on its own.
- */
 export function selectedFill(fill: string, surfaces: readonly string[], ink: string, minContrast = SELECTED_FILL_CONTRAST): string {
   const backdrop = normalizeColor(surfaces[0] ?? "#000000") ?? "#000000";
   const resolved = surfaces.map((surface) => normalizeColor(surface, backdrop) ?? backdrop);
@@ -696,7 +621,6 @@ export function selectedFill(fill: string, surfaces: readonly string[], ink: str
   return mix(0.4);
 }
 
-/** The selected fill for the panel and raised surfaces, and the one for the sidebar. */
 export function selectedFills(roles: Pick<ThemeRoleMap, "background" | "popover" | "accent" | "sidebar" | "sidebarAccent" | "foreground">): { panel: string; sidebar: string } {
   return {
     panel: selectedFill(roles.accent, [roles.background, roles.popover], roles.foreground),
@@ -704,17 +628,8 @@ export function selectedFills(roles: Pick<ThemeRoleMap, "background" | "popover"
   };
 }
 
-/**
- * How far a soft block (the person's message, a code block) stands off the
- * panel. Quieter than a selected row: it is a resting fill, not a state.
- */
 export const SOFT_FILL_CONTRAST = 1.06;
 
-/**
- * The fill for a soft block on the panel: the raised surface, unless the
- * palette's raised surface is the panel itself (a white popover on a white
- * canvas), in which case it is pulled toward the ink just far enough to show.
- */
 export function softFill(roles: Pick<ThemeRoleMap, "background" | "popover" | "foreground">): string {
   return selectedFill(roles.popover, [roles.background], roles.foreground, SOFT_FILL_CONTRAST);
 }
@@ -725,24 +640,8 @@ function readableOn(background: string, tintedHue?: number): string {
   return contrastRatio(light, background) >= contrastRatio(dark, background) ? light : dark;
 }
 
-/**
- * How far a light theme's surfaces travel compared with a dark one's.
- *
- * The deltas below were tuned against a near-black canvas, where there is a
- * whole unit of headroom above. A white canvas has the same headroom below,
- * but the eye reads a drop from white far more strongly than the same rise
- * from black, so `input` at a literal `1.0 - 0.2` lands on a mid grey that
- * looks like a disabled control. Scaling the light side keeps the *ordering*
- * of the ramp identical while landing `border` and `input` near the values
- * the shadcn stone light preset uses.
- */
 const LIGHT_SURFACE_SCALE = 0.6;
 
-/**
- * How far a divider stands off the surface it sits on. Dividers separate
- * regions; they should not compete with content. The built-in palettes sit
- * in this band too.
- */
 export const DIVIDER_CONTRAST = 1.22;
 export const SIDEBAR_DIVIDER_CONTRAST = 1.2;
 
@@ -759,7 +658,6 @@ function lighten(value: string, amount: number): string {
   return rgbToHex(oklchToRgb({ ...color, L: Math.min(0.94, color.L + amount) }));
 }
 
-/** `lighten`'s mirror, with a floor so a "bright" slot never bottoms out at black. */
 function darken(value: string, amount: number): string {
   const color = rgbToOklch(parseHex(normalizeColor(value) ?? "#ffffff")!);
   return rgbToHex(oklchToRgb({ ...color, L: Math.max(0.12, color.L - amount) }));
@@ -770,14 +668,6 @@ function deriveAnsi(background: string, foreground: string, accent: string, sche
   const chroma = Math.max(0.08, Math.min(0.17, accentOklch.C));
   const hueColor = (hue: number, lightness: number) => rgbToHex(oklchToRgb({ L: lightness, C: chroma, h: (hue + 360) % 360 }));
   if (scheme === "light") {
-    /**
-     * Only the terminal's *default* pair follows the scheme. The sixteen
-     * named slots do not: `black` stays dark and `white` stays light on a
-     * white canvas too, otherwise anything that hardcodes `\e[30m` (git,
-     * most TUIs) paints white-on-white. So `black` takes the theme's dark
-     * ink rather than the canvas, and `white`/`brightWhite` stay at the
-     * light end where their names promise they are.
-     */
     const base = {
       black: foreground,
       red: "#c23f3f",
@@ -791,8 +681,6 @@ function deriveAnsi(background: string, foreground: string, accent: string, sche
     return {
       ...base,
       brightBlack: darken(background, 0.45),
-      // Brights go *down* in lightness here: on a white canvas the more
-      // prominent version of a colour is the darker one.
       brightRed: darken(base.red, 0.08),
       brightGreen: darken(base.green, 0.06),
       brightYellow: darken(base.yellow, 0.05),
@@ -835,34 +723,14 @@ export function createGeneratedTheme(
   const accent = normalizeColor(accentValue, background ?? "#000000");
   if (!background || !accent) throw new Error("Use a valid hex or OKLCH background and accent.");
 
-  /**
-   * The canvas decides the scheme, and the scheme decides which way every
-   * derivation points: text is solved *away* from the background, surfaces
-   * step away from it, and the ANSI ramp is picked for the canvas it will be
-   * printed on.
-   */
   const scheme = schemeForBackground(background);
   const canvas = rgbToOklch(parseHex(background)!);
   const accentColor = rgbToOklch(parseHex(accent)!);
 
-  /**
-   * Surfaces and text stay in the **background's** hue family; only genuinely
-   * accent-colored roles take the accent's.
-   *
-   * These two inputs are "the room" and "the highlight", not one input and a
-   * multiplier. Deriving every surface from the accent hue meant a blue-black
-   * canvas with a warm accent produced a *brown* app — the background you
-   * picked survived only in the one role literally named `background`.
-   *
-   * Chroma is likewise bounded by the canvas's own, so a neutral grey
-   * background yields a neutral grey ramp instead of inventing a tint the
-   * user never asked for.
-   */
   const hue = canvas.h;
   const tint = Math.min(0.03, canvas.C);
   const surfaceChroma = (scale: number, ceiling: number) =>
     Math.min(ceiling, canvas.C * scale);
-  /** Text is solved towards the far end of the ramp from the canvas. */
   const ink: "lighter" | "darker" = scheme === "dark" ? "lighter" : "darker";
   const step = (chroma: number, delta: number) => surface(canvas, hue, chroma, delta, scheme);
 
@@ -872,21 +740,11 @@ export function createGeneratedTheme(
     7,
     ink,
   );
-  // The seed is a *bound*, not the answer: the solver returns the least
-  // extreme lightness that still clears the target, so 0.55 lets muted text on
-  // a white canvas settle near the stone preset's own 4.8:1 rather than being
-  // dragged to body-text weight.
   const mutedForeground = solveLightness({ L: scheme === "dark" ? 0.65 : 0.55, C: tint, h: hue }, background, 4.7, ink);
-  // This one sits *on* the accent, so it is the accent's hue that has to
-  // carry it.
   const accentForeground = readableOn(accent, accentColor.h);
   const sidebar = step(tint * 1.2, 0.025);
   const card = step(tint, 0.055);
   const secondary = step(surfaceChroma(1.3, 0.06), 0.1);
-  // Dividers are solved to a contrast target rather than stepped a fixed
-  // lightness: a fixed step reads as a heavy rule on a mid-dark canvas and
-  // vanishes on pure black. Sidebar dividers solve against the sidebar they
-  // sit on.
   const border = solveLightness(
     { L: canvas.L, C: surfaceChroma(1.1, 0.05), h: hue }, background, DIVIDER_CONTRAST, ink,
   );
@@ -943,7 +801,6 @@ function validRadius(value: unknown): string | undefined {
   return /^\d*\.?\d+(?:px|rem|em)$/.test(value.trim()) ? value.trim() : undefined;
 }
 
-/** All three colors or none: a partial pair would mix desktop and derived terminal colors. */
 function validTerminal(value: unknown): ThemeDefinition["terminal"] {
   if (!isRecord(value)) return undefined;
   const [cursor, selectionForeground, selectionBackground] = [value.cursor, value.selectionForeground, value.selectionBackground]
@@ -974,9 +831,6 @@ function completeThemeFile(file: ThemeFile): ThemeDefinition {
     ...generated,
     id: /^custom-[a-z0-9-]{1,48}$/.test(file.id) ? file.id : themeIdFromLabel(file.label),
     label: file.label.trim().slice(0, 48) || "Custom theme",
-    // `file.scheme` is advisory. A file that declares "dark" over a white
-    // canvas is wrong about itself, and the palette is what the user sees, so
-    // the background always wins.
     scheme: schemeForBackground(themeRoles.background),
     roles: themeRoles,
     ansi: themeAnsi,
@@ -1046,21 +900,12 @@ function stripJsonComments(text: string): string {
     .replace(/,(\s*[}\]])/g, "$1");
 }
 
-/**
- * What an import actually got from its source.
- *
- * The studio states the format and the count instead of making the user find
- * out by applying the theme, and lists the roles Codemux had to solve for —
- * so `derived` is the honest part: those colors are ours, not the author's.
- */
 export type ThemeImportSource = "shadcn" | "vscode" | "codemux";
 
 export interface ThemeImportResult {
   theme: ThemeDefinition;
   source: ThemeImportSource;
-  /** Roles the pasted source specified outright. */
   mapped: ThemeRole[];
-  /** Roles the source omitted, filled in by the generator. */
   derived: ThemeRole[];
 }
 
@@ -1121,17 +966,6 @@ function importVsCode(
   if (!isRecord(value.colors)) throw new Error("That VS Code theme has no colors map.");
   const colors = value.colors;
 
-  /**
-   * The manifest's own `type` — `"light" | "dark" | "hc" | "hcLight"`.
-   *
-   * It does **not** decide the scheme: `editor.background` does, because
-   * that is the canvas the user will actually look at and a file that
-   * mislabels itself is simply wrong about itself. What the declaration is
-   * good for is the one moment before the canvas is known: a translucent
-   * colour has to be composited over *something*, and on a light theme that
-   * something is white. Getting this wrong flattened `#ffffffcc` to a mid
-   * grey and made a white theme import as a dark one.
-   */
   const declaredType = typeof value.type === "string" ? value.type.toLowerCase() : "";
   const declaredLight = declaredType === "light" || declaredType === "hclight";
   let importBackdrop = declaredLight ? "#ffffff" : "#000000";
@@ -1147,25 +981,9 @@ function importVsCode(
   const background = pick("editor.background", "editorPane.background");
   if (!background) throw new Error('That VS Code theme has no "editor.background" color.');
   importBackdrop = background;
-  /** The canvas decides, and every "away from the background" step follows it. */
   const scheme = schemeForBackground(background);
   const away: "lighter" | "darker" = scheme === "dark" ? "lighter" : "darker";
 
-  /**
-   * The theme's identity color.
-   *
-   * Ordered by how deliberately each token is chosen by a theme author.
-   * `focusBorder` is **last**: it is very often a translucent grey — Tokyo
-   * Night's is `#545c7e33` — which, flattened over a dark canvas, produced a
-   * mud-colored brand accent for a theme everyone recognises as blue.
-   *
-   * Codemux's `brandAccent` has to work as inline code and as a status dot on
-   * the canvas, so a candidate that can't clear 3:1 against the background
-   * isn't usable no matter how deliberate it was; the terminal's blue/cyan
-   * are the reliable bright fallbacks, and failing those the pick is pushed
-   * away from the canvas — lighter on a dark theme, darker on a light one —
-   * until it's legible.
-   */
   const accentCandidates = [
     pick("activityBarBadge.background"),
     pick("button.background"),
@@ -1221,8 +1039,6 @@ function importVsCode(
       ["brightBlue", "terminal.ansiBrightBlue"], ["brightMagenta", "terminal.ansiBrightMagenta"],
       ["brightCyan", "terminal.ansiBrightCyan"], ["brightWhite", "terminal.ansiBrightWhite"],
     ];
-    // A missing bright slot is the base hue made *more* prominent, which on a
-    // light canvas means darker, not lighter.
     const emphasize = scheme === "dark" ? lighten : darken;
     for (const [slot, token] of brightTokens) {
       const selected = pick(token);
@@ -1243,13 +1059,6 @@ function importVsCode(
   };
 }
 
-/**
- * Parse `text` and report what the source actually carried.
- *
- * The studio parses on paste rather than behind a button, so this is the one
- * call the import panel makes on every keystroke — it must either return a
- * complete theme or throw a sentence worth showing.
- */
 export function importThemeDetailed(text: string, label = "Imported theme"): ThemeImportResult {
   if (/--(?:background|foreground|primary)\s*:/.test(text)) {
     const { theme, mapped } = importShadcn(text, label);
@@ -1269,8 +1078,6 @@ export function importThemeDetailed(text: string, label = "Imported theme"): The
   }
   const parsed = parseCustomTheme(value);
   if (!parsed) throw new Error("That is not a valid Codemux theme file.");
-  // A Codemux file is authored against this exact schema, so whatever it
-  // names is mapped and the rest is genuinely ours.
   const declared = isRecord(value.roles) ? Object.keys(value.roles) : [];
   const mapped = new Set(THEME_ROLES.filter((role) => declared.includes(role)));
   return { theme: parsed, source: "codemux", ...splitRoles(mapped) };
@@ -1280,7 +1087,6 @@ export function importThemeText(text: string, label = "Imported theme"): ThemeDe
   return importThemeDetailed(text, label).theme;
 }
 
-/** How the studio names a source in its "Recognised a …" sentence. */
 export const THEME_IMPORT_SOURCE_LABEL: Readonly<Record<ThemeImportSource, string>> = {
   shadcn: "shadcn",
   vscode: "VS Code",
@@ -1288,10 +1094,6 @@ export const THEME_IMPORT_SOURCE_LABEL: Readonly<Record<ThemeImportSource, strin
 };
 
 export function resolveTheme(themeId: string | null | undefined, customThemes: readonly ThemeDefinition[] = []): ThemeDefinition {
-  // `"system"` and `"dark"` are the pre-palette appearance settings, still on
-  // disk for anyone who never opened the theme picker. They collapse to
-  // Graphite for now; a follow-up adds a real light/dark/system mode that will
-  // give `"system"` its own meaning back.
   const normalized = themeId === "system" || themeId === "dark" || !themeId ? "default" : themeId;
   return customThemes.find((theme) => theme.id === normalized) ?? BUILT_IN_THEMES.find((theme) => theme.id === normalized) ?? BUILT_IN_THEMES[0]!;
 }
@@ -1324,10 +1126,6 @@ function writeThemeVariables(root: HTMLElement, theme: ThemeDefinition) {
   root.style.setProperty("--cm-theme-sidebar-sel", fills.sidebar);
   root.style.setProperty("--cm-theme-soft", softFill(theme.roles));
   root.dataset.themeId = theme.id;
-  // The palette owns the scheme. `.dark` still drives Tailwind's `dark:`
-  // variant and the handful of scheme-specific rules in globals.css;
-  // `color-scheme` is what makes native scrollbars, form controls, and the
-  // window chrome follow along.
   root.dataset.themeScheme = theme.scheme;
   root.classList.toggle("dark", theme.scheme === "dark");
   root.style.colorScheme = theme.scheme;
@@ -1342,9 +1140,7 @@ function persistBootTheme(theme: ThemeDefinition) {
       ansi: theme.ansi,
       radius: theme.radius ?? null,
     }));
-  } catch {
-    // Storage is best-effort. The inline boot script falls back to Graphite.
-  }
+  } catch {}
 }
 
 export function applyTheme(theme: ThemeDefinition, options: { animate?: boolean; persist?: boolean } = {}) {
@@ -1353,7 +1149,6 @@ export function applyTheme(theme: ThemeDefinition, options: { animate?: boolean;
   if (options.animate !== false) root.classList.add("no-transitions");
   root.classList.remove("theme-warm");
   writeThemeVariables(root, theme);
-  // Force the variable swap to commit while transitions are disabled.
   if (options.animate !== false) {
     void root.offsetHeight;
     requestAnimationFrame(() => root.classList.remove("no-transitions"));
@@ -1364,22 +1159,12 @@ export function applyTheme(theme: ThemeDefinition, options: { animate?: boolean;
   if (background) syncBrowserChrome(background);
   if (options.persist !== false) {
     persistBootTheme(theme);
-    // Previews (`persist: false`) deliberately don't repaint the OS window:
-    // the palette they show is not the one the next launch will boot into.
     if (background) syncWindowBackground(background);
   }
   notifyActiveTheme(theme);
 }
 
 export function themeToSyntaxColors(theme: ThemeDefinition): ThemeColors {
-  /**
-   * The selection pair is the canvas nudged one step, with the palette's ink
-   * on top — mirrored per scheme. On a dark canvas that is `brightBlack`
-   * (the background lightened) under `white`; on a light one it is `white`
-   * (the background darkened) under `black`. Taking the dark pairing on a
-   * light palette would put `white` on `brightBlack` at about 3:1, because
-   * both named slots keep their literal meaning whatever the canvas does.
-   */
   const light = theme.scheme === "light";
   return {
     accent: normalizeColor(theme.roles.brandAccent) ?? theme.ansi.blue,

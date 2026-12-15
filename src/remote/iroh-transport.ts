@@ -36,19 +36,12 @@ import {
   type IrohFrame,
 } from "./iroh-codec";
 
-/** A single open iroh bi-stream: a raw, ordered byte pipe. Implemented by the
- *  wasm client; faked in tests. */
 export interface IrohByteStream {
-  /** Write bytes to the QUIC send stream (write_all + flush). */
   write(data: Uint8Array): Promise<void>;
-  /** Read the next chunk, or `null` at end-of-stream (peer finished / closed). */
   read(): Promise<Uint8Array | null>;
-  /** Best-effort close of the underlying stream + connection. */
   close(): void;
 }
 
-/** Opens an iroh bi-stream to a target `node_id` (over its relay hint when
- *  direct hole-punching is unavailable). */
 export interface IrohDialer {
   dial(target: {
     nodeId: string;
@@ -56,31 +49,21 @@ export interface IrohDialer {
   }): Promise<IrohByteStream>;
 }
 
-/** How a handshake rejection is classified for the caller. */
 export type IrohRejectKind =
-  /** The session is pending desktop approval — retry/poll until approved. */
   | "pending"
-  /** Unrecoverable (bad/expired grant, node mismatch) — stop and re-authenticate. */
   | "fatal";
 
 export interface IrohSocketOptions {
   dialer: IrohDialer;
-  /** Resolves the target `node_id` (+ optional relay hint) at connect time —
-   *  read lazily so a reconnect can pick up a freshly minted descriptor. */
   target(): { nodeId: string; relayUrl?: string | null };
-  /** Resolves the credentials for the `hello-account` first frame. */
   handshake(): { grant: string; nonce: string; browserKey: string };
-  /** Handshake was rejected by the desktop (never fires on success). */
   onReject?(kind: IrohRejectKind, reason: string, browserLabel?: string): void;
-  /** A transport-level failure (dial/read/write/codec error) before or after
-   *  open. Advisory only — `onclose` always follows. */
   onError?(err: unknown): void;
 }
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
-/** The subset of handshake replies the desktop sends before `welcome`. */
 interface HandshakeReply {
   t?: string;
   reason?: string;
@@ -112,8 +95,6 @@ export class IrohWebSocket implements WebSocketLike {
     void this.start();
   }
 
-  /** Send a `/ws` text frame (invoke/listen/unlisten). The transport only ever
-   *  sends strings; binary client→server frames are not part of the protocol. */
   send(data: string): void {
     if (this.done || !this.stream) return;
     void this.writeFrame(KIND_TEXT, textEncoder.encode(data)).catch((err) =>
@@ -126,8 +107,6 @@ export class IrohWebSocket implements WebSocketLike {
     this.teardown(undefined);
   }
 
-  // ── Internals ──────────────────────────────────────────────────────
-
   private async start(): Promise<void> {
     let stream: IrohByteStream;
     try {
@@ -139,9 +118,7 @@ export class IrohWebSocket implements WebSocketLike {
     if (this.closedByCaller) {
       try {
         stream.close();
-      } catch {
-        /* ignore */
-      }
+      } catch {}
       return;
     }
     this.stream = stream;
@@ -161,7 +138,6 @@ export class IrohWebSocket implements WebSocketLike {
     await this.stream.write(encodeFrame(kind, payload));
   }
 
-  /** Decoupled read pump: refill from the stream, drain complete frames. */
   private async pump(): Promise<void> {
     for (;;) {
       let chunk: Uint8Array | null;
@@ -173,12 +149,9 @@ export class IrohWebSocket implements WebSocketLike {
       }
       if (this.done) return;
       if (chunk === null) {
-        // Clean EOF: the peer finished the stream.
         this.teardown(undefined);
         return;
       }
-      // Bytes are progress even mid-frame: a large frame on a slow relay
-      // takes many reads to complete.
       if (this.welcomed) this.onactivity?.();
       this.decoder.push(chunk);
       try {
@@ -188,7 +161,6 @@ export class IrohWebSocket implements WebSocketLike {
           if (this.done) return;
         }
       } catch (err) {
-        // Fatal codec violation (unknown kind / oversized) — drop the socket.
         this.fail(err);
         return;
       }
@@ -201,11 +173,8 @@ export class IrohWebSocket implements WebSocketLike {
       return;
     }
     if (frame.kind === KIND_TEXT) {
-      // Surface as a string so `handleMessage` JSON-parses it.
       this.onmessage?.({ data: textDecoder.decode(frame.payload) });
     } else {
-      // Surface binary as an ArrayBuffer (exact length) so `handleMessage`
-      // takes the binary-frame branch. `slice()` yields a standalone buffer.
       const copy = frame.payload.slice();
       this.onmessage?.({ data: copy.buffer });
     }
@@ -239,14 +208,12 @@ export class IrohWebSocket implements WebSocketLike {
           ? reply.browser_label
           : undefined;
       this.opts.onReject?.(kind, reason, browserLabel);
-      // Not a transport error — the stream is simply closed by the desktop.
       this.teardown({ reason });
       return;
     }
     this.fail(new Error(`iroh: unexpected pre-welcome frame "${reply.t}"`));
   }
 
-  /** Report a transport-level failure, then close (drives the reconnect loop). */
   private fail(err: unknown): void {
     if (this.done) return;
     this.opts.onError?.(err);
@@ -263,9 +230,7 @@ export class IrohWebSocket implements WebSocketLike {
     if (stream) {
       try {
         stream.close();
-      } catch {
-        /* ignore */
-      }
+      } catch {}
     }
     this.onclose?.(ev ?? {});
   }

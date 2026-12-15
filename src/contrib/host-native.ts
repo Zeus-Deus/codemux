@@ -1,23 +1,17 @@
-/** Bounded desktop services owned by one plugin incarnation. */
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { Owner } from "./lifetime";
 import { pluginPageEpoch } from "./mcp";
 import { randomUUID } from "@/lib/uuid";
 
 export interface PluginLocalContext {
-  /** Optional open workspace to validate. Omit for machine-global operations.
-   * Paths always refer to this machine; remote workspaces are refused. */
   workspaceId?: string;
 }
 export interface PluginProcessInput extends PluginLocalContext {
   command: string;
   args?: string[];
   cwd?: string;
-  /** Inherit the app environment; override values or remove a key with null. */
   env?: Record<string, string | null>;
-  /** Default 30 seconds; maximum 10 minutes. */
   timeoutMs?: number;
-  /** Combined stdout/stderr bytes. Default 1 MiB; maximum 8 MiB. */
   maxOutputBytes?: number;
 }
 export interface PluginProcessResult {
@@ -25,10 +19,7 @@ export interface PluginProcessResult {
   stdout: string;
   stderr: string;
   timedOut: boolean;
-  /** Captured raw output exceeded maxOutputBytes (or a pipe read failed). */
   truncated: boolean;
-  /** A descendant kept an inherited pipe open beyond the 100 ms drain window.
-   * The host continues draining it without retaining more output. */
   pipesHeldOpen: boolean;
   cancelled: boolean;
 }
@@ -37,7 +28,6 @@ export interface PluginDirectoryEntry {
   kind: "file" | "directory" | "symlink" | "other";
 }
 export interface PluginReadTextOptions extends PluginLocalContext {
-  /** Refuse larger files. Default 1 MiB; maximum 8 MiB. */
   maxBytes?: number;
 }
 export interface PluginOsInfo {
@@ -48,14 +38,11 @@ export interface PluginOsInfo {
   dataDir: string | null;
   localDataDir: string | null;
 }
-/** A helper program whose release Codemux pins (today only `cua-driver`). */
 export interface PluginToolStatus {
   id: string;
   version: string;
-  /** False when Codemux can't install it on this platform; see the reason. */
   supported: boolean;
   unsupportedReason: string | null;
-  /** The Codemux-managed executable, when installed. */
   executable: string | null;
 }
 export type PluginToolProgress =
@@ -77,7 +64,6 @@ async function ownerAuth(owner: Owner | null): Promise<Auth> {
       let stopped: Promise<void> | undefined;
       const stop = () =>
         (stopped ??= invoke<void>("plugins_host_release", auth));
-      // track runs immediately if the asynchronous acquire finished after unload.
       owner.track(() => {
         void stop().catch((error) =>
           console.error(
@@ -98,7 +84,6 @@ async function ownerAuth(owner: Owner | null): Promise<Auth> {
   try {
     auth = await pending;
   } catch (error) {
-    // Retry transient native failures without clearing a newer acquisition.
     if (owners.get(owner) === pending) owners.delete(owner);
     throw error;
   }
@@ -139,13 +124,9 @@ export function createNativeHost(ownerNow: () => Owner | null) {
           command,
         }),
     },
-    /** App-pinned helper programs. The release, checksum and files are fixed
-     *  by Codemux; installs go to its own data folder, never PATH, and are
-     *  validated before they replace an earlier managed copy. */
     tools: {
       status: async (tool: string): Promise<PluginToolStatus> =>
         invoke("plugins_tool_status", { ...(await ownerAuth(ownerNow())), tool }),
-      /** Resolves with the installed executable path. */
       install: async (
         tool: string,
         onProgress?: (progress: PluginToolProgress) => void,

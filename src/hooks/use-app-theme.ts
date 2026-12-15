@@ -8,8 +8,6 @@ import { parseCustomThemes, resolveTheme, THEME_BOOT_STORAGE_KEY } from "@/lib/t
 import { usePluginThemes, withPluginThemes } from "@/contrib/themes";
 
 const EMPTY: unknown[] = [];
-// Capture before the first application writes its boot cache. A returning
-// Graphite user is still a returning user, not an invitation to change themes.
 const hadThemeAtStartup = (() => {
   try { return window.localStorage.getItem(THEME_BOOT_STORAGE_KEY) !== null; }
   catch { return false; }
@@ -19,7 +17,6 @@ export function setThemeSource(source: ThemeSource) {
   if (!isRemoteClient()) useSettingsStore.getState().set(THEME_SOURCE_KEY, source);
 }
 
-/** One resolution rule for the shell, settings, picker and studio. */
 export function useAppTheme() {
   const manualId = useSyncedSettingsStore((s) => s.settings?.appearance?.theme ?? "default");
   const payloads = useSyncedSettingsStore((s) => s.settings?.appearance?.custom_themes ?? EMPTY);

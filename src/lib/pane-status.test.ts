@@ -39,8 +39,6 @@ function chatSurface(paneId: string): SurfaceSnapshot {
 }
 
 describe("pane-status priority ladder", () => {
-  // The one ordering the sidebar, the rail, the hover card, the command
-  // palette and the Rust `PaneStatus` enum all agree on.
   it("ranks permission > working > monitoring > review > idle", () => {
     expect(statusRank("permission")).toBeGreaterThan(statusRank("working"));
     expect(statusRank("working")).toBeGreaterThan(statusRank("monitoring"));
@@ -89,8 +87,6 @@ describe("pane-status presentation", () => {
     expect(STATUS_DOT_CLASS.monitoring).toBe("bg-status-monitoring");
   });
 
-  // Monitoring is calm background presence, not a call for attention — the
-  // pulse is reserved for the one status that is genuinely blocked on a human.
   it("never animates the monitoring dot", () => {
     expect(STATUS_DOT_CLASS.monitoring).not.toContain("animate");
     expect(STATUS_DOT_CLASS.permission).toContain("animate-pulse");

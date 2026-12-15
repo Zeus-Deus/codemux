@@ -108,8 +108,6 @@ function refreshEntry(entry: Entry): Promise<void> {
   return entry.inFlight;
 }
 
-/** Mount once in the actual pane; additional consumers share its one listener
- * and authoritative list. Invalidations carry no task data and never launch. */
 export function useDelegationTasks(paneId: string | null | undefined, threadId: string | null | undefined) {
   const subscribe = useCallback((listener: () => void) => {
     if (!paneId || !threadId) return () => {};
@@ -145,8 +143,6 @@ export function refreshDelegationTasks(paneId: string, threadId: string): Promis
   const entry = owners.get(paneId);
   return entry?.threadId === threadId ? refreshEntry(entry) : Promise.resolve();
 }
-/** Task snapshot publication fence, independent of approval-response phases.
- * Lists and confirmed upserts advance it; loading/errors/consent do not. */
 export interface TaskReadBoundary { owner: object; revision: number }
 export function delegationTaskReadBoundary(paneId: string, threadId: string): TaskReadBoundary | undefined {
   const entry = owners.get(paneId);
@@ -157,9 +153,6 @@ export function qualifiesDelegationTaskRead(paneId: string, threadId: string, bo
   return !!current && current.owner === boundary?.owner && current.revision === boundary?.revision;
 }
 
-/** A read is qualified only in the same live owner and settled phase in which
- * it BEGAN. Phase identity changes on both start and settlement, even on error.
- * These task-wide phases survive detail closure, but not pane-owner disposal. */
 export interface ResponseReadBoundary { owner: object; phase: { pending: boolean } | undefined }
 export function delegationResponseReadBoundary(paneId: string, threadId: string, taskId: string): ResponseReadBoundary | undefined {
   const entry=owners.get(paneId);
@@ -181,8 +174,6 @@ export function beginDelegationResponse(paneId: string, threadId: string, taskId
 }
 export interface RetainedResponse { payloadIdentity: string; decision: ApprovalDecision }
 const responseKey = (taskId: string, requestId: string) => JSON.stringify([taskId, requestId]);
-/** The actual pane/thread lease owns these bounded, memory-only decisions.
- * Closing a detail does not release them; disposing the pane owner does. */
 export function retainedDelegationResponse(paneId: string, threadId: string, taskId: string, requestId: string): RetainedResponse | undefined {
   const entry=owners.get(paneId);
   return entry && isCurrent(entry) && entry.threadId===threadId ? entry.responses.get(responseKey(taskId,requestId)) : undefined;
@@ -195,7 +186,7 @@ export function retainDelegationResponse(paneId: string, threadId: string, taskI
   const prior=entry.responses.get(key);
   if (prior) {
     if (prior.payloadIdentity!==payloadIdentity) throw new Error('Approval payload changed; refresh only.');
-    return; // The first exact decision stays immutable, including preclaim failure.
+    return;
   }
   if(entry.responses.size>=256 || payloadIdentity.length>65536 || JSON.stringify(decision).length>65536) throw new Error('Pane approval retention capacity reached.');
   const clone=structuredClone(decision);
@@ -203,7 +194,6 @@ export function retainDelegationResponse(paneId: string, threadId: string, taskI
   freeze(clone);
   entry.responses.set(key,Object.freeze({payloadIdentity,decision:clone}));
 }
-/** Insert a confirmed launch/action snapshot, never an invented optimistic task. */
 export function upsertDelegationTask(paneId: string, threadId: string, task: LocalTask): void {
   const entry = owners.get(paneId);
   if (!entry || !isCurrent(entry) || entry.threadId !== threadId || task.parent_thread_id !== threadId) return;

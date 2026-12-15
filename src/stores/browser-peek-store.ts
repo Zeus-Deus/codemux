@@ -20,10 +20,8 @@ let generation = 0;
 
 export const DEFAULT_PEEK_SIZE: PeekSize = { width: 440, height: 300 };
 export const MIN_PEEK_SIZE: PeekSize = { width: 360, height: 240 };
-/** Largest share of the window the peek may cover on either axis. */
 export const MAX_PEEK_FRACTION = 0.6;
 
-/** Keep a peek size readable but never larger than 60% of the window. */
 export function clampPeekSize(size: PeekSize, viewport: PeekSize): PeekSize {
   const clamp = (value: number, min: number, max: number) =>
     Math.round(Math.min(Math.max(value, min), Math.max(min, max)));
@@ -43,25 +41,13 @@ function validPeekSize(value: unknown): PeekSize {
     : DEFAULT_PEEK_SIZE;
 }
 
-/**
- * Shared transient state for browser and plugin peeks.
- *
- * One browser or plugin peek (not a per-workspace map): the peek is a
- * transient "look at this now" affordance, so at most one can be open and
- * it must not silently re-open when the user later returns to a workspace
- * where it was left open. The shell additionally closes the peek
- * whenever the active workspace changes, so switching away always dismisses
- * it. Only the user's chosen `size` is persisted; open state never is.
- */
 interface BrowserPeekState {
   openWorkspaceId: string | null;
   pluginPeek: PluginPeek | null;
   size: PeekSize;
   isOpen: (workspaceId: string) => boolean;
   open: (workspaceId: string) => void;
-  /** Close the peek if it is open for `workspaceId`; no-op otherwise. */
   close: (workspaceId: string) => void;
-  /** Close the peek regardless of which workspace it is open for. */
   closeAll: () => void;
   toggle: (workspaceId: string) => void;
   setSize: (size: PeekSize) => void;
@@ -114,16 +100,12 @@ export const useBrowserPeekStore = create<BrowserPeekState>()(
         setItem: (key, value) => {
           try {
             localStorage.setItem(key, value);
-          } catch {
-            /* Keep working when browser storage is unavailable. */
-          }
+          } catch {}
         },
         removeItem: (key) => {
           try {
             localStorage.removeItem(key);
-          } catch {
-            /* No storage. */
-          }
+          } catch {}
         },
       })),
       partialize: (state) => ({ size: state.size }),

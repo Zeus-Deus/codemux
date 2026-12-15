@@ -1,4 +1,3 @@
-/** Two independent workspace launches, using the real host-tool event shapes. */
 import type { AgentChatProviderKind } from "@/tauri/types";
 
 export const workspaceLaunchScenario = (search: string): boolean =>

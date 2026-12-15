@@ -24,9 +24,6 @@ export function useTerminalThemeSync() {
   useEffect(() => {
     if (!PERSISTENT_TERMINAL_CACHE_ENABLED) return;
     let cancelled = false;
-    // The theme is re-read at apply time (not captured at subscribe time) so
-    // a change that lands while the module is still loading isn't applied
-    // stale; the load itself is a one-off and cached by the module system.
     const apply = () => {
       void loadTerminalCache().then(({ applyThemeToAllTerminals }) => {
         if (cancelled) return;

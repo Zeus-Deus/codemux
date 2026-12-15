@@ -1,4 +1,3 @@
-/** Typed wrappers for the native `plugins_*` commands (src-tauri/src/plugins). */
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
@@ -50,8 +49,6 @@ export const pluginsStartupCheckpoint = (phase: "loading" | "ok") =>
   invoke<void>("plugins_startup_checkpoint", { phase });
 export const pluginsResume = () => invoke<void>("plugins_resume");
 
-// ── catalog and install ───────────────────────────────────────────────
-
 export interface CatalogPlugin {
   id: string;
   name: string;
@@ -90,7 +87,6 @@ export interface InstallPreview {
   sha: string;
   subdir: string | null;
   tier: "official" | "unverified";
-  /** The installed commit this replaces (update / reinstall). */
   replaces: string | null;
 }
 
@@ -101,15 +97,10 @@ export const pluginsInstall = (source: InstallSource, expectedSha: string, enabl
   invoke<InstallPreview>("plugins_install", { source, expectedSha, enable });
 export const pluginsRemove = (id: string) => invoke<void>("plugins_remove", { id });
 
-// ── host.chat: status and compaction ──────────────────────────────────
-
 export interface ThreadStatus {
   provider: string;
-  /** A turn, pending approval, queue dispatch or compaction is in flight. */
   busy: boolean;
-  /** Follow-ups waiting behind it; null when the provider can't tell. */
   queued: number | null;
-  /** A requested compaction is running. */
   compacting: boolean;
   status: "starting" | "ready" | "running" | "waiting_approval" | "error" | "closed";
 }

@@ -17,7 +17,6 @@ import {
   __resetSidebarInboxStoreForTests,
 } from "./sidebar-inbox-store";
 
-/** The persisted blob shape, as the tests read it back out of the mock. */
 interface PersistedBlob {
   settled: { id: string; at: number; workEndedAt?: number }[];
   snoozed: { id: string; at: number; until: number }[];
@@ -76,7 +75,7 @@ describe("sidebar-inbox-store", () => {
     const store = useSidebarInboxStore.getState();
     store.settle("ws-1");
     useSidebarInboxStore.getState().settle("ws-2");
-    useSidebarInboxStore.getState().settle("ws-1"); // duplicate — no-op
+    useSidebarInboxStore.getState().settle("ws-1");
 
     const settled = useSidebarInboxStore.getState().settled;
     expect(settled.map((e) => e.id)).toEqual(["ws-2", "ws-1"]);
@@ -104,7 +103,6 @@ describe("sidebar-inbox-store", () => {
     ).toEqual(["ws-2"]);
     expect(mockDbSetUiState).toHaveBeenCalledTimes(1);
 
-    // Unknown id, no pin to clear — no state change, no persist.
     mockDbSetUiState.mockClear();
     useSidebarInboxStore.getState().unsettle("ws-404", "activity");
     expect(mockDbSetUiState).not.toHaveBeenCalled();
@@ -121,7 +119,6 @@ describe("sidebar-inbox-store", () => {
     ).toEqual(["ws-1"]);
     expect(mockDbSetUiState).toHaveBeenCalledTimes(1);
 
-    // Nothing to prune → no persist.
     mockDbSetUiState.mockClear();
     useSidebarInboxStore.getState().prune(new Set(["ws-1"]));
     expect(mockDbSetUiState).not.toHaveBeenCalled();
@@ -138,19 +135,16 @@ describe("sidebar-inbox-store", () => {
   it("unsettle('user') pins keep-active; settle() and unsettle('activity') clear it", () => {
     const store = useSidebarInboxStore.getState();
     store.settle("ws-1");
-    // User un-settles → keep-active pin set, entry removed.
     useSidebarInboxStore.getState().unsettle("ws-1", "user");
     expect(useSidebarInboxStore.getState().keepActive).toEqual({ "ws-1": true });
     expect(useSidebarInboxStore.getState().settled).toEqual([]);
 
-    // Explicit settle ends the pin.
     useSidebarInboxStore.getState().settle("ws-1");
     expect(useSidebarInboxStore.getState().keepActive).toEqual({});
     expect(
       useSidebarInboxStore.getState().settled.map((e) => e.id),
     ).toEqual(["ws-1"]);
 
-    // Pin again, then an activity un-settle clears it.
     useSidebarInboxStore.getState().unsettle("ws-1", "user");
     expect(useSidebarInboxStore.getState().keepActive).toEqual({ "ws-1": true });
     useSidebarInboxStore.getState().unsettle("ws-1", "activity");
@@ -162,13 +156,11 @@ describe("sidebar-inbox-store", () => {
     expect(useSidebarInboxStore.getState().activity["ws-1"]).toBe(1_000_000);
     expect(mockDbSetUiState).toHaveBeenCalledTimes(1);
 
-    // A second stamp within 60s does not move the value or persist.
     mockDbSetUiState.mockClear();
     useSidebarInboxStore.getState().noteActivity("ws-1", 1_030_000);
     expect(useSidebarInboxStore.getState().activity["ws-1"]).toBe(1_000_000);
     expect(mockDbSetUiState).not.toHaveBeenCalled();
 
-    // Past the throttle window it advances and persists.
     useSidebarInboxStore.getState().noteActivity("ws-1", 1_100_000);
     expect(useSidebarInboxStore.getState().activity["ws-1"]).toBe(1_100_000);
     expect(mockDbSetUiState).toHaveBeenCalledTimes(1);
@@ -180,7 +172,6 @@ describe("sidebar-inbox-store", () => {
     expect(useSidebarInboxStore.getState().keepActive).toEqual({ "ws-1": true });
     mockDbSetUiState.mockClear();
 
-    // Throttled stamp (within 60s) but the pin still clears + persists.
     useSidebarInboxStore
       .getState()
       .noteActivity("ws-1", 1_010_000, { clearPin: true });
@@ -194,14 +185,10 @@ describe("sidebar-inbox-store", () => {
     expect(useSidebarInboxStore.getState().keepActive).toEqual({ "ws-1": true });
     mockDbSetUiState.mockClear();
 
-    // Merely selecting a workspace (or a first-seen baseline) is not agent
-    // activity: the stamp lands, the pin survives.
     useSidebarInboxStore.getState().noteActivity("ws-1", 1_000_000);
     expect(useSidebarInboxStore.getState().activity["ws-1"]).toBe(1_000_000);
     expect(useSidebarInboxStore.getState().keepActive).toEqual({ "ws-1": true });
 
-    // An explicit clearPin: false behaves the same, and a throttled re-stamp
-    // stays a full no-op rather than dropping the pin.
     mockDbSetUiState.mockClear();
     useSidebarInboxStore
       .getState()
@@ -213,7 +200,7 @@ describe("sidebar-inbox-store", () => {
   it("prune() also drops keep-active pins and activity stamps", () => {
     useSidebarInboxStore.getState().settle("ws-1");
     useSidebarInboxStore.getState().noteActivity("ws-1", 1_000_000);
-    useSidebarInboxStore.getState().unsettle("ws-gone", "user"); // pin only
+    useSidebarInboxStore.getState().unsettle("ws-gone", "user");
     mockDbSetUiState.mockClear();
 
     useSidebarInboxStore.getState().prune(new Set(["ws-1"]));
@@ -223,7 +210,6 @@ describe("sidebar-inbox-store", () => {
     expect(s.activity).toEqual({ "ws-1": 1_000_000 });
     expect(mockDbSetUiState).toHaveBeenCalledTimes(1);
 
-    // Nothing left to prune → no persist.
     mockDbSetUiState.mockClear();
     useSidebarInboxStore.getState().prune(new Set(["ws-1"]));
     expect(mockDbSetUiState).not.toHaveBeenCalled();
@@ -235,7 +221,6 @@ describe("sidebar-inbox-store", () => {
       expect(
         resolveSettledTimestamp({ id: "a", at: 500, workEndedAt: 100 }),
       ).toBe(100);
-      // A zero work-end time is still a known time, not "unknown".
       expect(
         resolveSettledTimestamp({ id: "a", at: 500, workEndedAt: 0 }),
       ).toBe(0);
@@ -250,7 +235,6 @@ describe("sidebar-inbox-store", () => {
       const unknown = settled.find((e) => e.id === "ws-unknown");
       expect(old?.workEndedAt).toBe(111);
       expect(unknown?.workEndedAt).toBeUndefined();
-      // The unknown row still resolves to something sortable.
       expect(resolveSettledTimestamp(unknown!)).toBe(unknown!.at);
 
       expect(
@@ -277,7 +261,6 @@ describe("sidebar-inbox-store", () => {
       expect(mockDbSetUiState).toHaveBeenCalledTimes(1);
       expect(lastPersistedBlob().snoozed).toEqual([]);
 
-      // Unknown id, no pin to touch — no state change, no persist.
       mockDbSetUiState.mockClear();
       useSidebarInboxStore.getState().unsnooze("ws-404", "timer");
       expect(mockDbSetUiState).not.toHaveBeenCalled();
@@ -321,26 +304,22 @@ describe("sidebar-inbox-store", () => {
     });
 
     it("unsnooze('user') pins keep-active; 'activity' clears it; 'timer' leaves it alone", () => {
-      // Explicit wake-now behaves like unsettle("user").
       useSidebarInboxStore.getState().snooze("ws-1", 5_000);
       useSidebarInboxStore.getState().unsnooze("ws-1", "user");
       expect(useSidebarInboxStore.getState().keepActive).toEqual({ "ws-1": true });
       expect(useSidebarInboxStore.getState().snoozed).toEqual([]);
 
-      // The agent resurfacing is the signal a pin waits for.
       useSidebarInboxStore.getState().snooze("ws-1", 5_000);
       useSidebarInboxStore.getState().unsnooze("ws-1", "activity");
       expect(useSidebarInboxStore.getState().keepActive).toEqual({});
       expect(useSidebarInboxStore.getState().snoozed).toEqual([]);
 
-      // The clock expiring says nothing about the pin either way.
       useSidebarInboxStore.getState().unsettle("ws-2", "user");
       useSidebarInboxStore.getState().snooze("ws-3", 5_000);
       useSidebarInboxStore.getState().unsnooze("ws-3", "timer");
       expect(useSidebarInboxStore.getState().keepActive).toEqual({ "ws-2": true });
       expect(useSidebarInboxStore.getState().snoozed).toEqual([]);
 
-      // ...and a timer wake on an unpinned, unsnoozed id is a full no-op.
       mockDbSetUiState.mockClear();
       useSidebarInboxStore.getState().unsnooze("ws-3", "timer");
       expect(mockDbSetUiState).not.toHaveBeenCalled();
@@ -358,7 +337,6 @@ describe("sidebar-inbox-store", () => {
       expect(mockDbSetUiState).toHaveBeenCalledTimes(1);
       expect(lastPersistedBlob().snoozed.map((e) => e.id)).toEqual(["ws-1"]);
 
-      // A snooze-only change still counts as a change; nothing left → no persist.
       mockDbSetUiState.mockClear();
       useSidebarInboxStore.getState().prune(new Set(["ws-1"]));
       expect(mockDbSetUiState).not.toHaveBeenCalled();
@@ -370,7 +348,7 @@ describe("sidebar-inbox-store", () => {
           settled: [{ id: "ws-1", at: 500, workEndedAt: 100 }],
           snoozed: [
             { id: "ws-2", at: 1, until: 2 },
-            { id: "ws-3", at: 1 }, // no `until`
+            { id: "ws-3", at: 1 },
             { id: 42, at: 1, until: 2 },
             "nope",
             null,
@@ -386,7 +364,6 @@ describe("sidebar-inbox-store", () => {
     });
 
     it("load() back-compat: both older persisted shapes yield an empty snooze shelf", async () => {
-      // Oldest shape: a bare array of settled entries.
       mockDbGetUiState.mockResolvedValue(
         JSON.stringify([{ id: "ws-1", at: 500 }]),
       );
@@ -397,7 +374,6 @@ describe("sidebar-inbox-store", () => {
       expect(s.keepActive).toEqual({});
       expect(s.activity).toEqual({});
 
-      // Pre-snooze object shape: {settled, keepActive, activity}, no `snoozed`.
       __resetSidebarInboxStoreForTests();
       mockDbGetUiState.mockResolvedValue(
         JSON.stringify({
@@ -505,7 +481,6 @@ describe("inbox drag commits", () => {
     const keepActive: Record<string, true> = destination === "active" ? {} : { a: true };
     useSidebarInboxStore.setState({ settled, snoozed, keepActive, activity: { a: 100 } });
     mockSetWorkspacePinned.mockImplementation(async () => {
-      // A visit updates the observation stamp without changing lifecycle intent.
       useSidebarInboxStore.getState().noteActivity("a", 100_000);
       throw new Error("offline");
     });
@@ -568,7 +543,6 @@ describe("inbox drag commits", () => {
     useSidebarInboxStore.getState().noteActivity("a", 100);
     useSidebarInboxStore.getState().prune(new Set(["a"]));
     expect(useSidebarInboxStore.getState().keepActive).toEqual({ a: "wrapping" });
-    // Genuine activity clears even when its timestamp is inside the throttle.
     useSidebarInboxStore.getState().noteActivity("a", 101, { clearPin: true });
     expect(useSidebarInboxStore.getState().keepActive).toEqual({});
     expect(lastPersistedBlob().keepWrapping).toEqual([]);

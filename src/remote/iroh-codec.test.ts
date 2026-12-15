@@ -14,7 +14,6 @@ describe("encodeFrame", () => {
   it("lays out [kind][u32 BE len][payload]", () => {
     const framed = encodeFrame(KIND_TEXT, enc.encode("hello"));
     expect(framed[0]).toBe(KIND_TEXT);
-    // len = 5, big-endian
     expect(Array.from(framed.slice(1, 5))).toEqual([0, 0, 0, 5]);
     expect(new TextDecoder().decode(framed.slice(5))).toBe("hello");
   });
@@ -60,7 +59,7 @@ describe("FrameDecoder", () => {
   it("splits a frame arriving as a header chunk then a body chunk", () => {
     const framed = encodeFrame(KIND_BINARY, new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]));
     const dec = new FrameDecoder();
-    dec.push(framed.subarray(0, 4)); // header + first payload bytes only
+    dec.push(framed.subarray(0, 4));
     expect(dec.next()).toBeNull();
     dec.push(framed.subarray(4));
     const frame = dec.next()!;
@@ -72,12 +71,12 @@ describe("FrameDecoder", () => {
     const partial = encodeFrame(KIND_BINARY, new Uint8Array([9, 9, 9]));
     const combined = new Uint8Array(whole.length + 2);
     combined.set(whole, 0);
-    combined.set(partial.subarray(0, 2), whole.length); // only 2 bytes of the 2nd
+    combined.set(partial.subarray(0, 2), whole.length);
     const dec = new FrameDecoder();
     dec.push(combined);
     const first = dec.next()!;
     expect(new TextDecoder().decode(first.payload)).toBe("aa");
-    expect(dec.next()).toBeNull(); // second frame still incomplete
+    expect(dec.next()).toBeNull();
     dec.push(partial.subarray(2));
     const second = dec.next()!;
     expect(Array.from(second.payload)).toEqual([9, 9, 9]);
@@ -133,7 +132,7 @@ describe("FrameDecoder", () => {
 
   it("throws on an unknown kind byte", () => {
     const dec = new FrameDecoder();
-    dec.push(new Uint8Array([0x09, 0, 0, 0, 1, 0xff])); // kind 9
+    dec.push(new Uint8Array([0x09, 0, 0, 0, 1, 0xff]));
     expect(() => dec.next()).toThrowError(IrohCodecError);
     try {
       new FrameDecoder();
@@ -164,8 +163,6 @@ describe("FrameDecoder", () => {
   });
 
   it("round-trips a byte-exact PTY frame through encode + decode", () => {
-    // The [0x01][u32 ch][u64 idx][payload] PTY frame nested inside a kind-1
-    // codec frame must survive unchanged, including embedded control bytes.
     const pty = new Uint8Array([
       0x01, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 42, 0x1b, 0x5b, 0x30, 0x6d, 0x00,
     ]);

@@ -133,8 +133,6 @@ describe("typography settings", () => {
     expect(root.style.getPropertyValue("--font-size-terminal")).toBe("13px");
   });
 
-  // Pinning the root at the default would override the browser's own font
-  // scaling, which is the only text-size control the hosted client has.
   it("only pins the root font size once the interface size is customized", () => {
     const root = document.createElement("html");
 

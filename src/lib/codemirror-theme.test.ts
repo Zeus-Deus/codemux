@@ -33,7 +33,6 @@ const palette: ThemeColors = {
   color15: "#c0caf5",
 };
 
-/** Graphite Light's palette: the same ANSI shape over a white canvas. */
 const lightPalette: ThemeColors = {
   ...palette,
   accent: "#c2410c",
@@ -58,9 +57,6 @@ describe("editor selection contract", () => {
   it("keeps syntax colors on selected code instead of the app selection ink", () => {
     const line = buildEditorThemeSpec(palette)[".cm-line"] as Record<string, Record<string, string>>;
 
-    // `drawSelection()` paints its own selection layer and only resets the
-    // native highlight's background, so the editor has to opt its foreground
-    // out of the document-level `:root::selection` pair explicitly.
     expect(line["&::selection, & ::selection"]).toEqual({ color: "currentColor" });
   });
 
@@ -107,9 +103,6 @@ describe("scheme", () => {
   });
 
   it("keeps the selection off the canvas on a light palette", () => {
-    // `--accent` on a light palette is stone-50 over white — a selection
-    // painted with it is invisible, so the light branch mixes ink into the
-    // canvas instead of reaching for the surface token.
     expect(selectionOf(palette)).toBe("var(--accent)");
     const light = selectionOf(lightPalette);
     expect(light).not.toBe("var(--accent)");
@@ -148,9 +141,6 @@ describe("document selection contract", () => {
   });
 
   it("leaves text controls in the transcript with a visible native selection", () => {
-    // A textarea's editable text has no light-DOM text nodes, so the custom
-    // highlight can never paint it. Without this rule the suppression above
-    // inherits in and selecting a typed deny reason shows nothing at all.
     const textareaRule = globalsCss.match(
       /\.transcript-selection-highlight\s+\[data-slot="transcript-list"\]\s+textarea::selection[^{]*\{([^}]*)\}/,
     )?.[1] ?? "";

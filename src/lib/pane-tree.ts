@@ -13,11 +13,6 @@ export function findChatPane(
   return null;
 }
 
-/**
- * True if the tree contains at least one leaf pane (terminal,
- * browser, or agent_chat). A split whose children are all empty
- * returns false. `null` (no surface / no root) returns false.
- */
 export function hasAnyPane(root: PaneNodeSnapshot | null): boolean {
   if (!root) return false;
   if (root.kind === "split") {

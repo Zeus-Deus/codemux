@@ -23,8 +23,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-// ── Login-screen decision logic ─────────────────────────────────────
-
 describe("resolveAuthMethods / initialAuthMode", () => {
   it("offers account sign-in only when the server advertises account mode", () => {
     const on: ServerInfo = { version: "1.0.0", accountModeEnabled: true };
@@ -51,8 +49,6 @@ describe("resolveAuthMethods / initialAuthMode", () => {
   });
 });
 
-// ── /api/health probe ───────────────────────────────────────────────
-
 describe("fetchServerInfo", () => {
   it("reads version + account_mode_enabled from the health payload", async () => {
     const fetchImpl = vi.fn(async () =>
@@ -73,14 +69,11 @@ describe("fetchServerInfo", () => {
   });
 });
 
-// ── Error-code → copy mapping (non-enumerating) ─────────────────────
-
 describe("mapAccountPairError", () => {
   it("maps each server code to friendly, non-enumerating copy", () => {
     expect(mapAccountPairError(401, "account_auth_failed")).toMatch(
       /email or password is incorrect/i,
     );
-    // A wrong password and an unknown email must read the same (no enumeration).
     expect(mapAccountPairError(403, "account_mismatch")).toMatch(
       /isn't the one signed in/i,
     );
@@ -99,8 +92,6 @@ describe("mapAccountPairError", () => {
     expect(mapAccountPairError(500, null)).toMatch(/failed \(500\)/i);
   });
 });
-
-// ── pairAccount round-trip incl. pending-approval handling ──────────
 
 describe("pairAccount", () => {
   it("refuses to send credentials to an HTTP network origin", async () => {
@@ -132,7 +123,6 @@ describe("pairAccount", () => {
       sessionId: "sess-acct-1",
       sessionToken: "tok-acct-1",
     });
-    // Session persisted so a refresh doesn't re-prompt.
     expect(loadSession()).toEqual({
       sessionId: "sess-acct-1",
       sessionToken: "tok-acct-1",

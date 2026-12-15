@@ -1,13 +1,5 @@
-/**
- * Integration tests for the unified settings architecture.
- * Verifies that the synced store is the single source of truth for per-user
- * settings, and that machine-local settings in the local store are unaffected
- * by login/logout cycles.
- */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { UserSettings } from "@/tauri/types";
-
-// ── Mock Tauri commands for BOTH stores ──
 
 const mockDbGetAllSettings = vi.fn();
 const mockDbSetSetting = vi.fn();
@@ -28,9 +20,6 @@ vi.mock("@/tauri/commands", () => ({
 import { useSettingsStore } from "./settings-store";
 import { useSyncedSettingsStore, DEFAULT_SETTINGS } from "./synced-settings-store";
 
-// ── Helpers ──
-
-/** Full non-default settings covering every per-user field. */
 const FULL_CUSTOM: UserSettings = {
   appearance: { theme: "dark", shell_font: "Fira Code", terminal_font_size: 20, show_resource_monitor: true },
   editor: { default_ide: "cursor" },
@@ -45,8 +34,6 @@ const FULL_CUSTOM: UserSettings = {
   browser: { default_viewport: null },
 };
 
-// ── Setup ──
-
 beforeEach(() => {
   useSettingsStore.setState({ loaded: false, settings: {} });
   useSyncedSettingsStore.setState({
@@ -58,23 +45,16 @@ beforeEach(() => {
   mockDbSetSetting.mockResolvedValue(undefined);
 });
 
-// ── Tests ──
-// Per-user load/replace/isolation and the SETTINGS_DEFAULTS key split are
-// covered in synced-settings-store.test.ts and settings-store.test.ts; this
-// file pins only the cross-store boundary.
-
 describe("settings single-store integration", () => {
   it("machine-local settings are unaffected by a login/logout cycle", async () => {
     useSettingsStore.getState().set("terminal.color_theme", "system");
     useSettingsStore.getState().set("terminal.font_family", "Fira Code");
     useSettingsStore.getState().set("ai_commit_message_enabled", "false");
 
-    // Login replaces every per-user field from the server.
     mockGetSyncedSettings.mockResolvedValue({ settings: FULL_CUSTOM, synced: true });
     await useSyncedSettingsStore.getState().loadSettings();
     expect(useSyncedSettingsStore.getState().settings).toEqual(FULL_CUSTOM);
 
-    // Logout
     useSyncedSettingsStore.getState().replaceSessionSettings(DEFAULT_SETTINGS);
 
     expect(useSettingsStore.getState().get("terminal.color_theme")).toBe("system");

@@ -3,7 +3,6 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { renderHook, act } from "@testing-library/react";
 import type { AppStateSnapshot, WorkspaceSnapshot } from "@/tauri/types";
 
-// ── Mock Tauri commands ──
 vi.mock("@/tauri/commands", () => ({
   pickFolderDialog: vi.fn(),
   checkIsGitRepo: vi.fn().mockResolvedValue(true),
@@ -70,9 +69,6 @@ function makeWs(id: string): WorkspaceSnapshot {
 }
 
 function makeAppState(workspaces: WorkspaceSnapshot[]): AppStateSnapshot {
-  // The gate only reads `workspaces.length`. Stub the rest with empty
-  // defaults so the shape satisfies AppStateSnapshot without pulling in
-  // fixtures for fields the gate doesn't care about.
   return {
     schema_version: 1,
     active_workspace_id: workspaces[0]?.workspace_id ?? "",
@@ -94,16 +90,11 @@ beforeEach(() => {
   mockCreateEmptyWorkspace.mockResolvedValue("ws-new");
   mockActivateWorkspace.mockResolvedValue(undefined);
 
-  // Reset both stores to a pristine state.
   useAppStore.setState({ appState: null });
   useUIStore.setState({
     onboardingProjectDir: null,
     hasSeenOnboarding: false,
   });
-  // The legacy first-project onboarding wizard only fires when the
-  // Agent Chat GUI is off (see `shouldUseLegacyOnboarding`). The flags
-  // store now boots ON to match the backend default, so pin the CLI
-  // opt-out state these cases are about.
   useFeatureFlags.setState({
     enableAgentChat: false,
     enableLazyWorkspaceCreation: false,
@@ -125,10 +116,6 @@ describe("useProjectActions — onboarding trigger gate", () => {
     },
   };
 
-  // The wizard fires only for truly first-time users: no workspaces, never
-  // dismissed (`hasSeenOnboarding` — the re-trap fix), and not on the Agent
-  // Chat path (both flags on), where useEnsureDraftWhenEmpty spawns a chat
-  // pane instead.
   const cases = [
     { name: "workspaces empty AND not seen", workspaces: 0, seen: false, agentChat: false, lazy: false, fires: true },
     { name: "hasSeenOnboarding is true", workspaces: 0, seen: true, agentChat: false, lazy: false, fires: false },
@@ -154,7 +141,6 @@ describe("useProjectActions — onboarding trigger gate", () => {
     });
 
     expect(useUIStore.getState().onboardingProjectDir).toBe(fires ? folder : null);
-    // The workspace is created either way — the gate only suppresses the wizard.
     expect(mockCreateEmptyWorkspace).toHaveBeenCalledWith(folder);
     expect(mockActivateWorkspace).toHaveBeenCalledWith("ws-new");
   });
@@ -173,26 +159,21 @@ describe("useProjectActions — onboarding trigger gate", () => {
 
   describe("integration — the full re-trap scenario", () => {
     it("second openProject after skip does not re-arm onboarding", async () => {
-      // Scenario: truly first-time user opens project #1, skips onboarding,
-      // closes all workspaces, opens project #2. Onboarding must not re-fire.
       mockPickFolderDialog.mockResolvedValueOnce("/home/user/p1");
       useAppStore.setState({ appState: makeAppState([]) });
 
       const { result } = renderHook(() => useProjectActions());
 
-      // First open triggers onboarding.
       await act(async () => {
         await result.current.openProject();
       });
       expect(useUIStore.getState().onboardingProjectDir).toBe("/home/user/p1");
 
-      // User clicks skip → setOnboardingProjectDir(null) → flag flips true.
       act(() => {
         useUIStore.getState().setOnboardingProjectDir(null);
       });
       expect(useUIStore.getState().hasSeenOnboarding).toBe(true);
 
-      // User closes all workspaces (simulate empty list again).
       useAppStore.setState({ appState: makeAppState([]) });
 
       // Second openProject MUST NOT re-trigger onboarding.
@@ -233,8 +214,6 @@ describe("createProjectFlow", () => {
   it("opens on a focused chat draft holding the description, without sending it", async () => {
     vi.mocked(createEmptyRepo).mockResolvedValue("/home/user/Projects/habits");
     useAppStore.setState({ appState: makeAppState([makeWs("ws-existing")]) });
-    // The draft must be on screen before the workspace is activated, or the
-    // empty-workspace hook launches a second, blank chat there.
     let activeDraftAtActivation: string | null = "unset";
     mockActivateWorkspace.mockImplementation(async () => {
       activeDraftAtActivation = useChatDraftStore.getState().activeDraftId;

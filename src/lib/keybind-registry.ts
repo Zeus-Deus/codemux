@@ -39,7 +39,6 @@ export interface KeybindEntry {
 }
 
 export const KEYBIND_REGISTRY: readonly KeybindEntry[] = [
-  // ── General ──
   { id: "commandPalette", label: "Command palette", category: "general", defaultKeys: "Ctrl+K" },
   { id: "toggleSidebar", label: "Toggle sidebar", category: "general", defaultKeys: "Ctrl+B" },
   { id: "toggleSidebarView", label: "Switch sidebar view", category: "general", defaultKeys: "Ctrl+Shift+L", description: "Flip the sidebar between Activity (the inbox) and Projects (grouped by project)" },
@@ -58,22 +57,16 @@ export const KEYBIND_REGISTRY: readonly KeybindEntry[] = [
   // Kept in sync with `RECOVERY_SHORTCUT` in src-tauri/src/webview_recovery.rs.
   { id: "reloadInterface", label: "Reload interface", category: "general", defaultKeys: "Ctrl+Alt+R", description: "Recovers a blank or frozen window. Terminals and agents keep running. From a shell: codemux reload-ui", native: true },
 
-  // ── Search ──
   { id: "fileSearch", label: "Find file by name", category: "search", defaultKeys: "Ctrl+Shift+P" },
   { id: "contentSearch", label: "Search in files", category: "search", defaultKeys: "Ctrl+Shift+F" },
 
-  // ── Workspaces ──
   { id: "newAgent", label: "New agent", category: "workspaces", defaultKeys: "Ctrl+N", description: "New chat in home directory, or the New Workspace dialog (same as the sidebar's New agent button)" },
   { id: "openLauncher", label: "Launch an agent", category: "workspaces", defaultKeys: "Ctrl+Shift+A", description: "Open the title bar's + launcher (agents, terminal, browser)" },
   { id: "newWorkspaceInProject", label: "New workspace in current project", category: "workspaces", defaultKeys: "Ctrl+Shift+N", description: "Quick-create a workspace/agent in the active workspace's project" },
   { id: "nextWorkspace", label: "Next workspace", category: "workspaces", defaultKeys: "Ctrl+]" },
   { id: "prevWorkspace", label: "Previous workspace", category: "workspaces", defaultKeys: "Ctrl+[" },
   { id: "runDevCommand", label: "Run dev command", category: "workspaces", defaultKeys: "Ctrl+Shift+G" },
-  // `non-terminal`: F2 is a live key inside curses apps (htop, mc, nano), so a
-  // focused pty keeps it and only the rest of the app renames on F2.
   { id: "renameWorkspace", label: "Rename active workspace", category: "workspaces", defaultKeys: "F2", when: "non-terminal" },
-  // Jump straight to the Nth visible sidebar-inbox card. Alt (not Ctrl) because
-  // Ctrl+1..9 are the terminal tab switches above.
   { id: "workspaceJump1", label: "Jump to workspace 1", category: "workspaces", defaultKeys: "Alt+1" },
   { id: "workspaceJump2", label: "Jump to workspace 2", category: "workspaces", defaultKeys: "Alt+2" },
   { id: "workspaceJump3", label: "Jump to workspace 3", category: "workspaces", defaultKeys: "Alt+3" },
@@ -85,10 +78,7 @@ export const KEYBIND_REGISTRY: readonly KeybindEntry[] = [
   { id: "workspaceJump9", label: "Jump to workspace 9", category: "workspaces", defaultKeys: "Alt+9" },
   { id: "jumpToNeedsYou", label: "Jump to a workspace that needs you", category: "workspaces", defaultKeys: "Ctrl+Shift+J", description: "Cycles through workspaces waiting on you, longest-waiting first" },
 
-  // ── Tabs ──
   { id: "newTab", label: "New terminal tab", category: "tabs", defaultKeys: "Ctrl+T" },
-  // `non-terminal`: Ctrl+W is delete-word in every shell, so a focused pty
-  // keeps it; the rest of the app still closes the tab on it.
   { id: "closeTab", label: "Close tab", category: "tabs", defaultKeys: "Ctrl+W", when: "non-terminal" },
   { id: "reopenClosedTab", label: "Reopen closed chat", category: "tabs", defaultKeys: "Ctrl+Shift+T", description: "Bring back the last agent chat you closed, with its transcript" },
   { id: "switchTab1", label: "Switch to tab 1", category: "tabs", defaultKeys: "Ctrl+1" },
@@ -100,12 +90,9 @@ export const KEYBIND_REGISTRY: readonly KeybindEntry[] = [
   { id: "switchTab7", label: "Switch to tab 7", category: "tabs", defaultKeys: "Ctrl+7" },
   { id: "switchTab8", label: "Switch to tab 8", category: "tabs", defaultKeys: "Ctrl+8" },
   { id: "switchTab9", label: "Switch to tab 9", category: "tabs", defaultKeys: "Ctrl+9" },
-  // Ctrl+PageDown/PageUp, the browser and editor convention, rather than
-  // Ctrl+Tab, which stays with the programs running in a terminal.
   { id: "nextTab", label: "Next tab", category: "tabs", defaultKeys: "Ctrl+PageDown" },
   { id: "prevTab", label: "Previous tab", category: "tabs", defaultKeys: "Ctrl+PageUp" },
 
-  // ── Panes ──
   { id: "splitPaneRight", label: "Split pane right", category: "panes", defaultKeys: "Ctrl+Shift+D" },
   { id: "splitPaneDown", label: "Split pane down", category: "panes", defaultKeys: "Ctrl+Shift+E" },
   { id: "closePane", label: "Close pane", category: "panes", defaultKeys: "Ctrl+Shift+W" },
@@ -115,13 +102,11 @@ export const KEYBIND_REGISTRY: readonly KeybindEntry[] = [
   { id: "focusPaneDown", label: "Focus pane below", category: "panes", defaultKeys: "Alt+Shift+ArrowDown" },
   { id: "togglePaneZoom", label: "Zoom pane", category: "panes", defaultKeys: "Ctrl+Shift+Enter", description: "Show only the active pane at full size. Press again to bring the split back" },
 
-  // ── Chat ──
   { id: "interruptAgent", label: "Stop the agent", category: "chat", defaultKeys: "Escape", when: "composer", description: "From the chat composer while the agent works. Ctrl+C in an empty composer stops it too" },
   { id: "sideQuestion", label: "Ask a side question", category: "chat", defaultKeys: "Ctrl+;", when: "composer", description: "Start a /btw question in the chat composer. It uses the chat's context, answers in the right panel and adds nothing to the chat" },
   { id: "steerNextQueued", label: "Steer with the next queued message", category: "chat", defaultKeys: "Ctrl+Alt+Enter", when: "composer", description: "Guide the running task with the first queued message, without stopping it. Only for agents that can be steered" },
   { id: "editLastQueued", label: "Edit the last queued message", category: "chat", defaultKeys: "Alt+ArrowUp", when: "composer", description: "Load the newest queued message into the composer. Sending saves the edit; Escape keeps the original" },
 
-  // ── Terminal (handled inside xterm) ──
   { id: "copySelection", label: "Copy selection", category: "terminal", defaultKeys: "Ctrl+Shift+C", when: "terminal" },
   { id: "pasteTerminal", label: "Paste", category: "terminal", defaultKeys: "Ctrl+Shift+V", when: "terminal" },
   { id: "backwardKillWord", label: "Backward kill word", category: "terminal", defaultKeys: "Ctrl+Backspace", when: "terminal" },
@@ -130,11 +115,6 @@ export const KEYBIND_REGISTRY: readonly KeybindEntry[] = [
 
 const registryById = new Map(KEYBIND_REGISTRY.map((e) => [e.id, e]));
 
-/**
- * Extra entries appended after the core list (plugin keybinds). The provider
- * returns the same array until its entries change, so with no plugin
- * keybinds `allKeybindEntries()` is `KEYBIND_REGISTRY` itself.
- */
 let extraEntries: () => readonly KeybindEntry[] = () => [];
 let lastExtra: readonly KeybindEntry[] | null = null;
 let lastAll: readonly KeybindEntry[] = KEYBIND_REGISTRY;
@@ -156,11 +136,6 @@ export function getRegistryEntry(id: string): KeybindEntry | undefined {
   return registryById.get(id) ?? extraEntries().find((e) => e.id === id);
 }
 
-/**
- * The native entry that owns `combo`, if any. Compares parsed combos so the
- * modifier order doesn't matter: recorded combos come out as "Alt+Ctrl+R"
- * while the registry spells the native one "Ctrl+Alt+R".
- */
 export function getNativeEntryForCombo(combo: string): KeybindEntry | undefined {
   if (!combo) return undefined;
   const target = parseKeyCombo(combo);
@@ -176,7 +151,6 @@ export function getNativeEntryForCombo(combo: string): KeybindEntry | undefined 
   });
 }
 
-/** All categories in display order */
 export const KEYBIND_CATEGORIES: readonly KeybindCategory[] = [
   "general",
   "search",
@@ -187,7 +161,6 @@ export const KEYBIND_CATEGORIES: readonly KeybindCategory[] = [
   "terminal",
 ];
 
-/** Human-readable category labels */
 export const CATEGORY_LABELS: Record<KeybindCategory, string> = {
   general: "General",
   search: "Search",

@@ -31,7 +31,6 @@ interface ProviderCommandsEntry {
 }
 
 interface ProviderCommandsState {
-  /** Provider + directory + optional ACP conversation. */
   entries: Record<string, ProviderCommandsEntry>;
   generation: number;
 
@@ -41,7 +40,6 @@ interface ProviderCommandsState {
     force?: boolean,
     threadId?: string | null,
   ) => Promise<void>;
-  /** Drop every cached entry. Next `loadCommands` refetches. */
   invalidate: () => void;
 }
 
@@ -52,15 +50,6 @@ const EMPTY_ENTRY: ProviderCommandsEntry = {
   error: null,
 };
 
-/**
- * Whether this provider's catalogue is pushed by a live agent session.
- *
- * For these providers an empty answer only means "no session has published
- * yet", not "there are no commands", so it must not be memoised as final —
- * otherwise the first read, taken before the session starts, hides the real
- * catalogue for the rest of the app's lifetime. Re-reading is cheap: the
- * backend answers from its in-memory snapshot without spawning anything.
- */
 export function catalogueFollowsSession(
   provider: AgentChatProviderKind,
 ): boolean {
@@ -85,7 +74,6 @@ export const useProviderCommandsStore = create<ProviderCommandsState>()(
     generation: 0,
 
     loadCommands: async (provider, cwd, force = false, threadId = null) => {
-      // Home uses the backend's home directory, just like skill discovery.
       const key = commandsKey(provider, cwd, threadId);
       const entry = get().entries[key] ?? EMPTY_ENTRY;
 
@@ -137,8 +125,6 @@ export const useProviderCommandsStore = create<ProviderCommandsState>()(
   }),
 );
 
-/** Selector factory: the entry for a provider + cwd pair, or the
- *  stable empty entry when nothing has been fetched yet. */
 export const selectProviderCommands =
   (provider: AgentChatProviderKind, cwd: string | null, threadId: string | null = null) =>
   (s: ProviderCommandsState): ProviderCommandsEntry => {

@@ -14,11 +14,6 @@ const rect = (left: number, top: number, right: number, bottom: number): PaneRec
   bottom,
 });
 
-// ┌──────┬──────┐
-// │  tl  │  tr  │
-// ├──────┼──────┤
-// │  bl  │  br  │
-// └──────┴──────┘   (1px gaps between panes)
 const grid = {
   tl: rect(0, 0, 100, 100),
   tr: rect(101, 0, 200, 100),
@@ -52,7 +47,6 @@ describe("findPaneInDirection", () => {
   });
 
   it("picks the neighbour sharing more of the active pane's height", () => {
-    // A tall left pane beside a right column split 30/70.
     const panes = [
       { id: "small", rect: rect(101, 0, 200, 60) },
       { id: "large", rect: rect(101, 61, 200, 200) },

@@ -76,8 +76,6 @@ describe("collectTranscriptSelectionRanges", () => {
 
     const pieces = collectTranscriptSelectionRanges(selection);
 
-    // The space between the two <em>s is prose and paints; the newline the
-    // markup puts between the two block paragraphs is scaffolding and does not.
     expect(pieces.map((range) => range.toString())).toEqual([
       "alpha",
       " ",
@@ -130,9 +128,6 @@ describe("collectTranscriptSelectionRanges", () => {
   });
 
   it("sees through selection-text wrappers when trimming structural edges", () => {
-    // Assistant markdown wraps each prose text node in its own span, so a
-    // soft-wrapped line next to emphasis has no siblings of its own. The
-    // trailing newline is still the collapsed space before "omega".
     document.body.innerHTML = `
       <div data-slot="transcript-list">
         <p id="prose" style="user-select: text"><span ${CHAT_SELECTION_TEXT_ATTRIBUTE}>alpha\n</span><em><span ${CHAT_SELECTION_TEXT_ATTRIBUTE}>omega</span></em></p>
@@ -265,8 +260,6 @@ describe("useTranscriptSelectionHighlight", () => {
       ),
     );
 
-    // A row scrolling back into view brings text nodes no existing range
-    // covers. Nothing touches the selection, so `selectionchange` never fires.
     const row = document.createElement("div");
     row.style.userSelect = "text";
     row.textContent = "middle";

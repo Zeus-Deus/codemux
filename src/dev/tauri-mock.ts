@@ -13,40 +13,6 @@ import type {
   ProjectScripts,
 } from "@/tauri/types";
 import { randomUUID } from "@/lib/uuid";
-/**
- * Dev-only Tauri runtime shim.
- *
- * Loaded EXCLUSIVELY by `main.tsx` under `npm run dev` (Vite serving the
- * frontend at localhost:1420 with no desktop window) when no real Tauri
- * runtime is present. The dual guard in `main.tsx`:
- *
- *     if (import.meta.env.DEV && !("__TAURI_INTERNALS__" in window)) {
- *       await import("./dev/tauri-mock");
- *     }
- *
- * guarantees two things:
- *   1. `import.meta.env.DEV` is statically `false` in production, so
- *      Rollup drops this dynamic-import branch entirely — `grep -r
- *      "tauri-mock" dist/` is empty after `npm run build`.
- *   2. The runtime `__TAURI_INTERNALS__` check keeps the shim dormant
- *      under `npm run tauri:dev`, where the real desktop WebView already
- *      injected `window.__TAURI_INTERNALS__`. So real-IPC behavior is
- *      byte-identical to today.
- *
- * How it works: every `@tauri-apps/api` surface — `invoke()`, the event
- * system (`listen`/`emit`/`once`), the window/app plugins, and the
- * `plugin-opener` / `plugin-updater` / `plugin-process` wrappers —
- * ultimately funnels through `window.__TAURI_INTERNALS__`.
- * We install a faithful enough `__TAURI_INTERNALS__` (plus the event
- * plugin internals) so the unmodified `@tauri-apps/api` code routes
- * every call into the command router below. No module aliasing needed.
- *
- * The command surface was enumerated once at implementation time (see
- * issue #40 §2). Boot-critical reads return hand-curated fixtures;
- * mutators update the in-memory `AppStateSnapshot` and re-emit
- * `app-state-changed` so the UI reflects the change; everything else
- * falls through to a logged, shape-safe default.
- */
 import { workspaceLaunchScenario, streamWorkspaceLaunch, type MockWorkspaceLaunch } from "./workspace-launch-mock";
 import { toolResultStatus } from "@/lib/agent-chat/codex-tool-outcome";
 import { extractToolResultImages, toolResultImagePointers, withoutToolResultImages } from "@/lib/agent-chat/tool-result-images";
@@ -188,20 +154,13 @@ console.log(
   "— Tauri IPC is mocked. Run `npm run tauri:dev` for real IPC.",
 );
 
-// ── Mutable seed state ──────────────────────────────────────────────
-
 let appState: AppStateSnapshot = createSeedAppState();
-// Synthetic, browser-only histories: never reads native provider files.
 const serviceTierFixture = new URLSearchParams(window.location.search).get("fixture") === "service-tiers";
 const sessionImportFixture = new URLSearchParams(window.location.search).get("fixture") === "session-import";
-// The CLI's own Codex sign-in is signed out; extra accounts sign in on their own.
 const codexCliSignedOutFixture = new URLSearchParams(window.location.search).get("fixture") === "codex-cli-signed-out";
 if (sessionImportFixture) {
   appState = { ...appState, workspaces: [], active_workspace_id: "", archived_workspaces: [], pane_statuses: {} };
 }
-// `?fixture=many-projects`: a long history of projects whose work is all
-// settled — one touched yesterday, the rest weeks ago — for the Projects
-// view's "N more projects" footer and Settled shelf.
 const MANY_PROJECTS_SETTLED: { id: string; at: number }[] = [];
 if (new URLSearchParams(window.location.search).get("fixture") === "many-projects") {
   const template = appState.workspaces[0];
@@ -244,8 +203,6 @@ const MOCK_RECENT_PROJECTS = [
   { path: `${MOCK_HOME_DIR}/code/api-gateway`, name: "api-gateway", last_opened_at: "2026-09-29T11:05:00Z" },
 ];
 seedEnvironmentsFromSearch(window.location.search);
-// `?mockScenario=delegation…`: the seeded chat starts empty, as a Claude chat
-// in Full access, and plays the delegation flow once its channel attaches.
 const delegationScenario = delegationScenarioFromSearch(window.location.search);
 let delegationScenarioStarted = false;
 const workspaceScenario = workspaceLaunchScenario(window.location.search);
@@ -282,8 +239,6 @@ const mockLocalSessions: LocalChatSession[] = [
 ];
 const mockImportedRecords = new Map<string, AgentChatSessionRecord>();
 const mockImportedPayloads = new Map<string, string[]>();
-// Chat forks made in this session: the fork's session row, its copied
-// transcript, and where it came from.
 const mockForkRecords = new Map<string, AgentChatSessionRecord>();
 const mockForkPayloads = new Map<string, string[]>();
 const mockForkOrigins = new Map<string, ChatForkOrigin>();
@@ -342,9 +297,6 @@ function firstLeafPaneId(node: PaneNodeSnapshot): string | null {
   return null;
 }
 
-/** Begin the fixture's sustained state-delta stream after the initial snapshot
- * has been requested. Starting earlier would manufacture a revision gap before
- * the renderer has a baseline. */
 function startStressDeltaDriver(): void {
   const fixture = getStressFixture();
   if (!fixture || fixture.deltasPerSec <= 0 || stressDeltaTimer !== null) return;
@@ -364,10 +316,6 @@ function startStressDeltaDriver(): void {
   }, periodMs);
 }
 
-// ── Changes pane mock state ──
-//
-// The dirty checkout's status, copied so Stage and Unstage in the Changes
-// pane move rows between sections for the session.
 const mockDirtyFiles: typeof MOCK_CREATE_PR_DIRTY = structuredClone(MOCK_CREATE_PR_DIRTY);
 
 function setMockStaged(path: unknown, files: unknown, staged: boolean): void {
@@ -379,8 +327,6 @@ function setMockStaged(path: unknown, files: unknown, staged: boolean): void {
   }
 }
 
-/** Two hunks and one long line, so hunk navigation and soft wrap have
- *  something to act on. */
 function mockFileDiff(file: string): string {
   return [
     `diff --git a/${file} b/${file}`,
@@ -411,23 +357,15 @@ function mockFileDiff(file: string): string {
   ].join("\n");
 }
 
-// ── Pull request mock state ──
-//
-// The fixture map is the seed; this is the copy the mutators write to,
-// so merging or editing a PR in the browser sticks for the session
-// without the fixture module ever being touched.
 const mutablePrs: Record<number, PullRequestInfo> = structuredClone(MOCK_PULL_REQUESTS);
 const mutablePrReviews: Record<number, ReviewComment[]> = {};
-/** Inline comments posted during the session, on top of the fixture. */
 const mutablePrInline: Record<number, InlineReviewComment[]> = {};
-/** PRs whose branch has been rewritten by `__codemuxMockForcePush`. */
 const forcePushedPrs = new Set<number>();
 
 function mutablePr(number: number): PullRequestInfo | undefined {
   return mutablePrs[number];
 }
 
-/** Threads mutate here (reply, resolve) the way they would host-side. */
 const mutablePrThreads: Record<number, PrReviewThread[]> = {};
 
 function threadsFor(number: number): PrReviewThread[] {
@@ -436,11 +374,8 @@ function threadsFor(number: number): PrReviewThread[] {
   ));
 }
 
-/** Whether the seeded reply always fails — see `__codemuxMockThreadReplyFail`. */
 let mockThreadReplyFails = false;
 
-/** How long a reply takes. Long enough to see the in-flight state by
- *  default; `__codemuxMockThreadReplyDelay` stretches it further. */
 let mockThreadReplyDelayMs = 400;
 
 function withThreadOps(operations: ProviderOperations): ProviderOperations {
@@ -448,8 +383,6 @@ function withThreadOps(operations: ProviderOperations): ProviderOperations {
   return { ...operations, thread_reply: false, thread_resolve: false };
 }
 
-/** The seeded host for a checkout or project root, resolved the way
- *  `check_provider_auth` resolves it. */
 function providerKindAt(path: string): string {
   const workspace = appState.workspaces.find(
     (w) => w.cwd === path || w.project_root === path,
@@ -457,17 +390,6 @@ function providerKindAt(path: string): string {
   return workspace?.provider_kind ?? "github";
 }
 
-/**
- * The refusal the real command layer raises for an operation the host's
- * adapter never declared — `check_operation` in `commands/github.rs`,
- * word for word.
- *
- * The mock has to raise it too. A host whose rows appear here but are
- * refused in production is not a fixture of the app; it is a demo of a
- * different product, and the divergence only ever surfaces as a bug
- * report about a page that "worked in dev". Returned rather than thrown
- * so a handler can gate on it in one line.
- */
 function undeclaredRefusal(
   path: string,
   op: keyof ProviderOperations,
@@ -483,7 +405,6 @@ function undeclaredRefusal(
   );
 }
 
-/** `ProviderKind::display_name` in `git_provider/detect.rs`. */
 const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
   github: "GitHub",
   gitlab: "GitLab",
@@ -495,8 +416,6 @@ function inlineCommentsFor(number: number): InlineReviewComment[] {
   return (mutablePrInline[number] ??= [...(MOCK_PR_INLINE_COMMENTS[number] ?? [])]);
 }
 
-/** The diff the Code tab gets: the rewritten one once a force-push has
- *  been simulated for this PR. */
 function prDiffFor(number: number, full: boolean): string {
   const entry = MOCK_PR_DIFFS[number];
   if (!entry) return "";
@@ -504,22 +423,16 @@ function prDiffFor(number: number, full: boolean): string {
   return forcePushedPrs.has(number) ? (entry.afterForcePush ?? entry.full) : entry.full;
 }
 
-/** Pull requests opened through the form this session, by checkout path. */
 const createdPrPaths: Record<string, number> = {};
 
-/** Numbers for pull requests created during the session. Deliberately
- *  above every seeded number so nothing can collide. */
 let nextMockPrNumber = 900;
 
-/** The PR for a checkout path, via the seeded path→number map. */
 function prForPath(path: unknown): PullRequestInfo | undefined {
   const key = String(path ?? "");
   const number = createdPrPaths[key] ?? MOCK_PR_PATH_TO_NUMBER[key];
   return number == null ? undefined : mutablePrs[number];
 }
 
-/** The CI rollup the backend reduces host-side, reproduced here from
- *  the same seeded checks the detail column renders. */
 function rollupOf(number: number): string {
   const checks = MOCK_PR_CHECKS[number] ?? [];
   if (checks.length === 0) return "none";
@@ -528,28 +441,10 @@ function rollupOf(number: number): string {
   return "passing";
 }
 
-/**
- * Session overrides for the two things a pull-request toast watches.
- *
- * Written by `__codemuxMockReviewRequest` / `__codemuxMockCiFail` so the
- * two toasts can be fired on demand rather than waited for: both are
- * *transitions*, so nothing seeded as already-failing could ever raise
- * one.
- */
 const reviewRequestOverrides: Record<number, string[]> = {};
 const checksRollupOverrides: Record<number, string> = {};
-/** The per-check list behind a forced rollup, so the toast can name the
- *  check that failed and [Fix] can hand an agent something specific. */
 const checksDetailOverrides: Record<number, CheckInfo[]> = {};
 
-/**
- * One overview row, derived from the PR the detail column will open.
- *
- * `carriesChecks` mirrors the real split: the gh path answers `null` and
- * pays for a second call, while the glab path reads the pipeline off the
- * merge request list it already fetched and answers in one. Both are
- * exercised in dev because the mock's roots include both products.
- */
 function overviewItem(number: number) {
   const pr = mutablePrs[number];
   if (!pr) return null;
@@ -559,13 +454,9 @@ function overviewItem(number: number) {
     author: pr.author ?? "",
     head_branch: pr.head_branch,
     is_draft: pr.is_draft,
-    // Neither product serves line counts on a list call: gh is asked for
-    // them by the stats half, and GitLab would charge a diff-stat
-    // request per row, so its rows never get them at all.
     additions: null,
     deletions: null,
     review_decision: pr.review_decision,
-    // Never measured on the list call, by either product.
     checks: null,
     review_requested_from:
       reviewRequestOverrides[number] ?? MOCK_PR_REVIEW_REQUESTS[number] ?? [],
@@ -579,21 +470,6 @@ function overviewRollup(number: number): string {
   return checksRollupOverrides[number] ?? rollupOf(number);
 }
 
-/**
- * How long each half of the overview takes.
- *
- * Both are shell-outs to a CLI in the real app, and a mock that answers
- * in zero milliseconds hides the two things this page was rebuilt for:
- * that the listing arrives before the checks do, and that the carried
- * paint is what stands in for the listing until it lands. 600 + 800 is
- * a plausible healthy repository and slow enough to watch.
- *
- * `window.__codemuxMockPrListDelay(ms)` / `__codemuxMockPrStatsDelay(ms)`
- * move them.
- */
-/** Both knobs survive a reload, because the thing they exist to make
- *  visible — what the very first paint looks like — only happens on
- *  one. */
 function storedDelay(key: string, fallback: number): number {
   const raw = Number(localStorage.getItem(`codemux:dev:${key}`));
   return Number.isFinite(raw) && raw >= 0 && raw > 0 ? raw : fallback;
@@ -602,25 +478,10 @@ function storedDelay(key: string, fallback: number): number {
 let PR_LIST_DELAY_MS = storedDelay("pr-list-delay", 600);
 let PR_STATS_DELAY_MS = storedDelay("pr-stats-delay", 800);
 
-/** Session switches for the strip: the whole world unreachable, or just
- *  the slow half of it. Flipped from the console, not seeded. */
 let prOverviewOutage = false;
 let prStatsOutage = false;
-/**
- * The host is reachable and refusing: the account's hourly API budget is
- * spent.
- *
- * Its own switch rather than a flavour of the outage above, because the
- * page treats it as its own thing — it stops polling instead of
- * retrying, and says when it will resume rather than offering a button
- * as the answer. Being able to see that state is the point of having it
- * here.
- */
 let prBudgetSpent = false;
 
-/** Console switches for the review gate; they survive a reload because
- *  the frontend caches a usable auth verdict for a minute. See
- *  `__codemuxMockNoRemote` and `__codemuxMockSignedOut` at the bottom. */
 function storedFlag(key: string): boolean {
   try {
     return localStorage.getItem(`codemux:dev:${key}`) === "1";
@@ -632,17 +493,11 @@ function storeFlag(key: string, on: boolean): void {
   try {
     if (on) localStorage.setItem(`codemux:dev:${key}`, "1");
     else localStorage.removeItem(`codemux:dev:${key}`);
-  } catch {
-    // Dev-only convenience; the session value still applies.
-  }
+  } catch {}
 }
-/** personal-site behaves like a repository with no remote. */
 let mockNoRemote = storedFlag("no-remote");
-/** Every supported host's CLI reports signed out. */
 let mockSignedOut = storedFlag("signed-out");
 
-/** The checkout or root at `path` belongs to the project the no-remote
- *  knob strips the remote from. */
 function mockLacksRemote(path: string): boolean {
   if (!mockNoRemote) return false;
   const siteRoot = appState.workspaces.find((w) => w.workspace_id === "ws-site-main")?.project_root;
@@ -654,19 +509,9 @@ function mockLacksRemote(path: string): boolean {
   );
 }
 
-/** Verbatim what `gh pr list` prints when the GraphQL budget is gone. */
 const RATE_LIMIT_REFUSAL =
   "GraphQL: API rate limit already exceeded for user ID 100132710.";
 
-/**
- * The expensive half of one row.
- *
- * A row nothing can answer for is *omitted* rather than reported as
- * "none": the two mean different things, and only a host that actually
- * looked may say a pull request has no checks. The listing half never
- * fills `checks` at all — neither product does, which is the whole
- * reason this second call exists.
- */
 function overviewStats(number: number) {
   const pr = mutablePrs[number];
   if (!pr) return null;
@@ -681,9 +526,6 @@ function overviewStats(number: number) {
   };
 }
 
-/** Mirror a PR state change onto every workspace carrying that PR, so
- *  the sidebar icon and the panel agree — the real backend does this
- *  through its 60s poll. */
 function syncWorkspacePrState(number: number, state: string): void {
   let mutated = false;
   for (const ws of appState.workspaces) {
@@ -695,11 +537,6 @@ function syncWorkspacePrState(number: number, state: string): void {
   if (mutated) emitAppState();
 }
 
-/** Re-emit the current snapshot so subscribers (`useAppStateInit`) pick
- *  up an in-memory mutation, mirroring the backend's `emit_app_state`. */
-/** Walk every workspace surface for the `agent_chat` pane bound to
- *  `threadId` — the mock's stand-in for the backend's thread→pane walk
- *  (`find_agent_chat_pane_id`). `null` when nothing carries the thread. */
 function findChatPaneIdForThread(threadId: string): string | null {
   const walk = (node: PaneNodeSnapshot): string | null => {
     if (node.kind === "split") {
@@ -751,7 +588,6 @@ function emitAppState(): void {
   emitEvent("app-state-changed", appState);
 }
 
-/** The surface whose tree holds `paneId`, as a leaf or a split node. */
 function findSurfaceForPane(
   paneId: unknown,
 ): { workspace: WorkspaceSnapshot; surface: SurfaceSnapshot } | null {
@@ -766,8 +602,6 @@ function findSurfaceForPane(
   return null;
 }
 
-/** Publish a new snapshot with one surface patched, keeping every other
- *  object's reference so the store sees exactly what changed. */
 function patchSurface(
   target: SurfaceSnapshot,
   patch: Partial<SurfaceSnapshot>,
@@ -788,7 +622,6 @@ function patchSurface(
   emitAppState();
 }
 
-/** `node` with the subtree rooted at `paneId` swapped for `replace(it)`. */
 function replacePaneNode(
   node: PaneNodeSnapshot,
   paneId: unknown,
@@ -802,11 +635,6 @@ function replacePaneNode(
   };
 }
 
-/** One revision counter for every mock delta (activation and the stress
- *  driver alike), because the store requires deltas to be contiguous: two
- *  independent counters would hand it the same revision twice. The mock's
- *  full snapshots stay unrevisioned (revision 0 = "always apply", baseline
- *  untouched), so they interleave with this stream without disturbing it. */
 let mockDeltaRevision = 0;
 
 function emitAppStateDelta(delta: AppStateDelta): void {
@@ -815,9 +643,6 @@ function emitAppStateDelta(delta: AppStateDelta): void {
   emitEvent("app-state-delta", payload);
 }
 
-/** Replace a workspace with an updated copy. The renderer shares structure
- *  with the snapshot it already holds, so mutating that object in place would
- *  leave the next emit looking unchanged. */
 function replaceWorkspace(
   workspaceId: string,
   update: (ws: WorkspaceSnapshot) => Partial<WorkspaceSnapshot>,
@@ -830,21 +655,16 @@ function replaceWorkspace(
   };
 }
 
-/** Every leaf pane id under `node`, in tree order. */
 function leafPaneIds(node: PaneNodeSnapshot): string[] {
   if (node.kind !== "split") return [node.pane_id];
   return node.children.flatMap(leafPaneIds);
 }
 
-/** Every leaf pane node under `node`, in tree order. */
 function leafPaneNodes(node: PaneNodeSnapshot): PaneNodeSnapshot[] {
   if (node.kind !== "split") return [node];
   return node.children.flatMap(leafPaneNodes);
 }
 
-/** The agent-chat pane node with this id, anywhere in the snapshot.
- *  Returns undefined for synthetic pane ids the fixtures never
- *  materialised (the mock's create-pane fallback mints those). */
 function findChatPaneNode(
   paneId: unknown,
 ): Extract<PaneNodeSnapshot, { kind: "agent_chat" }> | undefined {
@@ -858,20 +678,11 @@ function findChatPaneNode(
   return undefined;
 }
 
-// ── Event subsystem ─────────────────────────────────────────────────
-//
-// `@tauri-apps/api/event`'s `listen()` calls
-// `invoke("plugin:event|listen", { event, target, handler })` where
-// `handler` is an id returned by `transformCallback`. We keep the raw
-// callbacks in `callbacks`, the per-event subscription map in
-// `eventListeners`, and fan out on emit.
-
 type RawCallback = (payload: unknown) => void;
 
 const callbacks = new Map<number, { fn: RawCallback; once: boolean }>();
 let nextCallbackId = 1;
 
-// event name -> (eventId -> callbackId)
 const eventListeners = new Map<string, Map<number, number>>();
 let nextEventId = 1;
 
@@ -896,12 +707,9 @@ function unregisterListener(event: string, eventId: number): void {
   eventListeners.get(event)?.delete(eventId);
 }
 
-/** Fan a payload out to every listener subscribed to `name`. Exposed to
- *  the rest of the mock so mutators can push `app-state-changed`. */
 function emitEvent(name: string, payload: unknown): void {
   const map = eventListeners.get(name);
   if (!map) return;
-  // Snapshot entries first — a once-listener mutates the map mid-loop.
   for (const [eventId, callbackId] of [...map.entries()]) {
     const cb = callbacks.get(callbackId);
     if (!cb) continue;
@@ -917,22 +725,8 @@ function emitEvent(name: string, payload: unknown): void {
   }
 }
 
-// ── Terminal PTY output channels ────────────────────────────────────
-//
-// Each mounted TerminalPane registers a `@tauri-apps/api` `Channel` via
-// `attach_pty_output`; live PTY bytes arrive as ordered
-// `{ index, message }` frames pushed through that channel's
-// `transformCallback` dispatcher (index MUST be sequential from 0 — the
-// Channel's internal ordering buffer stalls on a gap). We keep a
-// session→channel map so (a) the mount banner and (b) the on-demand
-// flood (issue #128) can push through EVERY currently-attached pane,
-// tracking `nextIndex` per channel so ordering stays intact across both.
-
 interface MockPtyChannelEntry {
-  /** The `@tauri-apps/api` Channel object passed by the frontend. */
   channel: unknown;
-  /** Next ordered frame index for this channel (starts at 0 per attach:
-   *  a fresh Channel instance has an empty ordering buffer). */
   nextIndex: number;
 }
 
@@ -949,8 +743,6 @@ const MOCK_TERMINAL_BANNER =
   "run `npm run tauri:dev` for a real shell)\x1b[0m\r\n" +
   "  \x1b[2mtyped lines echo back; `exit [code]` ends the shell\x1b[0m\r\n$ ";
 
-/** Mirror a lifecycle change into the session record, as the backend's
- *  `update_terminal_session_status` does. */
 function setMockSessionState(
   sessionId: string,
   state: "ready" | "exited",
@@ -964,12 +756,8 @@ function setMockSessionState(
   session.exit_code = exitCode;
 }
 
-/** Typed-but-unsubmitted input per session, for the mock line echo. */
 const ptyLineBuffers = new Map<string, string>();
 
-/** A stand-in shell: echo what is typed so links and find have text to
- *  work on, and treat `exit [code]` as the shell exiting so the terminal's
- *  exited state and Restart are reachable without a PTY. */
 function mockShellInput(sessionId: string, data: string): void {
   const entry = ptyChannels.get(sessionId);
   let line = ptyLineBuffers.get(sessionId) ?? "";
@@ -1008,10 +796,6 @@ function mockShellInput(sessionId: string, data: string): void {
   if (entry && echo) ptyChannelPush(entry, echo);
 }
 
-// ── MCP fixtures (Settings → MCP Servers) ──
-
-/** Discovered server configs across provider scopes. Mirrors
- *  `McpServerConfig` on the Rust side. */
 const MOCK_MCP_SERVERS = [
   {
     id: "codemux-self",
@@ -1081,8 +865,6 @@ const MOCK_MCP_SERVERS = [
   },
 ] as const;
 
-/** Live runtime rows keyed to the configs above. Tool counts sum to
- *  86 (> the advisory threshold) so the "many tools" note renders. */
 const MOCK_MCP_RUNTIMES: McpServerRuntime[] = [
   {
     id: "codemux-self",
@@ -1130,7 +912,6 @@ const MOCK_MCP_RUNTIMES: McpServerRuntime[] = [
     startedAtMs: 0,
   },
   {
-    // Defined in the project's `.mcp.json`; waits for Settings → Approve.
     id: "repo-lint",
     name: "repo-lint",
     status: {
@@ -1146,7 +927,6 @@ const MOCK_MCP_RUNTIMES: McpServerRuntime[] = [
   },
 ];
 
-/** Deterministic per-server tool list for the tool modal. */
 function mockMcpToolsForServer(id: string) {
   const runtime = MOCK_MCP_RUNTIMES.find((r) => r.id === id);
   const count = runtime?.toolsCount ?? 0;
@@ -1159,9 +939,6 @@ function mockMcpToolsForServer(id: string) {
   }));
 }
 
-/** Push one ordered frame through a tracked PTY channel. Best-effort:
- *  any shape mismatch / stale callback is swallowed so a terminal that
- *  renders differently never breaks boot. Returns whether it landed. */
 function ptyChannelPush(entry: MockPtyChannelEntry, message: string): boolean {
   const id = (entry.channel as { id?: number } | undefined)?.id;
   if (typeof id !== "number") return false;
@@ -1181,33 +958,15 @@ function ptyChannelPush(entry: MockPtyChannelEntry, message: string): boolean {
   }
 }
 
-// ── Agent chat: per-thread Channel streaming simulator ─────────────
-//
-// Mirrors the issue #75 backend: a chat pane registers a
-// `tauri::ipc::Channel` per thread via `attach_agent_chat_output`,
-// and live runtime events — crucially the `content_delta` token
-// stream — arrive over that channel only (never the global event
-// bus). The mock keeps a thread→channel map and pushes ordered
-// `{ index, message }` frames through the channel's
-// `transformCallback` dispatcher, exactly like the real IPC layer, so
-// the unmodified `@tauri-apps/api` Channel machinery (ordering buffer
-// included) runs for real in browser dev.
-
 interface MockChatChannelEntry {
-  /** The `@tauri-apps/api` Channel object passed by the frontend. */
   channel: unknown;
-  /** Attach generation; detach only removes on match (issue #75). */
   generation: number;
-  /** Next ordered frame index for this channel. */
   nextIndex: number;
 }
 
 const chatChannels = new Map<string, MockChatChannelEntry>();
 let chatChannelGeneration = 0;
 
-/** Monotonic PTY-output attach generation, minted by `attach_pty_output`
- *  so callers get a real token to thread into detach/pause/resume — the
- *  same contract the desktop backend and web-remote dispatch honour. */
 let ptyOutputGeneration = 0;
 
 function chatChannelPush(entry: MockChatChannelEntry, payload: unknown): void {
@@ -1222,44 +981,12 @@ function chatChannelPush(entry: MockChatChannelEntry, payload: unknown): void {
   }
 }
 
-/** Route one runtime event to the thread's attached channel — the
- *  mock twin of `forward_event`'s channel arm. No channel → drop.
- *
- *  `persisted_id` is always null here: the mock's transcripts are
- *  generated, and simulated live events are never appended to them, so
- *  there is no row for them to point at. The frontend treats that as
- *  "ephemeral event" and leaves its cursor where the tail read put it. */
 function emitChatEvent(threadId: string, event: unknown): void {
   const entry = chatChannels.get(threadId);
   if (!entry) return;
   chatChannelPush(entry, { thread_id: threadId, event, persisted_id: null });
 }
 
-// The turn simulator itself (`streamMockChatReply`) lives in the
-// "Agent chat (mocked end-to-end)" section below — it routes every
-// frame through `emitChatEvent`, so the channel is the only live
-// transport, exactly like the real backend.
-
-// ── Terminal scrollback stores (issue #128) ─────────────────────────
-//
-// Faithful twin of `src-tauri/src/scrollback.rs`: TWO distinct stores.
-//
-//   (a) An in-memory CACHE keyed by `session_id`. A TerminalPane puts
-//       its serialized buffer here on unmount (`cache_terminal_scrollback`)
-//       and removes it on the next mount (`uncache_terminal_scrollback`).
-//   (b) A "disk" store keyed by `(workspace_id, pane_id)`. Written
-//       directly by `save_terminal_scrollback` (live panes on close) and
-//       by `flush_scrollback_cache` DRAINING the cache. Read ONLY by
-//       `get_terminal_scrollback` — the cache is never read directly,
-//       matching the backend.
-//
-// Every handler emits a `[mock::scrollback]` console line so the close /
-// restore dance is observable end-to-end in a plain browser (this is what
-// the issue #128 e2e run asserts on).
-
-/** A "disk" entry: the stored payload plus the epoch-ms save time used
- *  to synthesize `ScrollbackMeta.saved_at` on read (the backend stamps
- *  this at write time in `save_scrollback`). */
 interface MockScrollbackDiskEntry {
   payload: ScrollbackPayload;
   savedAt: number;
@@ -1271,32 +998,16 @@ const scrollbackDisk = new Map<string, MockScrollbackDiskEntry>();
 const diskKey = (workspaceId: string, paneId: string): string =>
   `${workspaceId}::${paneId}`;
 
-/** First 8 chars of an id — matches the backend log convention and keeps
- *  the observability lines compact but greppable. */
 const shortId = (id: string): string => id.slice(0, 8);
 
-/** Approximate byte size for the `bytes=` log fields: the JS (UTF-16)
- *  string length, not an encoded byte count. Terminal payloads are
- *  ASCII-dominant, so length ≈ UTF-8 bytes — and exactness isn't worth a
- *  full O(n) TextEncoder copy of a multi-MB payload on the timed
- *  unmount/switch path these log lines sit on. */
 const approxByteLen = (s: string): number => s.length;
 
-/** Last ~40 chars of `data`, JSON-escaped (quotes included) so control
- *  bytes like `\r\n` render as escapes in one greppable token. */
 const tailOf = (data: string): string => JSON.stringify(data.slice(-40));
 
 function logScrollback(line: string): void {
   console.info(`[mock::scrollback] ${line}`);
 }
 
-/** Build the `ScrollbackRestore` a `get_terminal_scrollback` hit returns:
- *  the stored `data` plus a well-formed `ScrollbackMeta` derived from the
- *  stored payload (mirrors `save_scrollback`'s meta construction). */
-/** Write one payload to the "disk" store, stamping the save time — shared
- *  by `save_terminal_scrollback` (live panes on close) and
- *  `flush_scrollback_cache` (cache drain), mirroring the backend's
- *  `save_scrollback`. */
 function writeScrollbackDisk(payload: ScrollbackPayload): void {
   scrollbackDisk.set(diskKey(payload.workspace_id, payload.pane_id), {
     payload,
@@ -1324,13 +1035,6 @@ function buildScrollbackRestore(
   return { data: p.data, meta };
 }
 
-// ── Terminal flood + serialize triggers (issue #128) ────────────────
-//
-// Exposed on `window.__codemuxTerminalMock` for browser-console /
-// automation use, and bound to two rare keydown combos below so the
-// CLI-driven browser (`codemux browser key-press`, no JS eval) can drive
-// them too.
-
 let floodCounter = 0;
 
 /**
@@ -1345,7 +1049,6 @@ let floodCounter = 0;
  *
  *   window.__codemuxTerminalMock.emitOsc7("/home/zeus/proj/src-tauri")
  */
-/** Per-session overrides for `terminal_foreground_jobs` (null = idle). */
 const mockForegroundJobs = new Map<string, string | null>();
 
 function setForegroundJob(sessionId: string, job: string | null): void {
@@ -1364,14 +1067,6 @@ function emitOsc7(cwd: string, sessionId?: string): void {
   console.info(`[mock::terminal] osc7 cwd=${cwd} sessions=${targets.length}`);
 }
 
-/**
- * Push `lines` numbered lines through EVERY currently-attached PTY output
- * channel, ending with a distinctive `MOCK-FLOOD-END <n>` marker so the
- * e2e run can wait for the tail. Delivered in ~64 KiB chunks, a few
- * chunks per `setTimeout(…, 0)` tick, so the whole flood lands within a
- * couple of seconds without one giant synchronous burst — the real PTY
- * delivers chunked too, and this keeps the serialize path realistic.
- */
 function floodTerminals(lines = 150_000): void {
   const sessionIds = [...ptyChannels.keys()];
   const floodId = ++floodCounter;
@@ -1385,23 +1080,16 @@ function floodTerminals(lines = 150_000): void {
   );
 
   const pushToAll = (chunk: string): void => {
-    // Resolve each session's channel entry FRESH on every push: a pane that
-    // re-attaches mid-flood registers a NEW entry (nextIndex reset to 0) and
-    // must receive the remaining frames plus the MOCK-FLOOD-END marker — a
-    // one-shot snapshot of the entries would keep pushing into the detached
-    // channel instead.
     for (const sessionId of sessionIds) {
       const entry = ptyChannels.get(sessionId);
       if (entry) ptyChannelPush(entry, chunk);
     }
-    // Flood chunks are pure ASCII, so string length IS the byte count.
     totalBytes += chunk.length;
   };
 
   const tick = (): void => {
     for (let c = 0; c < CHUNKS_PER_TICK; c++) {
       if (lineNo >= lines) {
-        // Final distinctive marker closes the flood — one greppable tail.
         pushToAll(`MOCK-FLOOD-END ${floodId}\r\n`);
         console.info(
           `[mock::terminal] flood done sessions=${sessionIds.length} totalBytes=${totalBytes}`,
@@ -1418,8 +1106,6 @@ function floodTerminals(lines = 150_000): void {
     setTimeout(tick, 0);
   };
 
-  // Kick off async so the caller (keydown handler / console) returns
-  // immediately and the flood streams across subsequent ticks.
   setTimeout(tick, 0);
 }
 
@@ -1436,29 +1122,16 @@ function emitSerializeBuffers(): void {
   emitEvent("serialize-terminal-buffers", null);
 }
 
-// ── Static command returns ──────────────────────────────────────────
-
 const FEATURE_FLAGS: FeatureFlags = {
   unstable_browser_automation: false,
   unstable_indexing: false,
-  // On in the mock so the seeded agent-chat workspaces render their
-  // chat panes: the virtualized long transcript (issue #77) and the
-  // per-thread Channel streaming path (issue #75) are both primary
-  // dev-iteration surfaces. All chat IPC is mocked below.
   enable_agent_chat: true,
-  // On in the mock so the draft surface (chat-home landing + Thread
-  // Scope row below the composer) is a primary dev-iteration surface —
-  // "New thread"/"New agent" render the draft composer with the
-  // location · checkout · from-branch controls instead of eagerly
-  // creating a workspace. `?lazy=0` turns it off to reach the legacy
-  // full-screen Open Project page (with `?fixture=session-import`).
   enable_lazy_workspace_creation:
     new URLSearchParams(location.search).get("lazy") !== "0",
 };
 
 const SYNCED_SETTINGS: UserSettings = {
   appearance: {
-    // `?mockTheme=graphite-light` (any theme id) for light-scheme screenshots.
     theme: new URLSearchParams(location.search).get("mockTheme") ?? "system",
     shell_font: null,
     typography_mode: "simple",
@@ -1471,7 +1144,6 @@ const SYNCED_SETTINGS: UserSettings = {
     terminal_font_family: null,
     terminal_font_size: 13,
     show_resource_monitor: true,
-    // `?mockBackdrop=none` for screenshots without the engraved backdrop.
     backdrop: new URLSearchParams(location.search).get("mockBackdrop") === "none" ? "none" : "titan",
   },
   editor: { default_ide: null },
@@ -1481,9 +1153,6 @@ const SYNCED_SETTINGS: UserSettings = {
   // populated row (and its remove affordance) rather than only the empty
   // state under `npm run dev`.
   source_control: {
-    // `gitlab.example.com` is where the seeded merge requests live, and
-    // declaring it is what lets one of their URLs route to the page —
-    // the same path a user takes for a self-hosted instance.
     custom_hosts: { "git.acme.internal": "gitlab", "gitlab.example.com": "gitlab" },
     open_pr_links_in_browser: false,
   },
@@ -1495,8 +1164,6 @@ const SYNCED_SETTINGS: UserSettings = {
     scrollback_lines: 10_000,
     max_total_mb: 100,
   },
-  // Checkpoints ON in the mock so the seeded chat pane exercises the
-  // restore affordance (issue #80) without a real backend.
   agent_chat: {
     checkpoints_enabled: true,
     background_browser_desktop_viewport: true,
@@ -1568,19 +1235,6 @@ const MOCK_SKILL_INVENTORY = {
   errors: [],
 };
 
-// ── Agent chat (mocked end-to-end) ──────────────────────────────────
-//
-// The seeded `ws-codemux-chat` workspace carries an `agent_chat` pane
-// bound to MOCK_CHAT_THREAD_ID. On mount the pane hydrates via
-// `agent_chat_list_messages`, which returns a long generated
-// transcript replayed through the real reducer — so the virtualized
-// MessageList renders real ChatViewItems. `agent_chat_send_turn`
-// simulates a streaming reply through the pane's attached per-thread
-// Channel (issue #75, `emitChatEvent` above);
-// `window.__codemuxChatMock.streamReply()` triggers one on demand for
-// scroll/perf testing.
-
-// Synthetic native Codex question fixture: opt in with ?asyncq=1.
 const asyncQuestionSeedEnabled = () =>
   new URLSearchParams(location.search).get("asyncq") === "1";
 const MOCK_ASYNC_QUESTION = {
@@ -1643,19 +1297,8 @@ function seedAsyncQuestion(threadId: string) {
   }, 600);
 }
 
-// ── Pending AskUserQuestion seed (`?askq=1`) ────────────────────────
-//
-// The seeded transcript carries a RESOLVED `user-input` request so the
-// reply bubble renders. The composer-docked questionnaire panel needs a
-// PENDING one, which a persisted transcript can't provide: cold replay
-// expires orphan requests (`finalizeReplay`), so a pending
-// `request_opened` has to arrive as a LIVE channel event exactly like
-// the real provider sends it. Opt in with `?askq=1` so normal dev flows
-// (and every screenshot of the seeded thread) are unaffected.
-
 const MOCK_ASKQ_REQUEST_ID = "seed-user-input-pending";
 
-/** `?askq=1` — seed a pending AskUserQuestion on the main chat thread. */
 function askQuestionSeedEnabled(): boolean {
   try {
     return new URLSearchParams(location.search).get("askq") === "1";
@@ -1664,8 +1307,6 @@ function askQuestionSeedEnabled(): boolean {
   }
 }
 
-/** One pending seed per page load; re-attaching (pane remount, workspace
- *  switch) must not stack duplicate requests on the same thread. */
 let askQuestionSeeded = false;
 
 const MOCK_ASKQ_PAYLOAD = {
@@ -1716,9 +1357,6 @@ const MOCK_ASKQ_PAYLOAD = {
   ],
 };
 
-/** Push the pending request through the freshly-attached channel. The
- *  small delay lets the pane's cold hydrate settle first, so the live
- *  event merges onto the replayed transcript instead of racing it. */
 function seedPendingAskQuestion(threadId: string): void {
   if (askQuestionSeeded || !askQuestionSeedEnabled()) return;
   if (threadId !== MOCK_CHAT_THREAD_ID) return;
@@ -1735,13 +1373,6 @@ function seedPendingAskQuestion(threadId: string): void {
     });
   }, 600);
 }
-
-// ── Pending tool approval seed (`?approval=1`) ──────────────────────
-//
-// Like `?askq=1`, a pending approval has to arrive as a live event:
-// replay expires orphan requests. Seeds a running turn parked on a Bash
-// approval so the approval card, its "Allow always" rules and the
-// composer strip's "Needs approval" row can be inspected.
 
 const MOCK_APPROVAL_REQUEST_ID = "seed-approval-pending";
 let approvalSeeded = false;
@@ -1798,9 +1429,6 @@ function seedPendingApproval(threadId: string): void {
 const MOCK_CHAT_MODEL: ChatModelInfo = {
   id: "mock-sonnet",
   label: "Mock Sonnet",
-  // Mirrors the resolved-version + blurb the real backend now serves
-  // for Claude rows so `npm run dev` visually exercises the picker's
-  // description subtitle.
   description: "Sonnet 5 with 1M context · Efficient for routine tasks",
   effort_levels: [],
   default_effort: null,
@@ -1808,10 +1436,6 @@ const MOCK_CHAT_MODEL: ChatModelInfo = {
   context_window_options: [],
   supports_adaptive_thinking: false,
   supports_thinking_toggle: false,
-  // Mirrors the real Claude backend: fast mode is clamped off (the SDK
-  // capability flag is not an entitlement check — silent standard
-  // fallback without Extra Usage), so dev never shows the speed picker
-  // for Claude rows either.
   supports_fast_mode: false,
   supports_images: false,
   sub_provider: null,
@@ -1859,7 +1483,6 @@ const CODEX_UTILITY_CAPABILITIES: ProviderChatCapabilities = {
   permission_granularity: "per_session",
 };
 
-/** Synthetic entitlement fixture for service-tier UI verification. */
 const CODEX_SERVICE_TIER_CAPABILITIES: ProviderChatCapabilities = {
   ...CODEX_UTILITY_CAPABILITIES,
   models: [
@@ -1886,9 +1509,6 @@ const CODEX_SERVICE_TIER_CAPABILITIES: ProviderChatCapabilities = {
   ],
 };
 
-/** Mirrors Cursor's ACP `cursor/list_available_models` extension: options
- * are per model, not provider-wide. This keeps browser-dev useful for
- * verifying that controls appear and disappear as the selected row changes. */
 const CURSOR_CAPABILITIES: ProviderChatCapabilities = {
   models: [
     {
@@ -1920,8 +1540,6 @@ const CURSOR_CAPABILITIES: ProviderChatCapabilities = {
       id: "cursor-small",
       label: "Cursor Small",
       description: "No model-specific options",
-      // The real harvest marks every Cursor row image-capable; inheriting
-      // the shared mock's `false` made attachments look unsupported.
       supports_images: true,
     },
   ],
@@ -1950,8 +1568,6 @@ const CURSOR_CAPABILITIES: ProviderChatCapabilities = {
   permission_granularity: "per_turn",
 };
 
-/** OpenCode federates upstream providers; `sub_provider` names the one a
- * model routes through, which the composer's model pill reveals on hover. */
 const OPENCODE_CAPABILITIES: ProviderChatCapabilities = {
   ...CURSOR_CAPABILITIES,
   models: [
@@ -1960,9 +1576,6 @@ const OPENCODE_CAPABILITIES: ProviderChatCapabilities = {
   ],
 };
 
-/** Grok's ACP catalogue is discovered at runtime. The mock intentionally uses
- * the provider-native `default` sentinel rather than pinning a released Grok
- * model id, while still exercising dynamically advertised effort levels. */
 const GROK_CAPABILITIES: ProviderChatCapabilities = {
   models: [
     {
@@ -1995,8 +1608,6 @@ const GROK_CAPABILITIES: ProviderChatCapabilities = {
   permission_granularity: "per_session",
 };
 
-/** Synthetic Antigravity catalogue: models and the thinking level come from
- *  a signed-in `agy acp` session's config options. */
 const ANTIGRAVITY_CAPABILITIES: ProviderChatCapabilities = {
   models: [
     {
@@ -2029,10 +1640,6 @@ const ANTIGRAVITY_CAPABILITIES: ProviderChatCapabilities = {
   permission_granularity: "per_turn",
 };
 
-/** Number of simulated turns in the seeded transcript. Every 5th turn
- * includes an 8-call tool burst (exercises run folding). At 520 turns the
- * derived transcript still has more than 1,100 independently virtualized
- * slots, so fast-scroll and bounded-DOM behavior are visible in devtools. */
 const MOCK_CHAT_TURNS = 520;
 
 const ASSISTANT_BODIES = [
@@ -2045,9 +1652,6 @@ const ASSISTANT_BODIES = [
 
 const mockChatTranscriptCache = new Map<string, string[]>();
 
-// ── Cursor reads + lazy tool results (mirrors commands/agent_chat.rs) ──
-
-/** Same threshold the Rust read path applies. */
 const MOCK_LAZY_TOOL_RESULT_THRESHOLD_BYTES = 32 * 1024;
 const MOCK_LAZY_TOOL_RESULT_PREVIEW_BYTES = 2 * 1024;
 
@@ -2057,14 +1661,11 @@ interface MockMessageRow {
   created_at_ms: number;
 }
 
-/** Row id → the UNSHAPED payload, so `agent_chat_get_tool_result` can
- *  serve the full body the list read stubbed out. */
 const mockFullPayloadById = new Map<number, string>();
 const mockThreadRowCache = new Map<string, MockMessageRow[]>();
 
 const mockDeliveryAcknowledged = new Set<string>();
 
-/** The raw persisted payloads a thread would hold. */
 function mockThreadPayloads(threadId: string): string[] {
   if (new URLSearchParams(window.location.search).get("mockScenario") === "native-callers" && threadId === MOCK_CHAT_THREAD_ID) {
     return [
@@ -2074,8 +1675,6 @@ function mockThreadPayloads(threadId: string): string[] {
     ].map((message)=>JSON.stringify(message));
   }
 
-  // `?mockScenario=outside-launch`: a chat an outside assistant started with
-  // `codemux mcp --client hermes`, then the worker's reply.
   if (new URLSearchParams(window.location.search).get("mockScenario") === "outside-launch" && threadId === MOCK_CHAT_THREAD_ID) {
     return [
       {type:"user_message",thread_id:threadId,message_id:"outside-launch",created_by:"agent",creation_source:"mcp",sender_title:"hermes",input_intent:"turn_start",text:"Run the parser tests and tell me which ones fail."},
@@ -2118,9 +1717,6 @@ function mockThreadPayloads(threadId: string): string[] {
   const delegated = mockDelegatedChildTranscript(threadId);
   if (delegated) return delegated;
   if ((delegationScenario || workspaceScenario) && threadId === MOCK_CHAT_THREAD_ID) return [];
-  // Under a stress fixture the generated threads AND the seeded thread serve
-  // the synthetic transcript — hydration cost is one of the things being
-  // measured, and the curated 520-turn showcase is not that profile.
   const fixture = getStressFixture();
   if (
     fixture &&
@@ -2133,8 +1729,6 @@ function mockThreadPayloads(threadId: string): string[] {
   return mockWorkflowTranscript(threadId) ?? [];
 }
 
-/** Ids are per-thread here (the real table is global), which is all the
- *  frontend's cursor arithmetic depends on. */
 function mockThreadRows(threadId: string): MockMessageRow[] {
   const cached = mockThreadRowCache.get(threadId);
   if (cached) return cached;
@@ -2153,8 +1747,6 @@ function mockThreadRows(threadId: string): MockMessageRow[] {
   return rows;
 }
 
-/** `mockThreadRows` minus whatever a turn revert cut off the seeded thread —
- *  the view every list read (cursor, tail, backfill, head) shares. */
 function mockVisibleThreadRows(threadId: string): MockMessageRow[] {
   const rows = mockThreadRows(threadId);
   if (threadId !== MOCK_CHAT_THREAD_ID || mockChatRevertCutoff === null) {
@@ -2164,8 +1756,6 @@ function mockVisibleThreadRows(threadId: string): MockMessageRow[] {
   return rows.filter((row) => row.id <= cutoff);
 }
 
-/** Cheap turn-boundary test for the tail read: the `type` is the first key
- *  of a user-turn envelope in the mock, but a regex keeps this agnostic. */
 function mockPayloadIsUserMessage(payload: string): boolean {
   return /"type"\s*:\s*"user_message"/.test(payload);
 }
@@ -2224,10 +1814,6 @@ export function mockShapePayload(rowId: number, payload: string): string {
   return JSON.stringify(value);
 }
 
-/** Mirror of `stringify_tool_content`: flatten content to the text the
- *  collapsed card renders, joining block entries' `text` fields. Getting
- *  this wrong would hand the mock a preview shaped nothing like the real
- *  one — the point of the mock is to exercise the real shape. */
 function mockStringifyToolContent(content: unknown): string {
   if (content == null) return "";
   if (typeof content === "string") return content;
@@ -2252,14 +1838,10 @@ function mockTruncateOnCharBoundary(text: string, maxBytes: number): string {
   const encoded = new TextEncoder().encode(text);
   if (encoded.length <= maxBytes) return text;
   let end = maxBytes;
-  // Walk back off any UTF-8 continuation byte (0b10xxxxxx).
   while (end > 0 && (encoded[end] & 0b1100_0000) === 0b1000_0000) end -= 1;
   return new TextDecoder().decode(encoded.subarray(0, end));
 }
 
-/** Generate the persisted-payload list `agent_chat_list_messages`
- *  returns for the seeded thread: the same JSON envelopes the real
- *  backend stores, replayed by the frontend through the pure reducer. */
 function mockChatTranscript(threadId = MOCK_CHAT_THREAD_ID): string[] {
   const cached = mockChatTranscriptCache.get(threadId);
   if (cached) return cached;
@@ -2278,14 +1860,7 @@ function mockChatTranscript(threadId = MOCK_CHAT_THREAD_ID): string[] {
         : `Turn ${i + 1}: how does the virtualized transcript hold up at scale?`,
     });
     if (isLast) {
-      // Final turn is a curated showcase: a reasoning block, a tool group
-      // card, a diff card and a task summary card, all landing at the tail
-      // so they're visible the moment the seeded thread opens (design QA).
       for (const envelope of richChatTurnEnvelopes(T, turnId)) push(envelope);
-      // Context-usage snapshot so the composer's context meter renders
-      // with the seeded thread (donut ring + popover: % · used/max,
-      // total-processed row, compaction note). Same persisted envelope
-      // the real backend stores; hydrate replays it through the reducer.
       push({
         type: "context_usage_updated",
         thread_id: T,
@@ -2306,8 +1881,6 @@ function mockChatTranscript(threadId = MOCK_CHAT_THREAD_ID): string[] {
       continue;
     }
     if (i % 5 === 4) {
-      // Tool burst — 8 consecutive calls so the run-collapse toggle
-      // ("Show 4 earlier tool calls") appears inside one virtual row.
       for (let k = 0; k < 8; k++) {
         const toolUseId = `seed-tu-${i}-${k}`;
         push({
@@ -2354,10 +1927,6 @@ function mockChatTranscript(threadId = MOCK_CHAT_THREAD_ID): string[] {
       usage: null,
     });
   }
-  // A pull-request URL in the transcript, so in-app link routing (5c) is
-  // exercisable in browser dev: this one names a seeded pull request in
-  // an open project, so clicking it opens the Pull Requests page on that
-  // pull request, and shift-clicking still goes to the browser.
   const linkTurnId = "seed-pr-link";
   push({
     type: "user_message",
@@ -2382,27 +1951,15 @@ function mockChatTranscript(threadId = MOCK_CHAT_THREAD_ID): string[] {
     usage: null,
   });
 
-  // Final showcase turn: the subagent work-log fixture — one completed
-  // subagent, one still running — so the compact transcript row, panel
-  // watch surface, and drill-in all render on open. Landing last keeps it
-  // visible the moment the thread hydrates.
   const subTurnId = "seed-subagents";
   push({
     type: "user_message",
     thread_id: T,
     client_nonce: "seed-nonce-subagents",
     text: "Implement clipboard-paste fallback",
-    // Seed an attached image on this tail turn so the
-    // thumbnail + lightbox render the moment the default seeded thread
-    // opens. The persisted envelope shape is `{ path, media_type }`;
-    // the mock uses a data URL as the `path` so it renders in a plain
-    // browser (no `convertFileSrc`).
     images: [{ path: MOCK_USER_IMAGE_DATA_URL, media_type: "image/png" }],
   });
   for (const envelope of subagentTurnEnvelopes(T, subTurnId)) push(envelope);
-  // A resolved AskUserQuestion (`user-input`) so the transcript shows the
-  // user's answer echoed back as a reply bubble (design QA for the
-  // UserInputAnswer row).
   push({
     type: "request_opened",
     thread_id: T,
@@ -2447,10 +2004,6 @@ function mockChatTranscript(threadId = MOCK_CHAT_THREAD_ID): string[] {
     usage: null,
   });
 
-  // `?goal=standing` / `?goal=interrupted` seed a `/goal` turn so the
-  // composer strip's goal row renders on open. `interrupted` ends the
-  // transcript on a user turn with no completion, which is what quitting
-  // mid-turn leaves behind, so hydrate flags the run interrupted.
   const goalSeed = new URLSearchParams(location.search).get("goal");
   if (goalSeed === "standing" || goalSeed === "interrupted") {
     const goalTurnId = "seed-goal";
@@ -2499,8 +2052,6 @@ function mockChatTranscript(threadId = MOCK_CHAT_THREAD_ID): string[] {
     push({ type: "turn_completed", thread_id: T, turn_id: turnId, status: { kind: "success" }, usage: null });
   }
 
-  // `?visual=1` seeds a turn where the agent answers with an `html_render`
-  // page, shown inline above its closing reply.
   if (new URLSearchParams(location.search).get("visual") === "1") {
     const visualTurnId = "seed-visual";
     push({
@@ -2684,8 +2235,6 @@ function mockTailTurnCheckpoint() {
     repo_path: `${MOCK_HOME_DIR}/projects/codemux`,
     turn_index: MOCK_CHAT_TURNS + 1,
     client_nonce: clientNonce,
-    // Rows are one-based, while userIndex is zero-based: the previous row's
-    // id is therefore exactly userIndex.
     transcript_cutoff_id: userIndex,
     ref_name: `refs/codemux/checkpoints/${MOCK_CHAT_THREAD_ID}/turn/${MOCK_CHAT_TURNS + 1}`,
     snapshot_commit: "b1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
@@ -2695,16 +2244,6 @@ function mockTailTurnCheckpoint() {
   };
 }
 
-// ── /workflow orchestration demo threads ────────────────────────────
-//
-// Three separate seeded threads — one per lifecycle stage of the
-// "Audit route auth" `/workflow` run (design fixture
-// `.design/workflow-orchestration.dc.html`) — so pending-approval,
-// mid-run, and finished are each directly reachable from their own
-// workspace instead of requiring a live interaction to advance between
-// states. `agent_chat_list_messages` replays the same persisted-payload
-// path as the main seeded thread (`mockChatTranscript` above): JSON
-// envelopes through the real reducer via `replayPayloads`.
 const WORKFLOW_THREAD_BUILDERS: Record<string, () => unknown[]> = {
   [MOCK_WORKFLOW_APPROVAL_THREAD_ID]: () =>
     workflowApprovalEnvelopes(MOCK_WORKFLOW_APPROVAL_THREAD_ID),
@@ -2712,28 +2251,18 @@ const WORKFLOW_THREAD_BUILDERS: Record<string, () => unknown[]> = {
     workflowRunningEnvelopes(MOCK_WORKFLOW_RUNNING_THREAD_ID),
   [MOCK_WORKFLOW_COMPLETE_THREAD_ID]: () =>
     workflowCompleteEnvelopes(MOCK_WORKFLOW_COMPLETE_THREAD_ID),
-  // Not a workflow, but it rides the same seeded-thread machinery: a
-  // finished turn plus a live watch loop, so the pane settles to the calm
-  // `monitoring` status and the composer strip's monitoring row is reachable.
   [MOCK_MONITORING_THREAD_ID]: () =>
     monitoringEnvelopes(MOCK_MONITORING_THREAD_ID),
-  // A run stopped on a usage limit with the automatic resume armed, so the
-  // composer strip's usage row and the transcript record are reachable.
   [MOCK_USAGE_LIMIT_THREAD_ID]: () =>
     usageLimitEnvelopes(MOCK_USAGE_LIMIT_THREAD_ID),
-  // A run the app quit mid-turn, resumed on its own at the next launch.
   [MOCK_RESTART_RESUME_THREAD_ID]: () =>
     restartResumeEnvelopes(MOCK_RESTART_RESUME_THREAD_ID),
-  // A finished turn whose agent called `suggest_tasks`, with one task
-  // started (working in its own worktree), so the suggestions card shows.
   [MOCK_SUGGESTED_TASKS_THREAD_ID]: () =>
     suggestedTasksEnvelopes(MOCK_SUGGESTED_TASKS_THREAD_ID),
 };
 
 const workflowTranscriptCache = new Map<string, string[]>();
 
-/** `agent_chat_list_messages` payload for a workflow-demo thread, or
- *  `null` when `threadId` isn't one of the three seeded above. */
 function mockWorkflowTranscript(threadId: string): string[] | null {
   const builder = WORKFLOW_THREAD_BUILDERS[threadId];
   if (!builder) return null;
@@ -2785,11 +2314,6 @@ const WORKFLOW_THREAD_WORKSPACE: Record<
   },
 };
 
-// ── Suggested follow-up tasks (`follow_up_*`) ──
-//
-// Started suggestions per parent thread, seeded with the demo's one started
-// task. Start appends a row and plays the backend's card row; Merge all
-// marks finished rows merged.
 const mockFollowUpRows = new Map<string, Array<Record<string, unknown>>>([
   [MOCK_SUGGESTED_TASKS_THREAD_ID, suggestedTasksFollowUpRows() as Array<Record<string, unknown>>],
 ]);
@@ -2898,12 +2422,7 @@ function mockWorkflowSessionRecord(threadId: string): unknown | null {
 let mockChatTurnSeq = 0;
 let mockQueuedSeq = 0;
 
-// Follow-up queueing: track which threads have a turn in flight and the
-// FIFO follow-up queue behind each, so `agent_chat_send_turn` can mirror
-// the real backend (queue-while-busy) and drain on completion.
 const chatActiveTurns = new Map<string, string>([
-  // The started suggestion's chat is seeded mid-turn (its pane reads
-  // `working`), so its liveness probe must agree.
   [MOCK_SUGGESTED_CHILD_THREAD_ID, "seeded-suggested-child-turn"],
 ]);
 interface MockQueuedTurn {
@@ -2912,8 +2431,6 @@ interface MockQueuedTurn {
   clientNonce: string | null;
 }
 const chatQueues = new Map<string, MockQueuedTurn[]>();
-// The saved queue: turns queued before a simulated restart, which no
-// provider holds. Seeded on the second chat so its pane shows a restore.
 const mockSavedQueues = new Map<string, MockQueuedTurn[]>([
   [
     MOCK_SECOND_CHAT_THREAD_ID,
@@ -2932,7 +2449,6 @@ const mockSavedQueues = new Map<string, MockQueuedTurn[]>([
   ],
 ]);
 
-/** Move `id` to just before `before` (or last), mirroring the backend. */
 function moveMockQueued(q: MockQueuedTurn[], id: string, before: string | null): boolean {
   const from = q.findIndex((e) => e.queuedId === id);
   if (from < 0) return false;
@@ -2942,13 +2458,8 @@ function moveMockQueued(q: MockQueuedTurn[], id: string, before: string | null):
   q.splice(to < 0 ? from : to, 0, item);
   return true;
 }
-// The active streaming turn's interval id per thread, so a soft interrupt
-// (stop button / "Send now" steer) can end the turn early — mirroring the
-// real backend's `interrupt`, which preserves the session and transcript.
 const chatTurnTimers = new Map<string, number>();
 
-/** Pop the next queued follow-up (if any) and dispatch it, mirroring the
- *  provider's drain-on-completion. */
 function drainChatQueue(threadId: string): void {
   const q = chatQueues.get(threadId);
   if (!q || q.length === 0) return;
@@ -2963,11 +2474,6 @@ function drainChatQueue(threadId: string): void {
   });
 }
 
-/** Soft-interrupt the active streaming turn, mirroring the real Claude
- *  `interrupt`: stop the stream and flip the session back to `ready`
- *  WITHOUT discarding anything already emitted. Returns `true` when a turn
- *  was actually running. Does NOT drain — the caller decides what to
- *  dispatch next. */
 function interruptMockChatTurn(threadId: string): boolean {
   if (!chatActiveTurns.has(threadId)) return false;
   const timer = chatTurnTimers.get(threadId);
@@ -2984,14 +2490,6 @@ function interruptMockChatTurn(threadId: string): boolean {
   return true;
 }
 
-/** Simulate a streaming assistant reply on the real event channel.
- *  Returns the turn id immediately; deltas tick on an interval so
- *  stick-to-bottom / scroll-up-freedom can be observed live.
- *
- *  Delivery is the per-thread Channel registered via
- *  `attach_agent_chat_output` (issue #75) — the global event bus
- *  carries no thread-scoped chat traffic anymore, matching the real
- *  backend's `forward_event` routing. */
 function streamMockChatReply(
   threadId: string,
   opts: { tokens?: number; intervalMs?: number; emptyGapTicks?: number } = {},
@@ -2999,11 +2497,6 @@ function streamMockChatReply(
   const turnId = `live-turn-${++mockChatTurnSeq}`;
   const tokens = Math.max(1, opts.tokens ?? 120);
   const intervalMs = Math.max(5, opts.intervalMs ?? 40);
-  // `emptyGapTicks` reproduces the real partial-message stream shape from
-  // issue #155: after the tool run, the provider opens the text content
-  // block with an EMPTY first delta, then goes silent for a while before
-  // prose streams. Used to visually verify the transcript never reads
-  // finished-and-empty during that gap. 0 (default) keeps the old shape.
   let gapTicksLeft = Math.max(0, opts.emptyGapTicks ?? 0);
   let emptyDeltaSent = false;
   const send = (event: unknown) => emitChatEvent(threadId, event);
@@ -3015,21 +2508,11 @@ function streamMockChatReply(
     status: { status: "running", active_turn: turnId },
   });
 
-  // A short live thinking segment precedes the text tokens: thinking
-  // deltas stream first (Reasoning block header shimmers "Thinking…"),
-  // then an assistant_thinking completion seals the block before prose
-  // begins.
   const THINKING_CHUNKS = [
     "Let me look at what the user is asking ",
     "and figure out the cleanest approach ",
     "before I start writing any code.",
   ];
-  // A run of reasoning + tool calls between thinking and prose: this is
-  // what folds into the live "Working" Activity block. Each step is
-  // emitted as a `tool_use` (goes `running`) then, on the next tick, a
-  // `tool_result` (settles) — so a single tool is briefly running and the
-  // block stays "Working" for the whole run. Kept out of the persisted
-  // seed so it only appears on an on-demand stream.
   const TOOL_STEPS: Array<{
     tool_name: string;
     input: unknown;
@@ -3181,7 +2664,6 @@ function streamMockChatReply(
         thread_id: threadId,
         status: { status: "ready" },
       });
-      // Turn done — drain the next queued follow-up (FIFO).
       chatActiveTurns.delete(threadId);
       chatTurnTimers.delete(threadId);
       drainChatQueue(threadId);
@@ -3191,14 +2673,6 @@ function streamMockChatReply(
   return turnId;
 }
 
-/** Live-stream a full two-subagent lifecycle over the real per-thread
- *  Channel for visual dev: the orchestrator spawns "Explore" and
- *  "Implement", both work through a few tool calls, then finish. Drives
- *  the orchestration card, the running pill, the shimmer activity lines,
- *  and (if entered) the drill-in — all from live `subagent_updated` +
- *  `subagent_id`-tagged events, exactly like the real adapter.
- *
- *  `window.__codemuxChatMock.streamSubagents()` triggers it on demand. */
 function streamMockSubagents(
   threadId: string,
   opts: { intervalMs?: number } = {},
@@ -3236,7 +2710,6 @@ function streamMockSubagents(
       is_error: false,
     });
 
-  // Scripted timeline — one frame per tick so the lifecycle is watchable.
   const frames: Array<() => void> = [
     () =>
       send({
@@ -3349,10 +2822,6 @@ function streamMockSubagents(
   return turnId;
 }
 
-/** A long uninterrupted stretch of mechanical work: tool bursts separated by
- *  subagent spawns, a background browser opening mid-turn, then a long
- *  running command held for `holdMs` so the live work log can be inspected.
- *  A prompt containing "work log" triggers it. */
 function streamMockWorkLog(
   threadId: string = MOCK_CHAT_THREAD_ID,
   opts: { intervalMs?: number; holdMs?: number } = {},
@@ -3429,7 +2898,6 @@ function streamMockWorkLog(
     ["Grep", { pattern: "unread", path: "src/components/layout" }, "sidebar-inbox-card.tsx:42: unread"],
     ["Edit", { file_path: "src/components/layout/sidebar-inbox-card.tsx", old_string: "dot", new_string: "" }, "Applied edit"],
     bash("npm run check"),
-    // Long enough to trim, so the step's "Show all N lines" footer shows.
     bash(
       "npm run test -- src/components/layout/sidebar-inbox-card.test.tsx",
       [
@@ -3548,17 +3016,6 @@ function streamMockWorkLog(
   return turnId;
 }
 
-/** Background-wait lifecycle, replayed from a real transcript: the agent
- *  launches a delegated subagent plus a background shell job, yields with
- *  "waiting on…" prose, and the provider emits a SUCCESSFUL `turn_completed`
- *  even though the session is still alive. Moments later the task
- *  notifications land, the model resumes in the SAME session (no new user
- *  prompt) and runs a long tool call before the real end. Drives the
- *  interim-turn-end handling in the reducer / transcript slots.
- *  `window.__codemuxChatMock.streamBackgroundWait()` triggers it on demand.
- *
- *  `holdMs` is how long the resumed Bash stays running before the turn
- *  truly finishes — long enough to screenshot the "resumed" state. */
 function streamMockBackgroundWait(
   threadId: string = MOCK_CHAT_THREAD_ID,
   opts: { intervalMs?: number; holdMs?: number } = {},
@@ -3624,8 +3081,6 @@ function streamMockBackgroundWait(
         kind: "assistant_text",
         text: "Waiting on the model-catalog report and the Docker `npm ci` — both still in flight.",
       }),
-    // The provider's main loop yields here: a SUCCESSFUL result lands even
-    // though the session keeps going.
     () =>
       send({
         type: "turn_completed",
@@ -3634,8 +3089,6 @@ function streamMockBackgroundWait(
         status: { kind: "success" },
         usage: null,
       }),
-    // Nothing happens for a while: the model is parked until a task
-    // notification arrives. This is the window that used to read as done.
     () => undefined,
     () => undefined,
     () => undefined,
@@ -3650,8 +3103,6 @@ function streamMockBackgroundWait(
         tool_use_count: 6,
         duration_ms: 9_000,
       }),
-    // The adapter surfaces the spawn's tool_result only once the task's
-    // terminal notification lands.
     () => toolResult(`${turnId}-t1`, "3 models missing from the catalog · report attached"),
     () =>
       snap({
@@ -3660,7 +3111,6 @@ function streamMockBackgroundWait(
         background_task: true,
         result_text: "added 812 packages in 41s",
       }),
-    // Task notifications woke the model: it resumes in the same session.
     () =>
       item({
         kind: "assistant_thinking",
@@ -3679,7 +3129,6 @@ function streamMockBackgroundWait(
     if (i < frames.length) return;
     window.clearInterval(timer);
     chatTurnTimers.delete(threadId);
-    // The resumed tool call runs for a while, then the turn really ends.
     const hold = window.setTimeout(() => {
       chatTurnTimers.delete(threadId);
       toolResult(`${turnId}-t3`, "Tests: 48 passed, 48 total\nTime: 38.2s");
@@ -3708,9 +3157,6 @@ function streamMockBackgroundWait(
   return turnId;
 }
 
-/** Dead-run detection QA (issue #154): fire a `run_stalled` on a thread,
- *  first flipping it to `streaming` so the amber "no activity" tail notice
- *  renders (the notice only shows mid-turn). */
 function streamMockRunStalled(
   threadId: string = MOCK_CHAT_THREAD_ID,
   silentForSecs = 700,
@@ -3727,8 +3173,6 @@ function streamMockRunStalled(
   });
 }
 
-/** Provider-health QA: per-provider override served by the
- *  `agent_chat_provider_health` mock handler. Absent → healthy. */
 type MockProviderKind =
   | "acp"
   | "hermes"
@@ -3742,15 +3186,11 @@ const mockProviderHealth: Partial<
   Record<MockProviderKind, ProviderHealthReport>
 > = {};
 
-/** How healthy mock agents report signing in: Claude behind a proxy and
- *  Codex on a custom model provider. */
 const MOCK_AUTH_LABELS: Partial<Record<MockProviderKind, string>> = {
   claude: "Custom endpoint · gateway.example.com",
   codex: "Custom provider · cliproxy",
 };
 
-// `?providerHealth=mixed` seeds a machine with one signed-out and two
-// missing agents, for the first-run agent strip and the automation form.
 if (new URLSearchParams(location.search).get("providerHealth") === "mixed") {
   Object.assign(mockProviderHealth, {
     codex: { provider: "codex", status: "error", installed: true, message: "Codex CLI is not authenticated. Run `codex login` and retry.", version: "0.0.0-mock" },
@@ -3779,9 +3219,6 @@ if (agentsFixture === "none" || agentsFixture === "opencode-only") {
   } satisfies Partial<Record<MockProviderKind, ProviderHealthReport>>);
 }
 
-/** Inject (or clear, with `null`) a provider health failure, then nudge
- *  the frontend store to re-probe immediately so the chat surfaces'
- *  status banner reflects it without waiting out the TTL. */
 function setMockProviderHealth(
   provider: MockProviderKind,
   health: Partial<ProviderHealthReport> | null,
@@ -3803,9 +3240,6 @@ function setMockProviderHealth(
   );
 }
 
-/** Session-death QA: emit the `session_state_changed { error }` the
- *  provider watchdogs fire when a sidecar/server dies WITHOUT a
- *  recoverable turn id. Drives the inline red "Session error" notice. */
 function sessionErrorMockRun(
   threadId: string = MOCK_CHAT_THREAD_ID,
   message = "claude-agent sidecar exited unexpectedly",
@@ -3847,10 +3281,6 @@ function signedOutMockRun(threadId: string = MOCK_CHAT_THREAD_ID): void {
   });
 }
 
-/** Dead-run detection QA (issue #154): settle a live turn with a synthetic
- *  `child_exited` error — exactly what the provider watchdogs emit when a
- *  sidecar/server dies mid-turn. Drives the "Run interrupted" divider and
- *  the composer's Continue chip. */
 function interruptMockRun(threadId: string = MOCK_CHAT_THREAD_ID): void {
   const turnId = `interrupted-turn-${Date.now()}`;
   emitChatEvent(threadId, {
@@ -3871,7 +3301,6 @@ function interruptMockRun(threadId: string = MOCK_CHAT_THREAD_ID): void {
   });
 }
 
-/** The chat in the active workspace's focused pane, else the seeded one. */
 function activeMockChatThreadId(): string {
   const workspace = findWorkspace(appState.active_workspace_id);
   const surface = workspace?.surfaces.find(
@@ -3885,9 +3314,6 @@ function activeMockChatThreadId(): string {
 
 let mockDelegatedTabSeq = 0;
 
-/** Mirror of the backend's `create_background_chat_tab`: the child's chat
- *  tab lands after the parent's tab and its earlier delegated children,
- *  and focus stays where it was. */
 function openMockDelegatedTab(parentThreadId: string, child: MockDelegatedChild): void {
   if (findChatPaneLocation(child.threadId)) return;
   const location = findChatPaneLocation(parentThreadId);
@@ -3922,8 +3348,6 @@ function openMockDelegatedTab(parentThreadId: string, child: MockDelegatedChild)
   const parentIndex = tabs.findIndex(
     (candidate) => candidate.surface_id === parentSurface.surface_id,
   );
-  // After the parent's earlier children too, so tabs read in the order the
-  // tasks were handed off, like the card.
   const isSiblingTab = (candidate: TabSnapshot) => {
     const root = workspace.surfaces.find(
       (s) => s.surface_id === candidate.surface_id,
@@ -3984,8 +3408,6 @@ function openMockLaunchedWorkspace(launch: MockWorkspaceLaunch): void {
   emitAppState();
 }
 
-/** Script the cross-provider delegation flow (see `delegation-mock.ts`) on
- *  the active chat, or on `threadId` when given. */
 function streamMockDelegatedTask(
   opts: DelegatedTaskOptions = {},
   threadId: string = activeMockChatThreadId(),
@@ -3996,12 +3418,6 @@ function streamMockDelegatedTask(
     opts,
   );
 }
-
-// ── Secret requests (`request_secret`) ──────────────────────────────
-//
-// `window.__codemuxChatMock.requestSecret()` plays a turn whose agent asks
-// for an API token. Saving or declining the card settles the tool call and
-// ends the turn, like the real host tool.
 
 const mockSecretRequests = new Map<string, import("@/tauri/types").SecretRequest>();
 const mockSecretTurns = new Map<string, { threadId: string; turnId: string; toolUseId: string }>();
@@ -4111,7 +3527,6 @@ function answerMockSecretRequest(requestId: string, answer: { type: string; secr
   }, 400);
 }
 
-// Expose the stream triggers for browser-console / automation use.
 (
   window as unknown as {
     __codemuxChatMock: {
@@ -4144,8 +3559,6 @@ function answerMockSecretRequest(requestId: string, answer: { type: string; secr
   requestSecret: streamMockSecretRequest,
 };
 
-// Expose the terminal flood + serialize triggers for browser-console /
-// automation use (issue #128 scrollback serialize/restore e2e).
 (
   window as unknown as {
     __codemuxTerminalMock: {
@@ -4161,14 +3574,6 @@ function answerMockSecretRequest(requestId: string, answer: { type: string; secr
   emitOsc7,
   setForegroundJob,
 };
-
-// ── Editor disk overlay ──────────────────────────────────────────────
-//
-// `write_file` lands here and `read_file` prefers it, so saves round-trip
-// in browser dev. `file_signature` bumps with every write, which lets the
-// editor's on-disk change detection be exercised: simulate an agent edit to
-// the most recently opened file with Ctrl+Alt+Shift+E, or
-//   window.__codemuxEditorMock.agentWrite("/path/file.ts", "new content")
 
 const mockDiskFiles = new Map<string, { content: string; version: number }>();
 let lastMockReadPath: string | null = null;
@@ -4229,9 +3634,6 @@ window.addEventListener(
   true,
 );
 
-// A small, mutable preset store so the preset bar + structured editor are
-// exercisable in the browser dev environment. Mirrors the real backend:
-// mutations update this object and re-emit `presets-changed`.
 function mkPreset(
   p: Partial<TerminalPreset> & { id: string; name: string },
 ): TerminalPreset {
@@ -4281,9 +3683,6 @@ const presetState: PresetStoreSnapshot = {
       icon: "copilot",
       is_builtin: true,
     }),
-    // Seeded LAST on purpose: the preset bar pins the native chat preset
-    // to the far-left slot regardless of its position in the store, so
-    // its trailing seed order proves that render-time pinning works.
     mkPreset({
       id: "builtin-chat-agent",
       name: "Chat Agent",
@@ -4327,8 +3726,6 @@ const THEME: ThemeColors = {
   color15: "#f9fafb",
 };
 
-// Opt-in desktop palette for Appearance previews (?omarchy=dark). Keep the
-// fixture distinct from the mock terminal's amber default.
 const OMARCHY_THEME: ThemeColors = {
   accent: "#7aa2f7", cursor: "#c0caf5", foreground: "#c0caf5", background: "#1a1b26",
   selection_foreground: "#c0caf5", selection_background: "#283457",
@@ -4338,8 +3735,6 @@ const OMARCHY_THEME: ThemeColors = {
   color12: "#7aa2f7", color13: "#bb9af7", color14: "#7dcfff", color15: "#c0caf5",
 };
 
-// A neutral graphite canvas with a warm accent (?omarchy=amber): the case
-// where accent-tinted raised surfaces drift away from a canvas-solved border.
 const OMARCHY_AMBER_THEME: ThemeColors = {
   accent: "#ff9f0a", cursor: "#f2f2f7", foreground: "#f2f2f7", background: "#1c1c1e",
   selection_foreground: "#f2f2f7", selection_background: "#3a3a3c",
@@ -4349,9 +3744,6 @@ const OMARCHY_AMBER_THEME: ThemeColors = {
   color12: "#409cff", color13: "#da8fff", color14: "#70d7ff", color15: "#f2f2f7",
 };
 
-// `?mockDisk=low` / `?mockDisk=full` puts the data volume under the warning
-// or critical free-space threshold, for the resource monitor's disk row and
-// its one-time toast.
 const MOCK_DISK_FREE: Record<string, number> = {
   low: 3.4 * 1024 ** 3,
   full: 0.6 * 1024 ** 3,
@@ -4387,47 +3779,23 @@ function resourceMetrics(): ResourceMetricsSnapshot {
   };
 }
 
-// ── Web Remote Access (mocked server state machine) ─────────────────
-//
-// A small mutable twin of the real `web_remote` server so the Settings →
-// Remote Access panel is fully exercisable in plain-browser dev.
-// enable/disable/set_config/approve/revoke all mutate this state and
-// re-emit `web-remote-state-changed`, exactly like the backend's
-// `emit_state_changed`. Starts DISABLED (matching the real default-off
-// posture) with three seeded devices and approval mode on so the pending
-// row shows the moment the server is turned on.
-
 let webRemotePort = MOCK_WEB_REMOTE_PORT;
 let webRemoteEnabled = false;
 let webRemoteRequireApproval = true;
 let webRemoteBindScope: WebRemoteBindScope = "loopback";
-// Account mode (Stage A): on by default in the mock so the Settings → Remote
-// Access "Account access" subsection is exercisable under `npm run dev`.
-// `accountSignedIn` mirrors the desktop being signed into a Codemux account
-// (the mock user is), which account mode requires.
 let webRemoteAccountMode = true;
 let webRemoteTrustAccount = false;
 const webRemoteAccountSignedIn = true;
-// The two ways in, each with its own switch under the kill switch. The relay
-// registers a moment after it comes up so the "Registering…" state is visible.
 let webRemoteLanEnabled = false;
 let webRemoteRelayEnabled = false;
 let webRemoteRegisteredAt: string | null = null;
 let webRemoteRegisterTimer: ReturnType<typeof setTimeout> | null = null;
-// The failure states each way in can be in, so the Settings pane's error
-// surfaces are demoable (see `failBind` / `failRegistration` on
-// `window.__codemuxRemoteMock`, and the `?webRemoteMock=` scenarios below).
 let webRemoteBindError: string | null = null;
 let webRemoteRegistrationError: string | null = null;
-// The relay endpoint never came up (no identity key, so no node id either).
 let webRemoteRelayDown = false;
 const MOCK_RELAY_NODE_ID =
   "4f1c9a7e2b6d8053a1e4c7f0b9d2e6a3c5f8b1d4e7a0c3f6b9d2e5a8c1f4b7e0";
 
-// Dev-only seeding for the Remote Access failure states (screenshots, manual
-// QA): `?webRemoteMock=bind-failed` (listener down, relay registered),
-// `registration-failed` (listener up, registration erroring), or `issue-404`
-// (listener down and the relay silently never up — the pre-fix state).
 {
   const scenario = new URLSearchParams(location.search).get("webRemoteMock");
   if (scenario) {
@@ -4457,8 +3825,6 @@ function webRemoteRelayRunning(): boolean {
   return webRemoteEnabled && webRemoteRelayEnabled && !webRemoteRelayDown;
 }
 
-/** Mirror the backend's reconcile: the relay registers on its own schedule,
- *  independent of the LAN listener (and never while registration is failing). */
 function reconcileMockRelay(): void {
   if (!webRemoteRelayRunning() || webRemoteRegistrationError) {
     if (webRemoteRegisterTimer) clearTimeout(webRemoteRegisterTimer);
@@ -4524,8 +3890,6 @@ function buildWebRemoteStatus(): WebRemoteStatus {
     active_connections: webRemoteEnabled
       ? webRemoteSessions.filter((s) => s.approved && s.connected).length
       : 0,
-    // Mirrors the backend: distinct devices with a live socket (connected
-    // implies approved). Drives the "N connected" badge + updater defer.
     connected_sessions: webRemoteEnabled
       ? webRemoteSessions.filter((s) => s.connected).length
       : 0,
@@ -4602,7 +3966,6 @@ function emitWebRemoteState(): void {
           "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
         created_at: new Date().toISOString(),
         last_seen_at: null,
-        // Account sessions start pending unless account browsers are trusted.
         approved: webRemoteTrustAccount,
         connected: false,
         source: "account",
@@ -4617,8 +3980,6 @@ function emitWebRemoteState(): void {
     );
     emitWebRemoteState();
   },
-  // Simulate the LAN listener failing to bind (pass `null` to heal it):
-  //   window.__codemuxRemoteMock.failBind()
   failBind(reason?: string | null): void {
     webRemoteBindError =
       reason === undefined
@@ -4626,8 +3987,6 @@ function emitWebRemoteState(): void {
         : reason;
     emitWebRemoteState();
   },
-  // Simulate device registration failing (pass `null` to heal it):
-  //   window.__codemuxRemoteMock.failRegistration()
   failRegistration(reason?: string | null): void {
     webRemoteRegistrationError =
       reason === null
@@ -4638,19 +3997,11 @@ function emitWebRemoteState(): void {
   },
 };
 
-// ── Command router ──────────────────────────────────────────────────
-//
-// Keyed by exact Tauri command name. Boot-critical reads return seed
-// data; mutators patch `appState` and re-emit. Args arrive with the
-// SAME camelCase keys the `src/tauri/commands.ts` wrappers pass.
-
 type Args = Record<string, unknown>;
 type Handler = (args: Args) => unknown;
 
-/** Per-project scripts saved through `set_project_scripts`, keyed by path. */
 const mockProjectScripts = new Map<string, ProjectScripts>();
 
-/** The seeded preview PNG as an image-read response. */
 function mockPreviewImageBytes() {
   const encoded = MOCK_USER_IMAGE_DATA_URL.split(",")[1] ?? "";
   return {
@@ -4659,23 +4010,12 @@ function mockPreviewImageBytes() {
   };
 }
 
-/** In-memory staging store for `agent_chat_stage_image` (keyed by the
- *  fake absolute path returned to the frontend). Serves `agent_chat_read_image`
- *  so the IPC-read image fallback works end-to-end in `npm run dev`. */
 const stagedImages = new Map<
   string,
   { bytes: Uint8Array; mediaType: string }
 >();
 let stagedImageSeq = 0;
 
-/**
- * What each host declares, mirroring the Rust adapters.
- *
- * GitHub: everything. GitLab: everything but the verdict it does not
- * have. Anything else: nothing — an unverified declaration is worse than
- * none, because the backend refuses undeclared operations, so the honest
- * blank renders read-only rather than drawing controls that would fail.
- */
 const NO_MOCK_OPERATIONS: ProviderOperations = {
   list_read: false,
   comment: false,
@@ -4704,24 +4044,14 @@ const ALL_MOCK_OPERATIONS: ProviderOperations = {
   thread_resolve: true,
 };
 
-/** Flipped by `__codemuxMockThreadOpsOff` so the read-only thread list
- *  (a host that serves threads but declares neither write) can be looked
- *  at without inventing a fifth seeded host.
- *
- *  Kept in localStorage because the declaration is read once per minute
- *  and cached: a reload is the quickest way to make the new answer take
- *  effect, and a switch that a reload undid would be unusable. */
 const THREAD_OPS_OFF_KEY = "codemux-mock-thread-ops-off";
 let mockThreadOpsDeclared = localStorage.getItem(THREAD_OPS_OFF_KEY) !== "1";
 
 const MOCK_PROVIDER_OPERATIONS: Record<string, ProviderOperations> = {
   github: ALL_MOCK_OPERATIONS,
-  // No request-changes verdict on the host, and no line-comment route
-  // in this build — see `GitLabProvider::operations`.
   gitlab: { ...ALL_MOCK_OPERATIONS, request_changes: false, line_comments: false },
 };
 
-/** VS Code Marketplace fixtures for the theme import panel. */
 const MOCK_MARKETPLACE_THEMES = [
   {
     extension_id: "sdras.night-owl",
@@ -4802,7 +4132,6 @@ let mockChatGptStatus: import("@/tauri/chatgpt").ChatGptStatus = {
   welcomePending: chatGptFixture === "chatgpt-connected", installed: true,
 };
 const mockChatGptRead = () => structuredClone(mockChatGptStatus);
-/** The repo-shaped file list behind both search dialogs in browser dev. */
 const MOCK_SEARCH_PATHS = [
   "AGENTS.md",
   "README.md",
@@ -4812,18 +4141,8 @@ const MOCK_SEARCH_PATHS = [
   "src/components/layout/right-panel.tsx",
   "src/stores/ui-store.ts",
   "src-tauri/Cargo.toml",
-  // No real filesystem backs browser dev, so an opened image always
-  // 404s — which is exactly what makes the ImageViewer failure card
-  // reachable here.
   "docs/screenshots/dashboard.png",
 ];
-
-// ── Devices (SSH hosts) ─────────────────────────────────────────────
-//
-// Mutable so Settings → Devices can add, rename, set up and remove devices
-// end to end. Reachability is what the inventory poller last saw: zeus is
-// up with Remote Control serving, pandora has been unreachable for two
-// days, and nas answers SSH but has no helper — the "Needs setup" state.
 
 const mockHosts: HostView[] = [
   { id: 1, server_id: "srv-pandora", name: "pandora", ssh_target: "deus@pandora" },
@@ -4891,7 +4210,6 @@ const mockHostStatus = new Map<number, HostStatusView>([
   }],
 ]);
 
-/** Devices with codemux-remote installed. */
 const mockInstalledHosts = new Set<number>([1, 2]);
 
 const MOCK_REMOTE_VERSION = "0.23.1";
@@ -4917,8 +4235,6 @@ function findMockHost(id: unknown): HostView {
   return host;
 }
 
-/** What a finished install leaves behind: the helper is there and the
- *  device answers cleanly. Pushed like a poller round. */
 function markMockHostInstalled(id: number): void {
   mockInstalledHosts.add(id);
   const status = mockHostStatus.get(id);
@@ -4938,13 +4254,8 @@ const customAcpMock = createCustomAcpMock(emitEvent);
 
 const agentConnectorMock = createAgentConnectorMock(() => emitEvent("agent-connector-changed", null));
 
-// Dev-only console hook for the outside-assistant approval screenshots.
 (window as unknown as { __codemuxAgentConnectorMock: typeof agentConnectorMock }).__codemuxAgentConnectorMock = agentConnectorMock;
 
-// `?fixture=outside-assistants`: network connections on behind a saved HTTPS
-// origin, with one signed-in assistant, one bot token and one request
-// waiting for approval. `?fixture=outside-assistants-failed`: the listener
-// could not bind its port. Synthetic names and hosts only.
 const outsideAssistantsFixture = new URLSearchParams(window.location.search).get("fixture");
 if (outsideAssistantsFixture === "outside-assistants") {
   const { handlers } = agentConnectorMock;
@@ -4964,8 +4275,6 @@ type MockSavedSideChat = import("@/lib/agent-chat/side-chat").SavedSideChat & { 
 const mockSideChats = new Map<string, { timers: number[] }>();
 const savedMockSideChats = new Map<string, MockSavedSideChat>();
 
-/** Stream a scripted answer for a `/btw` question: a short "thinking"
- *  pause, then markdown in small chunks, then `turn_completed`. */
 function streamMockSideAnswer(sideId: string, question: string, first: boolean): void {
   const chat = mockSideChats.get(sideId);
   const saved = savedMockSideChats.get(sideId);
@@ -4990,11 +4299,8 @@ function streamMockSideAnswer(sideId: string, question: string, first: boolean):
   }, at + 60));
 }
 
-// Pull-request watches by thread. In-memory only: the mock has no sweep,
-// so a watch stays `active` until stopped.
 const prWatches = new Map<string, PrWatchStatus>();
 
-/** `~/x` → the mock home, as the backend's `expand_tilde` does. */
 function expandMockTilde(path: string): string {
   if (path === "~") return MOCK_HOME_DIR;
   return path.startsWith("~/") ? `${MOCK_HOME_DIR}${path.slice(1)}` : path;
@@ -5011,8 +4317,6 @@ const handlers: Record<string, Handler> = {
   follow_up_merge_all: (a) => mockFollowUpMergeAll(a),
   ...customAcpMock.handlers,
   ...agentConnectorMock.handlers,
-  // Remote delegations start empty. These reads run for every chat pane;
-  // falling back to null would display an error in an otherwise healthy chat.
   delegation_list: () => [],
   delegation_grants: () => [],
   get_chatgpt_status: mockChatGptRead,
@@ -5049,7 +4353,6 @@ const handlers: Record<string, Handler> = {
     }
     return { cwd: a.cwd ?? "/demo", hooks: mockHooks.map((hook) => ({ ...hook })), warnings: [], errors: [] };
   },
-  // ── Auth / sync ──
   bootstrap_session: () => ({
     authenticated: !chatGptOnboardingFixture,
     user: chatGptOnboardingFixture ? null : MOCK_USER,
@@ -5066,9 +4369,6 @@ const handlers: Record<string, Handler> = {
   }),
   get_sync_status: () => ({ syncAvailable: true, authMethod: "github" }),
   sign_out: () => undefined,
-  // Login screen (reachable after Sign out). The browser never calls back,
-  // so GitHub sign-in stays pending until it is cancelled or times out. An
-  // address starting with "unverified" reproduces the not-verified state.
   start_oauth_flow: () => undefined,
   signin_email: (a) => {
     if (String(a.email ?? "").startsWith("unverified")) {
@@ -5080,22 +4380,15 @@ const handlers: Record<string, Handler> = {
   forgot_password: () => undefined,
   resend_verification_email: () => undefined,
   skills_sync_status: () => ({ state: "idle", lastSyncAtMillis: null }),
-  // ── Usage ──
-  // `tzOffsetMinutes` is accepted and ignored: the fixture derives its
-  // buckets from the local `Date` already, so it is local by construction.
   usage_summary: (args: Args) => withAccountUsage(mockUsageSummary(String(args.period ?? "7d"))),
   usage_export_csv: (args: Args) =>
     mockUsageExportCsv(String(args.period ?? "7d")),
-  // The dev mock has no provider history to read; report a plausible scan. The
-  // footer's session count comes from the summary, not from here.
   usage_scan_provider_history: () => ({
     files_scanned: 34,
     sessions_found: 12,
     rows_updated: 0,
     reimported: false,
   }),
-  // Plan limits as a direct read would report them: Claude and Codex
-  // answer, after a short delay like the real CLI spawn.
   usage_refresh_quota: async () => {
     await new Promise((resolve) => setTimeout(resolve, 400));
     const now = Date.now();
@@ -5124,10 +4417,6 @@ const handlers: Record<string, Handler> = {
     errorCount: 0,
   }),
 
-  // ── Browser pane ──
-  //
-  // The mock has no Rust browser bridge, so the pane stays in its
-  // connecting/retry state. Use tauri:dev to exercise a live browser stream.
   start_browser_stream: () => "ws://127.0.0.1:9777",
   ensure_browser_preset_navigation: () => "completed",
   browser_preset_navigation_status: () => "completed",
@@ -5158,24 +4447,15 @@ const handlers: Record<string, Handler> = {
     });
     return paneId;
   },
-  // Toolbar/viewport/inspector commands shell out to the CLI in the
-  // real app; the mock accepts and ignores them.
   agent_browser_run: () => null,
   agent_browser_pending_confirmation: () => null,
   agent_browser_respond_confirmation: () => null,
 
-  // The right-panel deck's browser pane hosts the workspace's ONE agent
-  // browser session. The mock mirrors the real
-  // command's contract — flip `right_panel_docked`, hand the session back so
-  // the pane knows which `cli_session_name` to stream — but there is no
-  // pane tree to adopt from here, so the adopt branch has nothing to do.
   dock_browser_in_right_panel: (a) => {
     const workspaceId = a.workspaceId as string;
     const session = appState.agent_browser_sessions.find(
       (abs) => abs.workspace_id === workspaceId,
     );
-    // Mirrors `resolve_agent_browser_session`: the session is minted on
-    // first use, keyed by workspace, with a name derived from its cwd.
     if (!session) {
       const ws = appState.workspaces.find(
         (w) => w.workspace_id === workspaceId,
@@ -5215,7 +4495,6 @@ const handlers: Record<string, Handler> = {
     return null;
   },
 
-  // ── Core state ──
   get_app_state: () => {
     queueMicrotask(startStressDeltaDriver);
     return appState;
@@ -5228,7 +4507,6 @@ const handlers: Record<string, Handler> = {
   }),
   get_home_dir: () => MOCK_HOME_DIR,
   get_feature_flags: () => FEATURE_FLAGS,
-  // Empty by default: plugins never alter a clean core-only UI.
   ...pluginMockHandlers(pushPluginChannel),
   ...platformPluginMockHandlers(),
   ...automationMockHandlers(),
@@ -5238,7 +4516,6 @@ const handlers: Record<string, Handler> = {
       ? updateMockScenario
       : "appimage",
 
-  // ── Settings ──
   get_synced_settings: () => ({ settings: structuredClone(SYNCED_SETTINGS), synced: true }),
   update_synced_settings: (a) => {
     if (a.settings) Object.assign(SYNCED_SETTINGS, structuredClone(a.settings as UserSettings));
@@ -5253,8 +4530,6 @@ const handlers: Record<string, Handler> = {
   },
   reset_synced_settings: () => ({ settings: structuredClone(SYNCED_SETTINGS), synced: true }),
   db_get_all_settings: () => ({}),
-  // The sidebar's settled shelf. Three settled worktrees so the Devices
-  // page's "Sweep N settled" chip has something to offer.
   db_get_ui_state: (a) =>
     a.key === "sidebar.inbox.settled"
       ? JSON.stringify({
@@ -5272,16 +4547,11 @@ const handlers: Record<string, Handler> = {
   db_set_ui_state: () => undefined,
   db_set_setting: () => undefined,
   db_delete_setting: () => undefined,
-  // A few folders "opened before", so the zero-project landings (try
-  // `?fixture=session-import`) and the project picker have recents to show.
-  // `?agents=none|opencode-only` is a fresh machine: no recent projects either.
   db_get_recent_projects: (a) =>
     agentsFixture === "none" || agentsFixture === "opencode-only"
       ? []
       : MOCK_RECENT_PROJECTS.slice(0, typeof a.limit === "number" ? a.limit : undefined),
   db_add_recent_project: () => undefined,
-  // Opening a project (folder picker or a recent row) adds a main-checkout
-  // workspace for that folder and returns its id, like the backend.
   create_empty_workspace: (a) => {
     const cwd = String(a.cwd ?? "");
     const existing = appState.workspaces.find((w) => w.cwd === cwd);
@@ -5310,15 +4580,6 @@ const handlers: Record<string, Handler> = {
     return id;
   },
 
-  // ── File dialogs ──
-  // Default: resolve as a cancel (null / empty) like the previous
-  // fall-through did. Set the sessionStorage flag below to simulate
-  // the Linux "no file picker backend" preflight rejection (issue
-  // #95) and visually verify the error toast in the browser:
-  //   sessionStorage.setItem("codemux-mock-no-file-picker", "1")
-  // `?pick=1` makes the folder picker answer instead: the Add project
-  // sheet's location picker gets ~/Code, every other picker a project
-  // folder (~/Code/sample-app), so Open and Change can be clicked through.
   pick_folder_dialog: (a) => {
     if (sessionStorage.getItem("codemux-mock-no-file-picker")) {
       return Promise.reject(
@@ -5343,36 +4604,19 @@ const handlers: Record<string, Handler> = {
     return [];
   },
 
-  // ── Filesystem listing ──
-  // Backs the web-remote path browser (Stage 3b). Serves a small static
-  // tree (see `mockListDirectory`) and rejects unknown paths like the real
-  // `list_directory` so manual-path validation is exercisable in dev.
   list_directory: (a) => {
     const path = String(a.path ?? "/");
-    // No seeded repository keeps GitLab-style templates in a directory,
-    // and the generic listing would hand the form a stack of unrelated
-    // `.md` files to mistake for one.
     if (path.includes("merge_request_templates")) return [];
-    // The seeded recent projects must probe as folders so a recent row opens.
     if (MOCK_RECENT_PROJECTS.some((p) => p.path === path)) return [];
     return mockListDirectory(path, Boolean(a.showHidden));
   },
 
-  // Without a handler the mock returned its `undefined` default and the
-  // file-search dialog crashed on `results.map`. Serve a small repo-shaped
-  // list so "Open file…" (and the right panel's doc panes) are exercisable
-  // in browser dev.
   search_file_names: (a) => {
     const query = String(a.query ?? "").toLowerCase();
     const paths = MOCK_SEARCH_PATHS;
     return query ? paths.filter((p) => p.toLowerCase().includes(query)) : paths;
   },
 
-  // Searches the same synthetic contents `read_file` serves, so opening a
-  // hit lands on a line that really holds the match in the mock editor.
-  // Mirrors the real command: literal unless `regex`, case-insensitive
-  // unless `caseSensitive`, absolute paths, UTF-16 offsets, and a rejected
-  // promise for an invalid pattern.
   search_in_files: (a) => {
     const root = String(a.path ?? "");
     const query = String(a.query ?? "");
@@ -5404,11 +4648,6 @@ const handlers: Record<string, Handler> = {
     return results;
   },
 
-  // Enough content for the editor surfaces (main-area tab and the right
-  // panel's doc panes) to exercise rendered-vs-raw markdown, soft wrap and
-  // copy without a real filesystem.
-  // Browser dev has no filesystem; every path "exists" so chat file links
-  // stay clickable against the synthetic contents `read_file` fabricates.
   file_exists: () => true,
   file_signature: (a) => mockFileSignature(String(a.path ?? "")),
   write_file: (a) => {
@@ -5420,11 +4659,6 @@ const handlers: Record<string, Handler> = {
     lastMockReadPath = path;
     const written = mockDiskFiles.get(path);
     if (written !== undefined) return written.content;
-    // Template lookup is a series of speculative reads, and the answer
-    // that matters most is "no". `mockReadFile` returns prose for any
-    // `.md`, which would make every repository look like it had a
-    // template — so the template paths are answered explicitly, and only
-    // the seeded root has one.
     if (MOCK_TEMPLATE_PATH_PATTERN.test(path)) {
       return path.startsWith(MOCK_PR_TEMPLATE_ROOT)
         ? MOCK_PR_TEMPLATE
@@ -5433,7 +4667,6 @@ const handlers: Record<string, Handler> = {
     return mockReadFile(path);
   },
 
-  // ── Theme / appearance ──
   get_current_theme: () => THEME,
   get_omarchy_theme: () => new URLSearchParams(location.search).get("omarchy") === "amber"
     ? { name: "Graphite Amber", scheme: "dark", colors: OMARCHY_AMBER_THEME }
@@ -5443,20 +4676,12 @@ const handlers: Record<string, Handler> = {
       surfaces: { dark_background: "#13141c", selection: "#292e42", muted: "#414868" },
     }
     : null,
-  // Repaints the native window behind the webview on the desktop. A browser
-  // has no such window, so this is a no-op here — present only to keep the
-  // "no handler" warning off the console on every theme change.
   set_window_background: () => null,
-  // The desktop reloads its webview natively; the browser tab is the page here.
   reload_interface: () => {
     window.location.reload();
     return null;
   },
 
-  // The Marketplace import panel, without the network. Two hits, and an
-  // extension that ships both a light and a dark variant — the case the
-  // scheme badge exists for. The variant bodies are real (if tiny) VS Code
-  // theme JSONC, so picking one goes through the same parser a paste does.
   vscode_marketplace_search: (args: Args) => {
     const query = String(args.query ?? "").toLowerCase();
     return MOCK_MARKETPLACE_THEMES.filter((theme) =>
@@ -5466,13 +4691,8 @@ const handlers: Record<string, Handler> = {
   vscode_marketplace_fetch_themes: (args: Args) =>
     MOCK_MARKETPLACE_VARIANTS[String(args.vsixUrl ?? "")] ?? [],
 
-  // ── Resource monitor ──
   get_resource_metrics: () => resourceMetrics(),
 
-  // ── Agent chat (mocked end-to-end for the seeded chat workspaces) ──
-  // start_session echoes back the frontend-minted thread id;
-  // send_turn answers with the channel-streamed mock reply.
-  // `?agents=none|opencode-only` is a fresh machine: no Hermes profiles either.
   hermes_profiles: () => (agentsFixture === "none" || agentsFixture === "opencode-only" ? [] : ["coding", "research"]).map(id => ({ schema_version: 1, host: "local", installation: "/mock/bin/hermes", root: "/mock/hermes", id, home: `/mock/hermes/profiles/${id}`, identity: `mock-${id}` })),
   hermes_binding: () => null,
   hermes_disconnect: () => null,
@@ -5494,8 +4714,6 @@ const handlers: Record<string, Handler> = {
             : a.provider === "opencode"
               ? OPENCODE_CAPABILITIES
               : EMPTY_CAPABILITIES), supports_steering: a.provider === "claude" || a.provider === "codex" || a.provider === "opencode" }),
-  // Provider commands mirror only surfaces our adapters can execute.
-  // Codex actions route to app-server; OpenCode commands use its command API.
   list_chat_slash_commands: (a) =>
     a.provider === "claude"
       ? [
@@ -5566,9 +4784,6 @@ const handlers: Record<string, Handler> = {
           ]
       : a.provider === "cursor"
           ? [
-              // This adapter's catalogue carries a name and description
-              // only, and it labels each entry's scope inside the
-              // description rather than in a separate field.
               {
                 name: "plan-feature",
                 description: "Draft an implementation plan (project)",
@@ -5588,8 +4803,7 @@ const handlers: Record<string, Handler> = {
                   argumentHint: "<query>",
                 },
               ]
-            : // Codex built-ins and OpenCode native commands are not
-              // executed by the prompt endpoints our adapters use.
+            :
               [],
   list_skills: (a) => {
     const cwd = String(a.projectRoot ?? "");
@@ -5604,11 +4818,6 @@ const handlers: Record<string, Handler> = {
     };
   },
   agent_chat_list_messages: (a) => mockThreadPayloads(a.threadId as string),
-  // Cursor read (Phase 3). The mock's transcripts are generated and
-  // stable per thread, so a row id is just "index + 1" within the
-  // thread — enough to exercise the frontend's cursor arithmetic and
-  // the lazy tool-result path (the stress fixture's tool bodies are
-  // deliberately megabyte-scale).
   agent_chat_list_messages_after: (a) => {
     const threadId = a.threadId as string;
     const afterId = (a.afterId as number | null | undefined) ?? 0;
@@ -5619,9 +4828,6 @@ const handlers: Record<string, Handler> = {
     const rows = mockVisibleThreadRows(threadId);
     return rows.length > 0 ? rows[rows.length - 1].id : null;
   },
-  // Tail-first cold open: at least the last `limit` rows, widened down to
-  // the nearest `user_message` row so the page is whole turns — same
-  // contract as `list_agent_chat_messages_tail` in database.rs.
   agent_chat_list_messages_tail: (a) => {
     const threadId = a.threadId as string;
     const limit = Math.max(1, a.limit as number);
@@ -5718,11 +4924,6 @@ const handlers: Record<string, Handler> = {
     if (payload == null) throw new Error(`not_found: row ${a.rowId}`);
     return payload;
   },
-  // Return one record for the seeded thread so the pane can resolve the
-  // D2 session-start marker's `created_at` (and the SessionSelector
-  // dropdown has an entry). `created_at` is "now" so the marker reads
-  // "Today · HH:MM" like the design. Also covers the three `/workflow`
-  // demo threads, keyed by the requesting workspace id.
   agent_chat_list_sessions: (a) => {
     const workspaceId = a.workspaceId as string | undefined;
     const workflowEntry = Object.entries(WORKFLOW_THREAD_WORKSPACE).find(
@@ -5754,10 +4955,6 @@ const handlers: Record<string, Handler> = {
       },
     ];
   },
-  // Provider-neutral `@session:` picker fixture. Two source chats share the
-  // main demo workspace: one in the current checkout and one in a worktree,
-  // making grouping, provider labels, filtering, and the handoff chip easy to
-  // verify under `npm run dev`.
   agent_chat_list_session_mentions: (a) => {
     if (a.workspaceId !== "ws-codemux-chat") return [];
     const excluded = String(a.excludeThreadId ?? "");
@@ -5919,14 +5116,7 @@ const handlers: Record<string, Handler> = {
           created_at: new Date().toISOString(),
         });
       }
-      // Production prefers one title row over repeating content hits from
-      // that same conversation in the limited palette group.
       if (titleMatches) continue;
-      // Search raw persisted payloads and stop as soon as the palette cap is
-      // satisfied. Going through `mockThreadRows` would eagerly shape every
-      // row in the 520-turn virtualization fixture (including every tool
-      // result) just to find the first few prose hits, freezing the dev UI on
-      // its first search even though the real SQLite FTS lookup is bounded.
       const payloads = mockThreadPayloads(record.thread_id);
       const firstCreatedAt = Date.now() - payloads.length * 725;
       for (let sourceIndex = 0; sourceIndex < payloads.length; sourceIndex++) {
@@ -6018,8 +5208,6 @@ const handlers: Record<string, Handler> = {
     const tab = location.workspace.tabs.find(
       (candidate) => candidate.surface_id === location.surface.surface_id,
     );
-    // Keep the old snapshot intact so selectors can observe sender navigation
-    // when it stays inside the current workspace.
     replaceWorkspace(location.workspace.workspace_id, (workspace) => ({
       active_surface_id: location.surface.surface_id,
       active_tab_id: tab?.tab_id ?? workspace.active_tab_id,
@@ -6041,8 +5229,6 @@ const handlers: Record<string, Handler> = {
     const threadId = a.threadId as string;
     if (mockImportedRecords.has(threadId)) return mockImportedRecords.get(threadId);
     if (mockForkRecords.has(threadId)) return mockForkRecords.get(threadId);
-    // A delegated child's row holds what the backend wrote at hand-off:
-    // the requested model and effort, the task title, full access.
     const delegated = mockDelegatedChild(threadId);
     if (delegated || ((delegationScenario || workspaceScenario) && threadId === MOCK_CHAT_THREAD_ID)) {
       const provider = delegated?.provider ?? "claude";
@@ -6078,7 +5264,6 @@ const handlers: Record<string, Handler> = {
       };
     }
     if (threadId === MOCK_SUGGESTED_CHILD_THREAD_ID) {
-      // The row `follow_up_start` writes for the demo's started suggestion.
       return {
         thread_id: threadId,
         sdk_session_id: `sdk-${threadId}`,
@@ -6099,19 +5284,8 @@ const handlers: Record<string, Handler> = {
   // DB-only config persist (design G). The mock has no SQLite, so this
   // is a no-op — the demo pane keeps its in-memory slice values.
   agent_chat_update_session_config: () => undefined,
-  // ── Image staging (attach-time upload; Bug 1 fix) ──
-  //
-  // `agent_chat_stage_image` is a RAW-BODY invoke (bytes as the payload,
-  // MIME on an `x-media-type` header) and is dispatched specially in
-  // `invoke` below — it never reaches this handler map. The read/discard
-  // counterparts take normal args. `agent_chat_read_image` serves bytes
-  // straight back so the hydrated-style fs-path render path (which routes
-  // through `readChatImage` in the browser, where `convertFileSrc` is the
-  // identity → the `<img>` 404s) still resolves an image end-to-end.
   agent_chat_read_image: (a) => {
     const entry = stagedImages.get(String(a.path));
-    // Seeded conversation-owned copies (kept reply images) read back as the
-    // preview PNG, like a staged upload.
     if (!entry && String(a.path).startsWith(`${MOCK_CHAT_IMAGES_ROOT}/`)) {
       return mockPreviewImageBytes();
     }
@@ -6121,10 +5295,6 @@ const handlers: Record<string, Handler> = {
       media_type: entry.mediaType,
     };
   },
-  // Local screenshot links use the same browser fallback as persisted chat
-  // attachments. The mock returns its seeded preview PNG for any accepted
-  // path so the real card + lightbox can be visually exercised without host
-  // filesystem access from the browser origin.
   agent_chat_read_local_image: (a) => {
     if (MOCK_REMOVED_LOCAL_IMAGES.has(String(a.path))) {
       throw new Error(`failed to resolve local image: ${a.path} was removed`);
@@ -6135,8 +5305,6 @@ const handlers: Record<string, Handler> = {
     stagedImages.delete(String(a.path));
     return undefined;
   },
-  // MCP warmup is a real background prime in the app; the mock has no MCP
-  // host, so this is a no-op that returns immediately.
   agent_chat_prime_mcp: () => undefined,
   // Provider runtime health probe. Healthy by default; QA can inject a
   // failure via `window.__codemuxChatMock.setProviderHealth(...)` to
@@ -6154,8 +5322,6 @@ const handlers: Record<string, Handler> = {
     if (new URLSearchParams(location.search).get("providerUpdate") === "error") throw new Error("Update failed: the package registry could not be reached. Check your connection and try again.");
     return { provider: a.provider, installed_version: "0.158.0", latest_version: "0.158.0", available: false, manager: "Omarchy · mise", can_update: true, message: null };
   },
-  // Settings → Updates. `?updateAll=doubleFail` makes an installer fail and
-  // its subsequent status check lose the connection.
   provider_updates_local: () => mockLocalProviders.map((p) => ({ ...p })),
   provider_updates_device: (a) => {
     const hostId = Number(a.hostId);
@@ -6200,9 +5366,6 @@ const handlers: Record<string, Handler> = {
       message: "An already running headless service keeps its previous version until restarted.",
     };
   },
-  // Opens the sign-in terminal tab like the backend, then treats the
-  // sign-in as done: the next probe (Re-check, window focus, or a send)
-  // reports ready, which is the recovery path QA needs to see.
   open_provider_login_terminal: (a) => {
     const tabId = handlers.create_tab({ workspaceId: a.workspaceId, kind: "terminal" });
     const ws = findWorkspace(a.workspaceId);
@@ -6212,9 +5375,6 @@ const handlers: Record<string, Handler> = {
     emitAppState();
     return undefined;
   },
-  // Types the install command like the backend (nothing runs), then treats
-  // the user as having pressed Enter: the next probe finds the agent
-  // installed, and still signed out where it needs an account.
   open_provider_install_terminal: (a) => {
     const tabId = handlers.create_tab({ workspaceId: a.workspaceId, kind: "terminal" });
     const ws = findWorkspace(a.workspaceId);
@@ -6232,8 +5392,6 @@ const handlers: Record<string, Handler> = {
   },
   agent_chat_provider_health: async (a) => {
     const provider = String(a.provider) as MockProviderKind;
-    // `?probeDelay=<ms>` holds every answer back, to see the landing while
-    // the first probes are still out.
     const delay = Number(new URLSearchParams(location.search).get("probeDelay") ?? 0);
     if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
     return (
@@ -6247,13 +5405,6 @@ const handlers: Record<string, Handler> = {
       }
     );
   },
-  // Claims the pane BEFORE "spawning", exactly as the backend does.
-  // Several clients share one snapshot, so a pane already bound to a
-  // different thread means somebody else won the race: refuse without
-  // starting anything and hand back the winning binding so the loser
-  // can adopt it. `expectedThread` lets a client that already owns the
-  // pane re-start it under a new thread id (restart, provider handoff,
-  // resume, New Chat).
   agent_chat_start_session: (a) => {
     const threadId = (a.input as { thread_id: string }).thread_id;
     if (a.provider === "acp") customAcpMock.start(a.input as { thread_id: string; cwd: string; model: string | null; extra?: unknown });
@@ -6298,8 +5449,6 @@ const handlers: Record<string, Handler> = {
       emitChatEvent(threadId, { type: "user_message", thread_id: threadId, text: input.display_text ?? input.text, client_nonce: input.client_nonce ?? undefined, steered_turn_id: turnId, input_intent:"steer",message_id:input.client_nonce ?? undefined,created_by:"user",creation_source:"desktop" });
       return { turn_id: turnId, queued_id: null, steered: true };
     }
-    // Queue-while-busy, mirroring the real provider: a send during an
-    // active turn parks in the FIFO queue and renders greyed-out.
     if (chatActiveTurns.has(threadId)) {
       const queuedId = `mock-queued-${++mockQueuedSeq}`;
       const q = chatQueues.get(threadId) ?? [];
@@ -6324,8 +5473,6 @@ const handlers: Record<string, Handler> = {
       }
       return { turn_id: "", queued_id: queuedId };
     }
-    // A prompt mentioning background work replays the yield-and-resume
-    // lifecycle (interim turn ends) instead of the plain streaming reply.
     const turnId = /\bbackground\b/i.test(input.text)
       ? streamMockBackgroundWait(threadId)
       : /\bwork log\b/i.test(input.text)
@@ -6362,8 +5509,6 @@ const handlers: Record<string, Handler> = {
     };
     const q = chatQueues.get(threadId);
     const idx = q ? q.findIndex((e) => e.queuedId === queuedId) : -1;
-    // Unknown / already-dispatched id — idempotent no-op, matching the
-    // real backend.
     if (!q || idx < 0) return undefined;
     if (delivery === "steer" && chatActiveTurns.has(threadId)) {
       if (a.provider !== "claude" && a.provider !== "codex" && a.provider !== "opencode") throw new Error("Safe steering is unavailable for this provider.");
@@ -6371,24 +5516,14 @@ const handlers: Record<string, Handler> = {
       emitChatEvent(threadId, { type: "queued_turn_dispatched", thread_id: threadId, queued_id: queuedId, text: item.text, turn_id: chatActiveTurns.get(threadId)!, steered: true });
       return undefined;
     }
-    // Promote the item to the front of the queue so the drain dispatches
-    // it next (mirrors `promote_queued_to_front`).
     if (idx > 0) {
       const [item] = q.splice(idx, 1);
       q.unshift(item);
     }
-    // Soft-interrupt the active turn (if any); either way, drain the
-    // now-front item out immediately.
     interruptMockChatTurn(threadId);
     drainChatQueue(threadId);
     return undefined;
   },
-  // Returns whether the interrupt reached a LIVE turn, matching the real
-  // command: `true` emits the provider's own `ready` settlement (which
-  // `interruptMockChatTurn` does), `false` tells the pane nothing was
-  // running so it has to settle itself.
-  // Usage-limit resume: the real backend builds and sends the resume turn
-  // itself, so it reaches the pane only as a fanned-out user message.
   agent_chat_resume_after_usage_limit: (a) => {
     const { threadId } = a as { threadId: string };
     emitChatEvent(threadId, {
@@ -6410,21 +5545,11 @@ const handlers: Record<string, Handler> = {
   },
   agent_chat_interrupt_turn: (a) => {
     const { threadId } = a as { threadId: string };
-    // Before touching the provider, the backend reads the interrupt as
-    // "stop this task quietly" on a delegated child, and as "stop every
-    // running task, report nothing" on its parent.
     if (stopMockDelegatedChild(threadId)) return true;
     stopMockDelegationParent(threadId);
     return interruptMockChatTurn(threadId);
   },
-  // The composer strip's monitoring Stop. Mirrors the real backend closely
-  // enough to be demoable: clear the pane's `monitoring` status + its
-  // manual-monitor reason, then re-emit so the row leaves and the
-  // sidebar badge clears in one frame.
   agent_chat_stop_monitoring: (a) => {
-    // `threadId` is nullable: a pane can be flagged monitoring with no chat
-    // thread bound to it, and Stop has to work there too. The caller's pane
-    // id wins, exactly like the real command.
     const { threadId, paneId: explicitPaneId } = a as {
       threadId: string | null;
       paneId?: string;
@@ -6444,21 +5569,10 @@ const handlers: Record<string, Handler> = {
     emitAppState();
     return undefined;
   },
-  // Liveness probe used by the remount-hydrate path to tell a live run
-  // (whose terminal event simply hasn't persisted yet) apart from a
-  // genuinely-interrupted one. The mock tracks in-flight turns in
-  // `chatActiveTurns`, so mirror that directly.
-  //
-  // The real command also ORs in "the parent turn settled but delegated
-  // agents are still working" (see `agent_chat_turn_active`). The mock has
-  // no subagent tracker, so it models only the first signal — a mock
-  // scenario that yields mid-delegation would read as not-live here.
   agent_chat_turn_active: (a) => {
     const { threadId } = a as { threadId: string };
     return chatActiveTurns.has(threadId);
   },
-  // `/btw` side chats: a scripted fork that streams a canned answer on the
-  // `agent-chat-side-chat` event, so the pane can be exercised in `npm run dev`.
   agent_chat_side_chat_start: (a) => {
     const { sideId, threadId, text } = a as { sideId: string; threadId: string; text: string };
     if (!threadId) throw new Error("This chat hasn't started a session yet.");
@@ -6492,10 +5606,6 @@ const handlers: Record<string, Handler> = {
       turn.error = "The side chat ended before it answered.";
     }
   },
-  // Real backend hands the decision to the provider, which resolves the
-  // request and echoes `request_resolved` back over the thread channel.
-  // Mirror that so the `?askq=1` seed actually settles (panel dismounts,
-  // the answer lands as a reply bubble) instead of hanging pending.
   agent_chat_question_attention: () => mockQuestionAttention(),
   agent_chat_answer_question: (a) => {
     const action = a.action as import("@/tauri/commands").QuestionAction;
@@ -6581,8 +5691,6 @@ const handlers: Record<string, Handler> = {
     });
     return [];
   },
-  // The mock has no workspace files; restoring them leaves the rewound
-  // transcript as it is, like the real command.
   agent_chat_undo_turn_revert: (a) => {
     if (a.threadId !== MOCK_CHAT_THREAD_ID || !mockChatCanRestoreRevertedFiles) {
       throw new Error("There is no revert to undo for this chat.");
@@ -6596,20 +5704,10 @@ const handlers: Record<string, Handler> = {
       : null,
   grep_count_pattern: () => 0,
 
-  // Clipboard-image paste fallback (agent-chat composer). The real
-  // command reads the OS clipboard server-side; in the browser there's
-  // no such surface, so reject like the "no image on clipboard" case.
-  // The composer's clipboardData fast path handles real image pastes in
-  // the browser, and this rejection makes a text-only paste fall
-  // through to the default (plain-text) behaviour.
   paste_clipboard_image: () => {
     throw new Error("clipboard read_image failed: no image (dev mock)");
   },
 
-  // ── Agent chat per-thread event channel (issue #75) ──
-  // Mirrors AgentChatChannelRegistry: newest attach wins, detach is
-  // generation-guarded so a stale unmount can't tear down a newer
-  // pane's channel.
   attach_agent_chat_output: (a) => {
     const threadId = a.threadId as string;
     const generation = ++chatChannelGeneration;
@@ -6631,7 +5729,6 @@ const handlers: Record<string, Handler> = {
       threadId === MOCK_CHAT_THREAD_ID
     ) {
       delegationScenarioStarted = true;
-      // Past the empty hydrate, so the first event lands on a mounted pane.
       window.setTimeout(
         () => streamMockDelegatedTask(delegationScenario, threadId),
         400,
@@ -6648,10 +5745,7 @@ const handlers: Record<string, Handler> = {
     return undefined;
   },
 
-  // ── Presets ──
   get_presets: () => presetState,
-  // Gemini and Copilot play the agents this machine doesn't have, so the
-  // launcher's "not installed" rows show up in dev.
   get_preset_availability: () =>
     Object.fromEntries(
       presetState.presets
@@ -6730,10 +5824,6 @@ const handlers: Record<string, Handler> = {
     }
     return undefined;
   },
-  /**
-   * Records the launch instead of spawning a PTY. The starting prompt stays
-   * in Drafts; the record lets the mock UI show which preset was selected.
-   */
   apply_preset: (a) => {
     const record = {
       workspaceId: String(a.workspaceId ?? ""),
@@ -6749,22 +5839,15 @@ const handlers: Record<string, Handler> = {
     return null;
   },
 
-  // ── Editors / tooling ──
   detect_editors: () => [
     { id: "cursor", name: "Cursor", command: "cursor" },
     { id: "code", name: "VS Code", command: "code" },
   ],
   open_in_editor: () => undefined,
-  // No mock project configures a run command, so answer the way the backend
-  // does then (Ctrl+Shift+G shows the failure toast).
   run_project_dev_command: () => {
     throw "No run command configured. Set one in Settings → Workspaces → Projects.";
   },
 
-  // ── GitHub / PRs (pre-seeded; never hit a real API) ──
-  // Host-scoped readiness for one checkout. Answers from the seeded
-  // workspace's `provider_kind` so a GitLab workspace exercises the
-  // GitLab copy path rather than falling through to GitHub's.
   check_provider_auth: (a) => {
     const path = a.path as string;
     if (mockLacksRemote(path)) {
@@ -6791,17 +5874,9 @@ const handlers: Record<string, Handler> = {
       authenticated: !signedOut,
       has_remote: true,
       username: signedOut ? null : kind === "gitlab" ? "mock-glab" : "mock-dev",
-      // Standing in for the adapters' own declarations — see
-      // `git_provider/provider.rs`. GitLab is missing exactly one
-      // operation, and Bitbucket declares nothing at all, so both the
-      // partial and the empty case are reachable in the running app.
       operations: withThreadOps(MOCK_PROVIDER_OPERATIONS[kind] ?? NO_MOCK_OPERATIONS),
     };
   },
-  // Settings → Source Control. Deliberately mixed so both diagnostic
-  // states are visible at once: GitHub ready, GitLab installed-but-
-  // missing (the case whose fix-it line points at an install URL), and
-  // the two products with no adapter rendering as dimmed rows.
   discover_source_control: () => [
     {
       kind: "github",
@@ -6881,9 +5956,6 @@ const handlers: Record<string, Handler> = {
     },
   ],
   refresh_workspace_pr: (a) => findWorkspace(a.workspaceId)?.pr_number ?? null,
-  // Issue detail popover (sidebar row + Agent Chat Context Row): expand
-  // the workspace's seeded `linked_issue` into a full GitHubIssue so
-  // the popover renders real content instead of an empty shell.
   get_github_issue: (a) => {
     const linked = findWorkspace(a.workspaceId)?.linked_issue;
     if (!linked || linked.number !== (a.issueNumber as number)) return null;
@@ -6902,17 +5974,8 @@ const handlers: Record<string, Handler> = {
   },
   list_incoming_prs: () => [],
 
-  // ── Pull Requests page ──
-  //
-  // Two roots always reject, for the two different reasons the footer
-  // has to be able to say: one is unreachable, and one is on a host with
-  // no adapter — so the footer line (and the promise that the other
-  // repositories keep their rows) is reachable without unplugging
-  // anything.
   list_prs_overview: async (a) => {
     const path = String(a.path ?? "");
-    // Answered before any refusal, like the real command: no remote means
-    // nothing to ask, not a failure.
     if (mockLacksRemote(path)) return { viewer: null, items: [], local_only: true };
     if (path === MOCK_UNREACHABLE_ROOT) {
       return Promise.reject(
@@ -6921,9 +5984,6 @@ const handlers: Record<string, Handler> = {
     }
     const refused = undeclaredRefusal(path, "list_read", "list or read pull requests");
     if (refused) return Promise.reject(refused);
-    // Before the delay: a refusal for spending comes straight back, and
-    // it is the fact that it comes back *fast* that makes a retrying
-    // client so expensive.
     if (prBudgetSpent) return Promise.reject(RATE_LIMIT_REFUSAL);
     await new Promise((resolve) => setTimeout(resolve, PR_LIST_DELAY_MS));
     if (prOverviewOutage) {
@@ -6933,19 +5993,10 @@ const handlers: Record<string, Handler> = {
     if (!seed) return { viewer: null, items: [] };
     return {
       viewer: seed.viewer,
-      // No host answers the rollup on the list call: `null` here means
-      // "not measured", and the stats half is what measures it.
       items: seed.numbers.map((n) => overviewItem(n)).filter(Boolean),
     };
   },
 
-  /**
-   * What is left of the budget, and when it refills.
-   *
-   * Asked only after a refusal, and never metered by the host — so the
-   * mock answers instantly and without a delay knob. The reset it
-   * reports is what the strip counts down to.
-   */
   github_rate_limit: async () => ({
     graphql_remaining: prBudgetSpent ? 0 : 4_140,
     graphql_reset: Math.floor(Date.now() / 1000) + 15 * 60,
@@ -6955,21 +6006,12 @@ const handlers: Record<string, Handler> = {
 
   refresh_github_read_cache: () => undefined,
 
-  /**
-   * The slow half, deliberately slow.
-   *
-   * 800ms is not a guess at gh's latency — it is long enough that the
-   * two-phase paint is something you can watch happen in dev rather than
-   * something you have to trust the code about. If the dots ever stop
-   * arriving after the rows, this handler is where you'll see it.
-   */
   list_prs_overview_stats: async (a) => {
     const path = String(a.path ?? "");
     if (prBudgetSpent) return Promise.reject(RATE_LIMIT_REFUSAL);
     if (path === MOCK_UNREACHABLE_ROOT || prOverviewOutage) {
       return Promise.reject("could not resolve host: api.github.com");
     }
-    // Gated on `checks_status` in the backend, not `list_read`.
     const refused = undeclaredRefusal(path, "checks_status", "read check or pipeline status");
     if (refused) return Promise.reject(refused);
     await new Promise((resolve) => setTimeout(resolve, PR_STATS_DELAY_MS));
@@ -6981,7 +6023,6 @@ const handlers: Record<string, Handler> = {
     return seed.numbers.map(overviewStats).filter(Boolean);
   },
 
-  // Closed and merged rows, for the list's state dropdown.
   list_pull_requests: (a) => {
     const path = String(a.path ?? "");
     const refused = undeclaredRefusal(path, "list_read", "list or read pull requests");
@@ -6994,27 +6035,14 @@ const handlers: Record<string, Handler> = {
     return numbers.map((n) => mutablePrs[n]).filter(Boolean);
   },
 
-  // The page opens a PR by number, not by whatever branch a checkout
-  // happens to be standing on.
   get_github_pr_by_path: (a) => mutablePrs[Number(a.prNumber)] ?? null,
-  // Host events only. An agent run reaches the rail by being recorded
-  // locally during a real handoff, never from here.
   get_pr_timeline: (a) => MOCK_PR_TIMELINES[Number(a.prNumber)] ?? [],
 
-  // ── Review panel ──
-  //
-  // Without `check_github_repo` the panel's gate resolves `repoSupported`
-  // to null, every PR query stays disabled and the pane sits on a
-  // skeleton forever — so this is load-bearing, not decoration.
   check_github_repo: () => true,
 
   get_branch_pull_request: (a) => prForPath(a.path) ?? null,
 
-  // ── Opening a pull request (5a) ──
-
-  /** The commits the form drafts a title and a description from. */
   git_commits_ahead: (a) => MOCK_COMMITS_AHEAD[String(a.path ?? "")] ?? [],
-  // A beat of latency so the form's "writing" state is visible.
   generate_ai_pr_description: async (a) => {
     await new Promise((resolve) => setTimeout(resolve, 1200));
     const commits = MOCK_COMMITS_AHEAD[String(a.path ?? "")] ?? [];
@@ -7030,15 +6058,6 @@ const handlers: Record<string, Handler> = {
     };
   },
 
-  /**
-   * Create, for real as far as the rest of the mock is concerned.
-   *
-   * The new pull request is registered under the checkout's path and
-   * written onto the workspace snapshot, so everything downstream — the
-   * panel flipping to the review view, the sidebar's PR pill, the
-   * overview row — behaves the way it would after a real create rather
-   * than needing its own special case.
-   */
   create_pull_request: (a) => {
     const path = String(a.path ?? "");
     const workspace = appState.workspaces.find(
@@ -7055,9 +6074,6 @@ const handlers: Record<string, Handler> = {
       is_draft: Boolean(a.draft),
       state: "OPEN",
       url: `https://github.com/example/codemux/pull/${number}`,
-      // A pull request you just opened is yours, has no verdict on it
-      // and nobody has been asked to look at it yet — none of which is
-      // true of the fixture whose shape is being borrowed.
       author: MOCK_PR_VIEWER,
       review_decision: null,
       review_requests: [],
@@ -7084,9 +6100,6 @@ const handlers: Record<string, Handler> = {
     return pr;
   },
 
-  // Which of the two no-PR empty states applies turns on whether the
-  // branch is on the remote at all, so one seeded checkout is
-  // deliberately local-only and everything else is pushed.
   get_git_branch_info: (a) => {
     const path = String(a.path ?? "");
     const ws = appState.workspaces.find((w) => (w.worktree_path ?? w.cwd) === path);
@@ -7117,14 +6130,6 @@ const handlers: Record<string, Handler> = {
 
   get_pr_review_threads: (a) => threadsFor(Number(a.prNumber)),
 
-  /**
-   * A reply, with a delay you can see.
-   *
-   * ~400ms on purpose: the promise is what clears the composer, so the
-   * gap between pressing ⌘↵ and the text disappearing is the whole
-   * behaviour being demonstrated — the words are still there while the
-   * request is in flight, and a failure leaves them there for good.
-   */
   reply_to_pr_thread: (a) => {
     const num = Number(a.prNumber);
     const threadId = String(a.threadId ?? "");
@@ -7194,14 +6199,6 @@ const handlers: Record<string, Handler> = {
     return undefined;
   },
 
-  /**
-   * The whole pending review in one call.
-   *
-   * All-or-nothing on purpose, matching the host: the rejection happens
-   * before anything is written, so a failed submit leaves neither a
-   * review nor a stray comment behind — which is what makes "your notes
-   * are still here" true rather than hopeful.
-   */
   submit_pr_review_with_comments: (a) => {
     const num = Number(a.prNumber);
     if (num === MOCK_SUBMIT_FAILURE_PR) {
@@ -7237,8 +6234,6 @@ const handlers: Record<string, Handler> = {
         line: c.line ?? null,
         created_at: new Date().toISOString(),
         in_reply_to_id: null,
-        // Grouped under the review that carried them, so they surface
-        // as one thread on Summary rather than N loose remarks.
         pull_request_review_id: reviewId,
       });
     });
@@ -7253,17 +6248,12 @@ const handlers: Record<string, Handler> = {
   get_check_log_excerpt: (a) => {
     const checks = MOCK_PR_CHECKS[Number(a.prNumber)] ?? [];
     const check = checks.find((c) => c.name === a.checkName);
-    // Only failing checks carry an excerpt, mirroring
-    // `gh run view --log-failed`.
     return check?.conclusion === "fail" ? MOCK_CHECK_LOG_EXCERPT : "";
   },
 
   submit_pr_review: (a) => {
     const num = Number(a.prNumber);
     if (num === MOCK_SUBMIT_FAILURE_PR) {
-      // The one PR that always refuses, so the submit-failed drift
-      // notice (and the "your text survived" promise behind it) can be
-      // re-triggered on demand instead of once per session.
       return Promise.reject(
         "host unreachable: dial tcp: lookup api.github.com: no such host",
       );
@@ -7345,25 +6335,16 @@ const handlers: Record<string, Handler> = {
     return undefined;
   },
 
-  // ── Devices (SSH hosts) ──
-  //
-  // Backed by the mutable `mockHosts` state above. Nothing here touches a
-  // real SSH target; install and test take a moment so the Add device
-  // step list is visible in the browser.
   hosts_list: () => mockHosts.map((host) => ({ ...host })),
   hosts_status_list: () => mockHostStatusRows(),
   get_local_device_name: () => "ai-node",
   hosts_ssh_config_hosts: () => ["homelab", "deus@zeus", "pi@raspberrypi.local"],
-  // Every requested id qualifies; the last one has no measurable size so
-  // the chip's "~X GB" fragment sums only the known ones.
   workspaces_worktree_sizes: (a) => {
     const ids = Array.isArray(a.workspaceIds) ? (a.workspaceIds as string[]) : [];
     return Object.fromEntries(
       ids.map((id, i) => [id, i === ids.length - 1 ? null : 120_000_000 + i * 37_000_000]),
     );
   },
-  // A new device answers SSH but has no helper yet, so Add device walks
-  // through the install step.
   hosts_add: (a) => {
     const now = new Date().toISOString();
     const host: HostView = {
@@ -7450,17 +6431,10 @@ const handlers: Record<string, Handler> = {
     };
   },
 
-  // ── Web Remote Access ──
-  //
-  // Server state machine defined above. Reads reflect current state;
-  // mutators patch it and re-emit `web-remote-state-changed`, so the panel
-  // (and any second desktop UI) live-updates just like the real backend.
   web_remote_status: () => buildWebRemoteStatus(),
   web_remote_e2e_local_mode: () => false,
   web_remote_enable: () => {
     webRemoteEnabled = true;
-    // Like the backend: a failed LAN bind with relay mode off rolls the
-    // switch back (nothing would be running); with relay on it stands.
     if (webRemoteLanEnabled && webRemoteBindError && !webRemoteRelayEnabled) {
       webRemoteEnabled = false;
       emitWebRemoteState();
@@ -7500,7 +6474,6 @@ const handlers: Record<string, Handler> = {
     if (typeof a.lanEnabled === "boolean") {
       webRemoteLanEnabled = a.lanEnabled;
     }
-    // A port change is how a user clears a "port taken" bind failure.
     if (typeof a.port === "number") webRemoteBindError = null;
     reconcileMockRelay();
     emitWebRemoteState();
@@ -7555,12 +6528,6 @@ const handlers: Record<string, Handler> = {
   },
   web_remote_reject_session: (a) => blockMockRemoteBrowser(String(a.sessionId)),
 
-  // ── Cross-device workspace sync registry ──
-  //
-  // Sibling-device rows (workspace_id: null) for both hosts so the Devices
-  // page renders a populated online card (zeus: passpage + partpilot) and
-  // a collapsed offline one (pandora). The trailing local row shares a
-  // branch with a zeus worktree at a different HEAD so "diverged" shows.
   workspaces_sync_list: () => [
     {
       id: 9101,
@@ -7745,12 +6712,6 @@ const handlers: Record<string, Handler> = {
   ],
   workspaces_sync_now: () => undefined,
 
-  // ── MCP runtime ──
-  //
-  // Sample fleet sized so the Settings section exercises its states:
-  // the always-on Codemux row plus user servers from several provider
-  // scopes, one errored. Tool counts intentionally sum past the
-  // "many tools" advisory threshold so the informational note renders.
   get_mcp_runtime_status: () => MOCK_MCP_RUNTIMES,
   list_mcp_servers: () => MOCK_MCP_SERVERS,
   prime_mcp_runtime: () => MOCK_MCP_RUNTIMES,
@@ -7778,13 +6739,6 @@ const handlers: Record<string, Handler> = {
   list_mcp_tools_for_server: (args: Args) =>
     mockMcpToolsForServer(String(args.id)),
 
-  // ── Branch listing (Thread Scope row's "from ⑂ branch" picker) ──
-  //
-  // Mirrors `git_list_branches_detailed`: deduped local/remote
-  // branches sorted by recency. Names overlap the seeded codemux
-  // worktree workspaces (mock-fixtures.ts) so the picker's
-  // All/Worktrees tabs and WORKTREE badges light up, plus a few
-  // local-only and remote-only rows for the kind icons.
   list_branches_detailed: () => {
     const now = Math.floor(Date.now() / 1000);
     const DAY = 86_400;
@@ -7796,9 +6750,6 @@ const handlers: Record<string, Handler> = {
         is_remote: true,
         is_head: false,
       },
-      // The mock project is "on" a feature branch, not main — that's what
-      // the composer's base-branch pill should show for a current-checkout
-      // thread.
       {
         name: "feature/auth-refactor",
         last_commit_unix: now - 3 * DAY,
@@ -7872,11 +6823,7 @@ const handlers: Record<string, Handler> = {
     ];
   },
 
-  // ── Workspace config / scripts (sidebar setup banner, default-branch
-  //    cache) ──
   get_default_branch: () => "main",
-  // No mock project has a `.codemux/config.json`; like the backend, that
-  // reads as null, so the DB scripts below are the effective config.
   get_workspace_config: () => null,
   get_project_scripts: (a) => mockProjectScripts.get(a.path as string) ?? {
     setup: [],
@@ -7889,8 +6836,6 @@ const handlers: Record<string, Handler> = {
     review_id: `fixture-project:${a.path}`,
   }),
   discard_project_scripts_review: () => null,
-  // Kept in memory so the titlebar Run button flips from "Set Run" to
-  // "Run" after a command is picked in its popover.
   set_project_scripts: (a) => {
     mockProjectScripts.set(a.path as string, a.scripts as ProjectScripts);
     return null;
@@ -7918,8 +6863,6 @@ const handlers: Record<string, Handler> = {
   //    rather than a dead black box. ──
   get_terminal_status: (a) => {
     const session = appState.terminal_sessions.find((t) => t.session_id === a.sessionId);
-    // A shell exited through the mock line echo stays exited across remounts,
-    // like the backend's runtime-less answer.
     if (session?.state === "exited") {
       return {
         session_id: a.sessionId as string,
@@ -7939,14 +6882,9 @@ const handlers: Record<string, Handler> = {
   },
   attach_pty_output: (a) => {
     const sessionId = a.sessionId as string;
-    // Newest attach wins: a fresh Channel has an empty ordering buffer,
-    // so nextIndex resets to 0. The mount banner is the first frame.
     const entry: MockPtyChannelEntry = { channel: a.channel, nextIndex: 0 };
     ptyChannels.set(sessionId, entry);
     ptyChannelPush(entry, MOCK_TERMINAL_BANNER);
-    // Mint a real generation like the desktop backend + web-remote
-    // dispatch do, so `detach/pause/resumePtyOutput` are exercised with a
-    // concrete token instead of `undefined`.
     return ++ptyOutputGeneration;
   },
   resize_pty: () => undefined,
@@ -7995,10 +6933,6 @@ const handlers: Record<string, Handler> = {
     }
     return out;
   },
-  // Twin of `terminal_foreground_jobs`. There is no shell here, so the
-  // port-detection workspace's terminal plays a running dev server and every
-  // other session sits at its prompt. Override per session with
-  // `window.__codemuxTerminalMock.setForegroundJob(sessionId, "cargo" | null)`.
   terminal_foreground_jobs: (a) => {
     const out: Record<string, string> = {};
     const ports = findWorkspace("ws-codemux-ports");
@@ -8021,8 +6955,6 @@ const handlers: Record<string, Handler> = {
   },
   clear_agent_status: () => undefined,
 
-  // ── Terminal scrollback (issue #128) — faithful two-store twin of
-  //    `src-tauri/src/scrollback.rs`; see the store section above. ──
   save_terminal_scrollback: (a) => {
     const payload = a.payload as ScrollbackPayload;
     writeScrollbackDisk(payload);
@@ -8061,9 +6993,6 @@ const handlers: Record<string, Handler> = {
     return undefined;
   },
   flush_scrollback_cache: () => {
-    // Drain the cache; write only non-empty payloads to the disk store
-    // (empty ones are useless to restore from) — mirrors
-    // `flush_cache_to_disk`. Returns the count actually written.
     let saved = 0;
     for (const payload of scrollbackCache.values()) {
       if (payload.data.length > 0) {
@@ -8076,15 +7005,6 @@ const handlers: Record<string, Handler> = {
     return saved;
   },
 
-  // ── Changes panel (git status) ──
-  // Shape-safe stubs: the panel expects an ARRAY from get_git_status —
-  // the `list_*`-only default of `null` crashes `files.filter(...)`.
-  // Empty status = "Working tree clean" for git workspaces, and lets
-  // the non-git `scratchpad` seed exercise the "Not a git repository"
-  // empty state (`is_git: false` → showNoGitState).
-  // …with one exception: the checkout the create-pull-request form opens
-  // from has uncommitted work, because the form's warning row is only
-  // reachable when something is actually uncommitted.
   get_git_status: (a) =>
     String(a.path ?? "") === MOCK_CREATE_PR_PATH ? structuredClone(mockDirtyFiles) : [],
   get_git_diff: (a) => ({
@@ -8097,20 +7017,8 @@ const handlers: Record<string, Handler> = {
   get_merge_state: () => null,
   check_claude_available: () => false,
 
-  // ── Initialize Git (non-git project affordance) ──
-  // These three let the "Initialize Git" click be exercised end-to-end
-  // in browser dev against the non-git `scratchpad` seed: the probe
-  // reports it as non-git, the bare-init mutator flips its `is_git` flag
-  // and re-emits, and the follow-up refresh is a no-op (the flag already
-  // flipped).
-  //
-  // `check_is_git_repo` returns false only for the `scratchpad` seed
-  // (`src/dev/mock-fixtures.ts`), true for every real git project.
   check_is_git_repo: (a) => !String(a.path ?? "").endsWith("/scratchpad"),
 
-  // Bare `git init` (no stage/commit) — flip `is_git` on every workspace
-  // rooted at the given path so the UI swaps the affordance for the
-  // normal git surfaces without waiting for a poll.
   init_git_repo_no_commit: (a) => {
     const path = String(a.path ?? "");
     let mutated = false;
@@ -8123,7 +7031,6 @@ const handlers: Record<string, Handler> = {
     if (mutated) emitAppState();
     return "Repository initialized";
   },
-  // No-op: the init handler above already flipped the flag + re-emitted.
   refresh_workspace_git_info: () => undefined,
 
   // Fake `git clone` that streams realistic `git-clone-progress` events
@@ -8159,7 +7066,6 @@ const handlers: Record<string, Handler> = {
     if (String(a.url ?? "").includes("fail")) {
       throw "git clone failed: remote: Repository not found.\nfatal: repository not found";
     }
-    // Receiving objects climbs 5%→96% with a throughput detail line.
     for (const pct of [5, 23, 47, 68, 84, 96]) {
       const mib = ((pct / 100) * 42).toFixed(2);
       emit(
@@ -8173,8 +7079,6 @@ const handlers: Record<string, Handler> = {
     await sleep(300);
     return targetDir;
   },
-  // New empty project: same location rules as the backend; a name
-  // containing "fail" is refused as an existing folder.
   create_empty_repo: async (a) => {
     const parentDir = expandMockTilde(String(a.parentDir ?? ""));
     const name = String(a.name ?? "");
@@ -8188,22 +7092,11 @@ const handlers: Record<string, Handler> = {
     return `${parentDir}/${name}`;
   },
 
-  // Project onboarding's setup checklist. The default `null` fallback
-  // threw inside the wizard's mount load, so the agent picker never filled.
   detect_package_manager: () => [
     { id: "npm-install", label: "Install dependencies (npm)", command: "npm install", enabled: true },
     { id: "copy-env", label: "Copy .env from root", command: "cp \"$CODEMUX_ROOT_PATH/.env\" .env", enabled: false },
   ],
 
-  // ── Deferred worktree first-send (Thread Scope) ──
-  //
-  // Faithfully reproduces the async race the fix targets: the new
-  // worktree workspace is RETURNED synchronously from the invoke, but
-  // only reaches the app-store via an ASYNCHRONOUS `app-state-changed`
-  // emit (a macrotask later) — so a synchronous store read-back right
-  // after the invoke resolves misses, exactly like the real Tauri
-  // runtime. The workspace carries a DISTINCT cwd (the sibling worktree
-  // path, not the repo root) so root-vs-worktree is observable in dev.
   generate_branch_name: (a) => {
     const slug = String(a.prompt ?? "")
       .toLowerCase()
@@ -8241,8 +7134,6 @@ const handlers: Record<string, Handler> = {
     emitAppState();
     return { workspace_id: ws.workspace_id, cwd, adopted: false };
   },
-  // A thread that runs on a device: the checkout and worktree live there,
-  // and the local workspace is an attach-only window onto that path.
   create_workspace_on_host: (a) => {
     const projectPath = a.projectPath == null ? null : String(a.projectPath);
     const branch = a.branch == null ? "main" : String(a.branch);
@@ -8275,10 +7166,6 @@ const handlers: Record<string, Handler> = {
     return { workspace_id: ws.workspace_id, cwd, adopted: false };
   },
   create_worktree_workspace: (a) => {
-    // Mirror the backend's rejections so the New Workspace dialog's
-    // failure recovery can be exercised: a non-git folder always fails,
-    // and `?worktreeFail=1` makes every worktree create fail like git does
-    // when the target path is already taken.
     const repoPath = String(a.repoPath ?? "");
     if (repoPath.endsWith("/scratchpad")) {
       throw new Error(`Not a git repository: ${repoPath}`);
@@ -8304,8 +7191,6 @@ const handlers: Record<string, Handler> = {
       ws.surfaces[0].root.thread_id = chat.thread_id;
     }
     ws.base_branch = a.newBranch ? String(a.base ?? "main") : null;
-    // The host has created it when invoke resolves; only delivery of the
-    // snapshot is asynchronous. Follow-up rename/activate must find it.
     appState = { ...appState, workspaces: [...appState.workspaces, ws] };
     setTimeout(() => emitAppState(), 0);
     return {
@@ -8331,9 +7216,6 @@ const handlers: Record<string, Handler> = {
     emitAppState();
     return ws.workspace_id;
   },
-  // Reuses the Home workspace or adds one rooted at the mock home dir, so
-  // flows that open something "in Home" (the provider sign-in terminal)
-  // work in `npm run dev`.
   get_or_create_home_workspace: () => {
     const existing = appState.workspaces.find((w) => w.workspace_type === "home");
     if (existing) return existing.workspace_id;
@@ -8373,8 +7255,6 @@ const handlers: Record<string, Handler> = {
     emitAppState();
     return undefined;
   },
-  // Both replace the workspace object rather than mutating it, so the
-  // store's structural sharing sees the change.
   rename_tab: (a) => {
     const ws = findWorkspace(a.workspaceId);
     if (!ws?.tabs.some((t) => t.tab_id === a.tabId)) {
@@ -8398,7 +7278,6 @@ const handlers: Record<string, Handler> = {
     if (idx < 0) throw new Error(`No tab found for ${a.tabId}`);
     const closed = ws.tabs[idx];
     const tabs = ws.tabs.filter((t) => t !== closed);
-    // Like the backend, drop the terminal and browser sessions the tab owned.
     const removedSessions = new Set<string>();
     const removedBrowsers = new Set<string>(closed.browser_id ? [closed.browser_id] : []);
     const removedPaneIds = new Set<string>();
@@ -8415,7 +7294,6 @@ const handlers: Record<string, Handler> = {
       tabs,
       surfaces: ws.surfaces.filter((s) => s.surface_id !== closed.surface_id),
     };
-    // Same successor rule as the backend: the next tab, else the previous.
     if (ws.active_tab_id === closed.tab_id) {
       const successor = tabs[Math.min(idx, tabs.length - 1)];
       next.active_tab_id = successor?.tab_id ?? "";
@@ -8439,12 +7317,6 @@ const handlers: Record<string, Handler> = {
     emitAppState();
     return undefined;
   },
-  /**
-   * A real extra terminal tab, so an agent handoff is visible in dev.
-   *
-   * The handoff opens a fresh tab and then applies the preset to it, so a
-   * mock that returned a bare id would hide the terminal in the browser.
-   */
   create_tab: (a) => {
     const ws = findWorkspace(a.workspaceId);
     if (ws && a.kind === "editor") {
@@ -8462,8 +7334,6 @@ const handlers: Record<string, Handler> = {
     const surfaceId = `surface-mock-tab-${n}`;
     const tabId = `tab-mock-tab-${n}`;
     const sessionId = `sess-mock-tab-${n}`;
-    // Twin of `next_terminal_tab_title`: lowest unused number, with the
-    // default "Terminal" tab counting as 1 and Agent Chat tabs ignored.
     const used = new Set(
       ws.tabs.map((t) => (t.title === "Terminal" ? 1 : Number(/^Terminal (\d+)$/.exec(t.title)?.[1]))),
     );
@@ -8503,8 +7373,6 @@ const handlers: Record<string, Handler> = {
     emitAppState();
     return tabId;
   },
-  /** Splits beside the pane with a fresh terminal, so split layouts (the
-   *  active-pane border, the seam handles) can be exercised in dev. */
   split_pane: (a) => {
     const loc = findSurfaceForPane(a.paneId);
     if (!loc) return null;
@@ -8552,19 +7420,10 @@ const handlers: Record<string, Handler> = {
   agent_chat_create_pane: (a) => {
     const ws = findWorkspace(a.workspaceId);
     const threadId = typeof a.threadId === "string" ? a.threadId : null;
-    // Idempotent on the pre-minted thread id: a pane here already bound
-    // to it is returned instead of duplicated, so two clients racing the
-    // same draft promotion land on one pane.
     if (ws && threadId) {
       for (const surface of ws.surfaces) {
         for (const node of leafPaneNodes(surface.root)) {
           if (node.kind === "agent_chat" && node.thread_id === threadId) {
-            // Reuse still has to put the pane on screen, exactly as the
-            // create path below does: a pane that already lives in another
-            // tab would otherwise resolve to something the caller cannot
-            // see. Mirrors the backend's create-or-reuse.
-            // Background creation preserves desktop selection, but the
-            // target workspace still selects the reused pane and its tab.
             surface.active_pane_id = node.pane_id;
             ws.active_surface_id = surface.surface_id;
             const tab = ws.tabs.find(
@@ -8583,8 +7442,6 @@ const handlers: Record<string, Handler> = {
         }
       }
     }
-    // `NewTab` gets its own tab, as in the backend (reopening a closed chat
-    // lands here with the chat's old thread id).
     if (ws && a.launchMode === "new_tab") {
       const n = ++mockTabSeq;
       const paneId = `pane-mock-chat-${n}`;
@@ -8627,14 +7484,8 @@ const handlers: Record<string, Handler> = {
       emitAppState();
       return paneId;
     }
-    // The deferred worktree workspace already carries a fresh
-    // agent_chat pane (empty thread); bind the session to it. Falls
-    // back to a synthetic id for any other workspace.
     const root = ws?.surfaces?.[0]?.root;
     if (root && root.kind === "agent_chat") {
-      // Publish it already bound when the caller pre-minted a thread id,
-      // so no client ever sees this pane unbound and starts a rival
-      // session on it.
       if (threadId) {
         root.thread_id = threadId;
         root.provider = (a.provider as AgentChatProviderKind | null) ?? root.provider;
@@ -8645,13 +7496,6 @@ const handlers: Record<string, Handler> = {
     return `pane-mock-${Date.now()}`;
   },
 
-  // ── Mutators: patch in-memory state + re-emit ──
-  //
-  // Activation ships an `active_workspace` delta, not the full snapshot,
-  // mirroring the real backend so the mock sweep exercises the delta path
-  // (`applyDeltaToSnapshot` + pending confirmation). The mock's own copy is
-  // mutated identically so any later full emit (rename, close, …) agrees
-  // with what the renderer already derived from the delta.
   touch_workspace: (a) => {
     if (!findWorkspace(a.workspaceId)) throw new Error(`No workspace found for ${a.workspaceId}`);
   },
@@ -8663,8 +7507,6 @@ const handlers: Record<string, Handler> = {
       workspace.active_surface_id = surface.surface_id;
       const tab = workspace.tabs.find((t) => t.surface_id === surface.surface_id);
       if (tab) workspace.active_tab_id = tab.tab_id;
-      // Fresh workspace and surface objects, so a split's active-pane border
-      // re-renders: the store keeps references that did not change.
       patchSurface(surface, { active_pane_id: paneId });
       return undefined;
     }
@@ -8689,10 +7531,6 @@ const handlers: Record<string, Handler> = {
         }
       }
     }
-    // Apply to the mock's state exactly as the delta tells the renderer to.
-    // Patched workspaces are fresh objects, never mutated in place: the
-    // store receives the mock's own references, and memoised rows only
-    // re-render when the reference they hold changes.
     const pane_statuses = { ...appState.pane_statuses };
     for (const paneId of clearedReviewPaneIds) delete pane_statuses[paneId];
     appState = {
@@ -8785,9 +7623,6 @@ const handlers: Record<string, Handler> = {
         "Attach-in-place workspaces can't be archived — close them from the workspaces overview.",
       );
     }
-    // Mirror the backend's remote refusal: a workspace pushed to a host
-    // (host_id set) can't be archived locally — the plain close is its
-    // removal path (it stays available on its host in the overview).
     if (ws.host_id !== null && ws.host_id !== undefined) {
       return Promise.reject(
         "Remote workspaces can't be archived — they're managed from the Devices page. Pull the workspace back to this device first.",
@@ -8843,7 +7678,6 @@ const handlers: Record<string, Handler> = {
     appState = {
       ...appState,
       workspaces: [...appState.workspaces, ws],
-      // The real backend activates the restored workspace unless told not to.
       active_workspace_id: a.select === false ? appState.active_workspace_id : ws.workspace_id,
       archived_workspaces: entries.filter((e) => e.archive_id !== a.archiveId),
     };
@@ -8919,7 +7753,6 @@ const handlers: Record<string, Handler> = {
     [...mockSecretRequests.values()].filter((r) => r.thread_id === (a.threadId as string)),
   agent_secret_request_answer: (a) =>
     answerMockSecretRequest(a.requestId as string, a.answer as { type: string; secret?: string }),
-  // Chat forks: same validation order and messages as `commands::chat_fork`.
   agent_chat_fork_check: (a) => {
     mockForkPlan(a.sourceThreadId as string, (a.beforeMessageId as number | null) ?? null);
     return undefined;
@@ -9049,18 +7882,12 @@ const handlers: Record<string, Handler> = {
       provider: a.provider,
       input: { thread_id: threadId, text: item.text, client_nonce: nonce, delivery: a.delivery },
     }) as { queued_id: string | null; steered?: boolean };
-    // The real send path fans the started turn out; that promotes the bubble.
     if (!busy && !result.queued_id) {
       emitChatEvent(threadId, { type: "user_message", thread_id: threadId, text: item.text, client_nonce: nonce });
     }
     return result;
   },
 
-  // ── Stale worktree cleanup ──
-  //
-  // A fixed set of stale worktrees (one kept because it holds work);
-  // removal drops the removable ones. `__codemuxMockWorktreeCleanup()`
-  // fires the background sweep's toast.
   worktree_cleanup_scan: () => mockStaleWorktrees.map((w) => ({ ...w })),
   worktree_cleanup_remove: (a) => {
     const paths = new Set(Array.isArray(a.paths) ? (a.paths as string[]) : []);
@@ -9072,7 +7899,6 @@ const handlers: Record<string, Handler> = {
   },
   worktree_cleanup_set_auto: () => undefined,
 
-  // ── Provider accounts ──
   ...createProviderAccountsMock().handlers,
   web_remote_push_devices: () => mockPushDevices(),
   agent_chat_start_fresh_with_summary: (a) => {
@@ -9084,10 +7910,6 @@ const handlers: Record<string, Handler> = {
     const channel = chatChannels.get(threadId);
     if (channel) chatChannelPush(channel, { thread_id: threadId, event, persisted_id: id });
   },
-  // Mirrors `commands::provider_switch`: refused while the chat is busy,
-  // otherwise the pane rebinds and the transcript gains the persisted
-  // `provider_switched` divider (kept in the thread's rows, so a remount
-  // still shows it).
   agent_chat_switch_provider: (a) => {
     const input = a.input as { thread_id: string; model: string | null };
     const threadId = input.thread_id;
@@ -9116,8 +7938,6 @@ const handlers: Record<string, Handler> = {
     const payload = JSON.stringify(event);
     mockFullPayloadById.set(id, payload);
     rows.push({ id, payload, created_at_ms: Date.now() });
-    // Carry the row id, as the backend does for a persisted event, so a
-    // warm remount's tail read doesn't replay the divider a second time.
     const entry = chatChannels.get(started);
     if (entry) chatChannelPush(entry, { thread_id: started, event, persisted_id: id });
     return started;
@@ -9174,8 +7994,6 @@ let mockStaleWorktrees: StaleWorktree[] = [
   return auto ? "fired the automatic-cleanup receipt" : "fired the cleanup offer";
 };
 
-/** Validate a mock fork and return the source row plus the transcript the
- *  fork keeps (row ids are one-based per thread in the mock). */
 function mockForkPlan(
   sourceThreadId: string,
   before: number | null,
@@ -9204,10 +8022,6 @@ function mockForkPlan(
 const dirtyArchivedIds = new Set<string>([MOCK_DIRTY_ARCHIVE_ID]);
 let archiveSeq = 0;
 
-/** Rebuild a live workspace row from an archive entry — the mock twin
- *  of the backend's unarchive restore. Mirrors `buildWorktreeWorkspace`'s
- *  structure (fresh thread-less agent_chat pane) with the entry's
- *  identity fields carried back over. */
 function buildRestoredWorkspace(
   entry: ArchivedWorkspaceSnapshot,
 ): WorkspaceSnapshot {
@@ -9274,22 +8088,9 @@ function buildRestoredWorkspace(
   };
 }
 
-/** Build a `worktree`-kind workspace with a fresh (thread-less)
- *  agent_chat pane and a DISTINCT sibling-worktree cwd, mirroring the
- *  real `create_worktree_workspace` with the `"empty"` layout. Kept
- *  self-contained (mock-fixtures' builders aren't exported) so the
- *  deferred-worktree first-send path is exercisable end-to-end in
- *  `npm run dev`. */
 let deferredWorktreeSeq = 0;
 let mockTabSeq = 0;
 
-/**
- * Every preset launch the dev session has performed, newest last.
- *
- * Exposed on `window` so the agent-handoff surfaces can be checked in a
- * plain browser: the question those buttons have to answer is "did the
- * composed prompt reach the thread", and this is where the answer is.
- */
 const agentHandoffs: {
   workspaceId: string;
   presetId: string;
@@ -9302,8 +8103,6 @@ function buildWorktreeWorkspace(
 ): WorkspaceSnapshot {
   const n = ++deferredWorktreeSeq;
   const repoName = repoPath.split("/").filter(Boolean).pop() ?? "repo";
-  // Sibling worktree path — NOT the repo root — so a caller can tell the
-  // worktree cwd apart from the parent checkout.
   const cwd = `${MOCK_HOME_DIR}/.codemux/worktrees/${repoName}/${branch}`;
   const paneId = `pane-deferred-wt-${n}`;
   const surfaceId = `surface-deferred-wt-${n}`;
@@ -9366,8 +8165,6 @@ function buildWorktreeWorkspace(
   };
 }
 
-/** Drop a workspace from the in-memory snapshot, reassigning the active
- *  workspace if it was the one closed, then re-emit. */
 function removeWorkspace(id: unknown): string {
   const next = appState.workspaces.filter((w) => w.workspace_id !== id);
   let active = appState.active_workspace_id;
@@ -9377,40 +8174,22 @@ function removeWorkspace(id: unknown): string {
   return String(id);
 }
 
-// ── Plugin routing ──────────────────────────────────────────────────
-
-/** Sentinel returned by `routePlugin` when a command isn't a plugin
- *  command, so `invoke` can fall through to the default. */
 const MISS = Symbol("mock-miss");
 
 async function showOpenerToast(url: unknown): Promise<void> {
   const msg = `Would open: ${url}`;
   console.log(`[dev mock] openUrl →`, url);
   try {
-    // Lazy-import so the mock doesn't eagerly pull sonner; the <Toaster />
-    // is mounted by App, so the toast renders once the UI is up.
     const { toast } = await import("sonner");
     toast.message(msg);
-  } catch {
-    /* toast unavailable (pre-mount) — the console.log above suffices */
-  }
+  } catch {}
 }
 
-// ── Updater scenarios ──────────────────────────────────────────────
-//
-// Dev builds never run the update check. `?updateMock=` opts in so the toast
-// and app-menu footer states can be exercised (screenshots, manual QA):
-//   appimage — in-app install; the download streams progress and succeeds
-//   fail     — in-app install; the download stops at ~60% with a 404
-//   pacman   — AUR install; the toast shows the yay command
-//   other    — deb/rpm install; the toast points at the release page
-// The check runs after the checker's usual 5s initial delay.
 const updateMockScenario = new URLSearchParams(location.search).get("updateMock");
 if (updateMockScenario) {
   (window as { __CODEMUX_MOCK_UPDATER__?: boolean }).__CODEMUX_MOCK_UPDATER__ = true;
 }
 
-/** Ordered frames for plugin host channels (tool install progress). */
 const pluginChannelIndexes = new WeakMap<object, number>();
 function pushPluginChannel(channel: unknown, message: unknown): void {
   const id = (channel as { id?: number } | undefined)?.id;
@@ -9460,7 +8239,6 @@ function routeUpdater(cmd: string, args: Args): unknown {
 }
 
 function routePlugin(cmd: string, args: Args): unknown {
-  // Event system — the backbone of listen()/emit()/once().
   if (cmd === "plugin:event|listen") {
     return registerListener(args.event as string, args.handler as number);
   }
@@ -9473,7 +8251,6 @@ function routePlugin(cmd: string, args: Args): unknown {
     return undefined;
   }
 
-  // Opener — surface a toast instead of throwing/navigating away.
   if (cmd === "plugin:opener|open_url" || cmd === "plugin:opener|open_path") {
     void showOpenerToast(args.url ?? args.path);
     return undefined;
@@ -9483,41 +8260,33 @@ function routePlugin(cmd: string, args: Args): unknown {
     return undefined;
   }
 
-  // Window controls — no-op so WindowControls / drag regions don't crash.
   if (cmd.startsWith("plugin:window|") || cmd.startsWith("plugin:webview")) {
     if (cmd.endsWith("|scale_factor")) return 1;
     if (cmd.endsWith("|theme")) return "dark";
-    // is_maximized / is_minimized / is_fullscreen / is_focused / … → false
     if (/\|is_/.test(cmd)) return false;
     return undefined;
   }
 
-  // App metadata.
   if (cmd === "plugin:app|version") return "0.0.0-dev-mock";
   if (cmd === "plugin:app|name") return "Codemux";
   if (cmd === "plugin:app|tauri_version") return "2.10.1";
   if (cmd === "plugin:app|identifier") return "dev.codemux.mock";
   if (cmd.startsWith("plugin:app|")) return undefined;
 
-  // Path resolution — a fixed fake tree, enough for "Show log file".
   if (cmd === "plugin:path|resolve_directory") {
     return "/home/mock/.local/share/dev.codemux.mock/logs";
   }
   if (cmd === "plugin:path|join") return (args.paths as string[]).join("/");
 
-  // Process control — log the intent, do nothing.
   if (cmd.startsWith("plugin:process|")) {
     console.log(`[dev mock] ${cmd} (no-op in browser)`);
     return undefined;
   }
 
-  // Updater — "no update available" unless `?updateMock=` picks a scenario.
   if (cmd.startsWith("plugin:updater|")) return routeUpdater(cmd, args);
 
-  // Dialogs — cancelled (null) so file pickers resolve cleanly.
   if (cmd.startsWith("plugin:dialog|")) return null;
 
-  // Resource cleanup, misc plugins.
   if (cmd.startsWith("plugin:")) {
     console.warn(`[dev mock] unhandled plugin command: ${cmd}`);
     return undefined;
@@ -9526,14 +8295,8 @@ function routePlugin(cmd: string, args: Args): unknown {
   return MISS;
 }
 
-// ── Default fallback ────────────────────────────────────────────────
-
 const warnedCommands = new Set<string>();
 
-/** Shape-safe default for any command without an explicit handler.
- *  `list_*` returns `[]` so `.map()` call sites survive; everything
- *  else returns `null`. Warns once per command so gaps surface during
- *  UI iteration without spamming the console. */
 function defaultResult(cmd: string): unknown {
   if (!warnedCommands.has(cmd)) {
     warnedCommands.add(cmd);
@@ -9541,8 +8304,6 @@ function defaultResult(cmd: string): unknown {
   }
   return cmd.startsWith("list_") ? [] : null;
 }
-
-// ── The internals contract ──────────────────────────────────────────
 
 const REMOTE_REFUSED_DELEGATION_COMMANDS = new Set([
   "delegation_host_info",
@@ -9563,10 +8324,6 @@ async function invoke(
   options?: unknown,
 ): Promise<unknown> {
   if (PROVIDER_RUNTIME_COMMANDS.has(cmd)) providerRuntimeCommandCount += 1;
-  // Raw-body invoke: `agent_chat_stage_image` sends the image bytes as
-  // the payload (not an args object), with the MIME on an `x-media-type`
-  // header. Stash the bytes under a fake absolute staging path and return
-  // it — the turn later references the path via `send_turn.images`.
   if (args instanceof Uint8Array || args instanceof ArrayBuffer) {
     if (cmd === "agent_chat_stage_image") {
       const bytes = args instanceof Uint8Array ? args : new Uint8Array(args);
@@ -9582,8 +8339,6 @@ async function invoke(
     return defaultResult(cmd);
   }
 
-  // Mirror the web-remote bridge, which refuses delegation before dispatch
-  // (`web_remote/dispatch.rs`). Set `window.__CODEMUX_REMOTE__ = true` to see it.
   if (
     (window as { __CODEMUX_REMOTE__?: boolean }).__CODEMUX_REMOTE__ &&
     REMOTE_REFUSED_DELEGATION_COMMANDS.has(cmd)
@@ -9618,8 +8373,6 @@ const internals: TauriInternals = {
   invoke,
   transformCallback,
   unregisterCallback: (id) => callbacks.delete(id),
-  // The webview can't load file:// directly; in the browser we just pass
-  // the path through. Mock images may 404, but nothing crashes.
   convertFileSrc: (filePath) => filePath,
   metadata: {
     currentWindow: { label: "main" },
@@ -9635,7 +8388,6 @@ const internals: TauriInternals = {
   window as unknown as { __TAURI_INTERNALS__: TauriInternals }
 ).__TAURI_INTERNALS__ = internals;
 
-// Native page-load completion supplies this epoch before plugin MCP IPC.
 Object.assign(window, { __CODEMUX_PLUGIN_PAGE_EPOCH__: 0 });
 
 (
@@ -9646,8 +8398,6 @@ Object.assign(window, { __CODEMUX_PLUGIN_PAGE_EPOCH__: 0 });
   }
 ).__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener };
 
-// Release-gate visibility for the in-app browser harness. Counts only; no
-// workspace, pane, path, or transcript identifiers leave the mock.
 (
   window as unknown as {
     __codemuxStressStats: () => {
@@ -9664,17 +8414,6 @@ Object.assign(window, { __CODEMUX_PLUGIN_PAGE_EPOCH__: 0 });
   providerRuntimeCommands: providerRuntimeCommandCount,
 });
 
-// Dev affordances for agent notifications.
-//
-// `__codemuxMockNotify` fires a backend-style global `notification` event to
-// exercise the web-remote bridge (`useWebNotifications`). Enable the remote
-// flag first so the hook is live; the toast's Open button goes to the pane:
-//   window.__CODEMUX_REMOTE__ = true
-//   __codemuxMockNotify("Agent finished — agent-chat-demo", undefined, "ws-codemux-chat")
-//
-// `__codemuxMockNotificationClick` stands in for clicking a native desktop
-// notification (`useNotificationActivate`):
-//   __codemuxMockNotificationClick("ws-codemux-chat")
 function firstPaneOf(workspaceId: string): string {
   const workspace = findWorkspace(workspaceId);
   const surface = workspace?.surfaces.find((s) => s.surface_id === workspace.active_surface_id)
@@ -9717,17 +8456,6 @@ function firstPaneOf(workspaceId: string): string {
   emitEvent("notification-activate", { workspace_id: workspaceId, pane_id: paneId });
 };
 
-// Dev affordance: rewrite a PR's branch under you.
-//
-// Flips the head sha and swaps in that PR's `afterForcePush` diff, which
-// is the whole force-push story the Code tab has to survive: the 2.5s
-// detail poll notices the new sha, refetches the diff, and re-anchors
-// every pending note against it. Deterministic — the same call always
-// produces the same rewritten diff — and reversible, so the flow can be
-// walked more than once without a reload.
-//
-//   __codemuxMockForcePush()      // PR 172, the seeded review PR
-//   __codemuxMockForcePush(172, false)   // put it back
 (
   window as unknown as {
     __codemuxMockForcePush: (prNumber?: number, rewritten?: boolean) => string;
@@ -9745,17 +8473,6 @@ function firstPaneOf(workspaceId: string): string {
   return `#${prNumber} head is now ${pr.head_ref_oid}`;
 };
 
-// Dev affordances: fire each of the two pull-request toasts on demand.
-//
-// Both toasts are raised by a *transition* between consecutive polls, so
-// neither can be reached by seeding a state — a pull request that is
-// already red at load has not just turned red, and correctly says
-// nothing. These flip the overview fixture and kick the shared query, so
-// the very next poll sees a change that did not exist a moment ago.
-//
-//   __codemuxMockReviewRequest()   // #482 starts waiting on you
-//   __codemuxMockCiFail()          // #285 goes red on rust (ubuntu-latest)
-//   __codemuxMockCiFail(285, false)  // back to green, so it can fire again
 function kickPrOverview(): void {
   (
     window as unknown as {
@@ -9790,8 +8507,6 @@ function kickPrOverview(): void {
   if (!pr) return `no mock PR #${prNumber}`;
   if (failing) {
     checksRollupOverrides[prNumber] = "failing";
-    // The toast's second line and the [Fix] handoff both name a check,
-    // so the per-check list has to agree with the rollup.
     checksDetailOverrides[prNumber] = [
       ...(MOCK_PR_CHECKS[prNumber] ?? []),
       {
@@ -9814,14 +8529,6 @@ function kickPrOverview(): void {
     : `#${prNumber} is green again`;
 };
 
-// Dev affordance: the two thread switches.
-//
-//   __codemuxMockThreadReplyFail(true)   // every reply is refused
-//   __codemuxMockThreadReplyFail(false)  // back to normal
-//
-// The first one is how you see binding rule 4 hold: type a reply, send
-// it, and the words are still in the box with the reason beside them and
-// Retry sending exactly what failed.
 (
   window as unknown as {
     __codemuxMockThreadReplyFail: (failing?: boolean) => string;
@@ -9833,9 +8540,6 @@ function kickPrOverview(): void {
     : "thread replies succeed again";
 };
 
-// How long a reply takes, for looking at the in-flight state.
-//
-//   __codemuxMockThreadReplyDelay(5000)
 (
   window as unknown as {
     __codemuxMockThreadReplyDelay: (ms?: number) => string;
@@ -9845,12 +8549,6 @@ function kickPrOverview(): void {
   return `thread replies now take ${ms}ms`;
 };
 
-// Withdraw the two thread operations from every host's declaration, so
-// the read-only thread list can be looked at. Switch workspaces (or wait
-// out the 60s provider-auth cache) for the declaration to be re-read.
-//
-//   __codemuxMockThreadOpsOff()       // no composer, no Resolve button
-//   __codemuxMockThreadOpsOff(false)  // declared again
 (
   window as unknown as {
     __codemuxMockThreadOpsOff: (off?: boolean) => string;
@@ -9864,21 +8562,10 @@ function kickPrOverview(): void {
     : "thread reply/resolve declared again — reload to pick it up";
 };
 
-// Dev affordance: read back what the agent-handoff buttons actually sent.
-//   window.__codemuxAgentHandoffs.at(-1).prompt
 (
   window as unknown as { __codemuxAgentHandoffs: typeof agentHandoffs }
 ).__codemuxAgentHandoffs = agentHandoffs;
 
-// ── The performance pack's three switches ─────────────────────────────
-
-// Dev affordance: throw away the carried paint.
-//
-// The snapshot's whole point is that it makes the *second* launch fast,
-// which makes the first one hard to see. Clear it and reload to watch
-// the cold path; reload again to watch the carried one.
-//
-//   __codemuxClearPrSnapshot()
 (
   window as unknown as { __codemuxClearPrSnapshot: () => string }
 ).__codemuxClearPrSnapshot = () => {
@@ -9886,12 +8573,6 @@ function kickPrOverview(): void {
   return "pull-request snapshot cleared — reload for a cold paint";
 };
 
-// Dev affordance: take the host away, and watch the rows stay.
-//
-//   __codemuxMockPrOutage()              // everything fails
-//   __codemuxMockPrOutage(true, "stats")  // only the slow half fails
-//   __codemuxMockPrOutage(true, "budget") // the host refuses: budget spent
-//   __codemuxMockPrOutage(false)         // back to normal
 (
   window as unknown as {
     __codemuxMockPrOutage: (down?: boolean, which?: "all" | "stats" | "budget") => string;
@@ -9910,9 +8591,6 @@ function kickPrOverview(): void {
     : "every root now fails — the list keeps its rows and says how old they are";
 };
 
-// Dev affordances: change how slow each half is.
-//   __codemuxMockPrStatsDelay(3000)
-//   __codemuxMockPrListDelay(3000)
 (
   window as unknown as { __codemuxMockPrStatsDelay: (ms: number) => string }
 ).__codemuxMockPrStatsDelay = (ms) => {
@@ -9928,12 +8606,6 @@ function kickPrOverview(): void {
   return `the listing now takes ${PR_LIST_DELAY_MS}ms (across reloads)`;
 };
 
-// Dev affordances for the review gate. Both survive a reload; set them,
-// reload, then open the Review tab.
-//
-//   __codemuxMockNoRemote()        // personal-site has no remote
-//   __codemuxMockSignedOut()       // gh/glab report signed out
-//   __codemuxMockSignedOut(false)  // signed back in; the open pane notices
 (
   window as unknown as { __codemuxMockNoRemote: (on?: boolean) => string }
 ).__codemuxMockNoRemote = (on = true) => {
@@ -9954,12 +8626,6 @@ function kickPrOverview(): void {
     : "host CLIs signed in again — an open Review pane picks it up";
 };
 
-// Dev affordance for the pull-request watch UI. The mock has no sweep, so
-// this stands in for one: patch the chat's watch and emit the change.
-//
-//   __codemuxMockPrWatch({ attempts: 1, last_wake_summary: "1 check failed" })
-//   __codemuxMockPrWatch({ status: "exhausted", attempts: 3,
-//     stop_reason: "Still failing after 3 automatic fix attempts" })
 (
   window as unknown as {
     __codemuxMockPrWatch: (patch: Partial<PrWatchStatus>, threadId?: string) => string;

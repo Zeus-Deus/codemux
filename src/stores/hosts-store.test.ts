@@ -66,7 +66,6 @@ describe("hosts store", () => {
     const first = useHostsStore.getState().init();
     await flush();
 
-    // That load may have read the list before the sync wrote it.
     hostsList.mockResolvedValueOnce([host(3, "pulled")]);
     listeners.get(HOSTS_CHANGED_EVENT)?.();
     finishFirst([]);

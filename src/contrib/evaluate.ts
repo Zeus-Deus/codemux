@@ -1,13 +1,7 @@
-/**
- * Evaluate a disk plugin's plain-ESM source: import allowlist, specifier
- * rewrite to live shim blobs, blob `import()` raced against a deadline.
- */
 import { rewriteSpecifiers, unsupportedImports } from "./import-lexer";
 import type { CodemuxPlugin } from "./plugin";
 import { installPluginSdk, sdkImportMap } from "@/sdk/runtime";
 
-/** A module whose evaluation never settles (top-level await on something
- *  that never resolves) fails on its own row instead of hanging the scan. */
 export const IMPORT_TIMEOUT_MS = 10_000;
 
 export async function evaluatePluginSource(

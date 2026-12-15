@@ -1,40 +1,16 @@
-/**
- * Web-remote account-mode admission (Stage A), browser side.
- *
- * The alternative to pasting a pairing code: sign into the desktop's Codemux
- * account. The raw password is stretched to an AuthSecret locally
- * (`auth-derivation.ts`) and only `{email, auth_secret}` is POSTed to the
- * desktop's same-origin `POST /api/pair-account`; the desktop verifies it
- * resolves to its own signed-in account and mints a session identical to the
- * pairing path (`{session_id, session_token, approved}` + cookie).
- *
- * This module holds the network call plus two pieces of pure logic the pairing
- * bootstrap and its tests share: which auth methods a server offers
- * (`resolveAuthMethods` / `initialAuthMode`) and the server-code → friendly-copy
- * mapping (`mapAccountPairError`).
- */
-
 import { deriveAuthSecret } from "./auth-derivation";
 import { deriveDeviceName, storeSession, type RemoteSession } from "./session";
 
-/** Result of a successful account sign-in. Same shape as the pairing path so
- *  the bootstrap treats both admission routes uniformly. */
 export interface AccountPairResult {
   session: RemoteSession;
-  /** `false` when the desktop requires approval for this device (the default
-   *  for account sessions) — the bootstrap shows the waiting-for-approval
-   *  screen while the transport polls for a ticket. */
   approved: boolean;
 }
 
-/** What the `/api/health` probe tells the bootstrap about admission methods. */
 export interface ServerInfo {
   version: string | null;
   accountModeEnabled: boolean;
 }
 
-/** Which admission methods the pairing screen should offer. A pairing code is
- *  always accepted; account sign-in appears only when the server advertises it. */
 export interface AuthMethods {
   account: boolean;
   pairingCode: true;
@@ -55,9 +31,6 @@ function accountPairTransportOk(baseUrl: string): boolean {
   }
 }
 
-/** Read `/api/health` and report the server version + whether account mode is
- *  on. Never throws — a probe failure degrades to "no account mode, unknown
- *  version" so the pairing-code path always still works. */
 export async function fetchServerInfo(
   baseUrl: string,
   fetchImpl: typeof fetch = fetch,
@@ -80,23 +53,14 @@ export async function fetchServerInfo(
   }
 }
 
-/** Decide which sign-in methods to surface from the server probe. */
 export function resolveAuthMethods(info: ServerInfo | null): AuthMethods {
   return { account: info?.accountModeEnabled === true, pairingCode: true };
 }
 
-/** The method the pairing screen opens on: account sign-in when it's offered
- *  (the low-friction path account mode exists to provide), else the code box. */
 export function initialAuthMode(methods: AuthMethods): "account" | "code" {
   return methods.account ? "account" : "code";
 }
 
-/**
- * Map a `/api/pair-account` failure to user-facing copy. The server answers
- * with machine codes (never prose), so the mapping lives here. Codes are
- * non-enumerating — a wrong password and an unknown email both read as the same
- * generic "email or password" message.
- */
 export function mapAccountPairError(
   status: number,
   code: string | null,
@@ -123,7 +87,6 @@ export function mapAccountPairError(
     default:
       break;
   }
-  // Fall back to the status when the body carried no known code.
   if (status === 429) return "Too many attempts. Wait a minute and try again.";
   if (status === 401) return "That email or password is incorrect.";
   if (status === 403) return "This device can't sign in to that account here.";
@@ -162,9 +125,7 @@ export async function pairAccount(
     try {
       const body = (await res.json()) as { error?: unknown };
       if (typeof body.error === "string") code = body.error;
-    } catch {
-      /* non-JSON error body — fall back to the status-derived message */
-    }
+    } catch {}
     throw new Error(mapAccountPairError(res.status, code));
   }
   const body = (await res.json()) as {
@@ -183,7 +144,5 @@ export async function pairAccount(
     sessionToken: body.session_token,
   };
   storeSession(session);
-  // Missing/undefined `approved` means it's already approved; only an explicit
-  // `false` is a pending approval.
   return { session, approved: body.approved !== false };
 }

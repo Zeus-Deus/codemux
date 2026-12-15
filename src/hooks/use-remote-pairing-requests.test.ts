@@ -58,8 +58,6 @@ type ToastOpts = {
   cancel: { onClick: () => void };
 };
 
-/** The first question asked, with its toast options narrowed to the fields
- *  the hook always sets. */
 function firstQuestion(): [string, ToastOpts] {
   return vi.mocked(toast.info).mock.calls[0] as unknown as [string, ToastOpts];
 }
@@ -85,7 +83,6 @@ async function mounted() {
   const hook = renderHook(() => useRemotePairingRequests());
   await waitFor(() => expect(events.cb).not.toBeNull());
   await waitFor(() => expect(cmds.webRemoteStatus).toHaveBeenCalled());
-  // Let the seeding snapshot settle before events arrive.
   await Promise.resolve();
   return hook;
 }

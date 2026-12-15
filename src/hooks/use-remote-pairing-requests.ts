@@ -35,7 +35,6 @@ function askToApprove(session: WebRemoteSessionView): void {
   const platform = phrase === device.title ? "" : phrase;
   toast.info(`${device.title} wants to connect`, {
     id: toastId(session.id),
-    // The browser waits until someone answers, so the question stays up.
     duration: Infinity,
     description: platform ? `${platform}. ${how}.` : `${how}.`,
     action: {
@@ -43,8 +42,6 @@ function askToApprove(session: WebRemoteSessionView): void {
       onClick: () => {
         webRemoteApproveSession(session.id)
           .then((status) => {
-            // Approving a request that was rejected or withdrawn meanwhile
-            // changes nothing, so only report what actually happened.
             if (status.sessions.some((s) => s.id === session.id && s.approved)) {
               toast.success(`${device.title} can now use this desktop.`);
             } else {
@@ -67,28 +64,13 @@ function askToApprove(session: WebRemoteSessionView): void {
   });
 }
 
-/**
- * Ask on the desktop, wherever the user is, when a browser asks to connect.
- * Mounted once in the app shell so a waiting phone is never stuck behind a
- * closed Settings page. Requests that were already pending at launch stay in
- * Settings → Remote Access → Paired browsers; only new arrivals interrupt.
- * Each question closes itself once the request is answered anywhere.
- *
- * Desktop only: a remote browser can't approve other browsers.
- */
 export function useRemotePairingRequests(): void {
   useEffect(() => {
     if (isRemoteClient()) return;
     let disposed = false;
     let unlisten: (() => void) | undefined;
-    // Set once the launch snapshot is in (or failed to load).
     let seeded = false;
-    // Null until a first status is known, so requests from before launch are
-    // seen as known rather than new. If the snapshot can't be loaded, the
-    // first event becomes that baseline instead.
     let previous: WebRemoteSessionView[] | null = null;
-    // Events that beat the first snapshot, replayed once it lands so a
-    // request that arrives during startup is still announced.
     let early: WebRemoteStatus[] = [];
     const asked = new Set<string>();
 

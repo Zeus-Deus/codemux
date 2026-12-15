@@ -29,8 +29,6 @@ import {
   useForceDelete,
 } from "./use-force-delete";
 
-// The exact wording the backend's dirty-worktree guard produces (pinned
-// by a Rust test on the backend side).
 const DIRTY_MESSAGE =
   "Worktree has 3 uncommitted change(s). Use force to override.";
 
@@ -96,7 +94,6 @@ describe("useForceDelete", () => {
     await act(() => result.current.confirm());
     await act(() => result.current.confirm());
 
-    // Second (forced) failure goes to onError instead of looping.
     expect(onError).toHaveBeenCalledWith(DIRTY_MESSAGE);
   });
 
@@ -150,7 +147,6 @@ describe("runDeleteWithForceToast", () => {
     expect(opts.description).toBe(DIRTY_MESSAGE);
     expect(opts.action.label).toBe("Force delete");
 
-    // Clicking the action reissues the delete with forceDelete=true.
     opts.action.onClick();
     await vi.waitFor(() => expect(run).toHaveBeenLastCalledWith(true));
     expect(run).toHaveBeenCalledTimes(2);

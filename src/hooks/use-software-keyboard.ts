@@ -11,15 +11,8 @@ type KeyboardWindow = EventTarget &
     readonly navigator: Navigator & { readonly virtualKeyboard?: VirtualKeyboardLike };
   };
 
-/** Larger than a collapsing URL bar or an iPad hardware-keyboard shortcut
- *  bar (both under ~100px), smaller than any phone keyboard in landscape. */
 export const SOFTWARE_KEYBOARD_THRESHOLD = 150;
 
-/**
- * Tracks whether an on-screen keyboard is covering the page. Only touch
- * (coarse-pointer) devices are considered, so desktop and hardware-keyboard
- * typing never change behavior.
- */
 export function createSoftwareKeyboardStore(win: KeyboardWindow | undefined) {
   const listeners = new Set<() => void>();
   // Tallest visual viewport seen at each width. With
@@ -40,7 +33,6 @@ export function createSoftwareKeyboardStore(win: KeyboardWindow | undefined) {
     }
     const viewport = win.visualViewport;
     if (!viewport) return false;
-    // A pinch zoom shrinks the visual viewport too; hold the last answer.
     if (Math.abs(viewport.scale - 1) > 0.01) return open;
     const width = Math.round(viewport.width);
     const height = Math.round(viewport.height);
@@ -83,7 +75,6 @@ export const softwareKeyboard = createSoftwareKeyboardStore(
   typeof window === "undefined" ? undefined : window,
 );
 
-/** True while a touch device's on-screen keyboard is up. */
 export function useSoftwareKeyboardOpen(): boolean {
   return useSyncExternalStore(
     softwareKeyboard.subscribe,

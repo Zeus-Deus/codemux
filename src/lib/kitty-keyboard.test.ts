@@ -9,8 +9,6 @@ import {
   kittyFlags,
 } from "./kitty-keyboard";
 
-// ── CSI u encoding ──
-
 describe("csiUSequence", () => {
   it.each([
     ["Shift+Enter", 13, 2, "\x1b[13;2u"],
@@ -25,14 +23,10 @@ describe("csiUSequence", () => {
   });
 });
 
-// ── Modifier encoding ──
-
 describe("csiUModifier", () => {
   const mod = (o: Partial<Record<"shiftKey" | "altKey" | "ctrlKey" | "metaKey", boolean>>) =>
     csiUModifier({ shiftKey: false, altKey: false, ctrlKey: false, metaKey: false, ...o });
 
-  // 1 with no modifiers is what keeps plain Enter out of CSI u: the handler
-  // only encodes when mod > 1, whatever the kitty level.
   it.each([
     ["none", {}, 1],
     ["Shift", { shiftKey: true }, 2],
@@ -47,8 +41,6 @@ describe("csiUModifier", () => {
     expect(mod(keys)).toBe(expected);
   });
 });
-
-// ── Kitty stack management ──
 
 describe("applyKittyStack / kittyFlags", () => {
   it.each([
@@ -74,8 +66,6 @@ describe("applyKittyStack / kittyFlags", () => {
     }
   });
 });
-
-// ── Sequence scanning ──
 
 describe("scanKittySequences", () => {
   it("detects the Kitty query but not a query response", () => {
@@ -116,13 +106,7 @@ describe("scanKittySequences", () => {
   });
 });
 
-// ── App shortcut priority ──
-
 describe("KITTY_FUNCTIONAL_KEYS", () => {
-  // Exactly these four: letter keys must stay out so Ctrl+K stays an app
-  // shortcut and Ctrl+C stays an interrupt. Backspace is the one the handler
-  // gates behind kittyLevel > 0 (Ctrl+Backspace falls through to
-  // backward-kill-word at level 0).
   it("maps exactly Enter, Tab, Backspace and Space to their codepoints", () => {
     expect(Object.fromEntries(KITTY_FUNCTIONAL_KEYS)).toEqual({
       Enter: 13,

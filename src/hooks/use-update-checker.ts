@@ -22,37 +22,21 @@ interface UpdateCheckerResult {
   updateVersion: string | null;
   downloadProgress: number;
   canAutoUpdate: boolean;
-  /** `get_package_format`'s answer, or null until it resolves. */
   packageFormat: string | null;
-  /** Why the last download or restart failed, while `state` is `error`. */
   errorMessage: string | null;
   startDownload: () => void;
   installAndRestart: () => void;
-  /** Re-run whichever step failed: the download, or the restart after it. */
   retry: () => void;
   dismiss: () => void;
   dismissed: boolean;
-  /**
-   * True on the web (remote) client. The remote client has no updater plugin,
-   * so its toast is a "desktop update available → update & restart desktop"
-   * variant driven entirely by {@link requestDesktopUpdate}.
-   */
   isRemote: boolean;
-  /**
-   * Desktop only: at least one remote device is attached right now. When an
-   * update is ready the toast surfaces a "remote devices are connected" hint so
-   * restarting the desktop (which briefly disconnects those devices) is a
-   * deliberate choice rather than an automatic one.
-   */
   remoteClientsConnected: boolean;
-  /** Web only: ask the desktop to run its update + restart flow. */
   requestDesktopUpdate: () => void;
-  /** Web only: the user pressed "update & restart desktop". */
   updateRequested: boolean;
 }
 
-const CHECK_INTERVAL = 4 * 60 * 60 * 1000; // 4 hours
-const INITIAL_DELAY = 5000; // 5 seconds
+const CHECK_INTERVAL = 4 * 60 * 60 * 1000;
+const INITIAL_DELAY = 5000;
 
 /**
  * Global event a paired web client raises to ask the desktop to update +
@@ -73,13 +57,6 @@ export function canAutoUpdateFormat(format: string): boolean {
   return AUTO_UPDATABLE_FORMATS.has(format);
 }
 
-/**
- * Whether the desktop should treat an update restart as "deferred by default"
- * because a paired browser is actively driving this instance. The desktop
- * updater keys its "remote devices are connected" hint off this. Pure over the
- * status snapshot so the defer decision is unit-testable: it is true only when
- * the server is enabled AND at least one distinct device has a live socket.
- */
 export function remoteClientsAttached(status: WebRemoteStatus | null): boolean {
   return !!status && status.enabled && (status.connected_sessions ?? 0) > 0;
 }
@@ -89,11 +66,6 @@ export interface DesktopUpdateInfo {
   version: string | null;
 }
 
-/**
- * Extract the desktop-update availability a web client shows from a server
- * status snapshot. Pure so the web toast's "is there an update?" decision is
- * testable without a live server.
- */
 export function desktopUpdateFromStatus(
   status: WebRemoteStatus | null,
 ): DesktopUpdateInfo {
@@ -103,14 +75,6 @@ export function desktopUpdateFromStatus(
   return { available: true, version: status.update_version ?? null };
 }
 
-/**
- * What the desktop should do when a web client asks it to update, given the
- * desktop's current updater state. `ready` → restart; a fresh
- * `update-available` (with a real `Update` in hand, on an install the updater
- * can replace) → start the download; anything mid-flight
- * (`checking`/`downloading`), a package-manager install, or nothing available
- * → do nothing. Pure so the request-handler branch is unit-testable.
- */
 export function updateAdvanceAction(
   state: UpdateState,
   hasUpdate: boolean,
@@ -123,10 +87,6 @@ export function updateAdvanceAction(
   return "none";
 }
 
-/**
- * Dev builds skip the native check, except when the browser mock opts in
- * with `?updateMock=…` so the toast and footer states can be exercised.
- */
 function updaterDisabledInDev(): boolean {
   return (
     import.meta.env.DEV &&
@@ -135,14 +95,6 @@ function updaterDisabledInDev(): boolean {
   );
 }
 
-/**
- * Whether the update toast should be treated as dismissed for `version`.
- *
- * Dismissal is intentionally in-memory only (a ref, not localStorage), so
- * "Later" hides the toast for the current session but it re-appears on the
- * next app launch — and immediately if a newer version is published —
- * until the user actually updates.
- */
 export function isVersionDismissed(
   dismissedVersion: string | null,
   currentVersion: string,
@@ -171,19 +123,13 @@ export function useUpdateChecker(): UpdateCheckerResult {
   stateRef.current = state;
   const canAutoUpdateRef = useRef(canAutoUpdate);
   canAutoUpdateRef.current = canAutoUpdate;
-  // Which step `retry` re-runs: a failed restart must not download again.
   const failedStepRef = useRef<"download" | "restart">("download");
-  // Version the user dismissed this session. Not persisted — resets on
-  // every launch so the update prompt keeps nagging until they update.
   const dismissedVersionRef = useRef<string | null>(null);
   // Last version published to the web-remote bridge, so a paired browser only
   // hears about each version once.
   const publishedVersionRef = useRef<string | null>(null);
 
   const doCheck = useCallback(async () => {
-    // The periodic poll must not knock an in-flight or installed update back
-    // to "available" — after "Later" on the ready prompt, restarting is the
-    // only step left.
     if (
       stateRef.current === "downloading" ||
       stateRef.current === "ready" ||
@@ -213,11 +159,8 @@ export function useUpdateChecker(): UpdateCheckerResult {
     }
   }, []);
 
-  // ── Desktop: native updater plugin ─────────────────────────────────
   useEffect(() => {
     if (updaterDisabledInDev()) return;
-    // The remote client's shim nulls the updater plugin, so the native check
-    // machinery must never run there — the web variant below drives it instead.
     if (isRemote) return;
 
     getPackageFormat()
@@ -237,15 +180,11 @@ export function useUpdateChecker(): UpdateCheckerResult {
 
   const startDownload = useCallback(async () => {
     const update = updateRef.current;
-    // A package-manager install would fail here anyway, with an error that
-    // says nothing useful; its callers route to the release page instead.
     if (!update || !canAutoUpdateRef.current) return;
 
     try {
       failedStepRef.current = "download";
       setErrorMessage(null);
-      // Starting the download is a deliberate act, so a toast dismissed
-      // earlier comes back to show progress and the restart prompt.
       setDismissedState(false);
       setState("downloading");
       setDownloadProgress(0);
@@ -317,7 +256,6 @@ export function useUpdateChecker(): UpdateCheckerResult {
     webRemotePublishUpdateAvailable(true, updateVersion).catch(() => {});
   }, [isRemote, updateVersion, canAutoUpdate]);
 
-  // ── Desktop: track attached remote devices (only while an update exists) ──
   useEffect(() => {
     if (isRemote || !updateVersion) return;
     let cancelled = false;
@@ -341,7 +279,6 @@ export function useUpdateChecker(): UpdateCheckerResult {
     };
   }, [isRemote, updateVersion]);
 
-  // ── Desktop: honor a web client's "update & restart desktop" request ──
   useEffect(() => {
     if (isRemote) return;
     let cancelled = false;
@@ -354,8 +291,6 @@ export function useUpdateChecker(): UpdateCheckerResult {
         canAutoUpdateRef.current,
       );
       if (action === "none") return;
-      // Re-reveal the toast if it was dismissed on the desktop, so the standard
-      // download/restart confirmation UX is visible for the web-triggered flow.
       setDismissedState(false);
       if (action === "download") startDownload();
       else installAndRestart();
@@ -372,11 +307,6 @@ export function useUpdateChecker(): UpdateCheckerResult {
     };
   }, [isRemote, startDownload, installAndRestart]);
 
-  // ── Web: learn about desktop updates from the server status ────────
-  //
-  // No updater plugin here. Availability comes from the `web_remote_status`
-  // snapshot on mount (covers a client that pairs after the update was found)
-  // plus live `web-remote-state-changed` deltas.
   useEffect(() => {
     if (!isRemote) return;
     let cancelled = false;
@@ -417,14 +347,6 @@ export function useUpdateChecker(): UpdateCheckerResult {
     });
   }, []);
 
-  // ── Publish to the shared status store ────────────────────────────
-  //
-  // This hook owns the only poll, so anything else that wants to show update
-  // state (the app-menu footer strip) reads the mirror instead of mounting a
-  // second checker and doubling the round trips. `isRemote` and
-  // `requestDesktopUpdate` ride along because on the web client `startDownload`
-  // is a no-op — a reader that acts on the state needs the same remote branch
-  // the toast takes.
   const publishUpdateStatus = useUpdateStatusStore((s) => s.publish);
   useEffect(() => {
     publishUpdateStatus({
@@ -439,7 +361,6 @@ export function useUpdateChecker(): UpdateCheckerResult {
       installAndRestart,
       retry,
       requestDesktopUpdate,
-      // The web client has no updater plugin; the desktop does its checking.
       checkNow: isRemote ? null : doCheck,
       lastCheck,
     });

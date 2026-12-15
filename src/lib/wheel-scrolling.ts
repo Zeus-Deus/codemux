@@ -1,4 +1,3 @@
-/** Short wheel glides with continuous velocity when another tick arrives. */
 const TICK_DURATION_MS = 200;
 const MIN_DURATION_MS = 30;
 const CONTINUOUS_DURATION_MS = 30;
@@ -18,7 +17,6 @@ export interface WheelScrollClock {
   cancel(frame: number): void;
 }
 
-/** Accumulate signed input without restarting the glide from zero velocity. */
 export function createWheelScrollAnimation(
   adapter: WheelScrollAdapter,
   clock: WheelScrollClock,
@@ -49,9 +47,6 @@ export function createWheelScrollAnimation(
     lastPacing = null;
   };
 
-  // A cubic Hermite segment starts at the current position/velocity and
-  // finishes at the accumulated destination with zero velocity. Retargeting
-  // preserves that velocity rather than producing a new stop/start per tick.
   const advance = (time: number) => {
     const t = Math.max(0, Math.min(1, (time - startTime) / duration));
     const distance = destination - startPosition;
@@ -65,8 +60,6 @@ export function createWheelScrollAnimation(
 
   const tick = (time: number) => {
     frame = null;
-    // Layout anchoring, keyboard navigation and following a new message own
-    // their position. Never pull the viewport back to an obsolete destination.
     if (adapter.connected?.() === false || Math.abs(adapter.read() - lastWritten) > 1) {
       cancel();
       return;
@@ -92,12 +85,8 @@ export function createWheelScrollAnimation(
       const now = clock.now();
       const interval = lastInputTime === null || Math.abs(actual - lastWritten) > 1
         ? Infinity : now - lastInputTime;
-      // Keep cadence across a naturally completed segment, but reset it when
-      // another scroll owner moves the viewport or the input policy changes.
       const continuingFine = pacing === "fine-wheel" && lastPacing === pacing && interval <= TICK_DURATION_MS;
       const sampleInterval = Math.min(TICK_DURATION_MS / 4, Math.max(0, interval));
-      // Start with the first observed interval so a newly fast wheel does not
-      // accumulate a long-glide backlog before the cadence estimate catches up.
       const cadence = continuingFine
         ? fineCadenceKnown ? fineInterval * 0.75 + sampleInterval * 0.25 : sampleInterval
         : TICK_DURATION_MS / 4;
@@ -118,11 +107,6 @@ export function createWheelScrollAnimation(
       fineInterval = cadence;
       fineCadenceKnown = continuingFine;
       const distance = destination - position;
-      // Small ticks glide for ~200 ms. Larger accumulated movement and an
-      // already moving wheel shorten the segment, so fast input keeps up.
-      // Fine mouse samples use a gradual cadence estimate: a single interval
-      // crossing 30 ms must not switch between a long glide and a short pulse.
-      // Continuous touchpad input retains the previous short timing.
       duration = pacing === "fine-wheel"
         ? Math.max(CONTINUOUS_DURATION_MS, 4 * fineInterval)
         : pacing === "continuous" ? CONTINUOUS_DURATION_MS : TICK_DURATION_MS -
@@ -163,16 +147,10 @@ export function isWebKitMouseWheel(event: WheelEvent): event is WheelEvent & { r
   return pixels < minimum - 0.01 || pixels > maximum + 0.01;
 }
 
-/** Used by the transcript navigation rail, which is a sibling of its viewport. */
 export function tryAnimatedWheelScroll(element: HTMLElement, delta: number, event?: WheelEvent): boolean {
   return scrollInstalledElement?.(element, delta, event) ?? false;
 }
 
-/**
- * Default Linux wheel behavior. WebKit's unit relationship identifies mouse
- * samples conservatively; ambiguous input retains its existing timing.
- * Horizontal input and controls with their own wheel behavior keep their path.
- */
 export function installWheelScrolling(doc: Document = document, preciseWheelAvailable: () => boolean = () => false): () => void {
   const win = doc.defaultView;
   if (!win) return () => {};
@@ -213,8 +191,6 @@ export function installWheelScrolling(doc: Document = document, preciseWheelAvai
     if (event?.deltaMode === 0 && preciseWheelAvailable()) {
       if (isWebKitMouseWheel(event)) {
         const now = clock.now();
-        // Coalescing can combine fractional wheel samples into a full tick.
-        // Keep those packets on the gesture's policy instead of changing pace.
         if (Math.abs(event.wheelDeltaY) < 120 ||
             (active!.lastFineMouseInput !== null && now - active!.lastFineMouseInput <= TICK_DURATION_MS)) {
           pacing = "fine-wheel";
@@ -238,7 +214,6 @@ export function installWheelScrolling(doc: Document = document, preciseWheelAvai
     }
     const target = event.target;
     const path = event.composedPath();
-    // The transcript rail forwards input to a sibling viewport itself.
     if (path.some((node) => node instanceof Element && node.hasAttribute("data-wheel-forwarder"))) return;
     if (!(target instanceof Element) || target.closest(nativeInput) ||
         path.some((node) => node instanceof Element && node.matches(nativeInput))) {
@@ -249,8 +224,6 @@ export function installWheelScrolling(doc: Document = document, preciseWheelAvai
       if (!(node instanceof HTMLElement)) continue;
       const style = win.getComputedStyle(node);
       if (style.overflowY !== "auto" && style.overflowY !== "scroll") continue;
-      // overflow-x:auto also computes overflow-y:auto. A code block with no
-      // vertical overflow must not take ownership from its parent viewport.
       if (node.scrollHeight <= node.clientHeight) continue;
       const delta = event.deltaY * (event.deltaMode === 1 ? 16 :
         event.deltaMode === 2 ? node.clientHeight : 1);
@@ -265,8 +238,6 @@ export function installWheelScrolling(doc: Document = document, preciseWheelAvai
     }
   };
   const onVisibility = () => { if (doc.hidden) cancel(); };
-  // Picker menus stop bubbling to escape their enclosing scroll lock. Capture
-  // still gives them the same glide; native child owners are excluded above.
   doc.addEventListener("wheel", onWheel, { passive: false, capture: true });
   doc.addEventListener("pointerdown", cancel, { passive: true });
   doc.addEventListener("keydown", cancel);

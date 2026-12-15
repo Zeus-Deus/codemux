@@ -13,7 +13,6 @@ const ws = (id: string) => ({
   surfaces: [{ surface_id: `s-${id}`, root: { kind: "terminal", pane_id: `p-${id}` } }],
 });
 
-// B is listed before A, so store order alone would put B first.
 const workspaces = [ws("b"), ws("a")];
 
 function setStatuses(pane_statuses: Record<string, PaneStatus>) {
@@ -33,8 +32,6 @@ function needsYouOrder(): string[] {
   );
 }
 
-// No sidebar row is mounted here, as with the sidebar collapsed to its rail
-// or a full-screen page open: only the app-level tracker sees transitions.
 describe("useWorkspaceStatusTracking", () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -64,7 +61,6 @@ describe("useWorkspaceStatusTracking", () => {
     vi.setSystemTime(3_000);
     setStatuses({ "p-a": "permission", "p-b": "permission" });
 
-    // A's first block is gone; it has now waited less than B.
     expect(useSidebarDensityStore.getState().statusSince.a).toEqual({
       status: "permission",
       at: 3_000,

@@ -11,10 +11,6 @@ afterEach(() => {
 
 describe("useSidebarGapWidth", () => {
   it("falls back to SidebarProvider's own default width (256px) when no sidebar-gap node exists", () => {
-    // No `[data-slot="sidebar-gap"]` in the tree — mirrors any render
-    // where `TitleBar` mounts without (or before) the app's sidebar, e.g.
-    // this exact unit test, or `title-bar.test.tsx`'s jsdom tree which
-    // never mounts a real `SidebarProvider`.
     const { result } = renderHook(() => useSidebarGapWidth());
     expect(result.current).toBe(256);
   });
@@ -43,13 +39,9 @@ describe("useSidebarGapWidth", () => {
 
     try {
       const { result } = renderHook(() => useSidebarGapWidth());
-      // Initial synchronous measurement (useLayoutEffect) picks up the
-      // real rendered box before paint, not the 256px fallback.
       expect(result.current).toBe(300);
       expect(observedTarget).toBe(gap);
 
-      // Simulate the sidebar collapsing to its icon rail, or a drag-resize
-      // — either way, the box's width changes and the observer fires.
       act(() => {
         observedCallback?.(
           [{ contentRect: { width: 52 } } as ResizeObserverEntry],
@@ -81,10 +73,6 @@ describe("useSidebarGapWidth", () => {
       const { result } = renderHook(() => useSidebarGapWidth());
       expect(result.current).toBe(300);
 
-      // `Sidebar()` unmounts `sidebar-gap` entirely (rather than resizing
-      // it) when it swaps to the mobile Sheet variant — the MutationObserver
-      // must notice the node is gone and reset to the fallback instead of
-      // freezing on the last measurement.
       act(() => {
         gap.remove();
       });

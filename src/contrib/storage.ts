@@ -2,10 +2,6 @@ import { dbDeleteSetting } from "@/tauri/commands";
 import { useSettingsStore } from "@/stores/settings-store";
 import type { PluginStorage } from "./plugin";
 
-/**
- * Per-plugin JSON storage in the machine-local settings DB (`settings`
- * table, never part of account sync) under `plugin.<id>.<key>`.
- */
 export function pluginStorage(pluginId: string): PluginStorage {
   const scoped = (key: string) => `plugin.${pluginId}.${key}`;
   return {

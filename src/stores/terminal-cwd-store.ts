@@ -27,7 +27,6 @@
  * poller drops it from its request set — so a shell with integration
  * stops costing IPC entirely.
  */
-
 import { create } from "zustand";
 
 export type CwdSource = "osc7" | "proc";
@@ -38,28 +37,16 @@ interface SessionCwd {
 }
 
 interface TerminalCwdStore {
-  /** sessionId -> last known working directory. */
   cwds: Record<string, SessionCwd>;
-  /** Record a cwd for a session, honoring the osc7-wins precedence. */
   setCwd: (sessionId: string, cwd: string, source: CwdSource) => void;
-  /** Bulk update from one poll response. Applies the same precedence and
-   *  collapses to a single store write so N sessions cause one re-render
-   *  pass rather than N. */
   setPolledCwds: (entries: Record<string, string>) => void;
-  /** Forget a session (pane/tab/workspace closed). */
   clearCwd: (sessionId: string) => void;
-  /** Forget every session NOT in `liveIds`, in a single store write —
-   *  closing a workspace with N terminals costs one render pass, not N.
-   *  Returns the identical state object when nothing was pruned, so the
-   *  steady state stays subscriber-silent (same contract as
-   *  `setPolledCwds`). */
   pruneCwds: (liveIds: ReadonlySet<string>) => void;
   /** Session ids that have reported via OSC 7 and therefore never need
    *  polling. Read by the poller to build its request set. */
   osc7SessionIds: () => Set<string>;
 }
 
-/** True when an incoming write should replace what's already stored. */
 function shouldReplace(existing: SessionCwd | undefined, next: SessionCwd) {
   if (!existing) return true;
   // A poll result must never clobber a push-based OSC 7 value.
@@ -87,8 +74,6 @@ export const useTerminalCwdStore = create<TerminalCwdStore>((set, get) => ({
         cwds[sessionId] = next;
         changed = true;
       }
-      // Returning the same state object keeps zustand from notifying
-      // subscribers — the steady state (nobody `cd`s) is free.
       return changed ? { cwds } : state;
     }),
 
@@ -123,9 +108,6 @@ export const useTerminalCwdStore = create<TerminalCwdStore>((set, get) => ({
   },
 }));
 
-/** Subscribe to one session's cwd. Returns a primitive (or null) so the
- *  subscriber re-renders only when that session's directory actually
- *  changes, not on every poll tick. */
 export function useTerminalCwd(sessionId: string): string | null {
   return useTerminalCwdStore((s) => s.cwds[sessionId]?.cwd ?? null);
 }
@@ -167,8 +149,6 @@ export function parseOsc7(payload: string): string | null {
   try {
     decoded = decodeURIComponent(path);
   } catch {
-    // Malformed percent-encoding — better to keep the previous value than
-    // to render mojibake in the header.
     return null;
   }
 

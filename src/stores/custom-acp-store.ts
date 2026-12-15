@@ -20,12 +20,9 @@ export interface CustomAcpStore {
   threadCatalogs: Record<string, AcpCatalog>;
   errors: Record<string, string>;
   restored: Record<string, boolean>;
-  /** Shared initial/readback status; a binding cache is not a valid readback. */
   reads: Record<string, { ready: boolean; error: string | null }>;
   busy: Record<string, boolean>;
-  /** Native readbacks/starts/events confirmed in this renderer; never persisted. */
   live: Record<string, boolean>;
-  /** A delayed start must not supersede lifecycle evidence since admission. */
   markLive: (threadId: string, live: boolean, expectedEpoch?: number) => void;
   loadAgents: (force?: boolean) => Promise<AcpAgent[]>;
   select: (threadId: string, agentId: string) => void;
@@ -38,13 +35,11 @@ export interface CustomAcpStore {
 }
 let listGeneration = 0;
 let listing: Promise<AcpAgent[]> | null = null;
-/** Retain the latest outcome for obsolete initial metadata consumers. */
 let latestListing: { promise: Promise<AcpAgent[]>; generation: number } | null = null;
 const restoreFlights = new Map<string, Promise<AcpBinding | null>>();
 interface ThreadReadFlight {
   promise: Promise<void>;
   generation: number;
-  /** One meaningful repair accepted while this initial catalog was pending. */
   repair?: { agentId: string; revision: string };
 }
 const readFlights = new Map<string, ThreadReadFlight>();
@@ -58,7 +53,6 @@ export const useCustomAcp = create<CustomAcpStore>()(persist((set, get) => ({
   markLive(threadId, live, expectedEpoch) {
     if (expectedEpoch !== undefined && acpLifecycleEpoch(threadId) !== expectedEpoch) return;
     lifecycleEpochs.set(threadId, acpLifecycleEpoch(threadId) + 1);
-    // Lifecycle evidence owns the live bit, not a replacement catalog.
     set(s => ({ live: { ...s.live, [threadId]: live } }));
   },
   loadAgents(force = false) {
@@ -75,8 +69,6 @@ export const useCustomAcp = create<CustomAcpStore>()(persist((set, get) => ({
       if (generation === listGeneration) {
         const previous = get().agents;
         set({ agents });
-        // A definition change is one explicit retry trigger, not a polling
-        // dependency on store snapshots. Keep failures until valid readback.
         if (force) for (const [threadId, read] of Object.entries(get().reads)) {
           const id = get().bindings[threadId]?.agent_id ?? get().selections[threadId];
           const before = previous?.find(a => a.id === id);
@@ -85,8 +77,6 @@ export const useCustomAcp = create<CustomAcpStore>()(persist((set, get) => ({
               (before?.enabled !== after.enabled || before?.revision !== after.revision)) {
             const flight = readFlights.get(threadId);
             if (!read.ready && get().bindings[threadId] && flight && flight.generation === readGenerations.get(threadId)) {
-              // Do not replace the pending initial read. If it fails, consume
-              // this exact definition repair once before shared completion.
               flight.repair = { agentId: after.id, revision: after.revision };
             } else if (read.error) {
               void (get().bindings[threadId] ? get().refreshThread(threadId) : get().readThread(threadId)).catch(() => {});
@@ -94,8 +84,6 @@ export const useCustomAcp = create<CustomAcpStore>()(persist((set, get) => ({
           }
         }
       }
-      // Completion, like publication, belongs to the latest listing. Keep
-      // settled success/failure distinct from a merely populated agent cache.
       return generation !== listGeneration ? latest() : agents;
     }, error => {
       if (generation !== listGeneration) return latest();
@@ -120,8 +108,6 @@ export const useCustomAcp = create<CustomAcpStore>()(persist((set, get) => ({
         const threadCatalogs = { ...s.threadCatalogs };
         if (binding) {
           const current = s.bindings[threadId];
-          // A post-start metadata read is not newer catalog authority than
-          // an exact-owner catalog accepted while that metadata was pending.
           const newerCatalog = threadCatalogs[threadId] && threadCatalogs[threadId] !== previousCatalog &&
             binding.thread_id === threadId && current?.thread_id === threadId &&
             current.agent_id === binding.agent_id && current.revision === binding.revision &&
@@ -167,8 +153,6 @@ export const useCustomAcp = create<CustomAcpStore>()(persist((set, get) => ({
         if (repair && current?.agent_id === repair.agentId && agent?.enabled && agent.revision === repair.revision &&
             readFlights.get(threadId) === flight && readGenerations.get(threadId) === flight.generation &&
             get().reads[threadId]?.error && !get().busy[threadId]) {
-          // Share the single trailing retry with remounted/duplicate consumers,
-          // but never retry its rejection without another meaningful repair.
           const retry = get().refreshThread(threadId);
           flight.generation = readGenerations.get(threadId)!;
           await retry.catch(() => {});
@@ -203,26 +187,19 @@ export const useCustomAcp = create<CustomAcpStore>()(persist((set, get) => ({
     const readGeneration = (previousReadGeneration ?? 0) + 1;
     readGenerations.set(threadId, readGeneration);
     const initial = readFlights.get(threadId);
-    // The pending shared initial completion follows replacement catalog
-    // authority, including a repair accepted before either read settles.
-    // A mutation or a new metadata read retires that completion instead.
     if (initial && initial.generation === previousReadGeneration && !get().reads[threadId]?.ready && !get().busy[threadId]) {
       initial.generation = readGeneration;
     }
     const lifecycleEpoch = acpLifecycleEpoch(threadId) + 1;
-    // Admission fences delayed start confirmation, even before this read settles.
     lifecycleEpochs.set(threadId, lifecycleEpoch);
     const fail = (error: unknown): Promise<AcpCatalog> => {
       const before = catalogGenerations.get(threadId);
       if (readGenerations.get(threadId) === readGeneration) set(s => ({ reads: { ...s.reads, [threadId]: { ready: false, error: String(error) } } }));
-      // Error publication can also synchronously admit replacement authority.
       if (catalogGenerations.get(threadId) !== before) return latest();
       throw error;
     };
     const latest = (): Promise<AcpCatalog> => {
       const flight = catalogFlights.get(threadId);
-      // Only a strictly newer authority can be joined. Keep its settled
-      // promise too: cached metadata cannot prove a newer read succeeded.
       if (flight && flight.generation > generation && flight.generation === catalogGenerations.get(threadId)) return flight.promise;
       return fail(new Error("Custom agent catalog read superseded before authoritative readback."));
     };
@@ -241,11 +218,8 @@ export const useCustomAcp = create<CustomAcpStore>()(persist((set, get) => ({
           reads: { ...s.reads, [threadId]: { ready: true, error: null } },
           live: acpLifecycleEpoch(threadId) === lifecycleEpoch ? { ...s.live, [threadId]: live } : s.live };
       });
-      // A subscriber may invalidate synchronously while this state publishes.
       return catalogGenerations.get(threadId) !== generation ? latest() : catalog;
     }, error => {
-      // Handoff is outside an enclosing catch: a newer rejection must not
-      // be mistaken for this flight's error or cause a self-await.
       return catalogGenerations.get(threadId) !== generation ? latest() : fail(error);
     });
     catalogFlights.set(threadId, { promise: request, generation });
@@ -257,15 +231,11 @@ export const useCustomAcp = create<CustomAcpStore>()(persist((set, get) => ({
     catalogGenerations.set(threadId, (catalogGenerations.get(threadId) ?? 0) + 1);
     try {
       await acpSetConfig(threadId, configId, value);
-      // Read back after acceptance: a native idle update can supersede the
-      // setter's response before it reaches this renderer.
       return await get().refreshThread(threadId);
     } finally { set(s => ({ busy: { ...s.busy, [threadId]: false } })); }
   },
   async setModel(threadId, model) {
     if (get().busy[threadId]) throw new Error("Wait for the current configuration change.");
-    // Acquire before the first await. Model and config setters share one
-    // per-thread owner, including authoritative post-ACK catalog readback.
     set(s => ({ busy: { ...s.busy, [threadId]: true } }));
     catalogGenerations.set(threadId, (catalogGenerations.get(threadId) ?? 0) + 1);
     try {

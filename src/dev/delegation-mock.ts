@@ -1,19 +1,3 @@
-/**
- * Dev-mock driver for cross-provider delegation.
- *
- * Scripts the whole flow on one parent chat with the exact contract shapes
- * the backend emits: the user's ask, the `delegate_task` call and its
- * "started" result, the `delegate:<child>` row going Pending → Running →
- * Completed / Failed / Stopped, the parent settling with the strip reading
- * "Continues when Codex finishes", and finally one results turn
- * (`[Codemux: delegated task results]` + `<task>` blocks) and the parent's
- * reply. Delivery follows the backend's round rules: a failure posts at
- * once, otherwise the round posts when every task has settled, and a task
- * the user stopped only rides along as a line.
- *
- * `window.__codemuxChatMock.streamDelegatedTask(opts)` runs it on demand;
- * `?mockScenario=delegation[-parallel|-fail|-running]` runs it on load.
- */
 import {
   DELEGATION_RESULTS_PREFIX,
   delegatedSubagentId,
@@ -22,20 +6,14 @@ import {
 import type { AgentChatProviderKind } from "@/tauri/types";
 
 export interface DelegatedTaskOptions {
-  /** Add a second child: Claude reviewing the parser, finishing later. */
   parallel?: boolean;
   needsInput?: boolean;
-  /** One child fails fast with a reason (the second one when parallel). */
   fail?: boolean;
-  /** Stop before any child finishes, to look at the running state. */
   hold?: boolean;
-  /** Multiplies every delay. At 1 the default flow settles in ~5s. */
   pace?: number;
-  /** Advance only through the returned `step()`. */
   manual?: boolean;
 }
 
-/** URL scenarios for screenshots: `?mockScenario=<name>`. */
 export const DELEGATION_SCENARIOS: Record<string, DelegatedTaskOptions> = {
   delegation: {},
   "delegation-parallel": { parallel: true },
@@ -63,15 +41,12 @@ export interface MockDelegatedChild {
 }
 
 export interface DelegationMockHost {
-  /** Push one runtime event through the thread's channel. */
   emit: (threadId: string, event: unknown) => void;
-  /** Open the child's chat tab right after the parent's, without focus. */
   openChildTab: (parentThreadId: string, child: MockDelegatedChild) => void;
 }
 
 export interface DelegationMockRun {
   childThreadIds: string[];
-  /** Run the next frame (manual mode). False once nothing is left. */
   step: () => boolean;
   cancel: () => void;
 }
@@ -94,13 +69,11 @@ const WAKE_HEADER =
 const WAKE_FAILED_NOTE =
   "A task failed: do not retry it on your own; tell the user what failed and how to fix it.";
 
-/** The backend's `StopReason` notes: the card's line and the wake's block. */
 const STOP_NOTE = {
   user: "The user stopped this task. Partial changes may be in the working tree.",
   parent: "Stopped together with this chat.",
 } as const;
 
-/** The wake quotes at most this much of each brief (`BRIEF_CHARS`). */
 const BRIEF_CHARS = 300;
 
 type ChildStatus = "pending" | "running" | "completed" | "failed" | "stopped";
@@ -108,11 +81,8 @@ type ChildStatus = "pending" | "running" | "completed" | "failed" | "stopped";
 interface ChildPlan extends MockDelegatedChild {
   toolUseId: string;
   outcome: "completed" | "failed" | "hold";
-  /** When the child settles, ms after the run starts (pace 1). */
   finishAt: number;
-  /** Final report (completed) or one-line reason (failed). */
   report: string;
-  /** An activity the running child switches to while held. */
   heldActivity?: string;
 }
 
@@ -139,7 +109,6 @@ interface RunState {
   turnSeq: number;
 }
 
-/** Children of every run so far, so Stop and Open work after the script. */
 const childrenByThread = new Map<string, ChildState>();
 
 let runSeq = 0;
@@ -236,8 +205,6 @@ function escapeAttribute(value: string): string {
     .replace(/>/g, "&gt;");
 }
 
-/** The brief as the wake quotes it: trimmed, newlines kept, cut at
- *  `BRIEF_CHARS` characters. */
 function clipBrief(task: string): string {
   const chars = Array.from(task.trim());
   if (chars.length <= BRIEF_CHARS) return chars.join("");
@@ -286,7 +253,6 @@ function replyFor(tasks: ChildState[]): string {
   return "Codex added `slugify(text)` to `src/lib/strings.ts` with 9 table cases. I read the diff: accents fold to ASCII, runs of separators collapse to one hyphen, and `npm run test -- src/lib/strings.test.ts` passes. One gap it flagged — no callers use it yet. Want me to switch the two hand-rolled slug builders over?";
 }
 
-/** Stream one assistant reply as a short burst of text deltas. */
 function streamReply(run: RunState, text: string, startDelay: number): void {
   const turnId = `mock-delegation-parent-${run.parentThreadId}-${++run.turnSeq}`;
   const emit = (event: unknown) => run.host.emit(run.parentThreadId, event);
@@ -343,7 +309,6 @@ function finishParentTurn(run: RunState, turnId: string, text: string | null): v
   if (run.wakeWanted) deliver(run);
 }
 
-/** The backend's round rule, between parent turns only. */
 function deliver(run: RunState): void {
   if (run.parentBusy) {
     run.wakeWanted = true;
@@ -375,9 +340,6 @@ function deliver(run: RunState): void {
   streamReply(run, replyFor(tasks), 420);
 }
 
-/** `text` is the report, the failure reason, or the stop note. As in the
- *  backend's `activity_line`, a failure or stop shows that same line as
- *  its activity, and a finished task reads "Finished". */
 function settle(child: ChildState, status: "completed" | "failed" | "stopped", text: string): void {
   child.status = status;
   child.resultText = text;
@@ -387,10 +349,6 @@ function settle(child: ChildState, status: "completed" | "failed" | "stopped", t
   deliver(child.run);
 }
 
-/**
- * Script the delegation flow on `parentThreadId`. Returns a handle with
- * `step()` for manual pacing and `cancel()`.
- */
 export function streamDelegatedTask(
   host: DelegationMockHost,
   parentThreadId: string,
@@ -593,8 +551,6 @@ export function streamDelegatedTask(
   };
 }
 
-/** The mock's `agent_chat_interrupt_turn` on a delegated child: the task
- *  stops quietly. Returns false for any other thread. */
 export function stopMockDelegatedChild(threadId: string): boolean {
   const child = childrenByThread.get(threadId);
   if (!child) return false;
@@ -604,14 +560,10 @@ export function stopMockDelegatedChild(threadId: string): boolean {
   return true;
 }
 
-/** The mock's `agent_chat_interrupt_turn` on a parent. Like the backend's
- *  `on_thread_stopped`, its running tasks stop quietly, and nothing it
- *  delegated reports back — not even a task that had already finished. */
 export function stopMockDelegationParent(threadId: string): void {
   const children = [...childrenByThread.values()].filter(
     (child) => child.parentThreadId === threadId,
   );
-  // Reported first, so settling the running ones below posts nothing.
   for (const child of children) {
     child.reported = true;
     child.run.wakeWanted = false;
@@ -623,8 +575,6 @@ export function stopMockDelegationParent(threadId: string): void {
   }
 }
 
-/** Persisted payloads for a child's own chat: the task it was handed, and
- *  its report once it has one. Null for any other thread. */
 export function mockDelegatedChildTranscript(threadId: string): string[] | null {
   const child = childrenByThread.get(threadId);
   if (!child) return null;
@@ -672,13 +622,10 @@ export function mockDelegatedChildTranscript(threadId: string): string[] | null 
   return out.map((event) => JSON.stringify(event));
 }
 
-/** What the backend writes to a child's session row: provider, the
- *  requested model and effort, and the task title. */
 export function mockDelegatedChild(threadId: string): MockDelegatedChild | null {
   return childrenByThread.get(threadId)?.plan ?? null;
 }
 
-/** The parent chat a delegated child reports to, else null. */
 export function mockDelegatedChildParent(threadId: string): string | null {
   return childrenByThread.get(threadId)?.parentThreadId ?? null;
 }
