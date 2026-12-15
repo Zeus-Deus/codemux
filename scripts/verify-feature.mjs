@@ -113,13 +113,16 @@ async function runBrowser(selected) {
     for (const { path, check, exercise } of selected) {
       console.log(check);
       const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
-      const errors = [];
-      page.on("pageerror", error => errors.push(error.message));
+      let pageErrors = 0;
+      page.on("pageerror", error => {
+        pageErrors++;
+        console.error("Uncaught error in the mock UI", error);
+      });
       page.setDefaultTimeout(15_000);
       await page.goto(new URL(path, url).href, { waitUntil: "domcontentloaded" });
       await exercise(page);
-      assert.deepEqual(errors, [], "Uncaught errors in the mock UI");
       await page.close();
+      assert.equal(pageErrors, 0, "Uncaught errors in the mock UI");
     }
   } finally {
     await Promise.all([browser?.close(), server.close()]);
