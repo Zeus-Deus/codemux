@@ -7,14 +7,6 @@ import type {
   PaneNodeSnapshot,
 } from "@/tauri/types";
 
-// ── Module mocks ──
-//
-// Mock every Tauri command the hook touches so it runs under jsdom
-// without a real backend. `agent_chat_start_session` echoes the input
-// thread_id — the real backend returns `session.thread_id`, which is
-// minted from the local thread id the caller passes — so the store
-// slice we seed lands on the same thread the transcript hydrates into.
-
 vi.mock("@/tauri/commands", () => ({
   agentChatListMessagesAfter: vi.fn().mockResolvedValue([]),
   agentChatStartSession: vi.fn(
@@ -38,9 +30,6 @@ vi.mock("@/lib/toast", () => ({
   },
 }));
 
-// The pane snapshot carries its own cwd, so the fallback branch never
-// fires; still, stub the store hook so the selector doesn't reach into
-// a real (empty) app state.
 vi.mock("@/stores/app-store", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/stores/app-store")>(),
   useAppStore: vi.fn((selector: (s: unknown) => unknown) =>
@@ -71,8 +60,6 @@ import { invoke } from "@tauri-apps/api/core";
 
 type AgentChatPane = Extract<PaneNodeSnapshot, { kind: "agent_chat" }>;
 
-// `defaultModelForProvider` falls back to this when the provider
-// capabilities store hasn't hydrated (its behaviour under jsdom).
 const CLAUDE_DEFAULT_MODEL = "default";
 
 function makePane(overrides: Partial<AgentChatPane> = {}): AgentChatPane {
@@ -106,9 +93,6 @@ function makeRecord(
   };
 }
 
-/** Read back the single slice a start-session flow created (the mock
- *  echoes the input thread id, so exactly one non-`thread-old` slice
- *  exists after a flow). */
 function newestSlice() {
   const threads = useAgentChatStore.getState().threads;
   const key = Object.keys(threads).find((k) => k !== "thread-old");
@@ -180,9 +164,6 @@ describe("useAgentChatSessionActions — handleNewChat", () => {
     expect(input.extra).toEqual({hermes_profile:profile});
     expect(useHermes.getState().preferred).toEqual({});
   });
-  // The slice's permissionMode and sessionLaunchMode MUST agree — a mismatch
-  // is read as a user mode change and triggers a spurious silent restart.
-  // OpenCode keeps its provider-native launch mode (null on the wire).
   it.each([
     { provider: "claude", wire: "bypassPermissions", slice: "bypassPermissions" },
     { provider: "codex", wire: "danger-full-access", slice: "danger-full-access" },
@@ -286,8 +267,6 @@ describe("useAgentChatSessionActions — handleSelect (resume)", () => {
 
     const [, , input] = vi.mocked(agentChatStartSession).mock.calls[0];
     expect((input as { permission_mode: string | null }).permission_mode).toBe(healed);
-    // Model stayed null on the wire (backend heals it), but the store
-    // seeds the resolved provider default so the picker renders.
     expect((input as { model: string | null }).model).toBeNull();
 
     const slice = newestSlice();
@@ -327,13 +306,6 @@ describe("useAgentChatSessionActions — handleSelect (resume)", () => {
   });
 });
 
-// ── Lost pane claims ──
-//
-// Both actions stop the pane's session and start a replacement under a
-// fresh thread id, naming the thread they expect to replace. Another
-// client can rebind the pane in that window; the backend then refuses the
-// claim WITHOUT spawning anything, so there is no failure to report — only
-// a new owner to follow.
 describe("useAgentChatSessionActions — a lost pane claim", () => {
   const CLAIM_ERROR = JSON.stringify({
     kind: "pane_already_bound",
@@ -369,8 +341,6 @@ describe("useAgentChatSessionActions — a lost pane claim", () => {
   });
 
   it("renders a real start failure through formatProviderError", async () => {
-    // `pane_not_found: …` is the other claim rejection — a bare string the
-    // user cannot read. It must reach them as a sentence, not as the id.
     vi.mocked(agentChatStartSession).mockRejectedValueOnce(
       "pane_not_found: pane-1",
     );

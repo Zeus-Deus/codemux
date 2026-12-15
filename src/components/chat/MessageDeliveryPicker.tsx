@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Check, ChevronDown, CornerDownRight, ListEnd, Square } from "lucide-react";
+import { Check, ChevronDown, CornerDownRight, ListEnd, Shuffle, Square } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Command, CommandGroup, CommandItem, CommandList } from "@/components/ui/command";
 import {
@@ -19,7 +19,7 @@ import {
   PICKER_ROW_TITLE,
 } from "./pickers/footer-trigger";
 
-const deliveryIcons = { queue: ListEnd, steer: CornerDownRight, interrupt: Square };
+const deliveryIcons = { auto: Shuffle, queue: ListEnd, steer: CornerDownRight, interrupt: Square };
 
 export function MessageDeliveryPicker({
   value,
@@ -88,7 +88,9 @@ export function MessageDeliveryPicker({
                     <span className="flex min-w-0 flex-1 flex-col gap-px">
                       <span className="flex items-baseline justify-between gap-2">
                         <span className={cn(PICKER_ROW_TITLE, value === option.value && "font-semibold")}>{option.label}</span>
-                        <span className="font-mono text-caption text-subtle-foreground">/{option.value}</span>
+                        <span className="font-mono text-caption text-subtle-foreground">
+                          {option.value === "auto" ? "Default" : `/${option.value}`}
+                        </span>
                       </span>
                       <span className={PICKER_ROW_DESCRIPTION}>
                         {unavailable ? STEERING_UNAVAILABLE : option.description}

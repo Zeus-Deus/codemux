@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { setWindowBackground } from "@/tauri/desktop";
 
 import { isRemoteClient } from "@/components/remote/is-remote-client";
 
@@ -20,5 +20,5 @@ export function syncWindowBackground(background: string): void {
   if (typeof window === "undefined") return;
   if (isRemoteClient()) return;
   if (!("__TAURI_INTERNALS__" in window)) return;
-  void invoke("set_window_background", { color: background }).catch(() => {});
+  void setWindowBackground(background).catch(() => {});
 }
