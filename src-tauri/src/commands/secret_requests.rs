@@ -1,3 +1,6 @@
+//! `request_secret`: an agent asks the user for an API key, token or
+//! password in a private card above the composer instead of in the chat.
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -33,6 +36,7 @@ const MAX_LABEL_CHARS: usize = 120;
 const MAX_REASON_CHARS: usize = 600;
 const MAX_SECRET_BYTES: usize = 64 * 1024;
 
+/// An open card, as the UI renders it. Never carries the value.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SecretRequestView {
     pub id: String,
@@ -170,6 +174,9 @@ impl Registry {
             .retain(|_, e| e.is_open() || e.view.expires_at_ms > now_ms);
     }
 
+    /// Cancel the chat's open requests that `turn_id` asked, or whose turn
+    /// is unknown. A completion without its turn's id may arrive after the
+    /// next turn asked, so it cancels nothing.
     fn cancel_turn(&mut self, thread_id: &str, turn_id: &str) -> bool {
         if turn_id.is_empty() {
             return false;
@@ -214,6 +221,7 @@ fn secrets_dir() -> Option<PathBuf> {
         .map(|root| root.join(crate::APP_DIR_NAME).join("secrets"))
 }
 
+/// Write `value` to a new owner-only file in `dir` and return its path.
 fn write_private_file(dir: &Path, value: &str) -> Result<PathBuf, String> {
     let fail = |error: std::io::Error| format!("Could not save the secret: {}", error.kind());
     std::fs::create_dir_all(dir).map_err(fail)?;
@@ -307,6 +315,8 @@ pub fn observe_event<R: Runtime>(app: &AppHandle<R>, event: &ProviderRuntimeEven
         ProviderRuntimeEvent::TurnCompleted { thread_id, turn_id, .. } => {
             end_turn(app, &thread_id.0, &turn_id.0);
         }
+        // A broken or closed session can disappear without completing its
+        // turn. Its outstanding callbacks can no longer receive a secret.
         ProviderRuntimeEvent::SessionStateChanged {
             thread_id,
             status: SessionStatus::Closed | SessionStatus::Error { .. },
@@ -334,6 +344,7 @@ pub enum SecretAnswer {
     Decline,
 }
 
+// Hand-written so a failed command can never print the value.
 impl std::fmt::Debug for SecretAnswer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
@@ -364,6 +375,7 @@ fn answer_request(id: &str, answer: SecretAnswer, dir: Option<PathBuf>) -> Resul
     let outcome = match answer {
         SecretAnswer::Decline => Outcome::Declined,
         SecretAnswer::Save { secret } => {
+            // Stored exactly as typed: a password may begin or end with a space.
             if secret.trim().is_empty() {
                 return Err("Enter the secret, or decline.".into());
             }
@@ -379,6 +391,8 @@ fn answer_request(id: &str, answer: SecretAnswer, dir: Option<PathBuf>) -> Resul
         Outcome::Saved(path) => Some(path.clone()),
         _ => None,
     };
+    // Rechecked under the same lock as the settle: it may have expired or
+    // ended while the file was written.
     let settled = {
         let mut reg = registry();
         if reg.entries.get(id).is_some_and(live) {
@@ -722,9 +736,14 @@ mod tests {
         };
         let blank = answer_request(&id, SecretAnswer::Save { secret: "  ".into() }, Some(dir.path().into()));
         assert!(blank.is_err());
-        let saved = answer_request(&id, SecretAnswer::Save { secret: " pass word ".into() }, Some(dir.path().into()));
+        let answer = SecretAnswer::Save { secret: " pass word ".into() };
+        assert!(!format!("{answer:?}").contains("pass word"));
+        let saved = answer_request(&id, answer, Some(dir.path().into()));
         assert_eq!(saved.unwrap(), "answer-chat");
         let Some(Outcome::Saved(path)) = outcome(&registry(), &id) else { panic!("expected a saved file") };
+        let reply = outcome_result(Outcome::Saved(path.clone()));
+        assert_eq!(reply["file"], path.to_string_lossy().as_ref());
+        assert!(!reply.to_string().contains("pass word"));
         assert_eq!(std::fs::read_to_string(path).unwrap(), " pass word ");
         assert!(answer_request(&id, SecretAnswer::Save { secret: "sk-2".into() }, Some(dir.path().into())).is_err());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);

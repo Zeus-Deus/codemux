@@ -1688,6 +1688,9 @@ async fn close_workspace_tracked<R: tauri::Runtime>(
     if db.hermes_cleanup_pending(&workspace_id)? || db.hermes_cleanup_pending_path(&wt_path)? {
         return Err("Hermes worktree cleanup pending: files retained until background completion can be verified.".into());
     }
+    // Checked again now this workspace and its delegated chats are gone:
+    // a workspace opened in the checkout meanwhile, or an agent that
+    // worked there and is still stopping, keeps the files.
     let _fence = state.fence_checkout_removal(Path::new(&wt_path), |snapshot| {
         refuse_checkout_in_use(snapshot, Path::new(&wt_path), &[])?;
         crate::checkout_claims::refuse_in(Path::new(&wt_path), claim.as_ref())

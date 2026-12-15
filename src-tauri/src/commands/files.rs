@@ -594,6 +594,8 @@ fn write_clipboard_image_to_disk(bytes: &[u8], mime: &str) -> Result<String, Str
         return Err(format!("Unsupported clipboard MIME type: {mime}"));
     }
 
+    // Owner-only, never the shared temp dir: pasted screenshots often hold
+    // secrets. The folder name is how the attachment chip spots a paste.
     let dir = crate::private_dir::user_private_dir("codemux-clipboard-images")
         .map_err(|e| format!("Failed to create clipboard image dir: {e}"))?;
 

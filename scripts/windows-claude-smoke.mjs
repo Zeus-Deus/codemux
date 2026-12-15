@@ -30,6 +30,7 @@ function start(program, args, env = process.env, options = {}) {
 }
 async function stop(child) {
   if (!owned.has(child)) return;
+  // Only our own PID and descendants; never terminate by executable name.
   const killer = spawn('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true });
   await new Promise(done => killer.once('exit', done));
   await child.done;

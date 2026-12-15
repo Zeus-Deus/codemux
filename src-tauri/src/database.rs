@@ -5666,6 +5666,10 @@ impl DatabaseStore {
             .map(|_| ())
     }
 
+    /// A new sign-in revokes prior account browsers, including browsers of the
+    /// same account. A previous process may have rejected the old host token
+    /// while SQLite was unwritable, so preserving those rows could revive
+    /// them after this new token is verified. Pairing-code sessions remain.
     pub(crate) fn save_auth_token_for_account(
         &self,
         encrypted_data: &[u8],

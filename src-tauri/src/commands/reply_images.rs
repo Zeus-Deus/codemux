@@ -132,6 +132,9 @@ fn planned_in_payload(payload: &str) -> Vec<RetainedReplyImage> {
         .unwrap_or_default()
 }
 
+/// Record a copy that already landed before a quit. New agent-authored source
+/// paths are never read in the background because path spelling cannot prove
+/// that a drive, mount or symlink is local.
 async fn keep_one(
     root: &std::path::Path,
     canonical_root: &std::path::Path,

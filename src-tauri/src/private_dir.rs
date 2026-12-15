@@ -86,6 +86,8 @@ fn verified_root(root: &Path) -> io::Result<PathBuf> {
     Ok(dir)
 }
 
+/// `mkdir` one level, owner-only. An existing entry is left for the caller
+/// to check; `mkdir` never follows a symlink in the last component.
 #[cfg(unix)]
 fn create_dir_once(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;

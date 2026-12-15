@@ -617,6 +617,8 @@ async fn start_claude<R: Runtime>(
     main: &MainSession,
     question: &str,
 ) -> Result<(SideChat, SideChatStarted), String> {
+    // Never touch Claude's on-disk session here: the SDK reads the main
+    // transcript to fork it and, with `persistSession: false`, writes none.
     let child = spawn_claude_sidecar(&main.cwd, main.env.clone())
         .await
         .map_err(|error| format!("Couldn't start the side chat: {error}"))?;

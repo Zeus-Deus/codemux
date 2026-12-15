@@ -11,6 +11,8 @@ pub(super) fn create_schema(conn: &Connection) -> Result<(), String> {
         "ALTER TABLE automation_runs ADD COLUMN trigger_type TEXT NOT NULL DEFAULT 'schedule'",
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_automations_webhook_id \
              ON automations(webhook_id) WHERE webhook_id IS NOT NULL",
+        // Values are sealed by `crate::secrets` (AES-256-GCM under a random
+        // key kept outside the database) and never returned to the UI.
         "CREATE TABLE IF NOT EXISTS secrets (
             id TEXT PRIMARY KEY,
             label TEXT NOT NULL,
@@ -70,6 +72,7 @@ pub struct WebhookSignature {
     pub prefix: String,
 }
 
+/// A stored secret, without its value.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SecretMeta {
     pub id: String,
@@ -267,6 +270,8 @@ impl DatabaseStore {
         .unwrap_or(None)
     }
 
+    /// Delete a secret. Refused while a live automation still checks
+    /// signatures with it, so a delivery never loses its secret silently.
     pub fn delete_secret(&self, id: &str) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
         let in_use: Option<String> = conn

@@ -642,6 +642,7 @@ exec /bin/sh -c "$2" </dev/null
         let resumed = set_automation_enabled_impl(&db, view.id, true).unwrap();
         assert!(resumed.next_run_at.is_none());
 
+        // The view never carries the URL token; the credentials call does.
         let json = serde_json::to_string(&get_automation_impl(&db, view.id).unwrap()).unwrap();
         let credentials = webhook_credentials_impl(&db, view.id).unwrap();
         assert_eq!(credentials.webhook_id, webhook.id);

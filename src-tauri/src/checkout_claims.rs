@@ -1,3 +1,6 @@
+//! Claims on checkouts by work that app state no longer shows: a closing
+//! workspace until its chats confirm they stopped, and each chat's stop.
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -56,6 +59,10 @@ pub(crate) async fn wait_for(stops: Stops) -> Result<(), String> {
     first_error.map_or(Ok(()), Err)
 }
 
+/// A closing workspace's claim on its folders. Take it before the workspace
+/// leaves app state: from then on nothing else shows they are in use.
+/// Deletion waits on it until [`CloseClaim::stopped`], cleanup until it
+/// drops. One that fails, or drops before either, stays until restart.
 pub(crate) struct CloseClaim {
     id: u64,
     done: watch::Sender<Outcome>,
@@ -100,6 +107,8 @@ impl CloseClaim {
 
 impl Drop for CloseClaim {
     fn drop(&mut self) {
+        // Dropped before its chats confirmed they stopped, by a panic or a
+        // cancelled close: they may still run, so the folders stay claimed.
         self.done.send_if_modified(|outcome| {
             let unset = outcome.is_none();
             if unset {

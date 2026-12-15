@@ -63,6 +63,8 @@ pub(super) fn persist_live<R: Runtime>(app: &AppHandle<R>, child: &str) {
         record.has_pending_child_runs = !task.phase.is_terminal() && task.last_status.is_none();
         if task.last_status.is_some() && nested {record.work_state=WorkState::WaitingForChildren;}
         else if task.last_status.is_none() {record.work_state=if waiting {WorkState::WaitingForChildren}else{WorkState::Working};}
+        // Native callbacks are ephemeral; these IDs describe current attention,
+        // never restored permission-grant authority.
         if !task.awaits_user() {
             record.pending_request = None;
         }

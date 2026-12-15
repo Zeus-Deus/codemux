@@ -359,6 +359,8 @@ fn open_bounded_file(path: &Path, allow_symlinks: bool) -> std::io::Result<std::
     #[cfg(windows)]
     if !allow_symlinks {
         use std::os::windows::fs::OpenOptionsExt;
+        // Open the reparse point itself so a replaced symlink cannot
+        // redirect the bounded read to another file.
         const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
         options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
@@ -544,6 +546,8 @@ impl FolderWalkFilter {
                 dot_git.display()
             ));
         }
+        // The picker follows linked-worktree pointer symlinks. This read is
+        // still capped and validates the opened handle as a regular file.
         let bytes = Self::read_bounded_file(&dot_git, &mut self.rule_bytes, true)
             .map_err(RuleReadError::into_message)?
             .ok_or_else(|| format!("missing attachment Git directory: {}", dot_git.display()))?;
@@ -867,6 +871,8 @@ fn read_folder_for_attachment_with_limit(
         rule_bytes: 0,
         rule_lines: 0,
     };
+    // The canonical root is shared by the rules and the raw walk so symlinked
+    // entry paths cannot select a different set of parent rule files.
     let git_root = path
         .ancestors()
         .find(|ancestor| FolderWalkFilter::has_repository_marker(ancestor));
@@ -1239,6 +1245,8 @@ fn read_attachment_bytes(mut reader: impl Read) -> std::io::Result<(Vec<u8>, boo
         .by_ref()
         .take(BINARY_SNIFF_BYTES as u64)
         .read_to_end(&mut raw)?;
+    // Binary attachments only expose metadata. Text reads at most one byte
+    // beyond the cap so a growing file is bounded even if metadata is stale.
     if is_binary(&raw) {
         return Ok((raw, false));
     }

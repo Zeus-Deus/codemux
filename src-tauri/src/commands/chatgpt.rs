@@ -1,3 +1,6 @@
+//! Desktop/local-controller commands. These never establish a CodeMux cloud session.
+//! The web-remote allowlist deliberately denies both metadata and mutations.
+
 use crate::agent_provider::codex::chatgpt::{owner, ChatGptStatus};
 use tauri::{Emitter, Manager, Runtime};
 
@@ -38,6 +41,7 @@ pub fn install<R: Runtime>(app: &tauri::AppHandle<R>) {
                         );
                     }
                     quota_key = key;
+                    // Only an invalidation signal: never an auth URL or credential DTO.
                     let _ = app.emit("chatgpt-status-changed", serde_json::Value::Null);
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
