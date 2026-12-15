@@ -107,39 +107,16 @@ import {
   computeProjectCounts,
 } from "./sidebar-project-filter";
 
-/** How long the settle collapse runs before the card actually moves below
- *  the divider. Matches the card wrapper's `duration-250`. */
 const SETTLE_ANIM_MS = 200;
-/** How long the rise-in ease on a just-settled / just-un-settled row is kept
- *  before the marker clears. */
 const ROW_IN_MS = 400;
 
-/** How long a newly appeared card keeps its arrival class — the longest
- *  arrival animation (`rise-in`, 0.2s) plus margin. Cleared afterwards so a
- *  later remount (filter switch, un-settle) never replays it. */
 const ARRIVE_MS = 600;
 
-/** Settled-tail paging: show a short head on first paint, then reveal a larger
- *  page at a time so the settled section can never dominate the sidebar. */
 const SETTLED_INITIAL_COUNT = 10;
 const SETTLED_PAGE_COUNT = 25;
 
 export { MAX_TIMER_DELAY_MS, clampTimerDelay, effectiveActivityAt, isSnoozeable, shouldAutoSettle } from "./inbox-lifecycle-rules";
 
-/** Newest workspace first.
- *
- *  The backend has no `created_at`, but it *appends* new workspaces to the
- *  snapshot array, so a later stored index is a newer workspace. Reversing that
- *  index puts the thing the user just started at the top of the inbox, where
- *  they are already looking.
- *
- *  This is the fallback for cards without a saved manual rank. It is static:
- *  never derived from status, activity, or notification counts. A row holds
- *  its position from the moment it opens until it settles or snoozes, so the
- *  list moves only at lifecycle transitions the user caused. That is what makes
- *  `Alt+1..9` a muscle-memory shortcut rather than a lottery, and what stops
- *  rows from swapping under the pointer every time an agent starts or stops.
- *  Status is not lost — it is carried by each card's own state cluster. */
 export function compareNewestFirst(
   a: { storedIndex: number },
   b: { storedIndex: number },
@@ -147,36 +124,6 @@ export function compareNewestFirst(
   return b.storedIndex - a.storedIndex;
 }
 
-/** Whether a card belongs to the "Wrapping up" tier — still active, still
- *  fully actionable, just no longer worth the top of the list.
- *
- *  Opening a PR is a *wind-down* signal, not a completion one. The work is
- *  handed off, but review comments, conflicts and follow-ups all still arrive
- *  through that workspace, so it must stay on screen and keep every gesture it
- *  had. All this does is stop it occupying the real estate the user's live work
- *  needs. Merged/closed PRs are a different claim entirely and are left to the
- *  auto-settle sweep.
- *
- *  Each condition earns its place:
- *  • **`"open"`, never `"draft"`.** A draft PR is a PR the author is still
- *    writing against — pushing it down would demote work that is still in
- *    progress by the author's own declaration.
- *  • **Status null.** Anything the agent is currently doing outranks the PR,
- *    and this is also what gives "reopen it and send a follow-up" its
- *    behaviour for free: the follow-up makes the agent work, status goes
- *    non-null, and the card climbs back to the top tier by itself. No separate
- *    "unsettled again" flag to set, get wrong, or leave stuck.
- *  • **Not unread.** This is the one that matters. Unread means the agent
- *    produced something the user has not looked at yet, and demoting that
- *    buries the exact thing they opened the sidebar to find. The PR says "this
- *    is nearly done"; unread says "you don't know that yet". The second claim
- *    wins until they visit, at which point the card drifts down on its own.
- *
- *  Note what is *not* in here: elapsed time, notification counts, how recently
- *  a pane blinked. Membership flips only on durable lifecycle events — a PR
- *  opening, an agent run the user caused, the user reading the result — so the
- *  tier is as static as the order inside it (see `compareNewestFirst`) and
- *  can't churn a card across the divider while the user is aiming at it. */
 export function isWrappingUp(
   prState: PrStatusState | null,
   status: ActivePaneStatus | null,
@@ -186,14 +133,6 @@ export function isWrappingUp(
   return prState === "open" && status === null && !unread && prOnCurrentBranch;
 }
 
-/** Where to move the user after parking (settling / snoozing) workspaces.
- *
- *  Parking the workspace you are *looking at* leaves the main pane showing a
- *  card that is no longer in the list, so we step forward to the next surviving
- *  active card (wrapping past the end). Parking a background workspace returns
- *  null — yanking the user out of what they are reading because a sweep touched
- *  some other row would be the single most hostile thing this list could do.
- *  Null also means "nothing left to move to"; the caller then does nothing. */
 export function nextWorkspaceAfterPark(
   parkedIds: readonly string[],
   activeWorkspaceId: string,
@@ -210,12 +149,6 @@ export function nextWorkspaceAfterPark(
   return null;
 }
 
-/** Whether a workspace has agent output the user has not looked at yet.
- *
- *  Purely derived from the two backend stamps — there is no "read" flag to
- *  flip, which is also why the manual "Mark unread" override has to be carried
- *  separately by the caller (see `manuallyMarked`). A workspace the backend has
- *  never seen active is never unread: absence of history is not news. */
 export function isWorkspaceUnread(
   lastActiveAt: number | null | undefined,
   lastVisitedAt: number | null | undefined,
@@ -226,13 +159,6 @@ export function isWorkspaceUnread(
   return lastVisitedAt == null || lastActiveAt > lastVisitedAt;
 }
 
-/** The ids between two rows in the list the user can actually see.
- *
- *  Range selection is resolved against the *rendered* ids only. Selecting rows
- *  hidden behind "Show more" or inside a collapsed shelf would make the bulk
- *  menu's "Settle (12)" a lie about what is on screen, and the user would be
- *  acting on workspaces they never saw. An anchor that is no longer rendered
- *  degrades to selecting just the clicked row. */
 export function selectRange(
   renderedIds: readonly string[],
   anchorId: string,
@@ -247,8 +173,6 @@ export function selectRange(
   return renderedIds.slice(lo, hi + 1);
 }
 
-/** How a click on a row translates into selection intent. Plain clicks still
- *  activate the workspace; the modifiers are the only way into bulk mode. */
 type SelectMode = "single" | "toggle" | "range";
 
 function selectModeFor(e: {
@@ -261,16 +185,10 @@ function selectModeFor(e: {
   return "single";
 }
 
-/** Activate a workspace from a sidebar row. Clearing the chat draft first
- *  matches the card path — a stale draft would follow the user across. */
 function activateFromSidebar(workspaceId: string): void {
   activateWorkspaceInteraction(workspaceId).catch(console.error);
 }
 
-/** One of the parked-shelf toggles (Wrapping up, Snoozed, Settled) that sit
- *  together on one quiet line at the foot of the list. A plain disclosure
- *  button, so the state is discoverable and keyboard-reachable; the opened
- *  shelf lists above the line. */
 function ShelfToggle({
   label,
   count,
@@ -282,8 +200,6 @@ function ShelfToggle({
   count: number;
   open: boolean;
   onToggle: () => void;
-  /** Optional `data-*` attribute name stamped on the button, so tests and
-   *  styling can find a specific toggle. */
   marker?: `data-${string}`;
 }) {
   return (
@@ -307,7 +223,6 @@ function ShelfToggle({
   );
 }
 
-/** The quiet label above an opened shelf's rows. */
 function ShelfLabel({ children }: { children: React.ReactNode }) {
   return (
     <h3 className="flex h-7 items-end px-2 pb-1">
@@ -321,14 +236,8 @@ interface SettledRowProps {
   repo: InboxRepo;
   isActive: boolean;
   selected: boolean;
-  /** Live agent status for the hover card — a settled workspace can still be
-   *  running (e.g. a "review" agent stays settled), so the row must not hard-
-   *  code idle. */
   status: ActivePaneStatus | null;
   settledAt: number;
-  /** Unseen output on the row — same derivation the active cards use. Kept as
-   *  a prop rather than re-derived here so a row and its card can never
-   *  disagree, and so "Mark unread" has a visible effect on this shelf. */
   unread: boolean;
   justSettled: boolean;
   onUnsettle: (workspaceId: string) => void;
@@ -336,9 +245,6 @@ interface SettledRowProps {
   onMarkUnread: (workspaceId: string) => void;
 }
 
-// Memoized for the same reason as `SidebarInboxCard`: the settled shelf can
-// hold dozens of rows and a metadata delta for one workspace must not re-render
-// the rest. Every prop is a primitive or an interned/stable reference.
 const SettledRow = memo(function SettledRow({
   workspace,
   repo,
@@ -355,30 +261,10 @@ const SettledRow = memo(function SettledRow({
   const appearance = useProjectAppearance(repo.path);
   const prs = workspacePrs(workspace);
   const prSummary = prSetSummary(prs);
-  // `?? normalizePrState(...)`: a stored state with no number is a real, if
-  // odd, association — the badge has always rendered as an icon alone there,
-  // and the set cannot represent it because a PR without a number is not a PR
-  // you can open. The scalar keeps answering for that one case.
   const prState = prSummary.state ?? normalizePrState(workspace.pr_state);
   const primaryPr = prs[0] ?? null;
   const provider = providerForWorkspace(workspace);
 
-  // Settled work is history, so the shelf reads as one grey block at rest:
-  // the repo avatar desaturates, the title drops to a faint muted tone and
-  // the PR badge gives up its state color. Hover (or keyboard focus) restores
-  // all three at once, so the tail stays scannable when you are hunting for a
-  // specific workspace — the same "recede until wanted" rule the active cards
-  // follow, taken one step further because nothing on this shelf wants you.
-  //
-  // The exclusion list is the active card's `receded` predicate verbatim (see
-  // `SidebarInboxCard`), so one workspace never reads as "wants you" on a card
-  // and "history" on a row: the workspace you are in, anything ticked for a
-  // bulk action, a row holding output you have not read, and a finished
-  // ("review") agent all keep full prominence. Review matters most here — the
-  // settle safety net deliberately leaves review work parked, so those rows
-  // are the one thing on this shelf that is still asking for a human. The
-  // card's `woke` term has no counterpart because waking is un-snoozing: a
-  // just-woken workspace is a card, never a settled row.
   const dimmed =
     !isActive &&
     !selected &&
@@ -388,8 +274,6 @@ const SettledRow = memo(function SettledRow({
   const handleClick = (e: React.MouseEvent) => {
     const mode = selectModeFor(e);
     onSelect(workspace.workspace_id, mode);
-    // Modifier clicks are selection gestures only — activating as well would
-    // scroll the main pane away mid-multi-select.
     if (mode !== "single") return;
     activateFromSidebar(workspace.workspace_id);
   };
@@ -400,9 +284,6 @@ const SettledRow = memo(function SettledRow({
   };
 
   return (
-    // Same right-click menu as the active cards (with Un-settle on top), so
-    // a settled row keeps every workspace action — archive, rename, delete,
-    // move-to-host — without having to un-settle it first.
     <WorkspaceInboxMenu
       workspace={workspace}
       repo={repo}
@@ -414,11 +295,6 @@ const SettledRow = memo(function SettledRow({
         onMarkUnread: () => onMarkUnread(workspace.workspace_id),
       }}
     >
-    {/* Settled rows show only a title, so the hover card carries even more
-        weight here than on an active card. The bare div is intentional: it
-        takes the ContextMenuTrigger's `asChild` so the hover trigger below
-        never composes onto the same node, and the settled list is a plain
-        block container, so the extra block wrapper is layout-neutral. */}
     <div>
     <WorkspaceHoverCard workspace={workspace} repo={repo} status={status}>
     <div
@@ -431,25 +307,12 @@ const SettledRow = memo(function SettledRow({
       onClick={handleClick}
       onKeyDown={(e) => {
         if (!isRowActivationKey(e)) return;
-        // Space would otherwise scroll the sidebar as it activates the row.
         if (e.key === " ") e.preventDefault();
-        // Collapse any multi-select first, exactly like a plain click —
-        // keyboard navigation must not leave an invisible selection behind
-        // for the next bulk action to act on.
         onSelect(workspace.workspace_id, "single");
         activateFromSidebar(workspace.workspace_id);
       }}
       className={cn(
-        // The four tracks are the single source of truth for this row's
-        // columns — tag, title, PR, meta — and the slots below carry no
-        // widths of their own. The PR track fits `#1234` with its icon in the
-        // mono caption face; the meta track fits the widest common age
-        // (`14h19m`) and, under the pointer, the Un-settle button that takes
-        // its place.
         "group/settled grid h-7 cursor-pointer grid-cols-[auto_minmax(0,1fr)_48px_52px] items-center gap-1.5 rounded-sm px-2",
-        // Same off-screen containment as the cards (see `SidebarInboxCard`):
-        // the Settled shelf is the list that actually grows without bound.
-        // The hint is exact here — the row is `h-7` and carries no margin.
         "[content-visibility:auto] [contain-intrinsic-size:auto_28px]",
         "outline-none transition-colors duration-150 hover:bg-sel focus-visible:bg-sel",
         isActive && "bg-sel",
@@ -476,8 +339,6 @@ const SettledRow = memo(function SettledRow({
       >
         {workspace.title}
       </span>
-      {/* Every settled row reserves the same PR column, including rows without
-          one, so the shelf keeps one quiet vertical rhythm. */}
       <div data-settled-pr-slot className="flex h-5 min-w-0 items-center">
         {prState && (
           <button
@@ -487,9 +348,6 @@ const SettledRow = memo(function SettledRow({
               if (e.button === 1) handlePrClick(e);
             }}
             disabled={!primaryPr?.url}
-            // The badge's track has room for one reference and nothing else,
-            // so a set that settled with more than one PR reports its
-            // composition here rather than growing the column.
             aria-label={
               prSummary.total > 1
                 ? prSetLabel(provider, prs, prSummary)
@@ -502,8 +360,6 @@ const SettledRow = memo(function SettledRow({
             className={cn(
               "flex h-5 min-w-0 items-center gap-0.5 whitespace-nowrap rounded-sm font-mono text-caption",
               "transition-colors duration-150",
-              // At rest a dim row's badge gives up its state colour and reads
-              // as part of the grey shelf; under the pointer it lights up.
               dimmed
                 ? cn(
                     "text-subtle-foreground",
@@ -515,10 +371,6 @@ const SettledRow = memo(function SettledRow({
                 : "cursor-default",
             )}
           >
-            {/* `text-current` hands the icon's colour to the button above, so
-                the icon and number light up together on hover. It works
-                because `PrStatusIcon` runs its own colour through `cn()`
-                *before* this className — there is a test pinning it. */}
             {isSingleStack(prs) ? (
               <Layers
                 aria-hidden
@@ -540,10 +392,6 @@ const SettledRow = memo(function SettledRow({
           </button>
         )}
       </div>
-      {/* Age and Un-settle share one cell: the age is what the row says at
-          rest, the button is what it says under the cursor, and stacking them
-          means the swap costs no reflow. `overflow-hidden` keeps whatever the
-          label measures inside this column. */}
       <div
         data-settled-meta-slot
         className="relative h-5 overflow-hidden whitespace-nowrap"
@@ -558,8 +406,6 @@ const SettledRow = memo(function SettledRow({
             onUnsettle(workspace.workspace_id);
           }}
           aria-label={`Un-settle "${workspace.title}"`}
-          // Fills the slot, right-aligned, so its hit area is exactly its own
-          // column — never a pixel of it over the PR badge next door.
           className={cn(
             "absolute inset-0 hidden items-center justify-end border-none bg-transparent p-0",
             "text-caption font-medium text-muted-foreground transition-colors duration-150",
@@ -582,9 +428,6 @@ interface SnoozeRowProps {
   repo: InboxRepo;
   isActive: boolean;
   selected: boolean;
-  /** Live agent status for the hover card — same contract as `SettledRow`.
-   *  A snoozed "review" agent stays snoozed (only working/permission wake it
-   *  early), so the row must not hard-code idle. */
   status: ActivePaneStatus | null;
   until: number;
   onWake: (workspaceId: string) => void;
@@ -604,9 +447,6 @@ function SnoozeCountdown({ until }: { until: number }) {
   );
 }
 
-/** One deferred workspace on the Snoozed shelf. Deliberately the same one-line
- *  shape as a settled row — both are "parked", and giving them different
- *  silhouettes would suggest a difference in kind rather than in duration. */
 const SnoozeRow = memo(function SnoozeRow({
   workspace,
   repo,
@@ -632,8 +472,6 @@ const SnoozeRow = memo(function SnoozeRow({
       workspace={workspace}
       repo={repo}
       snoozeAction={{
-        // A snoozed row can only come back — re-deferring it is the "Snooze
-        // until…" gesture of an *active* card, so no presets are needed here.
         kind: "wake",
         offered: false,
         onSnooze: () => {},
@@ -643,9 +481,6 @@ const SnoozeRow = memo(function SnoozeRow({
         onMarkUnread: () => onMarkUnread(workspace.workspace_id),
       }}
     >
-    {/* Same hover-details coverage as a settled row — a snoozed row is just as
-        lossy (one line, no meta), and the same bare-div nesting keeps the
-        ContextMenuTrigger and the hover trigger off one shared node. */}
     <div>
     <WorkspaceHoverCard workspace={workspace} repo={repo} status={status}>
       <div
@@ -659,14 +494,11 @@ const SnoozeRow = memo(function SnoozeRow({
         onKeyDown={(e) => {
           if (!isRowActivationKey(e)) return;
           if (e.key === " ") e.preventDefault();
-          // Same selection collapse as a plain click (see `SettledRow`).
           onSelect(workspace.workspace_id, "single");
           activateFromSidebar(workspace.workspace_id);
         }}
         className={cn(
           "group/snoozed flex h-7 cursor-pointer items-center gap-2 rounded-sm px-2",
-          // Identical silhouette to a settled row, so identical containment
-          // hint — 28px exactly, no margin.
           "[content-visibility:auto] [contain-intrinsic-size:auto_28px]",
           "outline-none transition-colors duration-150 hover:bg-sel focus-visible:bg-sel",
           isActive && "bg-sel",
@@ -688,8 +520,6 @@ const SnoozeRow = memo(function SnoozeRow({
         >
           {workspace.title}
         </span>
-        {/* A snoozed row's whole story is its return ticket, so it shows the
-            time until it wakes; under the pointer, the way to wake it now. */}
         <SnoozeCountdown until={until} />
         <button
           type="button"
@@ -714,11 +544,8 @@ const SnoozeRow = memo(function SnoozeRow({
   );
 });
 
-/** How long after activating or moving the open workspace's row the inbox
- *  keeps it in view through reflows, even before it has reached the view. */
 const ACTIVE_FOLLOW_MS = 1000;
 
-/** The open workspace's row in the inbox, whichever list it sits in. */
 function activeRowIn(root: HTMLElement | null, workspaceId: string): HTMLElement | null {
   const id = CSS.escape(workspaceId);
   return (
@@ -771,50 +598,22 @@ function EnvironmentApprovalRequests() {
   );
 }
 
-/** The flat workspace inbox that replaces the nested project tree in the
- *  expanded sidebar: a project filter dropdown, one multi-line card per active
- *  workspace (newest first), a "Snoozed" shelf of deferred rows, and a
- *  "Settled" section of one-line rows the user has swept aside. Parking a
- *  workspace is visual only — nothing is archived or deleted. */
 export function SidebarInbox() {
-  // Narrow subscriptions, not the whole snapshot. Everything this component
-  // derives comes from two fields plus the active id; subscribing to
-  // `appState` itself re-rendered every card on every backend tick, because
-  // the top-level reference moves whenever anything anywhere changes. With
-  // structural sharing on the snapshot path and targeted replacement on the
-  // delta path, these three keep their identity unless their own domain moved.
   const workspaces = useAppStore((s) => s.appState?.workspaces);
   const paneStatuses = useAppStore((s) => s.appState?.pane_statuses);
-  // Unanswered agent questions per workspace. Independent of pane status: an
-  // agent can be working, done or idle while a question waits for the user.
   const questionCounts = useQuestionAttention((s) => s.workspaces);
-  // Only "has the first snapshot landed" — a boolean, so the guards below stop
-  // dragging the whole snapshot into their dependency arrays.
   const appStateLoaded = useAppStore((s) => s.appState !== null);
-  // Long-running processes (dev servers, watchers) the port scan attributed to
-  // a workspace. Subscribed ONCE here and handed to the cards as a plain port
-  // number, deliberately not read per card: a subscription on every row would
-  // wake the whole list on each port scan, and the reduced form below only
-  // changes when a workspace actually gains or loses its first port — so the
-  // cards' memo boundary still bails out on an ordinary scan tick.
   const detectedPorts = useAppStore((s) => s.appState?.detected_ports);
   const runningPortByWorkspace = useMemo(() => {
     const map = new Map<string, number>();
     for (const p of detectedPorts ?? []) {
       if (!p.workspace_id) continue;
-      // Lowest port wins when a workspace holds several. Which one is named is
-      // arbitrary, but it must be *stable*, or the indicator's tooltip would
-      // flip between ports as the scanner reorders its results. The full list
-      // lives on the hover card, which is where a user goes to actually read
-      // it.
       const seen = map.get(p.workspace_id);
       if (seen === undefined || p.port < seen) map.set(p.workspace_id, p.port);
     }
     return map;
   }, [detectedPorts]);
   const allWorkspaces = useMemo(() => workspaces ?? [], [workspaces]);
-  // Pending-aware so the highlight moves in the click's own task, before the
-  // backend snapshot lands.
   const activeDraftId = useChatDraftStore((s) => s.activeDraftId);
   const selectedWorkspaceId = useAppStore(selectActiveWorkspaceId) ?? "";
   const activeWorkspaceId = activeDraftId ? "" : selectedWorkspaceId;
@@ -831,8 +630,6 @@ export function SidebarInbox() {
   const showGitStats = useSettingsStore(selectSidebarShowGitStats);
 
   const load = useSidebarInboxStore((s) => s.load);
-  // Rows only animate once the stored settled/snoozed lists have loaded, so
-  // hydration never plays as a burst of rows opening and closing at boot.
   const rowMotion = useSidebarInboxStore((s) => s.loaded);
   const settled = useSidebarInboxStore((s) => s.settled);
   const snoozed = useSidebarInboxStore((s) => s.snoozed);
@@ -863,8 +660,6 @@ export function SidebarInbox() {
     void load();
   }, [load]);
 
-  // Settle motion: collapse the card (~200ms), then flip the persisted flag
-  // so it re-renders as a one-line row under the divider (which eases in).
   const [leavingId, setLeavingId] = useState<string | null>(null);
   const [justSettledId, setJustSettledId] = useState<string | null>(null);
   const [justUnsettledId, setJustUnsettledId] = useState<string | null>(null);
@@ -872,33 +667,12 @@ export function SidebarInbox() {
   const inboxRef = useRef<HTMLDivElement>(null);
   const shelfTogglesRef = useRef<HTMLDivElement>(null);
 
-  // Shelf disclosure. Settled starts closed: it is finished history that
-  // grows without bound, so an open shelf buries the live work above it. The
-  // open workspace's row still shows through (see `visibleSettled`). Snoozed
-  // starts closed too: its rows are, by definition, work the user said they
-  // did not want to see right now, so re-showing them every launch would undo
-  // the gesture.
   const [settledCollapsed, setSettledCollapsed] = useState(true);
-  // Wrapping up starts open: its rows are still active work, so hiding them
-  // is only ever the user's explicit choice.
   const [wrappingUpCollapsed, setWrappingUpCollapsed] = useState(false);
   const [snoozeCollapsed, setSnoozeCollapsed] = useState(true);
 
-  // Workspaces woken by the timer or by their own agent, so the card can badge
-  // the return. Cleared on visit — once the user has looked, it isn't news.
   const [wokeIds, setWokeIds] = useState<ReadonlySet<string>>(new Set());
-  // "Mark unread" override. Unread is *derived* from two backend stamps, so
-  // there is no flag to flip; the only honest local counterpart is a small set
-  // of ids we force-report as unread until the user next visits them. The
-  // tradeoff: it is session-only and a real visit (which moves
-  // `last_visited_at`) is what clears it, so the override can never outlive
-  // the truth it is overriding.
   const [manualUnread, setManualUnread] = useState<ReadonlySet<string>>(new Set());
-  // Opening a finished workspace clears its backend `review` status because
-  // the result has been seen. Keep just enough session-local history to make
-  // the inverse gesture honest: if the user later chooses "Mark unread", the
-  // green Done · review claim returns with the bold unread title. Any new live status
-  // retires that history, so an old completion can never mask fresh work.
   const restorableReviewIdsRef = useRef(new Set<string>());
   useEffect(() => {
     if (!paneStatuses) return;
@@ -912,24 +686,18 @@ export function SidebarInbox() {
       } else if (status !== null) {
         restorableReviewIdsRef.current.delete(id);
       }
-      // A null status deliberately retains the last review: that is the
-      // transition produced by reading a completed workspace.
     }
     for (const id of restorableReviewIdsRef.current) {
       if (!presentIds.has(id)) restorableReviewIdsRef.current.delete(id);
     }
   }, [allWorkspaces, paneStatuses]);
 
-  // Multi-select for bulk parking. Ids only — the rows are re-derived every
-  // render, so holding on to snapshots would go stale.
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(new Set());
   const [selectionAnchor, setSelectionAnchor] = useState<string | null>(null);
-  // Where to anchor the bulk right-click menu (viewport coords of the click).
   const [bulkMenuAt, setBulkMenuAt] = useState<{ x: number; y: number } | null>(
     null,
   );
 
-  // Visiting a workspace answers both markers at once.
   useEffect(() => {
     if (!activeWorkspaceId) return;
     setWokeIds((prev) => {
@@ -946,24 +714,15 @@ export function SidebarInbox() {
     });
   }, [activeWorkspaceId]);
 
-  // Settled-tail paging window. Reset to the short head whenever the repo
-  // filter changes so a newly-scoped list starts collapsed again. Settle /
-  // unsettle deliberately don't reset it — the slice just shows fewer rows.
   const [settledVisibleCount, setSettledVisibleCount] = useState(
     SETTLED_INITIAL_COUNT,
   );
   useEffect(() => {
     setSettledVisibleCount(SETTLED_INITIAL_COUNT);
-    // A selection made under one filter describes rows that are no longer on
-    // screen; carrying it across would let a bulk action hit workspaces the
-    // user can't see.
     setSelectedIds(new Set());
     setSelectionAnchor(null);
   }, [filter]);
   const timeoutsRef = useRef<number[]>([]);
-  // The workspace whose settle is still waiting behind the collapse animation.
-  // Unmounting (e.g. collapsing the sidebar) cancels the timer, so the pending
-  // settle is flushed here instead of being silently dropped.
   const pendingSettleRef = useRef<{ id: string; workEndedAt?: number } | null>(
     null,
   );
@@ -979,13 +738,6 @@ export function SidebarInbox() {
     [],
   );
 
-  // ── New-workspace arrival ──
-  // A first prompt from a new chat retires its sidebar draft row at once, but
-  // the workspace it creates reaches the snapshot seconds later. Until it
-  // does, a "creating" stand-in holds the slot the card will land in; when it
-  // lands, the real card fades in over that slot and reads "Starting" until
-  // its agent reports. Any other new workspace grows its row open instead of
-  // popping in. Nothing animates on first paint: `knownIds` is the baseline.
   const inFlightDrafts = useChatDraftStore(
     useShallow(selectNewWorkspaceDraftsInFlight),
   );
@@ -1026,14 +778,8 @@ export function SidebarInbox() {
     );
   }, [appStateLoaded, allWorkspaces, knownIds]);
 
-  /** Mounted this render and not yet recorded — i.e. arriving right now. */
   const isNewcomer = (id: string) => knownIds !== null && !knownIds.has(id);
 
-  // Pair each in-flight send with the workspace it is creating. The draft
-  // names it only once the pane exists (`materializedTo`), but the workspace
-  // itself lands in the snapshot a beat earlier, so until then the first
-  // workspace to arrive since the send began is the one it made. Unpaired
-  // sends still in flight render a stand-in.
   const startingDraftByWorkspace = new Map<string, ChatDraft>();
   const creatingDrafts: ChatDraft[] = [];
   for (const draft of inFlightDrafts) {
@@ -1070,7 +816,6 @@ export function SidebarInbox() {
     return startingDraftByWorkspace.has(id) ? "handoff" : "grow";
   };
 
-  /** Keep the just-settled / just-un-settled rise-in marker for one beat. */
   const markRowIn = (
     setter: (updater: (cur: string | null) => string | null) => void,
     workspaceId: string,
@@ -1084,15 +829,6 @@ export function SidebarInbox() {
     );
   };
 
-  // ── Derived lists ──
-
-  // workspace_id → repo (project) identity, from the same grouping pipeline
-  // the rest of the app uses (dedup'd names, Home labeling, host suffixes).
-  //
-  // The `InboxRepo` objects are interned across recomputes: `projectGroups`
-  // is rebuilt whenever the workspace array moves (a git delta on ONE
-  // workspace is enough), and a fresh `{name, path}` per card would break the
-  // memo boundary on every card for a change that touched one of them.
   const repoIntern = useRef(new Map<string, InboxRepo>());
   const repoByWorkspace = useMemo(() => {
     const intern = repoIntern.current;
@@ -1133,10 +869,6 @@ export function SidebarInbox() {
   const matchesFilter = (ws: WorkspaceSnapshot) =>
     !filter || repoByWorkspace.get(ws.workspace_id)?.path === filter;
 
-  /** Status presented by inbox surfaces. Backend state always wins; the only
-   *  synthetic state is the review the user explicitly restores by marking a
-   *  previously completed workspace unread. The lifecycle effects
-   *  (`useInboxLifecycle`) read the backend status directly. */
   const statusOf = (ws: WorkspaceSnapshot): ActivePaneStatus | null => {
     const status = paneStatuses
       ? getWorkspaceStatus(ws.surfaces, paneStatuses)
@@ -1148,14 +880,10 @@ export function SidebarInbox() {
       : null;
   };
 
-  // Pins mask parked state. Ordinary Unpin restores that state; an explicit
-  // drop into Active instead clears it and records the user's keep-active decision.
   const rankedWorkspaces = orderInboxWorkspaces(presentedWorkspaces, inboxOrder);
   const allPinnedCards = rankedWorkspaces.filter((ws) => ws.pinned_at != null);
   const pinnedCards = allPinnedCards.filter(matchesFilter);
 
-  // Manual ranks apply within the ordinary active tier. New cards retain the
-  // newest-first fallback; project filters never discard hidden ranks.
   const allActiveCards = rankedWorkspaces.filter(
       (ws) =>
         ws.pinned_at == null &&
@@ -1164,13 +892,6 @@ export function SidebarInbox() {
     );
   const unfoldedActiveCards = allActiveCards.filter(matchesFilter);
 
-  // Delegated follow-ups fold into their parent's card. Their parent agent
-  // watches them and reads their results, so a full card each would bury the
-  // work that is actually waiting on the user. A child stands alone again
-  // while it needs the user, while it is the open workspace (the "you are
-  // here" rule the shelves follow), when it is pinned, or when its parent is
-  // not an active card to fold into. A child waiting on the user means a
-  // permission request or an unanswered question.
   const childNeedsUser = (ws: WorkspaceSnapshot) =>
     statusOf(ws) === "permission" || (questionCounts[ws.workspace_id] ?? 0) > 0;
   const hostIds = new Set(
@@ -1188,8 +909,6 @@ export function SidebarInbox() {
       foldedIds.add(ws.workspace_id);
     }
   }
-  /** Nearest ancestor that renders as its own card, so a follow-up of a
-   *  folded follow-up lists under the card the user can actually see. */
   const foldHostOf = (ws: WorkspaceSnapshot): string | null => {
     let id = ws.parent_workspace_id ?? null;
     const seen = new Set<string>();
@@ -1210,8 +929,6 @@ export function SidebarInbox() {
     if (list) list.push(ws);
     else delegatedByHost.set(host, [ws]);
   }
-  /** Interned per host so an unchanged list keeps its identity across ticks
-   *  and the parent card's memo boundary holds. */
   const delegatedOf = (hostId: string): readonly DelegatedChild[] | undefined => {
     const children = delegatedByHost.get(hostId);
     if (!children) {
@@ -1236,10 +953,6 @@ export function SidebarInbox() {
     (ws) => !foldedIds.has(ws.workspace_id),
   );
 
-  /** The workspace you are looking at is never unread, whatever the backend
-   *  stamps say — the visit is happening right now. Shared by the card and by
-   *  the wrapping-up partition below so the two can never disagree about
-   *  whether there is unseen news on a row. */
   const isUnread = (ws: WorkspaceSnapshot) =>
     ws.workspace_id !== activeWorkspaceId &&
     isWorkspaceUnread(
@@ -1254,48 +967,27 @@ export function SidebarInbox() {
   };
   const wrappingIds = new Set(presentedWorkspaces.filter(wouldWrap).map((ws) => ws.workspace_id));
 
-  // Two tiers, one list. Both are ordinary active cards with every gesture
-  // intact; the split only decides who gets the top of the sidebar. Each tier
-  // keeps `activeCards`' presentation order because we partition the sorted
-  // list rather than re-sorting, so within a tier nothing moves either.
   const topTier: WorkspaceSnapshot[] = [];
   const wrappingUpTier: WorkspaceSnapshot[] = [];
   for (const ws of activeCards) {
-    // Share the whole-stack decision with the drag targets. A single pane
-    // status update should only walk each workspace's PRs once.
     const tier = wrappingIds.has(ws.workspace_id) ? wrappingUpTier : topTier;
     tier.push(ws);
   }
-  // Wrapping up retains its automatic creation order, independent of ranks.
   const storedIndexes = new Map(allWorkspaces.map((ws, index) => [ws.workspace_id, index]));
   wrappingUpTier.sort((a, b) => (storedIndexes.get(b.workspace_id) ?? 0) - (storedIndexes.get(a.workspace_id) ?? 0));
   const wrappingPreview = wrappingPreviewId ? workspaceById.get(wrappingPreviewId) : undefined;
   const previewWrappingUp = wrappingPreview
     ? [...wrappingUpTier, wrappingPreview].sort((a, b) => (storedIndexes.get(b.workspace_id) ?? 0) - (storedIndexes.get(a.workspace_id) ?? 0))
     : null;
-  // A collapsed Wrapping up section still shows the open workspace — its
-  // highlight is the user's "you are here", same rule as the shelves below.
   const visibleWrappingUp = wrappingUpCollapsed
     ? wrappingUpTier.filter((ws) => ws.workspace_id === activeWorkspaceId)
     : wrappingUpTier;
-  // Everything downstream that means "the active cards, top to bottom" reads
-  // this and not `activeCards`: the Alt+1..9 jump targets, range selection, and
-  // the post-park forward navigation all describe positions on screen, so a
-  // list in a different order than the DOM would make Alt+3 land on the wrong
-  // card and a shift-click select rows the user never dragged across.
   const orderedActiveCards = [
     ...pinnedCards,
     ...topTier,
     ...visibleWrappingUp,
   ];
 
-  // One reservation for the whole render, so every card's PR chip right-aligns
-  // against the same column. Measured off the cards actually on screen rather
-  // than a fixed worst case: a sidebar of single-provider workspaces with
-  // nothing listening shouldn't carry a permanent indent for a run indicator
-  // and two extra logos it never shows. Recomputed per render, but it feeds the
-  // cards as a number, so an unchanged list hands them an unchanged prop and
-  // their memo boundary holds.
   let maxProviderMarks = 0;
   let anyRunIndicator = false;
   for (const ws of orderedActiveCards) {
@@ -1305,7 +997,6 @@ export function SidebarInbox() {
   }
   const metaClusterMinWidth = metaClusterWidth(maxProviderMarks, anyRunIndicator);
 
-  // Snoozed rows, soonest wake first — the shelf reads as a queue of returns.
   const snoozedRows = snoozed
     .map((entry) => ({ entry, workspace: workspaceById.get(entry.id) }))
     .filter(
@@ -1316,9 +1007,6 @@ export function SidebarInbox() {
     )
     .sort((a, b) => a.entry.until - b.entry.until);
 
-  // Settled rows, newest work first. Sort key and label both come from
-  // `resolveSettledTimestamp`, so a row's position and its elapsed label can
-  // never tell two different stories.
   const settledRows = settled
     .map((entry) => ({ entry, workspace: workspaceById.get(entry.id) }))
     .filter(
@@ -1332,10 +1020,6 @@ export function SidebarInbox() {
         resolveSettledTimestamp(b.entry) - resolveSettledTimestamp(a.entry),
     );
 
-  // The open workspace is never allowed to hide. Whatever shelf it landed on,
-  // and whether that shelf is collapsed or paged, its row stays rendered — its
-  // selection highlight is the user's only "you are here", and its un-settle /
-  // wake button is the only way back out.
   const forcedVisibleId = activeWorkspaceId;
 
   const visibleSnoozed = snoozeCollapsed
@@ -1348,9 +1032,7 @@ export function SidebarInbox() {
   );
   const pagedSettled =
     forcedSettledIndex >= settledVisibleCount
-      ? // Appended rather than spliced in place: the head keeps its honest
-        // recency order and the forced row reads as the exception it is.
-        [...settledHead, settledRows[forcedSettledIndex]]
+      ? [...settledHead, settledRows[forcedSettledIndex]]
       : settledHead;
   const visibleSettled = settledCollapsed
     ? settledRows.filter((r) => r.workspace.workspace_id === forcedVisibleId)
@@ -1361,12 +1043,6 @@ export function SidebarInbox() {
     ? pendingWorkspaces.filter((pw) => pw.projectPath === filter)
     : pendingWorkspaces;
 
-  // Does anything render *after* the pinned block? Every section the list can
-  // draw below the pinned cards, in render order. Only this decides whether the
-  // pinned hairline has a second side to separate.
-  // Workspaces on the account's other machines join the active list as
-  // ordinary cards. Paths differ between machines, so the project filter
-  // matches them by project name.
   const filterName = filter
     ? projectGroups.find((g) => g.projectPath === filter)?.projectName ?? null
     : null;
@@ -1387,32 +1063,16 @@ export function SidebarInbox() {
     settledRows.length > 0;
 
   const activeCardIds = orderedActiveCards.map((ws) => ws.workspace_id);
-  // Every row the user can currently see, in visual order — the universe for
-  // range selection and for the bulk menu's counts.
   const renderedIds = [
     ...activeCardIds,
     ...visibleSnoozed.map((r) => r.workspace.workspace_id),
     ...visibleSettled.map((r) => r.workspace.workspace_id),
   ];
 
-  // Wake times for the bulk menu, resolved when that menu opens rather than on
-  // the coarse clock. The list used to share one array recomputed every minute,
-  // which made a preset up to a tick stale at the moment it was clicked and
-  // pushed a new array identity through every card on each tick. Nothing in the
-  // list needs presets now — only the two menus that can actually snooze do,
-  // and each resolves its own.
   const [bulkSnoozePresets, setBulkSnoozePresets] = useState<SnoozePreset[]>(
     [],
   );
 
-  // ── Park / un-park handlers ──
-  //
-  // Every handler below is passed to a memoized row, so its identity has to
-  // survive a backend tick or the memo never bails out. The values they read
-  // (the workspace map, the active id, the rendered order, the selection
-  // anchor) all move on ordinary ticks, so they are read through a ref
-  // refreshed after each commit instead of captured in the closure — the
-  // handlers themselves then have empty dependency lists.
   const latest = useRef({
     workspaceById,
     activeWorkspaceId,
@@ -1444,8 +1104,6 @@ export function SidebarInbox() {
       latest.current.workspaceById.get(workspaceId)?.last_active_at ?? undefined;
     setLeavingId(workspaceId);
     pendingSettleRef.current = { id: workspaceId, workEndedAt };
-    // Navigate now, not after the collapse: the user asked to move on, and
-    // watching their own card animate away first just adds 200ms of nothing.
     navigateAfterPark([workspaceId]);
     timeoutsRef.current.push(
       window.setTimeout(() => {
@@ -1458,8 +1116,6 @@ export function SidebarInbox() {
   }, [navigateAfterPark]);
 
   const handleUnsettle = useCallback((workspaceId: string) => {
-    // The settled-row button is an explicit "keep this active" — pin it so the
-    // idle/PR auto-settle rules leave it alone until its agent runs again.
     useSidebarInboxStore.getState().unsettle(workspaceId, "user");
     markRowIn(setJustUnsettledId, workspaceId);
   }, []);
@@ -1480,10 +1136,6 @@ export function SidebarInbox() {
     });
   }, []);
 
-  /** Pin straight from the card. The gesture already existed in the context
-   *  menu, which is a poor home for it: pinning is the one action that changes
-   *  where a card lives, so a user has to discover it before the list will
-   *  hold still for them. */
   const handlePin = useCallback((workspaceId: string) => {
     void useSidebarInboxStore.getState().setPinned(workspaceId, true).catch((err) => {
       toast.error("Pin failed", {
@@ -1492,20 +1144,11 @@ export function SidebarInbox() {
     });
   }, []);
 
-  /** Stable `onWake` for the snoozed rows: an explicit "Wake now", which the
-   *  store treats as a keep-active decision. Automatic wakes (activity, timer)
-   *  are made by `useInboxLifecycle`; see `announceWake`. */
   const handleWake = useCallback((workspaceId: string) => {
     useSidebarInboxStore.getState().unsnooze(workspaceId, "user");
     markRowIn(setJustUnsettledId, workspaceId);
   }, []);
 
-  /** Animate a wake made by the lifecycle (its agent raised a hand, or its
-   *  ticket came due) — the store write has already landed. A manual wake
-   *  (`handleWake`) needs no badge — the user is the one who did it. Neither
-   *  does a pinned card: the "Woke" pill announces a *return* to a list, and a
-   *  pinned card never left it, so the badge would flash news that never
-   *  happened. */
   const announceWake = (workspaceId: string, wasPinned: boolean) => {
     markRowIn(setJustUnsettledId, workspaceId);
     if (wasPinned) return;
@@ -1516,8 +1159,6 @@ export function SidebarInbox() {
       return next;
     });
   };
-
-  // ── Selection ──
 
   const handleSelect = useCallback((workspaceId: string, mode: SelectMode) => {
     if (mode === "single") {
@@ -1549,12 +1190,7 @@ export function SidebarInbox() {
     });
   }, []);
 
-  // Selection in visual order, restricted to what is on screen — the bulk
-  // menu's counts describe exactly the rows the user is looking at.
   const selection = renderedIds.filter((id) => selectedIds.has(id));
-  // Snooze is only offered when EVERY selected workspace can take it: a bulk
-  // action that silently skipped the busy half would be worse than one that
-  // isn't offered, because the count would claim otherwise.
   const parkableSelection = selection.filter(
     (id) => workspaceById.get(id)?.pinned_at == null,
   );
@@ -1564,17 +1200,11 @@ export function SidebarInbox() {
       const ws = workspaceById.get(id);
       return ws !== undefined && isSnoozeable(statusOf(ws));
     });
-  // Settle rides the same guardrail as Snooze (see `isSnoozeable` — the
-  // per-row `canSettle` is the same predicate): a working or
-  // permission-blocked workspace can never be parked, and a bulk gesture is
-  // not a license to do in a batch what no single row offers.
   const canBulkSettle = canBulkSnooze;
 
   const closeBulkMenu = () => setBulkMenuAt(null);
 
   const handleBulkSettle = () => {
-    // The menu hides Settle for unsettleable selections; this guard is the
-    // seatbelt for any other route into the handler.
     if (!canBulkSettle) return;
     const store = useSidebarInboxStore.getState();
     navigateAfterPark(parkableSelection);
@@ -1593,13 +1223,9 @@ export function SidebarInbox() {
     closeBulkMenu();
   };
 
-  // Right-clicking inside a multi-selection means "act on all of these", so we
-  // intercept in the capture phase — the row's own workspace menu would
-  // otherwise open first and quietly narrow the gesture back to one row.
   const handleListContextMenuCapture = (e: React.MouseEvent) => {
     if (selection.length < 2) return;
     const target = e.target as HTMLElement | null;
-    // A delegated row names a child, not the card that encloses it.
     if (target?.closest?.("[data-delegated-row]")) return;
     const row = target?.closest?.(
       "[data-inbox-card],[data-snoozed-row],[data-settled-row]",
@@ -1614,13 +1240,6 @@ export function SidebarInbox() {
     setBulkMenuAt({ x: e.clientX, y: e.clientY });
   };
 
-  // ── Lifecycle effects ──
-  //
-  // The durable lifecycle (settle / snooze safety nets, the wake sweep and its
-  // boundary timer, activity stamps, auto-settle, prune) lives in
-  // `useInboxLifecycle`, mounted once beside the view switch so it keeps
-  // running while the Projects view is the one on screen. The inbox only
-  // animates what it reports: the rise-in row and the "woke" badge.
   useEffect(
     () =>
       subscribeInboxLifecycle((event) => {
@@ -1632,58 +1251,27 @@ export function SidebarInbox() {
           announceWake(event.workspaceId, event.wasPinned);
         }
       }),
-    // `markRowIn` / `announceWake` only touch state setters and the timeout
-    // list, all stable for the component's lifetime.
     [],
   );
 
-  // ── Jump-to-card shortcuts ──
-  // Publish the visible active-card ids (view order, filter-scoped) so the
-  // window-level keyboard handler can resolve "jump to workspace N" without
-  // coupling to React. Settled and snoozed rows are never jump targets. Keyed
-  // on a joined string so the effect only re-runs when the visible set changes.
   const activeCardIdsKey = activeCardIds.join(" ");
   useEffect(() => {
     setJumpTargets(activeCardIdsKey ? activeCardIdsKey.split(" ") : []);
   }, [activeCardIdsKey]);
   useEffect(() => () => setJumpTargets([]), []);
-  // Show the badges only while the jump modifier is physically held.
   const jumpHintsVisible = useJumpHintsVisible();
 
-  // Active (unsettled) workspace count per project, plus the grand total for
-  // the "All projects" row. Derived from the same grouping + settled data the
-  // lists use, so the badges always match what the filter would show. Parking
-  // is the only thing that decrements a count — a wrapping-up card is still an
-  // active workspace, and dropping it from the total would report work as gone
-  // the moment its PR opened.
   const projectCounts = useMemo(
     () => computeProjectCounts(projectGroups, settledIds, snoozedIds),
     [projectGroups, settledIds, snoozedIds],
   );
 
-  // The filtered project can disappear underneath us (its last workspace was
-  // archived / deleted). Without this the trigger would render a blank label
-  // and the list an unexplained empty state, so fall back to "All projects".
   useEffect(() => {
     if (!appStateLoaded || filter === null) return;
     if (projectGroups.some((g) => g.projectPath === filter)) return;
     setFilter(null);
   }, [appStateLoaded, filter, projectGroups, setFilter]);
 
-  // The open workspace's card scrolls itself into view when it becomes active
-  // (see `SidebarInboxCard`), but the list can then move it without it being
-  // re-activated. Two cases keep "you are here" from ending up off screen:
-  //
-  // - It changes section: opening a finished card marks it seen and drops it
-  //   into Wrapping up, settling turns it into a shelf row. Followed once per
-  //   move, with the usual glide.
-  // - The list reflows around it — sections and folded follow-ups settle just
-  //   after load, a card above it arrives or leaves. Scroll anchoring keeps
-  //   some *other* row still, so the open one can drift past an edge. While it
-  //   was fully in view, it is put straight back; once the user has scrolled
-  //   it away, the list is left alone. For a moment after it is activated or
-  //   moved it is followed regardless: a scroll toward it can be cut short
-  //   while the section it lands in is still unfolding beneath it.
   const activeWs = activeWorkspaceId ? workspaceById.get(activeWorkspaceId) : undefined;
   const activeSection = !activeWs
     ? null
@@ -1719,34 +1307,24 @@ export function SidebarInbox() {
     const scroller = inbox?.closest<HTMLElement>('[data-sidebar="content"]');
     if (!inbox || !scroller || !activeWorkspaceId || typeof ResizeObserver === "undefined") return;
     const header = inbox.querySelector("[data-sidebar-sticky-header]");
-    // Scrolling can fire every frame. Reuse the row until a move to a
-    // different section replaces it, without scanning the entire inbox.
     let row: HTMLElement | null = null;
     const inView = () => {
       if (!row || !inbox.contains(row)) row = activeRowIn(inbox, activeWorkspaceId);
       if (!row) return false;
       const rect = row.getBoundingClientRect();
       const top = header?.getBoundingClientRect().bottom ?? scroller.getBoundingClientRect().top;
-      // The shelf toggles stick over the bottom of the list, so a row under
-      // them is out of view too.
       const foot = shelfTogglesRef.current;
       const bottom = foot?.getBoundingClientRect().top ?? scroller.getBoundingClientRect().bottom;
       return rect.top >= top - 1 && rect.bottom <= bottom + 1;
     };
     followUntilRef.current = performance.now() + ACTIVE_FOLLOW_MS;
-    // ResizeObserver delivers the initial measurement after layout. Reading
-    // here would force a synchronous layout on every workspace switch.
     let wasInView = false;
     const track = () => {
       wasInView = inView();
     };
-    // The user taking the scroll ends the follow window early.
     const release = () => {
       followUntilRef.current = 0;
     };
-    // Resize observations land before the scroll event that anchoring's
-    // adjustment queues, so `wasInView` still describes the list as the user
-    // last saw it.
     const observer = new ResizeObserver(() => {
       const following = performance.now() < followUntilRef.current;
       const visible = inView();
@@ -1775,8 +1353,6 @@ export function SidebarInbox() {
       setFilter(null);
       return;
     }
-    // Activity can mount in response to the jump. Wait for its row to commit
-    // and compare IDs directly, including IDs scoped to another device.
     const cards = inboxRef.current?.querySelectorAll<HTMLElement>("[data-inbox-card]");
     const card = Array.from(cards ?? []).find((row) => row.dataset.inboxCard === remoteJumpId);
     if (card) {
@@ -1788,9 +1364,6 @@ export function SidebarInbox() {
     setRemoteJumpId(null);
   }, [remoteJumpId, remoteJump, filter, filterName, setFilter, setRemoteJumpId]);
 
-  /** Bring a shelf that was just opened into view: its rows list above the
-   *  toggles, which stick to the bottom of a long list, so they would
-   *  otherwise open out of sight. */
   const revealShelf = (label: string) => {
     requestAnimationFrame(() => {
       const reduceMotion =
@@ -1801,11 +1374,6 @@ export function SidebarInbox() {
     });
   };
 
-  /** One active card. Both tiers render the identical component — a card that
-   *  is wrapping up loses no affordance, only altitude. `visualIndex` is its
-   *  position in `orderedActiveCards`, i.e. counted straight through the
-   *  divider, so the badge a user sees while holding the jump modifier is the
-   *  digit that actually activates that card. */
   const renderCard = (ws: WorkspaceSnapshot, visualIndex: number, sortable = false) => {
     const repo = repoByWorkspace.get(ws.workspace_id);
     if (!repo) return null;
@@ -1852,11 +1420,6 @@ export function SidebarInbox() {
 
   return (
     <div ref={inboxRef} className="flex flex-1 flex-col">
-      {/* Sticky header: the project filter, the view switch, Search and New
-          agent. It stays put while the list scrolls beneath it. Blocked work
-          is reached from anywhere with the jump-to-needs-you shortcut and is
-          announced to screen readers (`NeedsYouAnnouncer`), so the list can
-          keep its static, status-blind order. */}
       <SidebarStickyHeader>
         <div className="flex h-8 min-w-0 items-center gap-0.5 pl-4 pr-2.5">
           <SidebarProjectFilter
@@ -1870,8 +1433,6 @@ export function SidebarInbox() {
         </div>
       </SidebarStickyHeader>
 
-      {/* A flex column that fills the sidebar, so the empty state can grow
-          into the free space and push the parked shelves to the bottom. */}
       <div className="flex flex-1 flex-col px-2 pt-3" onContextMenuCapture={handleListContextMenuCapture}>
         <SidebarDraftBlock
           catalog={sidebarDraftCatalog}
@@ -1937,28 +1498,15 @@ export function SidebarInbox() {
           <PendingWorkspaceRow key={pw.id} pending={pw} />
         ))}
 
-        {/* Wrapping up, Snoozed and Settled sit on the floor of the sidebar,
-            not under the last active card: three quiet toggles on one line,
-            with whichever shelves are open listed just above it. `mt-auto`
-            soaks up the free space above them, so the top of the list belongs
-            to live work. The toggles are a sibling of the shelves rather than
-            inside them, so their sticky box is bounded by the whole list: they
-            stay pinned to the bottom of the scroller wherever it is scrolled. */}
         {(wrappingUpTier.length > 0 || wrappingPreview ||
           snoozedRows.length > 0 ||
           settledRows.length > 0) && (
           <>
           <div data-parked-shelves className="mt-auto flex flex-col">
-            {/* The wind-down tier. Same full card, same actions — only its
-                place in the list changed, and only while the rule above
-                holds. Nothing at all when nothing qualifies. */}
             {(previewWrappingUp ?? visibleWrappingUp).length > 0 && (
               <section aria-label="Wrapping up" data-shelf-section="Wrapping up" data-wrapping-up-divider className="flex scroll-mb-12 flex-col">
                 <ShelfLabel>Wrapping up</ShelfLabel>
                 <PresenceList animate={rowMotion}>
-                  {/* The drop preview shares the dropped card's key, so the
-                      drop swaps the row's contents in place instead of
-                      collapsing the preview and regrowing the card. */}
                   {(previewWrappingUp ?? visibleWrappingUp).map((ws, index) => ws.workspace_id === wrappingPreviewId
                     ? <PresenceRow key={ws.workspace_id}><div data-inbox-wrapping-preview className="flex min-h-13.5 items-center justify-center rounded-control border border-dashed border-line-strong text-label text-muted-foreground">Unpin into Wrapping up</div></PresenceRow>
                     : <PresenceRow key={ws.workspace_id}>{renderCard(ws, pinnedCards.length + topTier.length + index)}</PresenceRow>)}
@@ -2086,9 +1634,6 @@ export function SidebarInbox() {
         )}
       </div>
 
-      {/* Bulk right-click menu. Anchored to a zero-size element parked at the
-          pointer, because the gesture belongs to the selection rather than to
-          any one row's trigger. */}
       {bulkMenuAt !== null && (
         <DropdownMenu
           open
@@ -2105,11 +1650,6 @@ export function SidebarInbox() {
             />
           </DropdownMenuTrigger>
           <DropdownMenuContent side="bottom" align="start">
-            {/* Hidden, not disabled, when the selection contains live or
-                blocked work — same treatment as Snooze below, so the two
-                parking verbs can't drift apart. Since both verbs share one
-                guardrail, hiding them empties the menu; the disabled line
-                says why instead of leaving a blank popover. */}
             {!canBulkSettle && (
               <DropdownMenuItem disabled>
                 {parkableSelection.length === 0

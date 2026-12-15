@@ -64,7 +64,6 @@ it("lists only this provider's accounts, then makes one the default and adds a n
   expect(within(section).getByText("me@home.dev")).toBeTruthy();
   expect(within(section).getByText("Not signed in")).toBeTruthy();
   expect(within(section).getByText(/CLAUDE_CONFIG_DIR=/)).toBeTruthy();
-  // The CLI's own sign-in is the default until another account is chosen.
   expect(within(section).getAllByText("Default for new chats")).toHaveLength(1);
 
   fireEvent.click(within(section).getByRole("button", { name: "Make default" }));
@@ -96,7 +95,6 @@ it("a pick for a chat that has not started rides along on its start, for its pro
   };
   expect(withAccountPick("claude", input).extra).toEqual({ keep: 1, provider_account_id: "claude-work-1" });
   expect(withAccountPick("claude", { ...input, thread_id: "other" })).toEqual({ ...input, thread_id: "other" });
-  // The draft switched to Codex: the Claude pick does not follow it.
   expect(withAccountPick("codex", input)).toEqual(input);
 });
 
@@ -152,7 +150,6 @@ it("the usage split shows each account with its share and plan left", () => {
 });
 
 it("a draft on an account last seen signed out asks again before it is refused", async () => {
-  // Signed in through the keyring in a terminal since: only a probe can tell.
   const signedIn = { signed_in: true, email: null, organization: null, plan: null };
   invoke.mockImplementation(async (cmd: string) => {
     if (cmd === "provider_accounts_list") return state;

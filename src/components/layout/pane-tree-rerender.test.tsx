@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render as rtlRender } from "@testing-library/react";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
-// Tooltips need the provider `main.tsx` mounts around the whole app.
 const render = (ui: Parameters<typeof rtlRender>[0]) =>
   rtlRender(ui, { wrapper: TooltipProvider });
 
@@ -15,13 +14,6 @@ import type {
   WorkspaceSnapshot,
 } from "@/tauri/types";
 
-// ── Mock the heavy leaf panes ──
-//
-// xterm / webview leaves cannot mount in jsdom. We stub them as
-// React.memo-wrapped components that receive the SAME props the real ones
-// do, so the memoization semantics of the tree ABOVE them (PaneContainer →
-// PaneNode → PaneNode …, the units under test) are preserved exactly. We do
-// NOT mock PaneNode or PaneContainer.
 vi.mock("@/components/terminal/TerminalPane", () => ({
   TerminalPane: memo(({ sessionId }: { sessionId: string }) => (
     <div data-testid={`term-${sessionId}`} />
@@ -39,7 +31,6 @@ vi.mock("@/components/chat/AgentChatPaneHeader", () => ({
   AgentChatPaneHeader: memo(() => <div data-testid="agent-chat-header" />),
 }));
 
-// Pane action handlers call these; stub so nothing reaches Tauri IPC.
 vi.mock("@/tauri/commands", () => ({
   splitPane: vi.fn(),
   closePane: vi.fn(),
@@ -50,8 +41,6 @@ vi.mock("@/tauri/commands", () => ({
 
 import { PaneContainer } from "./pane-container";
 import { useActiveWorkspace, useAppStore } from "@/stores/app-store";
-
-// ── Snapshot fixture builders (adapted from app-store.test.ts) ──
 
 type SplitNode = Extract<PaneNodeSnapshot, { kind: "split" }>;
 
@@ -153,9 +142,6 @@ function makeAppState(workspaces: WorkspaceSnapshot[]): AppStateSnapshot {
   };
 }
 
-/** Two workspaces: A is active with a SPLIT root (two terminal children —
- *  exercises the recursive memoized PaneNode); B is inactive with a single
- *  terminal. Each call returns fresh objects so tests don't share refs. */
 function makeSnapshot(): AppStateSnapshot {
   const wsA = makeWs({
     workspace_id: "ws-A",
@@ -181,12 +167,6 @@ function makeSnapshot(): AppStateSnapshot {
   return app;
 }
 
-// ── Render harness ──
-//
-// Reads the ACTIVE workspace through the real selector, so the test drives
-// the real store → useActiveWorkspace selector → React.memo chain end to
-// end. Module-level counters record the harness's own render count and the
-// Profiler commit count for the pane tree.
 let harnessRenders = 0;
 let profilerCommits = 0;
 
@@ -208,8 +188,6 @@ function Harness() {
 const setAppState = (snap: AppStateSnapshot) =>
   useAppStore.getState().setAppState(snap);
 
-/** Seed the store with `snap` as the prev, then mount the harness. Returns
- *  the render result plus the post-mount counter baseline. */
 function mount(snap: AppStateSnapshot) {
   act(() => {
     useAppStore.setState({ appState: null });
@@ -231,13 +209,8 @@ afterEach(() => {
 });
 
 describe("pane tree re-render economics (#127)", () => {
-  // Structural sharing returns the prev ref for anything unchanged → the
-  // selector yields an identical workspace ref → the harness never re-runs and
-  // the profiled pane tree never commits.
   it.each([
-    // Fresh refs everywhere, simulating IPC JSON deserialization.
     ["a no-op tick (deep-equal fresh-ref snapshot)", (_clone: AppStateSnapshot) => {}],
-    // Bump inactive workspace B only. A's subtree keeps its identity.
     ["a change to a DIFFERENT workspace", (clone: AppStateSnapshot) => {
       clone.workspaces[1].git_ahead = 5;
     }],
@@ -257,19 +230,15 @@ describe("pane tree re-render economics (#127)", () => {
     const snap = makeSnapshot();
     const { baseProfiler, container } = mount(snap);
 
-    // Rename the active workspace's first terminal pane.
     const clone = structuredClone(snap);
     const firstChild = (clone.workspaces[0].surfaces[0].root as SplitNode)
       .children[0] as Extract<PaneNodeSnapshot, { kind: "terminal" }>;
     firstChild.title = "Renamed";
     act(() => setAppState(clone));
 
-    // The tree re-renders (guards against over-memoization) and the DOM
-    // reflects the new title.
     expect(profilerCommits - baseProfiler).toBeGreaterThan(0);
     expect(container.querySelector('[data-pane-title="Renamed"]')).not.toBeNull();
     expect(container.querySelector('[data-pane-title="Left"]')).toBeNull();
-    // The sibling pane is untouched.
     expect(container.querySelector('[data-pane-title="Right"]')).not.toBeNull();
   });
 
@@ -279,14 +248,12 @@ describe("pane tree re-render economics (#127)", () => {
     expect(getByTestId("term-sa1")).toBeInTheDocument();
     expect(getByTestId("term-sa2")).toBeInTheDocument();
 
-    // Collapse the split down to a single terminal.
     const clone = structuredClone(snap);
     const surface = clone.workspaces[0].surfaces[0];
     surface.root = termPane("pa-solo", "sa-solo", "Solo");
     surface.active_pane_id = "pa-solo";
     act(() => setAppState(clone));
 
-    // One child is gone; the new single pane is mounted.
     expect(queryByTestId("term-sa1")).toBeNull();
     expect(queryByTestId("term-sa2")).toBeNull();
     expect(getByTestId("term-sa-solo")).toBeInTheDocument();

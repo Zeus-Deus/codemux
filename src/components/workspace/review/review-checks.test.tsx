@@ -73,7 +73,6 @@ describe("ReviewChecks — Fix with agent", () => {
     renderChecks();
     await flush();
     expect(screen.queryByText("Fix with agent")).not.toBeInTheDocument();
-    // The rest of the failing card is unaffected.
     expect(screen.getByText("Full log")).toBeInTheDocument();
     cleanup();
 
@@ -99,7 +98,6 @@ describe("ReviewChecks — Fix with agent", () => {
   it("hands over the check and the excerpt it already loaded", async () => {
     const onFixWithAgent = vi.fn().mockResolvedValue(undefined);
     renderChecks({ onFixWithAgent });
-    // The failing card opens itself, so the excerpt query runs.
     await waitFor(() =>
       expect(screen.getByText(/AssertionError/)).toBeInTheDocument(),
     );
@@ -126,7 +124,6 @@ describe("ReviewChecks — Fix with agent", () => {
 
     await userEvent.click(button);
 
-    // Binding rule 1: the label changes, the box does not.
     expect(button).toHaveTextContent("Starting agent");
     expect(button.className).toBe(before);
     expect(button).toBeDisabled();

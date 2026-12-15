@@ -1,4 +1,3 @@
-/** Ranks are presentation hints, never pin membership or workspace order. */
 export function orderInboxWorkspaces<T extends { workspace_id: string }>(
   workspaces: readonly T[],
   order: readonly string[],
@@ -28,7 +27,6 @@ export interface InboxDrop {
   destination: InboxDestination;
 }
 
-/** Insert around visible neighbours without dropping or rearranging hidden ids. */
 export function planInboxDrop(input: {
   id: string;
   from: InboxSection;

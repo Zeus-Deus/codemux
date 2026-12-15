@@ -36,29 +36,17 @@ import { reportFailure } from "@/lib/toast";
 
 interface RunButtonProps {
   workspaceId: string;
-  /** Rendering shape. `"legacy"` (default) is the ghost [Run + key] button
-   *  and gear pair used by the legacy (flag-off) PresetBar. `"titlebar"` is
-   *  the title bar's icon: the play glyph runs, the narrow chevron beside it
-   *  configures. */
   variant?: "legacy" | "titlebar";
 }
 
 export function RunButton({ workspaceId, variant = "legacy" }: RunButtonProps) {
   const [runCommand, setRunCommand] = useState<string | null>(null);
   const [popoverOpen, setPopoverOpen] = useState(false);
-  // Whether the popover was last used with the pointer. Focus then stays put
-  // on close instead of returning to the caret, where it would pop the
-  // caret's tooltip right after a pick. Keyboard users still get focus back.
   const usedPointerRef = useRef(false);
-  // Subscribe to the primitive project_root, not the whole workspace
-  // object — full-snapshot rebuilds on every backend tick churn the
-  // workspace ref and would re-render this button on every tick.
   const projectRoot = useActiveWorkspaceProjectRoot();
   const showSettings = useUIStore((s) => s.showSettings);
   const runShortcut = useShortcutLabel("runDevCommand");
 
-  // Fetch on mount, on project switch, and when settings closes (the user
-  // may have edited the run command there).
   useEffect(() => {
     if (showSettings) return;
 
@@ -68,8 +56,6 @@ export function RunButton({ workspaceId, variant = "legacy" }: RunButtonProps) {
     }
 
     let cancelled = false;
-    // Run executes only the command saved in Settings, as in
-    // `read_effective_config` on the backend.
     getProjectScripts(projectRoot).catch(() => null).then((dbScripts) => {
       if (cancelled) return;
       const cmd = dbScripts?.run ?? null;
@@ -96,10 +82,6 @@ export function RunButton({ workspaceId, variant = "legacy" }: RunButtonProps) {
   const isConfigured = !!runCommand;
 
   if (variant === "titlebar") {
-    // The play glyph runs, or opens the run command popover while nothing
-    // is set; the chevron always opens it. The popover offers detected
-    // scripts, a typed command and a link to Settings, so setting up Run
-    // never leaves the workspace.
     return (
       <Popover open={popoverOpen} onOpenChange={setPopoverOpen}>
         <PopoverAnchor asChild>
@@ -109,8 +91,6 @@ export function RunButton({ workspaceId, variant = "legacy" }: RunButtonProps) {
                 <button
                   type="button"
                   onClick={isConfigured ? handleRun : () => setPopoverOpen(true)}
-                  // The command itself is in the tooltip; naming the button
-                  // by it would collide with the popover's detected rows.
                   aria-label={isConfigured ? "Run" : "Set run command"}
                   data-testid="titlebar-run"
                   className={cn(
@@ -189,7 +169,6 @@ export function RunButton({ workspaceId, variant = "legacy" }: RunButtonProps) {
 
   return (
     <div className="flex items-center shrink-0 gap-0.5">
-      {/* Run button — primary action */}
       <Tooltip>
         <TooltipTrigger asChild>
           <Button
@@ -208,7 +187,6 @@ export function RunButton({ workspaceId, variant = "legacy" }: RunButtonProps) {
         </TooltipContent>
       </Tooltip>
 
-      {/* Gear button — opens settings, always available */}
       <Tooltip>
         <TooltipTrigger asChild>
           <Button
@@ -228,7 +206,6 @@ export function RunButton({ workspaceId, variant = "legacy" }: RunButtonProps) {
   );
 }
 
-/** One 32px clickable row inside the run command popover. */
 const POPOVER_ROW =
   "flex h-7.5 w-full min-w-0 items-center gap-2.5 rounded-sm px-2 text-left text-body-sm text-foreground transition-colors duration-100 hover:bg-sel focus-visible:bg-sel disabled:pointer-events-none disabled:text-subtle-foreground";
 
@@ -239,8 +216,6 @@ interface RunCommandFormProps {
   onSaved: (command: string) => void;
 }
 
-/** Detected run commands plus a free-text field. Picking or submitting one
- *  saves it as the project's run command and starts it. */
 function RunCommandForm({
   projectRoot,
   workspaceId,
@@ -254,10 +229,6 @@ function RunCommandForm({
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // Focus the field with the caret after the current command. This runs
-  // before the popover's own auto-focus, which then leaves focus alone, so
-  // the field is focused even before detection returns and its text is not
-  // selected.
   useEffect(() => {
     const input = inputRef.current;
     if (!input) return;
@@ -278,7 +249,6 @@ function RunCommandForm({
     };
   }, [projectRoot, remote]);
 
-  // Remote dispatch does not support saving project scripts.
   if (remote) {
     return (
       <p className="px-3 py-2.5 text-body-sm leading-relaxed text-muted-foreground">
@@ -320,7 +290,6 @@ function RunCommandForm({
                 key={c.command}
                 type="button"
                 disabled={saving}
-                // The saved command gets a check instead of the play glyph.
                 aria-current={isCurrent ? "true" : undefined}
                 onClick={() => void saveAndRun(c.command)}
                 className={POPOVER_ROW}

@@ -12,14 +12,9 @@ import {
 } from "@/lib/settings-search";
 import { settingsPageFor } from "@/lib/settings-sections";
 
-/** How long a found row stays lit after search lands on it. Matches the
- *  `cm-settings-flash` animation in globals.css. */
 const FLASH_MS = 1_600;
-/** Room left above or below a nav row scrolled into view. */
 const NAV_SCROLL_MARGIN = 12;
 
-/** Scroll `scroller` the least distance that shows `row`. Unlike
- *  `scrollIntoView`, this never moves the page's other scroll containers. */
 function keepInView(scroller: HTMLElement, row: HTMLElement) {
   const box = scroller.getBoundingClientRect();
   const rect = row.getBoundingClientRect();
@@ -30,12 +25,6 @@ function keepInView(scroller: HTMLElement, row: HTMLElement) {
   }
 }
 
-/**
- * The search field at the top of the Settings nav. While it has a query, it
- * replaces the nav (`children`) with matching rows grouped by page; Enter or a
- * click hands the result to `onNavigate` and clears the query, so the nav comes
- * back with the destination page selected.
- */
 export function SettingsNavSearch({
   agentChatEnabled,
   signedIn,
@@ -46,7 +35,6 @@ export function SettingsNavSearch({
 }: {
   agentChatEnabled: boolean;
   signedIn: boolean;
-  /** The open page; its nav row is kept in view when it changes. */
   activePage: string;
   inputRef: React.RefObject<HTMLInputElement | null>;
   onNavigate: (result: SettingsSearchResult) => void;
@@ -65,8 +53,6 @@ export function SettingsNavSearch({
   const searching = query.trim() !== "";
   const active = Math.min(activeIndex, Math.max(results.length - 1, 0));
 
-  // A search result or a palette jump can open a page whose nav row sits below
-  // the fold. Once the nav is back, scroll only the nav so that row shows.
   useLayoutEffect(() => {
     const scroller = scrollerRef.current;
     if (searching || !scroller) return;
@@ -91,7 +77,6 @@ export function SettingsNavSearch({
       e.preventDefault();
       go(results[active]);
     } else if (e.key === "Escape" && searching) {
-      // Escape closes Settings globally; with a query it only clears it.
       e.stopPropagation();
       setQuery("");
       setActiveIndex(0);
@@ -144,7 +129,6 @@ export function SettingsNavSearch({
         </div>
       </div>
 
-      {/* The field stays put; only the list below it scrolls. */}
       <div ref={scrollerRef} className="min-h-0 flex-1 overflow-y-auto pb-4 thin-scrollbar">
         {!searching ? (
           children
@@ -168,7 +152,6 @@ export function SettingsNavSearch({
                         id={`${listId}-${optionIndex}`}
                         role="option"
                         aria-selected={selected}
-                        // Keep focus in the field while clicking a result.
                         onMouseDown={(e) => e.preventDefault()}
                         onMouseMove={() => setActiveIndex(optionIndex)}
                         onClick={() => go(result)}
@@ -177,8 +160,6 @@ export function SettingsNavSearch({
                           selected ? "bg-sel text-foreground" : "text-muted-foreground",
                         )}
                       >
-                        {/* Long labels wrap rather than truncate: the nav is
-                            narrow and the label is the whole answer. */}
                         <span className="min-w-0 flex-1 leading-snug break-words">
                           <Highlighted text={result.label} query={query} />
                           {result.matchedKeyword && (
@@ -210,7 +191,6 @@ export function SettingsNavSearch({
   );
 }
 
-/** "Agents › Permissions" for a section stacked on a page, else the page. */
 function searchGroupTitle(group: SettingsSearchGroup, agentChatEnabled: boolean): string {
   const page = settingsPageFor(group.section, agentChatEnabled);
   if (!page || page.sections.length < 2) return group.sectionLabel;
@@ -233,13 +213,6 @@ function Highlighted({ text, query }: { text: string; query: string }) {
   );
 }
 
-/**
- * Scroll the row labelled `label` inside `root` into view and light it
- * briefly. Rows are found by their visible text, so every page's rows are
- * reachable without each one registering an anchor; `data-settings-row`
- * widens the lit area to the whole row where a page marks one. Returns false
- * when the page has no such row (yet), so the caller can fall back to the top.
- */
 export function revealSettingsAnchor(root: HTMLElement, label: string): boolean {
   const target = Array.from(root.querySelectorAll<HTMLElement>("*")).find(
     (el) => el.childElementCount === 0 && el.textContent?.trim() === label,

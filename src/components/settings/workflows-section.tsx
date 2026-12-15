@@ -79,7 +79,6 @@ function ProviderRow({ provider, capability }: { provider: WorkflowProviderKind;
   </div>;
 }
 
-/** Which providers can run workflows on this machine, checked once per visit. */
 function useWorkflowCapabilities(): { data: WorkflowCapability[] | undefined; error: unknown } {
   const [state, setState] = useState<{ data: WorkflowCapability[] | undefined; error: unknown }>({ data: undefined, error: null });
   useEffect(() => {
@@ -93,11 +92,6 @@ function useWorkflowCapabilities(): { data: WorkflowCapability[] | undefined; er
   return state;
 }
 
-/**
- * Settings → Workflows. Everything here is optional: `/workflow` works out of
- * the box on the chat's own provider. These choices apply to every workflow
- * started on this machine.
- */
 export function WorkflowsSection() {
   const settings = useWorkflowSettings();
   const set = useSettingsStore((state) => state.set);

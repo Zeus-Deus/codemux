@@ -32,9 +32,6 @@
  * `TerminalPane` path uses it and it is unit-testable in isolation.
  */
 
-/** Default bytes written per macrotask before yielding. Kept modest so a
- *  single batch's parse cost stays well under a frame; the yield between
- *  batches is what keeps input/paint responsive during a large replay. */
 export const DEFAULT_PUMP_BUDGET_BYTES = 256 * 1024;
 
 /** Default slice size for `enqueueString`. A large scrollback string is cut
@@ -57,22 +54,14 @@ export const DEFAULT_PUMP_SLICE_CHARS = 256 * 1024;
  * (already spread out by the pump) don't trip backpressure — only genuine
  * floods do. Matches the constants from the prior (disabled) cache design.
  */
-export const DEFAULT_FLOW_HIGH_WATERMARK_BYTES = 16 * 1024 * 1024; // 16 MiB
-export const DEFAULT_FLOW_LOW_WATERMARK_BYTES = 4 * 1024 * 1024; // 4 MiB
+export const DEFAULT_FLOW_HIGH_WATERMARK_BYTES = 16 * 1024 * 1024;
+export const DEFAULT_FLOW_LOW_WATERMARK_BYTES = 4 * 1024 * 1024;
 
 export interface WritePumpOptions {
   budgetBytes?: number;
   sliceChars?: number;
-  /** Macrotask yield between batches. Injectable so tests can drive the pump
-   *  deterministically; defaults to `setTimeout(resolve, 0)`. */
   yieldToMacrotask?: () => Promise<void>;
-  /** Queued-byte HIGH watermark. When the total bytes still waiting to be
-   *  written first exceeds this, `onHighWatermark` fires once. Defaults to
-   *  `DEFAULT_FLOW_HIGH_WATERMARK_BYTES`. */
   highWatermarkBytes?: number;
-  /** Queued-byte LOW watermark. After a HIGH crossing, when the queue drains
-   *  back below this, `onLowWatermark` fires once. Defaults to
-   *  `DEFAULT_FLOW_LOW_WATERMARK_BYTES`. */
   lowWatermarkBytes?: number;
   /** Fired exactly once each time the queue crosses from below HIGH to above
    *  it (hysteresis: re-arms only after a subsequent drop below LOW). The live
@@ -85,29 +74,13 @@ export interface WritePumpOptions {
 }
 
 export interface TerminalWritePump {
-  /** Enqueue raw bytes (a PTY output chunk) for the throttled drain. */
   enqueue(data: Uint8Array): void;
-  /** Slice a large string into budget-sized pieces (surrogate-safe) and
-   *  enqueue them in order. Used for the one-shot disk scrollback restore. */
   enqueueString(data: string): void;
-  /** Stop draining and drop anything still queued. Idempotent. After this,
-   *  further `enqueue`/`enqueueString` calls are ignored. Does NOT fire the
-   *  watermark callbacks — the caller owns resume-on-teardown. */
   cancel(): void;
-  /** Resolve once every item queued before this call has reached the writer.
-   *  An asynchronous writer must still acknowledge its own parse completion.
-   *  Cancellation releases pending flushes without writing dropped data. */
   flush(): Promise<void>;
-  /** True once `cancel()` has been called. */
   readonly cancelled: boolean;
-  /** Number of items still waiting to be written. Test/debug helper. */
   readonly pending: number;
-  /** Total byte length of items still waiting to be written (the value the
-   *  watermark checks use). Test/debug helper. */
   readonly queuedBytes: number;
-  /** True while the queue is above HIGH and hasn't yet drained below LOW —
-   *  i.e. the pump currently believes flow control is engaged. Lets the caller
-   *  decide whether to issue a resume on teardown. */
   readonly flowPaused: boolean;
 }
 
@@ -140,8 +113,6 @@ export function createWritePump(
   // ordinary bursts that hover near a watermark don't thrash pause/resume.
   let overHigh = false;
 
-  // Called right after bytes are appended. Fires the HIGH callback at most
-  // once per cycle (re-armed only after a LOW crossing clears `overHigh`).
   const checkHighWatermark = (): void => {
     if (overHigh) return;
     if (queuedBytes <= highWatermarkBytes) return;
@@ -149,8 +120,6 @@ export function createWritePump(
     onHighWatermark?.();
   };
 
-  // Called after each write removes bytes from the queue. Fires the LOW
-  // callback once the queue has drained back below LOW after a HIGH crossing.
   const checkLowWatermark = (): void => {
     if (!overHigh) return;
     if (queuedBytes >= lowWatermarkBytes) return;
@@ -171,15 +140,11 @@ export function createWritePump(
             continue;
           }
           budget -= next.length;
-          // Account for the chunk leaving the queue before writing, so the
-          // watermark reflects only bytes still waiting on us.
           queuedBytes -= next.length;
           if (queuedBytes < 0) queuedBytes = 0;
           write(next);
           checkLowWatermark();
         }
-        // Yield a macrotask so the browser can paint the rows just written
-        // and service input before the next batch.
         await yieldToMacrotask();
       }
     } finally {
@@ -202,8 +167,6 @@ export function createWritePump(
         let end = Math.min(i + sliceChars, data.length);
         if (end < data.length) {
           const code = data.charCodeAt(end - 1);
-          // Don't split a UTF-16 surrogate pair across two writes: if the
-          // slice would end on a high surrogate, pull its low surrogate in.
           if (code >= 0xd800 && code <= 0xdbff) end += 1;
         }
         const slice = data.slice(i, end);
@@ -226,9 +189,6 @@ export function createWritePump(
       for (const item of queue) if (typeof item === "function") item();
       queue.length = 0;
       queuedBytes = 0;
-      // Leave `overHigh` as-is: the caller inspects `flowPaused` on teardown to
-      // decide whether to resume the backend. Firing onLowWatermark here would
-      // race that explicit resume.
     },
     get cancelled(): boolean {
       return cancelled;

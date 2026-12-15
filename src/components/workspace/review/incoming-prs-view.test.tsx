@@ -3,14 +3,11 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, act, cleanup, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-// Polyfill ResizeObserver
 globalThis.ResizeObserver = class {
   observe() {}
   unobserve() {}
   disconnect() {}
 } as unknown as typeof ResizeObserver;
-
-// ── Mock Tauri commands ──
 
 const mockListIncomingPrs = vi.fn().mockResolvedValue([]);
 const mockActivateWorkspace = vi.fn().mockResolvedValue(undefined);
@@ -32,8 +29,6 @@ vi.mock("@/tauri/commands", () => ({
   createWorktreeWorkspace: (...args: unknown[]) => mockCreateWorktreeWorkspace(...args),
 }));
 
-// A row click now opens the Pull Requests page on that PR, so the store
-// setter is what this suite watches for it.
 const mockSetShowPullRequests = vi.fn();
 vi.mock("@/stores/ui-store", () => ({
   useUIStore: Object.assign(
@@ -43,12 +38,8 @@ vi.mock("@/stores/ui-store", () => ({
   ),
 }));
 
-// ── Mock app store ──
-
 const mockWorkspaces: { workspace_id: string; git_branch: string | null; project_root: string | null }[] = [];
 
-// Only the hook's projection is faked; the real selectors and `getState` stay,
-// because the activation helper reads both.
 vi.mock("@/stores/app-store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/stores/app-store")>();
   return {
@@ -115,10 +106,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   mockWorkspaces.length = 0;
   mockListIncomingPrs.mockResolvedValue([]);
-  // The view caches results module-level (so a re-mounted Review tab
-  // paints instantly instead of re-shelling-out to `gh`). Reset
-  // between tests so a previous test's PR list doesn't bleed into
-  // the next render.
   _resetIncomingPrsCache();
 });
 
@@ -247,15 +234,11 @@ describe("IncomingPrsView", () => {
     render(<IncomingPrsView {...defaultProps} />);
     await flushPromises();
 
-    // Click the row itself (title text), not a button. Reading is what a
-    // click means on the page, so it means that here too — switching
-    // workspaces stays on the explicit button.
     await user.click(screen.getByText("Add user settings page"));
     expect(mockSetShowPullRequests).toHaveBeenCalledWith(true, {
       projectRoot: "/home/user/project",
       number: 27,
     });
-    // A row click never checks anything out on its own.
     expect(mockActivateWorkspace).not.toHaveBeenCalled();
     expect(mockCreateWorktreeWorkspace).not.toHaveBeenCalled();
   });

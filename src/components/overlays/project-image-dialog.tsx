@@ -17,11 +17,6 @@ interface Props {
   onOpenChange: (open: boolean) => void;
   projectName: string;
   initialValue: string | null;
-  /**
-   * Called with the raw user input (or null when cleared). The caller
-   * decides how to persist it. The avatar resolves favicons on-render
-   * so callers store exactly what the user typed.
-   */
   onSave: (value: string | null) => void;
 }
 
@@ -33,8 +28,6 @@ export function ProjectImageDialog({
   onSave,
 }: Props) {
   const [value, setValue] = useState(initialValue ?? "");
-  // Fresh token each time the dialog opens so the preview re-fetches the
-  // favicon — lets the user see a site's *current* icon, not a cached one.
   const [previewBust, setPreviewBust] = useState<string | null>(null);
 
   useEffect(() => {
@@ -73,7 +66,6 @@ export function ProjectImageDialog({
         </DialogHeader>
 
         <div className="flex flex-col gap-4">
-          {/* Live preview row */}
           <div className="flex items-center gap-3">
             <ProjectAvatar
               name={projectName}
@@ -108,7 +100,6 @@ export function ProjectImageDialog({
             </div>
           </div>
 
-          {/* Input */}
           <div className="flex flex-col gap-1.5">
             <label htmlFor="project-image-url" className="text-label text-muted-foreground">
               Image URL or website
@@ -128,7 +119,6 @@ export function ProjectImageDialog({
             </p>
           </div>
 
-          {/* Actions */}
           <div className="flex items-center justify-between gap-2">
             <Button
               variant="destructive"

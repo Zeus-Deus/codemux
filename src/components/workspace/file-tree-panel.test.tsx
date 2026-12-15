@@ -64,9 +64,6 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("FileTreePanel", () => {
-  // The right-aligned `290b / 17K / 4K` column was the noisiest thing on a
-  // surface whose whole job is navigation. It is gone, and no code path may
-  // quietly bring it back off `FileEntry.size`.
   it("shows no file-size column", async () => {
     listDirectory.mockResolvedValue([
       entry({ name: "README.md", size: 290 }),
@@ -80,8 +77,6 @@ describe("FileTreePanel", () => {
     expect(screen.queryByText("17K")).toBeNull();
   });
 
-  // 14px per depth level. Asserted through the rendered inline style
-  // because the indent is computed, not a class.
   it("indents 14px per depth level", async () => {
     listDirectory.mockImplementation((path: string) =>
       Promise.resolve(
@@ -94,11 +89,9 @@ describe("FileTreePanel", () => {
 
     await userEvent.click(await screen.findByText("src"));
     const child = await screen.findByTestId("file-tree-row");
-    expect(child).toHaveStyle({ paddingLeft: "22px" }); // 8 + 1 × 14
+    expect(child).toHaveStyle({ paddingLeft: "22px" });
   });
 
-  // With no header and no size column, the selected row is the only thing
-  // tying the tree to the pane it opened.
   it("fills only the selected row", async () => {
     listDirectory.mockResolvedValue([
       entry({ name: "README.md", path: "/p/README.md" }),

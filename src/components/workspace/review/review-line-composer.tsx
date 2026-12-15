@@ -5,45 +5,15 @@ import { modEnterLabel } from "@/lib/keybind-utils";
 import { btnCard, btnCardStrong, tzBodyLg, tzMeta, underRowInset } from "./review-ui";
 
 interface Props {
-  /** "line 43" or "lines 43–44". */
   label: string;
-  /** Editing an existing note rather than writing a new one. */
   initialBody?: string;
-  /**
-   * Reports every change, for a composer whose position can move.
-   *
-   * The new-note composer is mounted beneath the *end* of the selection,
-   * so shift-clicking to extend the range relocates it — and a relocated
-   * component is a remounted one, which took its local `body` with it.
-   * The owner keeps a copy and feeds it back as `initialBody` on the
-   * remount, so the draft survives the move.
-   *
-   * Reported rather than controlled on purpose: the owner is the parent
-   * of every file's diff view, and re-rendering that tree on each
-   * keystroke would repaint thousands of rows to update one textarea.
-   */
   onBodyChange?: (body: string) => void;
   busy?: boolean;
-  /** Absent when the host can't post a single comment outside a review
-   *  — the control is then not drawn at all rather than drawn and
-   *  refused. */
   onCommentNow?: (body: string) => void;
   onAddToReview: (body: string) => void;
   onCancel: () => void;
 }
 
-/**
- * The card under a selection.
- *
- * "Add to review" is the emphasized one deliberately: the default act
- * here is building a review nobody has seen yet, not publishing a
- * remark mid-read. "Comment now" is the exception, and it says so by
- * being the quieter of the two.
- *
- * The canvas also shows "Suggest a fix". It is not drawn — there is no
- * suggestion pipeline behind it in this ship, and a button that opens
- * nothing is worse than a button that isn't there.
- */
 export function ReviewLineComposer({
   label,
   initialBody = "",
@@ -65,8 +35,6 @@ export function ReviewLineComposer({
     const el = ref.current;
     if (!el) return;
     el.focus();
-    // A relocated composer is a fresh element, so the caret goes back to
-    // the end of what was already typed rather than in front of it.
     const end = el.value.length;
     el.setSelectionRange(end, end);
   }, []);

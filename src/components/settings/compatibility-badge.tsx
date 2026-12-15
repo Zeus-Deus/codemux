@@ -16,16 +16,11 @@ interface BadgeConfig {
 const CONFIG: Record<Props["level"], BadgeConfig> = {
   "soft-warn": {
     icon: AlertTriangle,
-    // "May reference external tools" (run-of-the-mill bash blocks, CLI
-    // mentions): a quiet note that does not grab the row's attention.
     className: "text-muted-foreground",
     label: "Tool refs",
   },
   "hard-warn": {
     icon: AlertCircle,
-    // The failure ink → "may not work in current session" (allowed-
-    // tools frontmatter, mcp__ refs, foreign provider paths). Treats
-    // it like a real warning the user should consider before invoking.
     className: "text-bad",
     label: "May not work",
   },

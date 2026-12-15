@@ -193,8 +193,6 @@ describe("remoteBrowserEndpoints (loopback → served-origin proxy mapping)", ()
     });
   });
 
-  // The HTTP base must NOT be just the origin — runPaneCommand/probeDaemon append
-  // `/api/status` and `/api/command`, which have to land under the port path.
   it("keeps the port path on the HTTP base so /api/* resolves through the proxy", () => {
     const ep = remoteBrowserEndpoints("ws://127.0.0.1:9260", "http://host:4377");
     expect(`${ep?.httpBase}/api/command`).toBe(
@@ -205,7 +203,6 @@ describe("remoteBrowserEndpoints (loopback → served-origin proxy mapping)", ()
     );
   });
 
-  // A secure served origin (mesh serve / user proxy) must upgrade both schemes.
   it("uses wss/https when the served origin is https", () => {
     const ep = remoteBrowserEndpoints("ws://127.0.0.1:9223", "https://host.example.ts.net");
     expect(ep).toEqual({
@@ -246,9 +243,7 @@ describe("chunkString", () => {
   });
 
   it("never splits a surrogate pair at a chunk boundary", () => {
-    // "a🌍b" is 4 UTF-16 units; a naive 2-unit split would cut the pair.
     expect(chunkString("a🌍b", 2)).toEqual(["a", "🌍", "b"]);
-    // Reassembly must always be lossless for emoji-dense text.
     const text = "🌍".repeat(50);
     for (const size of [1, 2, 3, 5, 7]) {
       const chunks = chunkString(text, size);
@@ -261,10 +256,6 @@ describe("chunkString", () => {
   });
 });
 
-// The daemon reads each HTTP request with a single peek, so the whole
-// request (headers + body) must fit one TCP segment (~1.4KB). Bodies
-// ≤ ~870 bytes were measured to always survive with browser-sized
-// headers; bodies ≥ ~970 always failed. Stay under the lower bound.
 const MAX_EVAL_BODY_BYTES = 850;
 
 function evalBodyBytes(script: string): number {
@@ -312,10 +303,8 @@ describe("buildInsertTextScript", () => {
   });
 
   it("keeps a worst-case paste chunk inside the single-segment read", () => {
-    // ASCII worst case: every char JSON-escapes to two bytes.
     const quoted = '"'.repeat(PASTE_CHUNK_SIZE);
     expect(evalBodyBytes(buildInsertTextScript(quoted))).toBeLessThan(MAX_EVAL_BODY_BYTES);
-    // Unicode worst case: 3 UTF-8 bytes per UTF-16 code unit (CJK).
     const cjk = "漢".repeat(PASTE_CHUNK_SIZE);
     expect(evalBodyBytes(buildInsertTextScript(cjk))).toBeLessThan(MAX_EVAL_BODY_BYTES);
   });

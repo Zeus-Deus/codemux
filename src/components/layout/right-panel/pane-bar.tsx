@@ -1,10 +1,3 @@
-/**
- * The bar at the top of a deck pane, under the tab row: what the pane is
- * looking at on the left (the change summary, the browser's address, the
- * open file's folder) and the pane's own controls on the right. A pane with
- * nothing to say and nothing to offer renders no bar; Review and the
- * workflow panes carry their own headers.
- */
 import type { ReactNode } from "react";
 
 export function PaneBar({

@@ -36,18 +36,15 @@ type LoadState =
   | { readonly kind: "loading" }
   | {
       readonly kind: "ready";
-      /** What the document was read for; a document never serves another identity. */
       readonly identity: string;
       readonly document: string;
       readonly token: string;
-      /** Baked into the document; the host must offer the same ones. */
       readonly features: ReadonlyArray<PluginViewBridgeFeature>;
     }
   | { readonly kind: "failed"; readonly identity: string; readonly message: string };
 
 const LOADING: LoadState = { kind: "loading" };
 
-/** A location no current location equals: answers to a view nobody is looking at are only offered. */
 const BACKGROUND_LOCATION = "\0background";
 
 const viewPlatform = (): PluginViewContext["platform"] => {
@@ -76,22 +73,13 @@ export function PluginViewNotice({
   );
 }
 
-/**
- * One plugin view document in a sandboxed frame (`allow-scripts` only, opaque
- * origin, no network by CSP). Keyed by installation generation by its
- * callers, so a refreshed or re-enabled plugin reloads instead of letting an
- * old document call into new code. A frame that navigates away from its
- * document is stopped.
- */
 export function PluginViewFrame(props: {
   readonly installation: PluginInstallation;
   readonly view: PluginView;
   readonly placement: PluginViewContext["placement"];
   readonly workspaceId: string | null;
   readonly threadId: string | null;
-  /** A conversation card: served only after the host checks where the card came from. */
   readonly card?: PluginCardReference;
-  /** A card's frame sizes to content; failures render this instead of a page notice. */
   readonly renderFailure?: (message: string, retry: () => void) => ReactNode;
 }) {
   const { installation, view } = props;
@@ -102,12 +90,10 @@ export function PluginViewFrame(props: {
   const hostRef = useRef<PluginViewHost | null>(null);
   const loads = useRef(0);
   const [load, setLoad] = useState<LoadState>({ kind: "loading" });
-  /** The identity whose document tried to navigate away; a new one starts clean. */
   const [stoppedIdentity, setStoppedIdentity] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [cardHeight, setCardHeight] = useState<number | null>(null);
 
-  // Read by the bridge on each message, so it sees current values without being rebuilt.
   const live = { props, theme, features };
   const latest = useRef(live);
   useEffect(() => {
@@ -147,13 +133,10 @@ export function PluginViewFrame(props: {
     };
   }, [installationId, generation, view.id, cardKey, attempt, identity]);
 
-  // A document read for an earlier generation, view or card is never shown
-  // (or bound) for the current one, even for the render before the new read.
   const current = load.kind !== "loading" && load.identity === identity ? load : LOADING;
   const document = current.kind === "ready" ? current.document : null;
   const token = current.kind === "ready" ? current.token : null;
   const documentFeatures = current.kind === "ready" ? current.features : null;
-  // A layout effect, so the host listens before the frame's first script can post.
   useLayoutEffect(() => {
     if (document === null || token === null || documentFeatures === null) return;
     loads.current = 0;
@@ -191,18 +174,14 @@ export function PluginViewFrame(props: {
       token,
       post: channel.post,
       context,
-      // Fixed when the view asks: a slow answer must not act on wherever the user went since.
       captureOrigin: () => {
         const current = latest.current.props;
         const target = capturePluginTarget({
           installation: current.installation,
           workspaceId: current.workspaceId,
           threadId: current.threadId,
-          // Only a view beside a chat has a composer to write into.
           composer: current.placement === "side-panel",
         });
-        // A view in a workspace the user is not looking at (or a hidden
-        // window) may still run; what it asks for is offered, never applied.
         const shown =
           window.document.visibilityState !== "hidden" &&
           (current.workspaceId === null || current.workspaceId === selectActiveWorkspaceId(useAppStore.getState()));
@@ -234,12 +213,10 @@ export function PluginViewFrame(props: {
     };
   }, [document, token, documentFeatures, installationId, generation, view.id, attempt]);
 
-  // The theme or the chat beside a side panel changed: the view hears it, without reloading.
   useEffect(() => {
     hostRef.current?.sendContext();
   }, [theme, props.threadId]);
 
-  // Only a mounted document listens; a hidden or closed view holds no subscription.
   const topic = pluginViewTopic(view.id);
   const revision = usePlatformChangeRevision(features.includes("changes") ? { installationId, generation, topic } : null);
   const seenRevision = useRef(revision);
@@ -297,7 +274,6 @@ export function PluginViewFrame(props: {
       ref={frameRef}
       srcDoc={document}
       title={`${installation.manifest.name}: ${view.title}`}
-      // Scripts only: no same-origin (no app storage or IPC), popups, forms or top navigation.
       sandbox="allow-scripts"
       referrerPolicy="no-referrer"
       data-plugin-view={`${installationId}:${view.id}`}

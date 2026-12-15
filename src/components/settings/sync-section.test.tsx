@@ -5,12 +5,10 @@ import userEvent from "@testing-library/user-event";
 
 vi.mock("@/tauri/commands", () => ({
   getSyncStatus: vi.fn(),
-  // The auth-store imports a few extras at module load — stub them.
   startOauthFlow: vi.fn(),
   signinEmail: vi.fn(),
   signupEmail: vi.fn(),
   signOut: vi.fn(),
-  // Export / import surface
   exportSkillsToFile: vi.fn(),
   importSkillsFromFile: vi.fn(),
   getExportRecommendedFilename: vi
@@ -50,7 +48,6 @@ afterEach(() => {
 });
 
 beforeEach(() => {
-  // Reset to a clean default state before each test.
   useAuthStore.setState({
     syncAvailable: false,
     authMethod: null,
@@ -66,8 +63,6 @@ describe("SyncSection — render fork", () => {
     // and is never prompted to create a sync password.
     useAuthStore.setState({ syncAvailable: true, authMethod: "github" });
     render(<SyncSection />);
-    // The "Sync ready" label lives inside SyncStatusDisplay which
-    // awaits the initial skillsSyncStatus promise.
     expect(await screen.findByText(/sync ready/i)).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: /export skills locally/i }),
@@ -83,7 +78,6 @@ describe("SyncSection — render fork", () => {
     useAuthStore.setState({ syncAvailable: false, authMethod: null });
     render(<SyncSection />);
     expect(screen.getByText(/sign in to sync your skills/i)).toBeInTheDocument();
-    // No password inputs anywhere in the signed-out state.
     expect(screen.queryByLabelText(/password/i)).not.toBeInTheDocument();
   });
 

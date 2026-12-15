@@ -114,7 +114,6 @@ describe("PluginViewFrame", () => {
     let serveSecond: (value: unknown) => void = () => {};
     readViews.set("gen-2", new Promise((resolve) => (serveSecond = resolve)));
     const props = { view: page, placement: "page" as const, workspaceId: null, threadId: null };
-    // Deliberately unkeyed: the frame itself must not carry the old document across.
     const { container, rerender } = render(<PluginViewFrame installation={first} {...props} />);
     await waitFor(() => expect(container.querySelector("iframe")?.getAttribute("srcdoc")).toContain("old generation"));
     rerender(<PluginViewFrame installation={{ ...first, generation: "gen-2" }} {...props} />);

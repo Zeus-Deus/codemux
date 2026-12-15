@@ -73,7 +73,6 @@ afterEach(() => {
 describe("the embedded diff pane", () => {
   it("takes focus, then names the file and where it sits in the set", async () => {
     renderPane();
-    // It opens in place of the row that had focus.
     expect(screen.getByTestId("diff-pane")).toHaveFocus();
     await screen.findByText("const in_src_a_ts = 1;");
     const header = screen.getByTestId("diff-file-header");
@@ -90,7 +89,6 @@ describe("the embedded diff pane", () => {
     await waitFor(() => expect(screen.getByTestId("diff-file-position")).toHaveTextContent("1/2"));
     const pane = screen.getByTestId("diff-pane");
 
-    // Caps Lock j is the next change, not the next file.
     fireEvent.keyDown(pane, { key: "J", shiftKey: false });
     expect(useDiffStore.getState().tabs[TAB].filePath).toBe("src/a.ts");
 
@@ -129,7 +127,6 @@ describe("the embedded diff pane", () => {
     renderPane();
     await act(() => vi.advanceTimersByTimeAsync(0));
     expect(screen.getByText("const in_src_a_ts = 1;")).toBeInTheDocument();
-    // Not again when the first status lands.
     expect(mockGetGitDiff).toHaveBeenCalledTimes(1);
 
     mockGetGitStatus.mockResolvedValue([status("src/a.ts", 3, 1), status("src/lib/b.ts", 1)]);
@@ -143,7 +140,6 @@ describe("the embedded diff pane", () => {
     expect(screen.queryByText("Loading diff…")).toBeNull();
     expect(screen.queryByTestId("diff-loading-bar")).toBeNull();
 
-    // An unchanged re-read changes nothing on screen, and the note clears.
     await act(() => vi.advanceTimersByTimeAsync(5000));
     expect(screen.getByText("const edited_by_agent = 2;")).toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent("");
@@ -155,7 +151,6 @@ describe("the embedded diff pane", () => {
     await act(() => vi.advanceTimersByTimeAsync(0));
     expect(screen.getByText("const in_src_a_ts = 1;")).toBeInTheDocument();
 
-    // `+x = 1` becoming `+x = 2`: the status row does not move at all.
     mockGetGitDiff.mockImplementation((_cwd: string, path: string) =>
       Promise.resolve(diffOf(path, "const in_src_a_ts = 2;")),
     );
@@ -229,7 +224,6 @@ describe("the embedded diff pane", () => {
     await act(() => vi.advanceTimersByTimeAsync(0));
     expect(screen.getByText("Loading diff…")).toBeInTheDocument();
 
-    // Two poll ticks pass while the first read is still out.
     await act(() => vi.advanceTimersByTimeAsync(10000));
     expect(mockGetGitDiff).toHaveBeenCalledTimes(1);
 
@@ -252,7 +246,6 @@ describe("the embedded diff pane", () => {
     expect(useDiffStore.getState().tabs[TAB].filePath).toBe("src/a.ts");
     cleanup();
 
-    // A stale index left from an earlier pick must not steer the first step.
     useDiffStore.setState({ tabs: {} });
     useDiffStore.getState().initTab(TAB);
     useDiffStore.getState().setFileIndex(TAB, 1);

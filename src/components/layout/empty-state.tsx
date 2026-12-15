@@ -24,7 +24,6 @@ export function EmptyState() {
   const { openProject, openAddProject } = useProjectActions();
   const recentProjects = useRecentProjects(true);
   const dragging = useFolderDrop((path) => {
-    // The Add project sheet takes drops itself while it is open.
     if (useUIStore.getState().addProjectSheet) return;
     void openDroppedFolder(path);
   });
@@ -40,19 +39,13 @@ export function EmptyState() {
   return (
     <div className="fixed inset-0 z-50 flex flex-col items-center overflow-y-auto bg-background">
       <WindowChrome />
-      {/* `my-auto` centres while it fits and scrolls from the top when the
-          window is too short, where flex centring would clip the top. */}
       <div className="my-auto flex w-full max-w-108 flex-col items-center px-4 py-12">
-        {/* Wordmark */}
-        {/* The asset has a fixed light fill; painting it through a mask in
-            the theme's ink keeps it legible on light themes too. */}
         <div
           aria-hidden
           className="mb-10 aspect-[11/2] h-18 shrink-0 select-none bg-foreground opacity-80"
           style={WORDMARK_MASK}
         />
 
-        {/* Open project card */}
         <button
           type="button"
           onClick={() => void handleOpenProject()}
@@ -74,7 +67,6 @@ export function EmptyState() {
 
         <RecentProjectList projects={recentProjects} className="mt-6" />
 
-        {/* Other ways in */}
         <div className="mt-7 flex flex-col items-center gap-1.5">
           <span className="text-caption font-medium text-subtle-foreground">
             Or start from somewhere else

@@ -109,7 +109,6 @@ function renderBody(
   );
 }
 
-/** The value rendered next to a given label row. */
 function valueFor(label: string): string {
   const labelEl = screen.getByText(label);
   return labelEl.nextElementSibling?.textContent ?? "";
@@ -171,8 +170,6 @@ describe("WorkspaceHoverCardBody — header", () => {
   });
 
   it("ticks the elapsed label on the coarse clock while the card stays open", () => {
-    // Regression: elapsed was stamped once per mount, so "Working 1m" froze
-    // for as long as the pointer rested on the card.
     vi.useFakeTimers();
     try {
       useSidebarDensityStore.setState({
@@ -252,9 +249,6 @@ describe("WorkspaceHoverCardBody — git rows", () => {
 
 describe("WorkspaceHoverCardBody — PR, issue, ports", () => {
   it("lists every PR of a set, bottom of the stack first, each with its state", () => {
-    // The backend sends the primary (first open PR, #376) first. A list in
-    // that order would put the middle of the stack above the merged PRs it
-    // sits on, so the card rebuilds stack order from base/head links.
     const states = ["MERGED", "MERGED", "MERGED", "MERGED", "OPEN", "OPEN", "OPEN", "OPEN", "OPEN"];
     const stack = states.map((state, i) => ({
       number: 372 + i,
@@ -279,13 +273,11 @@ describe("WorkspaceHoverCardBody — PR, issue, ports", () => {
     expect(rows.map((r) => r.getAttribute("data-pr-set-row"))).toEqual(
       ["372", "373", "374", "375", "376", "377", "378", "379", "380"],
     );
-    // One rail segment between each adjacent pair of layers, drawn from both ends.
     expect(container.querySelectorAll("[data-pr-stack-rail]")).toHaveLength(16);
     expect(screen.getByRole("button", { name: "#372 · merged · ui-pass/01" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "#380 · open · ui-pass/09" })).toBeInTheDocument();
     expect(screen.getByText("#372")).toHaveClass("text-accent-violet");
     expect(screen.getByText("#380")).toHaveClass("text-status-open");
-    // The single-PR row would only name the primary — it must not also appear.
     expect(screen.queryByText("Pull request")).not.toBeInTheDocument();
   });
 
@@ -302,7 +294,6 @@ describe("WorkspaceHoverCardBody — PR, issue, ports", () => {
 
     expect(container.querySelectorAll("[data-pr-set-row]")).toHaveLength(10);
     expect(screen.getByText("+2 more")).toBeInTheDocument();
-    // Nine joins between ten visible glyphs, two segments each — none past the last.
     expect(container.querySelectorAll("[data-pr-stack-rail]")).toHaveLength(18);
   });
 
@@ -313,9 +304,6 @@ describe("WorkspaceHoverCardBody — PR, issue, ports", () => {
   });
 
   it("names the PR's own branch only when it is not the checked-out one", () => {
-    // A side-branch association: the badge is real, but the Branch row says
-    // something else, and this row is what answers "why?". It also explains
-    // why merging that PR will not settle the card.
     const { unmount } = renderBody(
       makeWorkspace({
         git_branch: "fix-ui-borders",
@@ -327,7 +315,6 @@ describe("WorkspaceHoverCardBody — PR, issue, ports", () => {
     expect(valueFor("PR branch")).toBe("appimage-child-env-hygiene");
     unmount();
 
-    // Matching association — the row would only repeat the Branch row above.
     renderBody(
       makeWorkspace({
         git_branch: "fix-ui-borders",
@@ -340,8 +327,6 @@ describe("WorkspaceHoverCardBody — PR, issue, ports", () => {
   });
 
   it("omits the PR branch row for a pre-field snapshot", () => {
-    // No head branch recorded means "association predates the field", not
-    // "side branch" — inventing a mismatch there would be a lie.
     renderBody(
       makeWorkspace({ git_branch: "main", pr_number: 9, pr_state: "open" }),
     );
@@ -421,8 +406,6 @@ describe("WorkspaceHoverCardBody — PR, issue, ports", () => {
   });
 
   it("makes no running claim for statically configured ports", () => {
-    // `.codemux/ports.json` entries also arrive with pid 0, but they only
-    // declare which ports the workspace uses — nothing proves one is live.
     detectedPorts = [
       makePort({ port: 3000, pid: 0, source: null, process_name: "" }),
       makePort({ port: 8080, pid: 0, source: null, process_name: "" }),
@@ -453,7 +436,6 @@ describe("WorkspaceHoverCardBody — location, mute, path", () => {
   });
 
   it("still reads as remote when the hosts list has not resolved the name yet", () => {
-    // hosts load asynchronously; an unresolved lookup must not claim "local".
     hosts = [];
     renderBody(makeWorkspace({ host_id: 9 }));
     expect(valueFor("Location")).toBe("Another device");
@@ -476,8 +458,6 @@ describe("WorkspaceHoverCardBody — location, mute, path", () => {
       { worktree_path: "/home/u/.codemux/worktrees/myapp/feat-x" },
       "~/.codemux/worktrees/myapp/feat-x",
     ],
-    // Regression: a bare startsWith(homeDir) shortened /home/u2/project to
-    // "~2/project". Only a real path-separator boundary counts as home.
     [
       "keeps a sibling-prefix path absolute (home /home/u vs /home/u2)",
       "/home/u",
@@ -507,7 +487,6 @@ describe("WorkspaceHoverCardBody — location, mute, path", () => {
         remote_cwd: "/srv/work/myapp",
       }),
     );
-    // Not under $HOME, so it stays absolute rather than gaining a bogus "~".
     expect(screen.getByText("/srv/work/myapp")).toBeInTheDocument();
   });
 });
@@ -527,8 +506,6 @@ describe("WorkspaceHoverCard — hover timing", () => {
     vi.useRealTimers();
   });
 
-  /** Two sidebar rows, as the inbox renders them. `strict` double-invokes
-   *  render and state updaters, which is how the app itself runs. */
   function renderRows({ strict = false }: { strict?: boolean } = {}) {
     const rows = (
       <>
@@ -572,7 +549,6 @@ describe("WorkspaceHoverCard — hover timing", () => {
     });
   }
 
-  /** The open card's content element, or null. */
   function card(): HTMLElement | null {
     return document.querySelector("[data-slot='hover-card-content']");
   }
@@ -661,7 +637,6 @@ describe("WorkspaceHoverCard — hover timing", () => {
 
     pointerLeave(alpha);
     pointerEnter(beta);
-    // Not one tick of delay — the timer still has to fire, but at 0ms.
     advance(0);
     expect(screen.getByText("beta")).toBeInTheDocument();
   });
@@ -675,10 +650,6 @@ describe("WorkspaceHoverCard — hover timing", () => {
     pointerEnter(beta);
     advance(0);
 
-    // `alpha` would otherwise linger for its close delay, stacked over `beta`.
-    // jsdom runs no animations and unmounts synchronously, so the retiring card
-    // is simply gone here; a browser plays its exit fade over `beta`, i.e. a
-    // brief crossfade rather than a hard cut.
     expect(screen.queryByText("alpha")).not.toBeInTheDocument();
     expect(document.querySelectorAll("[data-slot='hover-card-content']")).toHaveLength(1);
   });
@@ -690,8 +661,6 @@ describe("WorkspaceHoverCard — hover timing", () => {
 
     pointerLeave(alpha);
     advance(CLOSE_DELAY_MS - 1);
-    // Still up: this is the window in which the pointer crosses the offset gap
-    // to select the path or the branch.
     expect(screen.getByText("alpha")).toBeInTheDocument();
 
     advance(1);
@@ -711,9 +680,6 @@ describe("WorkspaceHoverCard — hover timing", () => {
   });
 
   it("marks instant the same way under StrictMode, where state updaters run twice", () => {
-    // The phase is read once, before `setCardState`, precisely so the answer
-    // cannot depend on how many times React chooses to run the updater — by
-    // the second run this card has already joined the phase it is asking about.
     const { alpha, beta } = renderRows({ strict: true });
     pointerEnter(alpha);
     advance(OPEN_DELAY_MS);
@@ -730,8 +696,6 @@ describe("WorkspaceHoverCard — hover timing", () => {
     pointerEnter(alpha);
     advance(OPEN_DELAY_MS);
     pointerLeave(alpha);
-    // Two steps: the grace window is only armed once the close has committed
-    // and the card's effect cleanup has run, which act() defers to its flush.
     advance(CLOSE_DELAY_MS);
     advance(GROUP_TIMEOUT_MS);
 
@@ -742,8 +706,6 @@ describe("WorkspaceHoverCard — hover timing", () => {
     expect(screen.getByText("beta")).toBeInTheDocument();
   });
 
-  /** One row inside the right-click menu's open-state provider, as
-   *  `WorkspaceInboxMenu` renders it. */
   function renderMenuRow() {
     const row = (menuOpen: boolean) => (
       <WorkspaceMenuOpenContext.Provider value={menuOpen}>
@@ -771,9 +733,6 @@ describe("WorkspaceHoverCard — hover timing", () => {
     expect(measure).not.toHaveBeenCalled();
   });
 
-  // Regression: the modal menu took the pointer off the row, which cleared
-  // the pointer-down suppression, and the row's focus then reopened the card
-  // on top of the menu, where it ate the first click.
   it("never opens over the row's right-click menu, nor when focus returns after it", () => {
     const { alpha, setMenuOpen } = renderMenuRow();
     pointerEnter(alpha);
@@ -785,8 +744,6 @@ describe("WorkspaceHoverCard — hover timing", () => {
     advance(1000);
     expect(card()).toBeNull();
 
-    // Closing hands the pointer and focus back to the row; neither may pop
-    // the card over the menu that was just dismissed.
     setMenuOpen(false);
     pointerEnter(alpha);
     fireEvent.focus(alpha);
@@ -799,9 +756,6 @@ describe("WorkspaceHoverCard — hover timing", () => {
     expect(card()).not.toBeNull();
   });
 
-  // The menu can close with the pointer far from the row (an item low in a
-  // long menu). No pointerleave follows then, so the suppression must not
-  // outlive the menu or the next real hover onto the row is swallowed.
   it("opens on the next hover when the menu closes with the pointer off the row", () => {
     const { alpha, setMenuOpen } = renderMenuRow();
     vi.spyOn(alpha, "getBoundingClientRect").mockReturnValue(
@@ -826,9 +780,6 @@ describe("WorkspaceHoverCard — hover timing", () => {
     expect(card()).not.toBeNull();
   });
 
-  // Closing the modal menu hands focus back to the row. With the pointer
-  // elsewhere, that focus must not pop the card beside the row, where no
-  // pointerleave would ever close it again.
   it("ignores focus returning when the menu closes with the pointer off the row", () => {
     const { alpha, setMenuOpen } = renderMenuRow();
     vi.spyOn(alpha, "getBoundingClientRect").mockReturnValue(
@@ -852,7 +803,6 @@ describe("WorkspaceHoverCard — hover timing", () => {
     advance(1000);
     expect(card()).toBeNull();
 
-    // The next real hover onto the row still opens it.
     fireEvent.blur(alpha);
     pointerEnter(alpha);
     advance(OPEN_DELAY_MS);
@@ -880,10 +830,6 @@ describe("WorkspaceHoverCard — hover timing", () => {
     expect(card()).toBeNull();
   });
 
-  // A keyboard-opened menu (Shift+F10, the Menu key) never sees a pointer,
-  // so neither a pointer leave nor a tracked point can release the latch.
-  // Focus handed back by the menu stays rejected, but focusing the row again
-  // afterwards must open the card, as it does for a row with no menu.
   it("lets focus open the card again after a keyboard-opened menu closes", () => {
     const { alpha, setMenuOpen } = renderMenuRow();
     fireEvent.focus(alpha);
@@ -900,8 +846,6 @@ describe("WorkspaceHoverCard — hover timing", () => {
     expect(card()).not.toBeNull();
   });
 
-  // The same keyboard close must not swallow a later mouse user's first
-  // hover either, though no pointerleave ever precedes it.
   it("opens on the first hover after a keyboard-opened menu closes", () => {
     const { alpha, setMenuOpen } = renderMenuRow();
     setMenuOpen(true);
@@ -912,9 +856,6 @@ describe("WorkspaceHoverCard — hover timing", () => {
     expect(card()).not.toBeNull();
   });
 
-  // Focus moving from the row to one of its nested actions blurs the row
-  // too; that must not release the pointer-down suppression, or the focus
-  // landing on the action reopens the card the click just dismissed.
   it("keeps a click on a nested action suppressed while focus is already in the row", () => {
     render(
       <WorkspaceHoverCard
@@ -941,9 +882,6 @@ describe("WorkspaceHoverCard — hover timing", () => {
     expect(card()).toBeNull();
   });
 
-  // A row clicked earlier keeps that point; once the pointer has left, a
-  // keyboard-opened menu closing must not read it as the pointer still being
-  // on the row, or the next hover onto the row is swallowed.
   it("opens on the first hover after a keyboard menu on a row clicked earlier", () => {
     const { alpha, setMenuOpen } = renderMenuRow();
     vi.spyOn(alpha, "getBoundingClientRect").mockReturnValue(
@@ -978,8 +916,6 @@ describe("WorkspaceHoverCard — hover timing", () => {
   });
 });
 
-// ── Provider-aware detail rows ──
-
 describe("hosting provider", () => {
   it("uses GitLab's label and `!` sigil and names a self-hosted instance", () => {
     renderBody(
@@ -1008,9 +944,6 @@ describe("hosting provider", () => {
   });
 
   it("shows no Hosting row when detection never classified the checkout", () => {
-    // Absent `provider_kind` means "not detected", not "GitHub". Copy
-    // falls back to GitHub wording, but asserting a detection result
-    // that does not exist would be a different claim entirely.
     renderBody(
       makeWorkspace({
         pr_number: 7,

@@ -1,13 +1,3 @@
-/**
- * A plugin's native sidebar tree, laid out by the host. The plugin only says
- * where chats go; the host resolves every reference against rows it already
- * lists, renders its own rows, and keeps every listed row reachable: a row the
- * tree leaves out stays where the host would put it.
- *
- * In Codemux a sidebar row is a workspace. A tree's `thread` node names a chat
- * thread; it places the workspace that holds that chat. `project` nodes name
- * the domain's project id (`project_uid`, else the project root, else cwd).
- */
 import type { PluginTreeNode } from "./contract";
 
 export interface PluginTreeRow<TItem> {
@@ -19,30 +9,22 @@ export interface PluginTreeRow<TItem> {
 export type PluginTreeHeading<TProject> =
   | { readonly kind: "group"; readonly title: string }
   | { readonly kind: "project"; readonly project: TProject }
-  /** Live rows the tree does not place. */
   | { readonly kind: "other" };
 
 export interface PluginTreeSection<TProject, TItem> {
   readonly key: string;
-  /** Null for rows the tree places at its root, or rows continuing after a nested heading. */
   readonly heading: PluginTreeHeading<TProject> | null;
-  /** Headings above this one. */
   readonly depth: number;
-  /** Indent of the rows. */
   readonly rowDepth: number;
   readonly folded: boolean;
-  /** The plugin's initial fold, for toggling; the person's choice is kept against it. */
   readonly collapsedByDefault: boolean;
-  /** Rows under this heading, nested headings included. */
   readonly count: number;
-  /** Rows to render: all of them, or only the open row while folded. */
   readonly rows: ReadonlyArray<PluginTreeRow<TItem>>;
   readonly items: ReadonlyArray<TItem>;
 }
 
 export const PLUGIN_TREE_OTHER_SECTION_KEY = "\0plugin-tree-other";
 
-/** Persisted per device: an explicit unfold, which wins over `collapsedByDefault`. */
 const expandedFoldKey = (sectionKey: string) => `+${sectionKey}`;
 
 function isSectionFolded(sectionKey: string, collapsedByDefault: boolean, folds: ReadonlySet<string>): boolean {
@@ -51,7 +33,6 @@ function isSectionFolded(sectionKey: string, collapsedByDefault: boolean, folds:
   return collapsedByDefault;
 }
 
-/** The fold entries after the person toggles a section, leaving at most one entry for it. */
 export function togglePluginTreeFold(
   folds: ReadonlyArray<string>,
   sectionKey: string,
@@ -78,44 +59,25 @@ interface RowNode<TProject, TItem> {
   readonly kind: "row";
   readonly item: TItem;
   readonly key: string;
-  /** Headings never nest under a row; one placed under a row goes beside it. */
   readonly heading: HeadingNode<TProject, TItem> | null;
   readonly children: Array<RowNode<TProject, TItem>>;
 }
 
 type TreeEntry<TProject, TItem> = HeadingNode<TProject, TItem> | RowNode<TProject, TItem>;
 
-/**
- * - References the host does not list (archived, filtered, closed, outside the
- *   grants) are skipped and their children move up, so no listed row hides
- *   behind a missing parent.
- * - Nesting is display only; it says nothing about who owns or runs a chat.
- * - A row the tree leaves out follows its parent row when that is placed;
- *   otherwise a live one goes to the "other" section, and a parked one
- *   (snoozed, settled) stays on the host's shelf.
- * - Group and project headings fold, keeping only the open row.
- */
 export function buildPluginTreeLayout<TProject, TItem>(input: {
   readonly nodes: ReadonlyArray<PluginTreeNode>;
-  /** Every row the host lists, in its order. */
   readonly items: ReadonlyArray<TItem>;
   readonly keyOf: (item: TItem) => string;
-  /** The row this one follows in the host's own nesting, or null. */
   readonly parentKeyOf: (item: TItem) => string | null;
-  /** The row that holds a chat thread, or null when the host lists none. */
   readonly rowForThread: (threadId: string) => string | null;
-  /** Rows that belong in the list rather than on a shelf when the tree leaves them out. */
   readonly liveKeys: ReadonlySet<string>;
-  /** The host's project for a project id, or null when it lists none. */
   readonly project: (projectId: string) => { readonly key: string; readonly project: TProject } | null;
-  /** Whether an empty project heading belongs in the current scope. */
   readonly showsEmptyProject: (project: TProject) => boolean;
   readonly folds: ReadonlySet<string>;
-  /** The open row, which a folded heading still shows. */
   readonly routeKey: string | null;
 }): {
   readonly sections: ReadonlyArray<PluginTreeSection<TProject, TItem>>;
-  /** Rows the tree placed, directly or by following a placed parent. */
   readonly placedKeys: ReadonlySet<string>;
 } {
   type Heading = HeadingNode<TProject, TItem>;
@@ -130,18 +92,14 @@ export function buildPluginTreeLayout<TProject, TItem>(input: {
   interface Resolved {
     readonly entry: TreeEntry<TProject, TItem> | null;
     readonly attachTo: Heading | Row | null;
-    /** Where its children go: itself, or the ancestor that stands in for a skipped node. */
     readonly container: Heading | Row | null;
   }
-  // Snapshots may list a child before its parent, so parents resolve on demand;
-  // entries attach afterwards in snapshot order, so siblings keep the plugin's order.
   const resolved = new Map<string, Resolved>();
   const resolving = new Set<string>();
   const resolve = (node: PluginTreeNode): Resolved => {
     const known = resolved.get(node.id);
     if (known !== undefined) return known;
     resolving.add(node.id);
-    // A parent chain that loops back leaves the node it reached unparented.
     const parentNode =
       node.parentId === undefined || resolving.has(node.parentId) ? undefined : nodesById.get(node.parentId);
     const parent = parentNode === undefined ? null : resolve(parentNode).container;
@@ -193,7 +151,6 @@ export function buildPluginTreeLayout<TProject, TItem>(input: {
     else if (entry.kind === "row") attachTo.children.push(entry);
   }
 
-  // A row the tree leaves out follows its nearest placed ancestor, in host order.
   const parentKey = (item: TItem) => input.parentKeyOf(item);
   const treePlaced = new Set(placedKeys);
   const anchorOf = (item: TItem): string | null => {
@@ -340,7 +297,6 @@ export function buildPluginTreeLayout<TProject, TItem>(input: {
         return parent === null || !otherKeys.has(parent);
       })
       .map((item) => followerRow(item, seen));
-    // A lineage cycle would hide every row in it; list those flat instead.
     for (const item of others) if (!seen.has(keyOf(item))) rows.push(followerRow(item, seen));
     const folded = isSectionFolded(PLUGIN_TREE_OTHER_SECTION_KEY, false, input.folds);
     sections.push(
@@ -358,7 +314,6 @@ export function buildPluginTreeLayout<TProject, TItem>(input: {
   return { sections, placedKeys };
 }
 
-/** Row keys in the order the tree shows them, for jump hints. */
 export const pluginTreeRowKeys = <TItem>(
   sections: ReadonlyArray<{ readonly rows: ReadonlyArray<PluginTreeRow<TItem>> }>,
 ): string[] => {
@@ -367,10 +322,6 @@ export const pluginTreeRowKeys = <TItem>(
   return sections.flatMap((section) => walk(section.rows));
 };
 
-/**
- * One line telling the person a failed read changed what they see, or null.
- * Rows the tree did not place stay reachable either way.
- */
 export function pluginTreeNotice(title: string, read: { failed: boolean; hasNodes: boolean } | null): string | null {
   if (read === null || !read.failed) return null;
   return read.hasNodes ? `${title} may be out of date.` : `Couldn't load ${title}. Showing Projects.`;

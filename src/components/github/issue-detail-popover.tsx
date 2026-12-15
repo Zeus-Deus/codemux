@@ -18,19 +18,10 @@ import type { LinkedIssue, GitHubIssue } from "@/tauri/types";
 interface Props {
   workspaceId: string;
   issue: LinkedIssue;
-  /** Trigger appearance. `"row"` (default) is the tiny dot + `#N` used
-   *  inline in the sidebar workspace row; `"chip"` is the bordered
-   *  `Issue #N` button used by the Agent Chat Context Row. */
   variant?: "row" | "chip";
-  /** Which side the detail popover opens on. The sidebar row opens
-   *  right (into the content area); the Context Row opens up. */
   side?: "top" | "right" | "bottom" | "left";
   align?: "start" | "center" | "end";
-  /** Hosting product of the issue's repo, for the "Open on …" label.
-   *  Absent means GitHub, matching the rest of the app. */
   providerKind?: string | null;
-  /** Replaces the built-in trigger, e.g. a Workspace details card row.
-   *  Must be a single element that forwards props and ref. */
   trigger?: ReactElement;
 }
 
@@ -124,7 +115,6 @@ export function IssueDetailPopover({
             </div>
           ) : fullIssue ? (
             <>
-              {/* Header: icon + title */}
               <div className="flex items-start gap-2">
                 {fullIssue.state === "Open" ? (
                   <CircleDot className="size-4 shrink-0 text-ok mt-0.5" />
@@ -136,7 +126,6 @@ export function IssueDetailPopover({
                 </p>
               </div>
 
-              {/* Meta: number + labels + assignees */}
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-label text-muted-foreground font-mono">
                   #{fullIssue.number}
@@ -159,7 +148,6 @@ export function IssueDetailPopover({
 
               <Separator />
 
-              {/* Body */}
               {fullIssue.body ? (
                 <div className="max-h-[300px] overflow-y-auto">
                   <p className="select-text text-label text-muted-foreground whitespace-pre-wrap break-words leading-relaxed">
@@ -172,7 +160,6 @@ export function IssueDetailPopover({
                 </p>
               )}
 
-              {/* Open on GitHub */}
               {fullIssue.url && (
                 <Button
                   variant="ghost"

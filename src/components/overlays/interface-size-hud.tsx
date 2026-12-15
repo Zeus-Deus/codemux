@@ -3,14 +3,11 @@ import { create } from "zustand";
 import { TYPOGRAPHY_DEFAULTS, TYPOGRAPHY_RANGES } from "@/lib/typography";
 import { cn } from "@/lib/utils";
 
-/** How long the pill holds after the last press before it fades. */
 const HOLD_MS = 900;
 
 interface InterfaceSizeAnnouncement {
   size: number;
-  /** The press asked to go past the range and the size stayed put. */
   atLimit: "min" | "max" | null;
-  /** Bumped on every press, so a repeat of the same size still restarts the hold. */
   seq: number;
 }
 
@@ -18,11 +15,6 @@ const useInterfaceSizeHudStore = create<{ announcement: InterfaceSizeAnnouncemen
   () => ({ announcement: null }),
 );
 
-/**
- * Report an interface-size shortcut. Called for every press, including one
- * that hits the end of the range and changes nothing — that is exactly the
- * press that otherwise looks like a dead key.
- */
 export function announceInterfaceSize(size: number, step: "in" | "out" | "reset", changed: boolean): void {
   const { min, max } = TYPOGRAPHY_RANGES.interface;
   const atLimit =
@@ -45,11 +37,6 @@ export function interfaceSizeLabel(announcement: Pick<InterfaceSizeAnnouncement,
   return size === TYPOGRAPHY_DEFAULTS.interfaceSize ? `Interface ${size}px · default` : `Interface ${size}px`;
 }
 
-/**
- * A small transient pill confirming Ctrl+= / Ctrl+- / Ctrl+0. One instance,
- * not a toast, so held or repeated presses update it in place instead of
- * stacking notifications.
- */
 export function InterfaceSizeHud() {
   const announcement = useInterfaceSizeHudStore((s) => s.announcement);
   const [visible, setVisible] = useState(false);

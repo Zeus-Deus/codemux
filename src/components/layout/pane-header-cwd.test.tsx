@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render as rtlRender, screen } from "@testing-library/react";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
-// Tooltips need the provider `main.tsx` mounts around the whole app.
 const render = (ui: Parameters<typeof rtlRender>[0]) =>
   rtlRender(ui, { wrapper: TooltipProvider });
 import userEvent from "@testing-library/user-event";
@@ -137,7 +136,6 @@ function mount(
   );
 }
 
-/** The cwd hint element, or null when the header isn't showing one. */
 function hint() {
   return document.querySelector("[data-pane-cwd]");
 }
@@ -190,7 +188,6 @@ describe("terminal pane header cwd hint", () => {
 
   it("shows the relative path only while the shell sits below the workspace root", () => {
     mount();
-    // No cwd known yet: only the title.
     expect(screen.getByText("Terminal")).toBeInTheDocument();
     expect(hint()).toBeNull();
     const cd = (path: string) =>
@@ -203,7 +200,6 @@ describe("terminal pane header cwd hint", () => {
 
     cd(`${WS_CWD}/src-tauri`);
     expect(hint()).toHaveTextContent("src-tauri");
-    // Split panes keep their local identity alongside the useful context.
     expect(screen.getByText("Terminal")).toBeInTheDocument();
 
     cd(WS_CWD);
@@ -229,8 +225,6 @@ describe("terminal pane header cwd hint", () => {
   });
 
   it("keeps the preset icon working — the title string is not replaced", () => {
-    // `PRESET_TITLE_TO_ICON` keys off the exact title, so appending the cwd
-    // rather than overwriting the title is load-bearing for preset panes.
     const { container } = mount("Claude Code");
     act(() => {
       useTerminalCwdStore.getState().setCwd("s1", `${WS_CWD}/src`, "osc7");
@@ -300,8 +294,6 @@ describe("terminal pane header background browser", () => {
 
 });
 
-// In a split the old focus cue was a 3-5% fill change on a small chip, so it
-// was easy to type into the wrong one of two near-identical terminals.
 describe("active pane cue", () => {
   const shell = () => document.querySelector('[data-pane-drop-id="p1"]');
 
@@ -326,8 +318,6 @@ describe("active pane cue", () => {
   });
 });
 
-// Split seams were invisible, unfocusable divs with no way back to an even
-// layout short of dragging precisely.
 describe("split resize handle", () => {
   function mountSplit() {
     vi.mocked(resizeSplit).mockClear();
@@ -351,8 +341,6 @@ describe("split resize handle", () => {
     return screen.getByRole("separator", { name: "Resize split" });
   }
 
-  // The seam between two inactive panes must stay visible: the split's 1px
-  // gap shows the hairline fill behind the panes.
   it("draws one hairline seam between the panes", () => {
     mountSplit();
     const container = document.querySelector("[data-split-container]") as HTMLElement;
@@ -392,16 +380,12 @@ describe("split resize handle", () => {
     expect(resizeSplit).toHaveBeenCalledWith("split-1", [0.5, 0.5]);
   });
 
-  // A clipping cell cut the 12px handle in half, so the seam's own centre
-  // fell through to the split container and double-click missed it.
   it("is not clipped by its cell, so the seam centre is hit-testable", () => {
     const seam = mountSplit();
     expect(seam.parentElement).not.toHaveClass("overflow-hidden");
     expect(seam).toHaveClass("-right-[6.5px]", "w-3");
   });
 
-  // Without a clip, a terminal sized wider than its cell painted over the
-  // neighbouring pane and covered its controls.
   it("clips each pane to its own cell", () => {
     const seam = mountSplit();
     const clips = document.querySelectorAll("[data-split-cell-clip]");

@@ -233,7 +233,6 @@ describe("SmartCommitButton", () => {
     expect(screen.getByRole("button", { name: "Push 2" })).toBeEnabled();
   });
 
-  // A menu action (pull, stash pop) is named too, not the primary's own.
   it.each([
     ["push", "Pushing…"],
     ["pull", "Pulling…"],
@@ -285,8 +284,6 @@ describe("ChangesPanel inline diff", () => {
   });
 
   it("closes the diff once the selected file has moved to the other section", async () => {
-    // `src/staged.ts` now only has a staged row; the unstaged one it was
-    // opened from is gone.
     renderWithDiff({ path: "src/staged.ts", staged: false });
     await screen.findByText("one.ts");
     expect(screen.queryByTestId("changes-inline-diff")).toBeNull();

@@ -29,7 +29,6 @@ const TABS: DeckTab[] = [
   },
 ];
 
-/** Enough extra tabs that the run overflows. */
 const EXTRA_TABS: DeckTab[] = Array.from({ length: 20 }, (_, i) => ({
   id: `doc:/p/extra-${i}.md`,
   label: `extra-${i}.md`,
@@ -65,8 +64,6 @@ function renderStrip(
     utils.container.querySelector(
       `[data-tab-id="${CSS.escape(id)}"]`,
     ) as HTMLElement;
-  // Lay the three chips out left-to-right in 100px slots so the drop index
-  // has something to measure against.
   TABS.forEach((tab, i) => stubRect(chip(tab.id), i * 100, 100));
   return { ...utils, onSelect, onClose, onReorder, chip };
 }
@@ -89,10 +86,6 @@ function stubRect(el: HTMLElement, left: number, width: number) {
   });
 }
 
-/**
- * jsdom has no layout. Report widths per test id: `scrollWidth` for the
- * scroller and the tab content, `clientWidth` for the scroller and header.
- */
 function stubLayout(widths: {
   header: number;
   tabs: number;
@@ -147,7 +140,6 @@ function stubLayout(widths: {
 
 afterEach(cleanup);
 
-/** Press on `el` at `fromX`, optionally move to `toX`, and release there. */
 function drag(el: HTMLElement, fromX: number, toX = fromX) {
   fireEvent.pointerDown(el, { pointerId: 1, button: 0, clientX: fromX, clientY: 14 });
   if (toX !== fromX) {
@@ -173,8 +165,6 @@ describe("PaneTabStrip — drag-to-reorder", () => {
       clientX: 50,
       clientY: 14,
     });
-    // Past the 5px threshold and past the last chip's midpoint (250), so
-    // the tab lands at the end of the strip.
     fireEvent.pointerMove(document, {
       pointerId: 1,
       clientX: 260,
@@ -205,16 +195,12 @@ describe("PaneTabStrip — drag-to-reorder", () => {
     expect(onClose).toHaveBeenCalledWith("files");
   });
 
-  // The close button sits over the tab's trailing edge, after the label, so
-  // it never pushes the label or the neighbours when it appears — and it
-  // stays inert until it shows.
   it("keeps the close button off the label, and inert until it shows", () => {
     renderStrip();
     const close = screen.getByLabelText("Close Files");
     const label = close.previousElementSibling as HTMLElement;
     expect(label).toHaveTextContent("Files");
     expect(close).toHaveClass("absolute");
-    // The label reserves the close button's width instead of sitting under it.
     expect(label.className).toMatch(/(^|\s)pr-6(\s|$)/);
     expect(close.className).toMatch(/(^|\s)pointer-events-none(\s|$)/);
     expect(close.className).toContain("group-hover/tab:pointer-events-auto");
@@ -267,9 +253,6 @@ describe("PaneTabStrip — overflow", () => {
     expect(inactive).not.toHaveClass("bg-sel");
   });
 
-  // A count the user has to deal with reads the same whether or not its
-  // pane is in front — otherwise a failure dims itself the moment you look
-  // at another pane.
   it.each(["files", "changes"] as const)(
     "draws an attention badge as Needs you with its symbol (active: %s)",
     (activeTab) => {
@@ -303,8 +286,6 @@ describe("PaneTabStrip — overflow", () => {
       }
     });
 
-    // Tabs are plain text: a row too narrow for them scrolls and lists them,
-    // it never drops a label.
     it("keeps every label, lists every open tab and selects a hidden one", async () => {
       const restore = stubLayout({ header: 600, tabs: 700, scroller: 100 });
       try {
@@ -335,10 +316,6 @@ describe("PaneTabStrip — overflow", () => {
       }
     });
 
-    // In GUI chrome the titlebar cluster leaves a narrow panel's band too
-    // little room to scroll: the active tab would be the clipped one. The
-    // active tab and the chevron become one button, which also carries the
-    // `+` entries the row no longer has room for.
     describe("a row too narrow for the active tab", () => {
       it("shows the active tab as one button that lists the tabs and the + entries", async () => {
         const restore = stubLayout({ header: 300, tabs: 300, scroller: 100 });
@@ -361,8 +338,6 @@ describe("PaneTabStrip — overflow", () => {
           });
           const header = screen.getByTestId("right-panel-tabs-header");
           expect(header).toHaveAttribute("data-collapsed", "true");
-          // The run stays laid out for measuring, but out of view and out of
-          // the accessibility tree; the + is folded into the button's list.
           expect(screen.getByTestId("right-panel-tabs-scroll")).toHaveAttribute(
             "aria-hidden",
             "true",
@@ -460,8 +435,6 @@ describe("PaneTabStrip — overflow", () => {
       }
     });
 
-    // Picking the tab that is already active must still bring it back into
-    // view — the user may have panned it behind the fade.
     it("scrolls a picked tab into view even when it is already active", async () => {
       const restore = stubLayout({ header: 600, tabs: 2500, scroller: 400 });
       const scrollIntoView = vi.fn();
@@ -494,7 +467,6 @@ describe("PaneTabStrip — overflow", () => {
     try {
       renderStrip();
       const scroller = screen.getByTestId("right-panel-tabs-scroll");
-      // Content is clipped on the right, so that edge fades.
       expect(scroller.style.maskImage).toMatch(/transparent\)$/);
       expect(scroller.style.maskImage).toMatch(
         /^linear-gradient\(to right, black,/,
@@ -504,8 +476,6 @@ describe("PaneTabStrip — overflow", () => {
     }
   });
 
-  // The row never wraps into a second row, narrow or not: the tabs scroll
-  // and the "+" stays in the same row beside them.
   it.each([
     ["narrow", true, 360],
     ["wide", true, 900],
@@ -522,7 +492,6 @@ describe("PaneTabStrip — overflow", () => {
       ]) {
         expect(row).toContainElement(node);
       }
-      // Legacy chrome keeps the panel's own controls in the row.
       expect(screen.queryByLabelText("Close panel") != null).toBe(!inTitlebar);
     } finally {
       restore();

@@ -18,7 +18,6 @@ export function manifest(overrides: Partial<PluginManifest> = {}): PluginManifes
   };
 }
 
-/** An approved, running installation unless overridden. */
 export function installation(overrides: Partial<PluginInstallation> = {}): PluginInstallation {
   return {
     installationId: "inst-1",

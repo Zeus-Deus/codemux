@@ -24,7 +24,6 @@ async function renderedTheme(): Promise<string | null> {
   act(() => {
     toast("Pushed", { description: "Tap Undo within 10s" });
   });
-  // Sonner commits new toasts on a timeout, and only then renders its list.
   const list = await waitFor(() => {
     const el = document.querySelector("[data-sonner-toaster]");
     expect(el).not.toBeNull();
@@ -42,15 +41,11 @@ describe("Toaster", () => {
     expect(list).toHaveAttribute("data-x-position", "center");
   });
 
-  // Sonner's stylesheet picks description and close-button greys from this
-  // attribute; a dark toaster on a light theme paints near-white text on white.
   it.each(["light", "dark"] as const)("follows a %s theme", async (theme) => {
     scheme.current = theme;
     expect(await renderedTheme()).toBe(theme);
   });
 
-  // Sonner pauses its dismiss timer while the document is hidden; the class
-  // lets the undo bar pause with it.
   it("marks the toaster while the window is hidden", async () => {
     const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
     try {
@@ -74,9 +69,6 @@ describe("Toaster", () => {
 });
 
 describe("undo bar CSS", () => {
-  // The drain rule uses the `animation` shorthand, which resets
-  // animation-play-state to running. Each pause selector only wins if it
-  // carries every qualifier of the drain rule and more.
   it("pauses with selectors that out-rank the drain rule", () => {
     const css = readFileSync(resolve(process.cwd(), "src/globals.css"), "utf8").replace(
       /\/\*[\s\S]*?\*\//g,

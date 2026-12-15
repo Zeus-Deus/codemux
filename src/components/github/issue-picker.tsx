@@ -75,8 +75,6 @@ export function IssuePickerPanel({
   workspaceId?: string;
   projectPath?: string;
   open: boolean;
-  /** Hosting product of the repo being picked from. Absent means
-   *  GitHub, so existing call sites keep their exact wording. */
   providerKind?: string | null;
   onSelect: (issue: GitHubIssue) => void;
   onClose: () => void;
@@ -93,8 +91,6 @@ export function IssuePickerPanel({
 
   const fetchIssues = useCallback(
     async (search?: string): Promise<GitHubIssue[]> => {
-      // Try workspace-based lookup first, fall back to path-based if it fails
-      // (e.g. workspace has stale project_root pointing to a non-repo directory)
       if (workspaceId) {
         try {
           return await listGithubIssues(workspaceId, search);
@@ -134,7 +130,6 @@ export function IssuePickerPanel({
         }
       });
 
-    // Focus input after panel renders — use rAF to ensure DOM is ready
     const focusFrame = requestAnimationFrame(() => {
       inputRef.current?.focus();
     });
@@ -172,8 +167,6 @@ export function IssuePickerPanel({
     setServerSearching(false);
     if (!open || (!workspaceId && !projectPath) || !search.trim()) return;
 
-    // A query belongs to this open picker and repository. Invalidate both
-    // its debounce and response when any of those inputs change.
     let cancelled = false;
     const timer = setTimeout(() => {
       setServerSearching(true);
@@ -224,14 +217,12 @@ export function IssuePickerPanel({
 
   return (
     <div onKeyDown={handleKeyDown} data-testid="issue-picker-panel">
-      {/* Header */}
       <div className="flex items-center justify-between px-3 pt-2.5 pb-1">
         <Eyebrow>
           Open Issues
         </Eyebrow>
       </div>
 
-      {/* Search */}
       <div className="px-2 pb-1.5">
         <div className="flex h-8 items-center gap-1.5 rounded-md border border-line-strong bg-popover px-2.5">
           <Search className="size-3 text-muted-foreground shrink-0" />
@@ -245,7 +236,6 @@ export function IssuePickerPanel({
         </div>
       </div>
 
-      {/* Issue list */}
       <div className="max-h-[280px] overflow-y-auto px-1 pb-1" role="listbox">
         {loading ? (
           <>

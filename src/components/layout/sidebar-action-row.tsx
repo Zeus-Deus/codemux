@@ -15,9 +15,6 @@ import { cn } from "@/lib/utils";
 import { useSidebarViewStore } from "./sidebar-view-store";
 import { PluginSidebarLayoutMenu } from "@/components/plugins/PluginTreeSidebar";
 
-/** The "New agent" gesture shared by the sidebar header and its empty state:
- *  a home-directory chat draft when agent chat is on, otherwise (or with
- *  Shift held) the new-workspace dialog. */
 export function useNewAgentAction() {
   const setShowNewWorkspaceDialog = useUIStore((s) => s.setShowNewWorkspaceDialog);
   const enableAgentChat = useFeatureFlags((s) => s.enableAgentChat);
@@ -48,11 +45,6 @@ export function SidebarActionRow() {
   const setShowCommandPalette = useUIStore((s) => s.setShowCommandPalette);
   const handleNewAgent = useNewAgentAction();
 
-  // Collapsed icon rail header: just the two create/find affordances,
-  // centered and each labelled by a right-side tooltip. Both are the same
-  // quiet ghost as the expanded header's icons; Search opens the command palette.
-  // Automations / Workspaces now live in the footer, and Open / New project
-  // live at the bottom of the expanded inbox's project menu — none of them belong here anymore.
   if (state === "collapsed") {
     return (
       <ShadcnSidebarHeader className="gap-0 p-0">
@@ -101,9 +93,6 @@ export function SidebarActionRow() {
     );
   }
 
-  // Expanded: the header itself is only the titlebar clearance. Search and
-  // New agent render inside the inbox's project-filter row
-  // (`SidebarHeaderActions`) so the whole header is a single row.
   return (
     <ShadcnSidebarHeader className="gap-0 p-0">
       <div
@@ -114,9 +103,6 @@ export function SidebarActionRow() {
   );
 }
 
-/** The two sidebar views, Activity and Projects, as a pair of pressed icon
- *  buttons. Pressing the pressed one again returns to Activity, so Projects
- *  stays the optional view it always was. */
 export function SidebarViewSwitch() {
   const view = useSidebarViewStore((s) => s.view);
   const setView = useSidebarViewStore((s) => s.setView);
@@ -162,10 +148,6 @@ export function SidebarViewSwitch() {
   );
 }
 
-/** View switch + Search + New agent, at the end of the expanded sidebar's
- *  project-filter row. Search is icon-only here: the palette shortcut moves
- *  into its tooltip so the project name keeps the row's width. New agent is
- *  the row's one filled control. */
 export function SidebarHeaderActions() {
   const setShowCommandPalette = useUIStore((s) => s.setShowCommandPalette);
   const handleNewAgent = useNewAgentAction();

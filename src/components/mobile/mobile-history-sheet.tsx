@@ -14,7 +14,6 @@ import {
   type MobileHistorySource,
 } from "./mobile-history";
 
-/** Mounted only on request, keeping large history lists out of the chat render path. */
 export function MobileHistorySheet({
   workspaceId,
   onClose,
@@ -31,7 +30,6 @@ export function MobileHistorySheet({
   const [busy, setBusy] = useState(false);
   const title = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
-    // Wait until the Tools sheet/panel is closed and the conversation is visible.
     const active = visibleMobileHistory(workspaceId);
     setSource(active);
     setEntries(active?.entries().slice().reverse() ?? []);

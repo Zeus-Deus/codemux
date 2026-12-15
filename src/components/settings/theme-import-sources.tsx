@@ -1,15 +1,6 @@
 import { Check, Code2, FileJson, Square } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-/**
- * Where an imported theme came from.
- *
- * This is a *source* choice, not a format choice — the parser sniffs the
- * format on its own. What it changes is how you get the text into the modal:
- * a VS Code theme is fetched by name from the Marketplace, the other two are
- * pasted or dropped. Naming the sources is the point: "import a theme" is a
- * question about a file, "where is it from?" is a question you can answer.
- */
 export type ThemeImportSourceKind = "vscode" | "shadcn" | "file";
 
 const SOURCES: {
@@ -28,7 +19,6 @@ export function ThemeImportSourcePicker({
 }: {
   value: ThemeImportSourceKind;
   onChange: (kind: ThemeImportSourceKind) => void;
-  /** Reserved for the Marketplace path, which hands parsed text straight in. */
   onApply?: (text: string) => void;
 }) {
   return (

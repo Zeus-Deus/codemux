@@ -12,22 +12,9 @@ import { Spinner } from "@/components/ui/spinner";
 
 const DEBOUNCE_MS = 350;
 
-/**
- * Find a VS Code theme by name instead of by file.
- *
- * The import flow's worst step was never the parsing — it was getting the
- * JSON in the first place: find the extension, find the `.vsix`, unzip it,
- * find which of the files inside is the variant you meant. Codemux does all
- * of that; you type "tokyo night".
- *
- * Selecting a result fetches its variants and hands the chosen one's raw
- * JSONC to the same parser a paste goes through, so there is exactly one
- * import path and the Marketplace is just a nicer way to reach it.
- */
 export function ThemeMarketplacePanel({
   onPick,
 }: {
-  /** Receives the raw colour-theme JSONC, exactly as a paste would. */
   onPick: (content: string, label: string) => void;
 }) {
   const [query, setQuery] = useState("");
@@ -38,8 +25,6 @@ export function ThemeMarketplacePanel({
   const [variants, setVariants] = useState<MarketplaceThemeVariant[] | null>(null);
   const [loadingVariants, setLoadingVariants] = useState(false);
 
-  // One in-flight search wins: a slow response for "toky" must not overwrite
-  // the results for "tokyo night".
   const generation = useRef(0);
 
   useEffect(() => {
@@ -56,10 +41,6 @@ export function ThemeMarketplacePanel({
       searchMarketplaceThemes(needle)
         .then((found) => {
           if (generation.current !== mine) return;
-          // A host without the command (the browser dev mock, an older
-          // desktop build) resolves with nothing rather than rejecting.
-          // Rendering an empty list there reads as "no such theme", which is
-          // a lie about a search that never ran.
           if (!Array.isArray(found)) {
             setResults(null);
             setError("Marketplace search isn't available on this host.");
@@ -88,7 +69,6 @@ export function ThemeMarketplacePanel({
     fetchMarketplaceThemes(theme.vsix_url)
       .then((found) => {
         setVariants(found);
-        // A single variant is not a choice — take it.
         if (found.length === 1) onPick(found[0]!.content, found[0]!.label);
       })
       .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)))
@@ -158,7 +138,6 @@ export function ThemeMarketplacePanel({
                   )}
                 </button>
 
-                {/* Variants only matter when there is a decision to make. */}
                 {open && variants && variants.length > 1 && (
                   <div className="flex flex-col gap-px pl-2.5">
                     {variants.map((variant) => (
@@ -169,8 +148,6 @@ export function ThemeMarketplacePanel({
                         className="flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-body-sm text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground"
                       >
                         <span className="min-w-0 flex-1 truncate">{variant.label}</span>
-                        {/* What the manifest declared. The parser re-derives
-                            the real scheme once the file is read. */}
                         <ThemeSchemeBadge scheme={variant.scheme} />
                       </button>
                     ))}

@@ -31,20 +31,6 @@ import {
 } from "./remote-path-picker-store";
 import { isRootPath, parentPath, pathBreadcrumbs } from "./path-utils";
 
-/**
- * Web-remote replacement for the native folder/file OS dialog.
- *
- * On the desktop this component is never mounted (the native `pick_*_dialog`
- * commands run instead). On the web remote client `src/lib/file-dialog.ts`
- * routes through {@link useRemotePathPickerStore}, which opens this modal. It
- * navigates the *host* filesystem over the existing `list_directory` command
- * so a browser on another machine can open/create projects, attach files, etc.
- *
- * It returns exactly the shape the native path returns — a single absolute
- * folder path (folder mode) or a list of absolute file paths (files mode) —
- * so every caller (workspace creation, clone destination, chat attachments)
- * works unchanged.
- */
 export function RemotePathPicker() {
   const mobile = useMobileLayout();
   const request = useRemotePathPickerStore((s) => s.request);
@@ -59,8 +45,6 @@ export function RemotePathPicker() {
   const [error, setError] = useState<string | null>(null);
   const [showHidden, setShowHidden] = useState(false);
 
-  // Monotonic token so a slow listing for a stale path can't clobber the
-  // result of a newer navigation.
   const navToken = useRef(0);
   const breadcrumbs = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -99,8 +83,6 @@ export function RemotePathPicker() {
     [],
   );
 
-  // Initialize on each fresh open: reset selection, start at the user's home
-  // directory (cached from App mount, else fetched on demand).
   const requestId = request?.id;
   useEffect(() => {
     if (requestId === undefined) return;
@@ -123,7 +105,6 @@ export function RemotePathPicker() {
       if (initial === navToken.current) await loadDir(start, false);
     })();
     return () => { navToken.current++; };
-    // Only re-run when a genuinely new request opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [requestId]);
 
@@ -200,7 +181,6 @@ export function RemotePathPicker() {
         </DialogHeader>
 
         <div data-path-browser className="px-5 pb-4 space-y-3">
-          {/* Breadcrumb + up */}
           <div data-path-crumbs className="flex items-center gap-1.5">
             <Button
               variant="outline"
@@ -234,7 +214,6 @@ export function RemotePathPicker() {
             </div>
           </div>
 
-          {/* Manual path entry */}
           <div data-path-input className="flex gap-1.5">
             <Input
               aria-label="Folder path"
@@ -278,7 +257,6 @@ export function RemotePathPicker() {
             </Button>
           </div>
 
-          {/* Listing */}
           <div data-path-list aria-busy={loading} className="rounded-md border border-line-strong bg-popover">
             <ScrollArea key={currentPath} className="h-64">
               <div className="p-1">
@@ -334,7 +312,6 @@ export function RemotePathPicker() {
             </ScrollArea>
           </div>
 
-          {/* Footer */}
           <div data-path-actions className="flex items-center justify-between pt-1">
             <label className="flex select-none items-center gap-1.5 text-label text-muted-foreground">
               <Checkbox

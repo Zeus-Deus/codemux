@@ -7,26 +7,15 @@ const TONE = {
 } as const;
 
 interface MeterProps {
-  /** Current amount, between 0 and `max`. Out-of-range values are clamped. */
   value: number;
   max?: number;
-  /** Names the measurement for assistive tech ("Context used"). */
   label: string;
-  /** Print the rounded percentage after the track. */
   showPercentage?: boolean;
-  /** The fill's ink: neutral by default; `needs-you` or `bad` only when the
-   *  amount itself is the thing to act on (a context window nearly full). */
   tone?: keyof typeof TONE;
   className?: string;
-  /** Classes for the track (width, mostly). */
   trackClassName?: string;
 }
 
-/**
- * A thin meter: a 4px track in the stronger line with a secondary-ink fill
- * and, when asked for, a small percentage. For quantities (context used, a
- * usage window), never for status.
- */
 export function Meter({
   value,
   max = 100,

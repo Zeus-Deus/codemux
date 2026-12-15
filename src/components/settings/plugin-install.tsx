@@ -1,9 +1,3 @@
-/**
- * Installing plugins: the GitHub URL prompt, the install/update dialog, and
- * the catalog list. The dialog always shows what will be installed (name,
- * source, exact commit, label) before anything is written, and a new install
- * stays off unless the user picks "Install and turn on".
- */
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -33,7 +27,6 @@ import { describeError } from "@/lib/describe-error";
 export const FULL_ACCESS_WARNING =
   "This plugin runs with full access to Codemux, your projects and your files. Only install plugins you trust.";
 
-/** Keep these controls closed while native acquisition lacks a hard byte budget. */
 export const NETWORK_GIT_INSTALLS_PAUSED = true;
 
 const TIER_LABEL: Record<PluginTier, string> = { official: "Official", unverified: "Unverified", local: "Local" };
@@ -50,7 +43,6 @@ type Stage =
   | { kind: "installing"; source: InstallSource; preview: InstallPreview; enable: boolean }
   | { kind: "failed"; source: InstallSource | null; message: string };
 
-/** One dialog for every install path: URL entry → resolve → review → install. */
 export function usePluginInstaller() {
   const [stage, setStage] = useState<Stage>({ kind: "closed" });
 
@@ -68,8 +60,6 @@ export function usePluginInstaller() {
     async (source: InstallSource, preview: InstallPreview, enable: boolean) => {
       setStage({ kind: "installing", source, preview, enable });
       try {
-        // A fresh install is a new installation: nothing a removed copy with
-        // this id chose (or was still saving) may decide whether it runs.
         const change = preview.replaces ? null : await beginInstallationChange(preview.id);
         try {
           await pluginsInstall(source, preview.sha, enable);
@@ -265,7 +255,6 @@ function InstallDialog({
   );
 }
 
-/** Settings → Plugins → Browse: the catalog with labels and Install. */
 export function PluginCatalog({ onInstall }: { onInstall: (source: InstallSource) => void }) {
   const [view, setView] = useState<CatalogView | null>(null);
   const [loading, setLoading] = useState(true);

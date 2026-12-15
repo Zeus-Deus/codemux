@@ -33,25 +33,14 @@ interface Props {
   prNumber: number;
   prTitle: string;
   headBranch: string | null;
-  /** Prefilled body — blank when no cheap source of commit messages. */
   initialBody?: string;
   merging: boolean;
-  /** What the bar says is blocking the merge, in words; null when green.
-   *  The host still has the final say, so the sheet warns, not refuses. */
   blockedReason?: string | null;
-  /** The host's refusal of the last attempt. Shown here, beside the
-   *  button that caused it, rather than in a toast that slips away. */
   error?: string | null;
   onCancel: () => void;
   onConfirm: (payload: MergeRequestPayload) => void;
 }
 
-/**
- * The one irreversible action on this surface, so it gets a confirm —
- * but a confirm that does work rather than one that asks "are you sure".
- * Everything in it is a decision the merge needs anyway: strategy,
- * commit subject, body, and whether the branch goes with it.
- */
 export function MergeSheet({
   open,
   prNumber,
@@ -223,8 +212,6 @@ export function MergeSheet({
           </button>
           <button
             type="button"
-            // Blocked, the confirm drops to the muted fill and says what
-            // it is doing: merging over the reason above, not past it.
             className={blockedReason ? btnGreenMuted : btnGreenSolid}
             data-testid="merge-confirm"
             onClick={() =>

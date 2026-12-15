@@ -34,7 +34,6 @@ it("adds a local harness with literal argument rows, then probes only by explici
   expect(invoke).toHaveBeenCalledWith("acp_save_agent", { input: { name: "My harness", executable: "/opt/my harness", args: ["two words $(literal)"], environment: { TOKEN: "secret-fixture" }, enabled: true, auth_method: null } });
   expect(invoke).not.toHaveBeenCalledWith("acp_probe", expect.anything());
   expect(JSON.stringify(useCustomAcp.getState())).not.toContain("secret-fixture");
-  // The page then shows the saved agent's detail.
   view.rerender(<CustomAcpDetail key={saved.id} agentId={saved.id} onSaved={onSaved} onCancelNew={() => {}} />);
   fireEvent.click(await screen.findByRole("button", { name: "Probe My harness" }));
   await screen.findByText(/No models advertised/);
@@ -74,7 +73,6 @@ it("keeps the switch inert while the editor has unsaved edits", async () => {
   fireEvent.click(toggle);
   expect(invoke).not.toHaveBeenCalledWith("acp_save_agent", expect.anything());
   expect(screen.getByLabelText("Executable")).toHaveValue("/edited");
-  // The page hears the lock so it can disable the list switch too.
   expect(onEditingChange).toHaveBeenLastCalledWith(true);
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   await waitFor(() => expect(onEditingChange).toHaveBeenLastCalledWith(false));

@@ -33,7 +33,6 @@ import { CommandRow, DetailRow, DetailSection } from "./provider-parts";
 
 const PROVIDER_NAME: Record<AccountProvider, string> = { claude: "Claude", codex: "Codex" };
 
-/** Open a terminal that signs `account` in, and bring it into view. */
 async function signIn(account: ProviderAccount) {
   if (account.id === DEFAULT_ACCOUNT_ID) {
     await signInToProvider(account.provider, account.login_command, null);
@@ -51,12 +50,6 @@ async function signIn(account: ProviderAccount) {
   }
 }
 
-/**
- * Settings → Providers → Claude / Codex: every account the provider can
- * sign in to. The CLI's own sign-in is always there as Default; each extra
- * account gets its own CLI home, so it keeps its own login, plan limits,
- * and history while sharing settings, skills, and instructions.
- */
 export function ProviderAccountsSettings({ provider }: { provider: AccountProvider }) {
   const all = useProviderAccounts((s) => s.accounts);
   const defaults = useProviderAccounts((s) => s.defaults);

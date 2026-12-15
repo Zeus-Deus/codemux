@@ -4,9 +4,7 @@ import { cn } from "@/lib/utils";
 
 interface Props {
   label: string;
-  /** Inline count badge next to the label on the left (e.g. "Checks 4"). */
   count?: number | string;
-  /** Right-side header slot (e.g. "4/4 checks passing"). */
   rightSlot?: React.ReactNode;
   defaultOpen?: boolean;
   children: React.ReactNode;

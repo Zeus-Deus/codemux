@@ -1,16 +1,3 @@
-// Settings → Sync — inline section that drives skills sync.
-//
-// Skills sync is stored server-side (the same model Codemux's
-// settings sync already uses): a signed-in user is sync-ready
-// immediately, with no password to set up and no device-local key
-// to repair. Single-sign-on users (GitHub) sync without ever
-// creating a password.
-//
-// Two render states:
-//   1. syncAvailable=true  → "Sync ready" status + export/import
-//   2. syncAvailable=false → a hint to sign in (only reachable when
-//      the session is still settling or signed out)
-
 import { useState } from "react";
 import { FileDown, FileUp } from "lucide-react";
 import { useAuthStore } from "@/stores/auth-store";

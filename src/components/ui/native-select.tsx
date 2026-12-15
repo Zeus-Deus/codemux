@@ -5,7 +5,6 @@ import { cn } from "@/lib/utils";
 
 type NativeSelectProps = Omit<React.ComponentProps<"select">, "size"> & {
   size?: "sm" | "default";
-  /** Classes for the `<select>` itself; `className` styles the wrapper. */
   selectClassName?: string;
 };
 

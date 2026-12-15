@@ -7,11 +7,6 @@ import { usePlatformCatalogue } from "./platform-adapter";
 import { PluginBoundary } from "./PluginBoundary";
 import { PluginViewFrame } from "./PluginViewFrame";
 
-/**
- * The text the tool result recorded, readable everywhere. It stays plain: the
- * card's history must not depend on the plugin still being installed, trusted
- * or running.
- */
 export function PluginCardSummary({
   card,
   pluginName,
@@ -48,16 +43,9 @@ export function PluginCardSummary({
   );
 }
 
-/** How far outside the viewport a card's frame is kept mounted. */
 const CARD_FRAME_MARGIN = "400px";
-/** The frame's height before its document reports one. */
 const CARD_FRAME_INITIAL_HEIGHT = 96;
 
-/**
- * Mounts the card's frame only while the row is near the viewport, so a long
- * transcript does not hold a document and bridge per card. A card scrolled
- * away keeps its space, so the transcript does not jump.
- */
 function NearViewport({ children }: { children: ReactNode }) {
   const boxRef = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(typeof IntersectionObserver === "undefined");
@@ -87,24 +75,14 @@ function NearViewport({ children }: { children: ReactNode }) {
   );
 }
 
-/**
- * The chat a transcript shows, for cards rendered deep inside it. Provided by
- * `ChatTranscript`, which relays it into the transcript cache's portal.
- */
 export const PluginTranscriptThreadContext = createContext<string | null>(null);
 
 interface PluginConversationCardProps {
   card: PluginCardReference;
   workspaceId: string | null;
-  /** Defaults to the surrounding transcript's chat. */
   threadId?: string | null;
 }
 
-/**
- * A card an agent's plugin call left in the conversation. Whatever the
- * plugin or catalogue holds, the transcript keeps at least the recorded
- * summary.
- */
 export function PluginConversationCard(props: PluginConversationCardProps) {
   return (
     <PluginBoundary
@@ -123,7 +101,6 @@ function LivePluginConversationCard({ card, workspaceId, threadId: threadIdProp 
   const { catalogue, loaded } = usePlatformCatalogue();
   const presentation = resolvePluginCardPresentation({
     card,
-    // A host without the platform never answers; the summary is the card then.
     supported: !loaded ? null : catalogue === null ? false : catalogue.conversationCardsSupported !== false,
     installations: loaded && catalogue !== null ? catalogue.installations : null,
     executionDisabled: catalogue?.executionDisabled === true,
@@ -136,7 +113,6 @@ function LivePluginConversationCard({ card, workspaceId, threadId: threadIdProp 
       <PluginCardSummary card={card} pluginName={presentation.installation.manifest.name} reason={null} />
       <NearViewport>
         <PluginViewFrame
-          // A new generation is new code: it must not inherit the old document.
           key={presentation.installation.generation}
           installation={presentation.installation}
           view={presentation.view}

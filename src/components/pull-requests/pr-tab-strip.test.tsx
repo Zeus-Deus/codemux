@@ -57,7 +57,6 @@ describe("PrTabStrip from the keyboard", () => {
     const user = userEvent.setup();
     const { onSelect } = renderStrip();
 
-    // Tab lands on the active tab only (roving focus).
     await user.tab();
     expect(screen.getByTestId("pr-tab-412")).toHaveFocus();
 

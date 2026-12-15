@@ -46,9 +46,6 @@ import { omarchyToTheme } from "@/lib/omarchy-theme";
 import { fallbackTheme } from "@/hooks/use-theme-colors";
 import { useUIStore, type ThemeStudioRequest } from "@/stores/ui-store";
 
-/** The studio is an app-level overlay now: it mounts on a store request
- *  rather than on a settings page, so every test opens it the way a real
- *  entry point does. */
 function openStudio(request: ThemeStudioRequest) {
   render(<ThemeStudio />);
   act(() => useUIStore.getState().openThemeStudio(request));
@@ -105,7 +102,6 @@ describe("ThemeStudio", () => {
 
     await waitFor(() => expect(mocks.updateSettings).toHaveBeenCalledTimes(1));
     const saved = mocks.updateSettings.mock.calls[0]![0];
-    // Synced settings store the payload as JSON and parse it back on load.
     const [reloaded] = parseCustomThemes(JSON.parse(JSON.stringify(saved.appearance.custom_themes)));
     const terminal = themeToSyntaxColors(reloaded!);
     expect(terminal.cursor).toBe(colors.cursor);
@@ -119,7 +115,6 @@ describe("ThemeStudio", () => {
     mocks.settings.appearance.custom_themes = [theme];
     openStudio({ editThemeId: theme.id });
 
-    // Turn 4: two tabs, Generate and Import — the role editor is a link.
     expect(screen.getByRole("radio", { name: "Generate" })).toHaveAttribute(
       "aria-checked",
       "true",
@@ -145,8 +140,6 @@ describe("ThemeStudio", () => {
 
     expect(screen.getByRole("textbox", { name: "Background value" })).toHaveValue("#121820");
     expect(screen.getByRole("textbox", { name: "Bright White value" })).toBeInTheDocument();
-    // The tab strip is hidden while the role editor is open — it is a
-    // different mode, not a third peer of Generate and Import.
     expect(screen.queryByRole("radio", { name: "Generate" })).toBeNull();
   });
 });
@@ -161,7 +154,6 @@ describe("ThemeStudio — custom theme lifecycle", () => {
 
   it("offers export and delete only once the theme exists; deleting the applied one falls back to Graphite", async () => {
     openStudio({ mode: "generate" });
-    // A draft has nothing to export and nothing to remove.
     expect(screen.queryByRole("button", { name: "Export" })).toBeNull();
 
     cleanup();
@@ -174,7 +166,6 @@ describe("ThemeStudio — custom theme lifecycle", () => {
     const saved = mocks.updateSettings.mock.calls[0]![0];
     expect(saved.appearance.custom_themes).toEqual([]);
     expect(saved.appearance.theme).toBe("default");
-    // The app must not be left wearing a theme that no longer exists.
     expect(document.documentElement.dataset.themeId).toBe("default");
     expect(useUIStore.getState().themeStudio).toBeNull();
   });
@@ -185,9 +176,6 @@ describe("ThemeStudio — turn 4 modal", () => {
     applyTheme(BUILT_IN_THEMES[0]!, { animate: false, persist: false });
     openStudio({ mode: "generate" });
 
-    // The old sheet applied the candidate to the real root and reverted on
-    // close. Nothing to revert now: the page behind the modal keeps the
-    // theme the user actually has.
     expect(document.documentElement.dataset.themeId).toBe("default");
     fireEvent.change(screen.getByLabelText("Background color"), {
       target: { value: "#0d1b2a" },
@@ -202,8 +190,6 @@ describe("ThemeStudio — turn 4 modal", () => {
       target: { value: "#fbfbfa" },
     });
 
-    // The old copy told you to keep the background dark enough. A white
-    // canvas is now a light theme, not an error.
     expect(screen.queryByText(/dark-only/)).toBeNull();
     expect(screen.getByText("· light")).toBeInTheDocument();
 
@@ -217,8 +203,6 @@ describe("ThemeStudio — turn 4 modal", () => {
 
   it("parses on paste — there is no Parse button — and names the roles it had to invent", async () => {
     openStudio({ mode: "import" });
-    // VS Code is reached by name, so its source shows the Marketplace search.
-    // The paste box belongs to the two sources you actually paste.
     fireEvent.click(screen.getByRole("radio", { name: "shadcn / Tailwind" }));
 
     expect(screen.queryByRole("button", { name: /Parse/i })).toBeNull();
@@ -231,7 +215,6 @@ describe("ThemeStudio — turn 4 modal", () => {
     );
     expect(screen.getByText("shadcn")).toBeInTheDocument();
     expect(screen.getByText(/roles mapped/)).toBeInTheDocument();
-    // Invented roles are named, not only counted.
     expect(screen.getByText(/roles? filled in for you/)).toBeInTheDocument();
     expect(screen.getAllByText("derived").length).toBeGreaterThan(0);
   });
@@ -263,7 +246,6 @@ describe("ThemeStudio — turn 4 modal", () => {
   it("swaps the left column for the Marketplace search under the VS Code source", () => {
     openStudio({ mode: "import" });
 
-    // VS Code defaults selected: you find that theme by name, not by file.
     expect(screen.getByRole("radio", { name: "VS Code" })).toHaveAttribute("aria-checked", "true");
     expect(
       screen.getByRole("textbox", { name: "Search the VS Code Marketplace" }),

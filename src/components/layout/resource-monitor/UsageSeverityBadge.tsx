@@ -5,7 +5,6 @@ interface UsageSeverityBadgeProps {
   severity: UsageSeverity;
 }
 
-/** A small colored dot shown next to rows under elevated/high resource use. */
 export function UsageSeverityBadge({ severity }: UsageSeverityBadgeProps) {
   if (severity === "normal") return null;
 

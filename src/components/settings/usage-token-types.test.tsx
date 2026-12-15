@@ -110,7 +110,6 @@ describe("modelTokenTypeRows", () => {
       ["cache_write", 1_000_000, 2],
       ["output", 1_000_000, 6],
     ]);
-    // 1.5M reads of 3M observed input.
     expect(rows[1].note).toBe("50% of all input");
     expect(rows[3].note).toBe("incl. 200K reasoning");
   });
@@ -129,17 +128,13 @@ describe("UsageTokenTypes", () => {
     expect(screen.getByText("uncached input")).toBeInTheDocument();
     expect(screen.getByText("cache read")).toBeInTheDocument();
     expect(screen.getByText("cache write")).toBeInTheDocument();
-    // 2M + 7.99M + 0.96M + 1.55M tokens; $20 + $5.19 + $12 + $57.23 + $5.58.
     expect(screen.getByText("12.5M")).toBeInTheDocument();
     expect(screen.getByText("$100.00")).toBeInTheDocument();
 
-    // 7.99M of 12.5M tokens, $5.19 of $100.
     expect(screen.getByText("7.99M · 64%")).toBeInTheDocument();
     expect(screen.getByText("$5.19 · 5.2%")).toBeInTheDocument();
-    // Output: a small share of the tokens, most of the bill.
     expect(screen.getByText("1.55M · 12%")).toBeInTheDocument();
     expect(screen.getByText("$57.23 · 57%")).toBeInTheDocument();
-    // Unsplit cost has no tokens to count.
     expect(screen.getByText("—")).toBeInTheDocument();
 
     expect(
@@ -164,7 +159,6 @@ describe("UsageTokenTypes", () => {
       />,
       { wrapper: TooltipProvider },
     );
-    // The cost total plus one dash per row.
     expect(screen.getAllByText("—")).toHaveLength(5);
     expect(screen.getByText("1.5M · 38%")).toBeInTheDocument();
     expect(screen.queryByText("share of all cost")).not.toBeInTheDocument();

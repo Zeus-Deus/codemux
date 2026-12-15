@@ -108,7 +108,6 @@ describe("IssueDetailPopover", () => {
     const popover = getPopover()!;
     expect(popover.textContent).toContain("Failed to load issue details");
 
-    // Retry
     mockGetGithubIssue.mockResolvedValue(FULL_ISSUE);
     const retryBtn = within(popover).getByText("Retry");
     fireEvent.click(retryBtn);

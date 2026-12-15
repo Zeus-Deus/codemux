@@ -6,11 +6,6 @@ import { COPY_FAILED_MESSAGE, copyToClipboard } from "@/lib/clipboard";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 
-/**
- * shadcn/ui Code Block (October 2026, radix-nova), on app tokens: a bordered
- * shell with a title row, a copy action and a mono body. For raw output and
- * JSON dumps; chat code keeps ChatCodeBlock and its highlighter.
- */
 function CodeBlock({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
@@ -65,8 +60,6 @@ function CodeBlockCopyButton({ value }: { value: string }) {
       aria-label={copied ? "Copied" : "Copy"}
       className="ms-auto -me-1.5 -my-1"
       onClick={() => {
-        // The shared helper covers the plain-HTTP remote client, where
-        // `navigator.clipboard` does not exist.
         void copyToClipboard(value).then((ok) => {
           if (ok) setCopied(true);
           else toast.error(COPY_FAILED_MESSAGE);

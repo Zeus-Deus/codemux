@@ -28,9 +28,6 @@ const catalog: SidebarDraftCatalog = {
   projectByWorkspaceId: new Map(),
 };
 
-/** Mirrors how the sidebar inbox wires the block: one frozen snapshot feeds
- *  both the rendered rows and the count behind the empty state
- *  placeholder, so every test also asserts they cannot disagree. */
 function DraftBlockHarness(props: { filterPath: string | null }) {
   const frozenActive = useFrozenActiveDraftRow(catalog, props.filterPath);
   const visibleCount = useVisibleSidebarDraftCount(
@@ -87,7 +84,6 @@ describe("SidebarDraftBlock", () => {
         .updateDraftInput(draft.draftId, "Investigate the flaky build");
     });
     expect(screen.queryByTestId("sidebar-draft-row")).not.toBeInTheDocument();
-    // The placeholder count must agree: no row means nothing to count.
     expect(expectCountMatchesRows()).toBe(0);
 
     act(() => {
@@ -211,9 +207,6 @@ describe("SidebarDraftBlock", () => {
         .updateDraftInput(draft.draftId, "Typing into a fresh draft");
     });
 
-    // Frozen-null: the block deliberately renders nothing, so the count must
-    // stay 0 or the inbox hides its empty state for a row
-    // that does not exist.
     expect(screen.queryByTestId("sidebar-draft-block")).not.toBeInTheDocument();
     expect(expectCountMatchesRows()).toBe(0);
   });
@@ -238,7 +231,6 @@ describe("SidebarDraftBlock", () => {
     );
     expect(expectCountMatchesRows()).toBe(1);
 
-    // Still frozen: edits after the recapture do not repaint the preview.
     act(() => {
       useChatDraftStore
         .getState()

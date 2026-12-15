@@ -11,14 +11,10 @@ import codexMark from "@/assets/preset-icons/codex.svg";
 
 export const CHATGPT_USAGE_URL = "https://chatgpt.com/settings/usage";
 
-/** Pending or connected: the flow has taken over and the connect button is
- *  replaced by a status card. */
 export function useChatGptConnectionActive(): boolean {
   return useChatGptStore((s) => s.status?.phase === "pending" || s.status?.phase === "connected");
 }
 
-/** The OpenAI mark drawn as a mask over the button's icon colour, so it
- *  matches the label on filled and outline buttons in any theme. */
 function ChatGptMark() {
   const mask = `url("${codexMark}") center / contain no-repeat`;
   return <span aria-hidden="true" className="size-3.75 shrink-0 bg-(--control-icon-color)" style={{ mask, WebkitMask: mask }} />;
@@ -41,8 +37,6 @@ export function ChatGptConnectButton({ variant = "default", className }: {
   );
 }
 
-/** "Finish in your browser" while pending, the account once connected,
- *  nothing otherwise. `onboarding` swaps the manage actions for a way in. */
 export function ChatGptConnectionCard({ onboarding = false }: { onboarding?: boolean }) {
   const status = useChatGptStore((s) => s.status);
   const busy = useChatGptStore((s) => s.busy);
@@ -74,17 +68,12 @@ export function ChatGptConnectionCard({ onboarding = false }: { onboarding?: boo
   return null;
 }
 
-/** The pending and connected states: a status block the person answers. */
 const CARD_CLASS = "flex w-full flex-col gap-3 rounded-lg border border-line-strong p-3.5 text-left";
 
-/** Whether the ChatGPT connection has an error to show. */
 function useChatGptHasError(): boolean {
   return useChatGptStore((s) => Boolean(s.error || s.status?.error || s.subscriptionError));
 }
 
-/** Connection errors, from starting sign-in through the browser flow
- *  failing or expiring, with a way to read the connection again. Nothing
- *  while there is no error. */
 export function ChatGptConnectionErrors() {
   const status = useChatGptStore((s) => s.status);
   const busy = useChatGptStore((s) => s.busy);
@@ -102,7 +91,6 @@ export function ChatGptConnectionErrors() {
   );
 }
 
-/** Saved connections, the Codex CLI requirement and connection errors. */
 export function ChatGptConnectionNotes() {
   const status = useChatGptStore((s) => s.status);
   const busy = useChatGptStore((s) => s.busy);

@@ -3,7 +3,6 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 
 import type { CommitSummary, PullRequestInfo } from "@/tauri/types";
 
-/** Every backend call the form makes, in the order it made them. */
 const calls = vi.hoisted(() => [] as string[]);
 const commits = vi.hoisted(() => ({ current: [] as CommitSummary[] }));
 const templates = vi.hoisted(() => ({ current: {} as Record<string, string> }));
@@ -132,7 +131,6 @@ describe("CreatePrForm", () => {
     expect(screen.getByTestId("create-pr-drafted-note")).toBeInTheDocument();
     expect(bodyField().value).toContain("- feat(chat): stream replies over one channel");
     expect(bodyField().value).toContain("Verification · npm run check");
-    // No template chip without a repository template.
     expect(screen.queryByTestId("create-pr-template")).not.toBeInTheDocument();
 
     fireEvent.change(titleField(), { target: { value: "My own words" } });
@@ -240,7 +238,6 @@ describe("CreatePrForm", () => {
     expect(titleField().value).toBe("My own words");
     expect(bodyField().value).toBe("Carefully written prose.");
 
-    // The primary is the retry — same button, same place.
     const submit = screen.getByTestId("create-pr-submit") as HTMLButtonElement;
     expect(submit).not.toBeDisabled();
     createResult.current = PR;
@@ -260,7 +257,6 @@ describe("CreatePrForm", () => {
     await screen.findByTestId("create-pr-template");
 
     fireEvent.click(screen.getByTestId("create-pr-write-with-agent"));
-    // Read-only while the agent writes, so nothing typed is overwritten.
     expect(await screen.findByTestId("create-pr-writing")).toBeInTheDocument();
     expect(bodyField().readOnly).toBe(true);
     answer({ title: "feat(chat): one channel", body: "Replies arrived whole." });
@@ -277,7 +273,6 @@ describe("CreatePrForm", () => {
       "gpt-mini",
     );
 
-    // Editing makes the words the author's again.
     fireEvent.change(bodyField(), { target: { value: "Mine now." } });
     expect(screen.queryByTestId("create-pr-drafted-note")).not.toBeInTheDocument();
   });

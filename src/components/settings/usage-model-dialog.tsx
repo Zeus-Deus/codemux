@@ -34,14 +34,11 @@ import {
 import type { UsageMetric } from "./usage-preferences";
 import { UsageTokenTypes, modelTokenTypeRows } from "./usage-token-types";
 
-/** Share of a model's input served from cache, or null without input.
- *  Cache writes count as misses: that input was processed in full. */
 export function cacheHitRate(model: FlatModelUsage): number | null {
   const input = model.input_tokens + model.cache_read_tokens + model.cache_write_tokens;
   return input === 0 ? null : model.cache_read_tokens / input;
 }
 
-/** Effective USD per million priced tokens, or null when none were priced. */
 export function costPerMillionTokens(model: FlatModelUsage): number | null {
   const priced = model.tokens - model.unpriced_tokens;
   return !model.priced || priced <= 0 ? null : (model.cost_usd / priced) * 1_000_000;
@@ -54,7 +51,6 @@ const RATE_FIELDS: { key: keyof PriceOverride; label: string }[] = [
   { key: "cache_write", label: "Cache write" },
 ];
 
-/** Where the model's cost figures come from, in a sentence. */
 function priceSource(model: FlatModelUsage): string {
   if (model.price_overridden) return "your price";
   if (model.provider_reported) return "the provider's reported cost";
@@ -64,11 +60,6 @@ function priceSource(model: FlatModelUsage): string {
 
 const CHART_HEIGHT_PX = 160;
 
-/**
- * One model's usage in the selected period, opened from the breakdown.
- * The trend and mixes are this model's own slice of the same aggregation
- * the page renders, so every figure here reconciles with the table row.
- */
 export function UsageModelDialog({
   model,
   buckets,
@@ -85,15 +76,12 @@ export function UsageModelDialog({
   onEditPrice: (model: FlatModelUsage) => void;
 }) {
   const [hovered, setHovered] = useState<number | null>(null);
-  // Unpriced cost is unknown, not zero, so its trend shows tokens.
   const chartMetric: UsageMetric = model.priced ? metric : "tokens";
   const hitRate = cacheHitRate(model);
   const perMillion = costPerMillionTokens(model);
   const stats = [
     { label: "Cost", value: model.priced ? formatMoney(model.cost_usd) : "Unpriced" },
     { label: "Tokens", value: formatTokens(model.tokens) },
-    // Blends input, output and cache rates, so it is an average, never
-    // the model's list price (that sits in the footer).
     perMillion === null ? null : { label: "Avg per 1M tokens", value: formatMoney(perMillion) },
     hitRate === null ? null : { label: "Input from cache", value: formatPercent(hitRate) },
     { label: "Sessions", value: model.session_count.toLocaleString() },
@@ -116,7 +104,6 @@ export function UsageModelDialog({
     () => buckets.map((b) => ({ label: b.label, subLabel: b.sub_label })),
     [buckets],
   );
-  // Stable, so the chart's memoised geometry survives hover re-renders.
   const format = useCallback(
     (v: number) => (chartMetric === "cost" ? formatMoney(v) : formatTokens(v)),
     [chartMetric],
@@ -127,8 +114,6 @@ export function UsageModelDialog({
       <DialogContent
         data-model-usage
         className="gap-6 sm:max-w-3xl"
-        // The first tabbable element is a term hint; focusing it on open
-        // would pop its tooltip unasked. The dialog takes focus as a whole.
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus();
@@ -173,8 +158,6 @@ export function UsageModelDialog({
           ariaLabel={`${model.model} ${chartMetric === "cost" ? "cost" : "tokens"} per bucket`}
         />
 
-        {/* An unpriced model's cost is unknown, not zero: its cost side
-            shows a dash and the tokens side carries the emphasis. */}
         <UsageTokenTypes rows={modelTokenTypeRows(model)} emphasis={chartMetric} compact />
 
         <DialogFooter className="items-center sm:justify-between">
@@ -210,8 +193,6 @@ function draftFrom(rates: PriceOverride | null | undefined): RateDraft {
   };
 }
 
-/** Parsed rates, or the first field that is not a non-negative number.
- *  Blank cache fields default to zero: many providers charge nothing extra. */
 export function parseRateDraft(
   draft: RateDraft,
 ): { ok: true; price: PriceOverride } | { ok: false; field: keyof PriceOverride } {
@@ -230,11 +211,6 @@ export function parseRateDraft(
   return { ok: true, price };
 }
 
-/**
- * Set, change, or remove one model's price (USD per million tokens). An
- * override wins over the built-in table and provider-reported costs, and
- * applies when usage is read, so removing it restores the original figures.
- */
 export function PriceEditorDialog({
   model,
   initialRates,
@@ -243,11 +219,9 @@ export function PriceEditorDialog({
   onClose,
   onSaved,
 }: {
-  /** `null` to let the user type the model id. */
   model: string | null;
   initialRates: PriceOverride | null;
   hasOverride: boolean;
-  /** Model ids seen in usage, offered as suggestions when typing one. */
   knownModels?: string[];
   onClose: () => void;
   onSaved: (overrides: Record<string, PriceOverride>) => void;
@@ -382,7 +356,6 @@ export function PriceEditorDialog({
   );
 }
 
-/** Every user price in one place, to review, edit, or remove. */
 export function ModelPricesDialog({
   overrides,
   onClose,

@@ -40,13 +40,9 @@ import type { RightPanelCorePane, RightPanelTab } from "@/stores/ui-store";
 
 export interface PaneMeta {
   id: RightPanelCorePane;
-  /** Tab label, and the label used in the `+` menu. */
   label: string;
   icon: LucideIcon;
-  /** One line, shown on the empty-panel picker card. Not in the `+` menu:
-   *  a menu row that already names the pane doesn't need a sentence. */
   description: string;
-  /** Availability-gated panes auto-open when their data arrives. */
   conditional?: boolean;
 }
 
@@ -123,7 +119,6 @@ export function paneMeta(id: RightPanelCorePane): PaneMeta | null {
   return BY_ID.get(id) ?? null;
 }
 
-/** Panes that only exist while their data does, in strip order. */
 export const CONDITIONAL_PANES: readonly RightPanelCorePane[] =
   PANE_REGISTRY.filter((meta) => meta.conditional).map((meta) => meta.id);
 
@@ -133,17 +128,14 @@ export function docPaneId(filePath: string): RightPanelTab {
   return `${DOC_PREFIX}${filePath}`;
 }
 
-/** Stable editor-store key for a file shown in a workspace's deck. */
 export function docEditorTabId(workspaceId: string, filePath: string): string {
   return `right-panel:${workspaceId}:${filePath}`;
 }
 
-/** The file path behind a `doc:` pane, or null for a core pane. */
 export function docPanePath(id: RightPanelTab): string | null {
   return id.startsWith(DOC_PREFIX) ? id.slice(DOC_PREFIX.length) : null;
 }
 
-/** Renderer ids retain their grammar; @ reserves the isolated installation namespace. */
 export function isPluginPane(id: string): id is `plugin:${string}:${string}` {
   return /^plugin:(?:[a-z0-9-]{1,64}|@[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}):[^:]+$/.test(id);
 }

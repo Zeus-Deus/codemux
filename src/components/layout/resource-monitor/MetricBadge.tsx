@@ -11,7 +11,6 @@ interface MetricBadgeProps {
   tooltip?: string;
 }
 
-/** One of the three header readouts (CPU / Memory / RAM Share). */
 export function MetricBadge({ label, value, tooltip }: MetricBadgeProps) {
   const content = (
     <div className="min-w-0">

@@ -39,8 +39,6 @@ describe("desktop sidebar toggle", () => {
     expect(wrapper.style.getPropertyValue("--sidebar-width")).toBe("350px")
   })
 
-  // Writing `--sidebar-width` on the wrapper restyles the whole app shell, so
-  // a drag frame cost tens of ms. Mid-drag only the gap and panel move.
   it("resizes only the sidebar boxes mid-drag, not the shared width variable", () => {
     runFramesNow()
     const { container } = render(
@@ -149,7 +147,6 @@ describe("desktop sidebar toggle", () => {
       </SidebarProvider>
     )
     const inner = container.querySelector('[data-slot="sidebar-inner"]')!
-    // First paint must not play the reveal.
     expect(inner).not.toHaveAttribute("data-toggled")
     fireEvent.click(screen.getByRole("button", { name: "Toggle Sidebar" }))
     expect(inner).toHaveAttribute("data-toggled", "true")
@@ -158,8 +155,6 @@ describe("desktop sidebar toggle", () => {
   })
 })
 
-// The rail used to be pointer-only: no focus, no value, no way back to the
-// default after an over-drag short of dragging precisely.
 describe("sidebar rail keyboard and reset", () => {
   function renderRail() {
     const { container } = render(
@@ -178,13 +173,11 @@ describe("sidebar rail keyboard and reset", () => {
     expect(rail).toHaveAttribute("aria-valuenow", "288")
     expect(rail).toHaveAttribute("aria-valuemin", "180")
     expect(rail).toHaveAttribute("aria-valuemax", "400")
-    // Arrow keys step; Shift steps further.
     fireEvent.keyDown(rail, { key: "ArrowRight" })
     expect(width()).toBe("304px")
     fireEvent.keyDown(rail, { key: "ArrowLeft", shiftKey: true })
     expect(width()).toBe("240px")
     expect(rail).toHaveAttribute("aria-valuenow", "240")
-    // Home and End jump to the bounds.
     fireEvent.keyDown(rail, { key: "End" })
     expect(width()).toBe("400px")
     fireEvent.keyDown(rail, { key: "Home" })

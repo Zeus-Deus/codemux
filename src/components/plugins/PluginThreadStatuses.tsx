@@ -26,7 +26,6 @@ import {
 import { pluginProjectIdOf, workspaceActiveThreadId } from "./workspace-context";
 
 let poller: PluginThreadStatusPoller | null = null;
-/** One poller for the app: the open chat is the only one asked. */
 function sharedPoller(): PluginThreadStatusPoller {
   poller ??= createPluginThreadStatusPoller({ invoke: platformInvoke, operationId: () => newPluginOperationId() });
   return poller;
@@ -35,17 +34,11 @@ function sharedPoller(): PluginThreadStatusPoller {
 const subscribe = (listener: () => void) => sharedPoller().subscribe(listener);
 const snapshot = () => sharedPoller().getSnapshot();
 
-/** The last answers for one chat; empty for any other. */
 export function pluginThreadStatusesFor(threadId: string | null): ReadonlyArray<PluginThreadStatusValue> {
   if (threadId === null) return [];
   return snapshot().filter((value) => value.threadId === threadId);
 }
 
-/**
- * Keeps the open chat's plugin statuses current: asks when the chat or the
- * plugins change, every interval while the window is in front, on focus, and
- * when a plugin says a shown status changed. Renders nothing.
- */
 export function PluginThreadStatusDriver() {
   const { catalogue } = usePlatformCatalogue();
   const workspace = useActiveWorkspace();
@@ -54,7 +47,6 @@ export function PluginThreadStatusDriver() {
   const entries = threadId === null ? [] : pluginThreadStatusEntries(pluginRunnableInstallations(catalogue));
   const target = threadId === null || workspace === null ? null : { threadId, projectId: pluginProjectIdOf(workspace) };
 
-  // Reconciling is cheap and idempotent, so it follows every render.
   useEffect(() => {
     sharedPoller().update({ target, entries, visible });
   });
@@ -64,7 +56,6 @@ export function PluginThreadStatusDriver() {
     return () => window.removeEventListener("focus", onFocus);
   }, []);
 
-  // A plugin that says a shown status changed is asked again now.
   const statusRevision = usePlatformPluginsStore((state) =>
     entries
       .map(({ installation, item }) =>
@@ -86,7 +77,6 @@ export function PluginThreadStatusDriver() {
   return null;
 }
 
-/** Subscribe/isVisible for `COMPOSER_STATUS_AREA`, so an empty slot drops its heading. */
 export const pluginThreadStatusSlotData = {
   subscribe,
   isVisible: ({ threadId }: { threadId: string | null }) => pluginThreadStatusesFor(threadId).length > 0,
@@ -153,10 +143,6 @@ function StatusChip({
   );
 }
 
-/**
- * Compact plugin statuses for a chat, e.g. "Realm live". Nothing renders
- * until a plugin reports one, and a failing plugin stays quiet.
- */
 export function PluginThreadStatusChips({
   workspaceId,
   threadId,
@@ -176,7 +162,6 @@ export function PluginThreadStatusChips({
   );
 }
 
-/** Test-only reset. */
 export function resetPluginThreadStatusesForTests(): void {
   poller?.dispose();
   poller = null;

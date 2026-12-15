@@ -37,7 +37,6 @@ describe("writePtyInput", () => {
     expect(writes.map((w) => w.data)).toEqual(["echo C", "ORE_4", "\r"]);
     writes[2].resolve();
     await settle();
-    // Idle again: the next input is sent at once.
     writePtyInput("s1", "x");
     expect(writes.map((w) => w.data)).toEqual(["echo C", "ORE_4", "\r", "x"]);
     writes[3].resolve();
@@ -54,7 +53,6 @@ describe("writePtyInput", () => {
     writePtyInput("b", "2");
     writePtyInput("a", "3");
     await settle();
-    // "a"'s first write failed; its queued input still goes out, in order.
     expect(writes.map((w) => `${w.session}:${w.data}`)).toEqual(["b:2", "a:3"]);
     expect(error).toHaveBeenCalledOnce();
     for (const w of writes) w.resolve();
@@ -63,8 +61,6 @@ describe("writePtyInput", () => {
   });
 
   it("sends each remote write at once instead of waiting for the previous reply", async () => {
-    // The remote connection and the server's ordered lane keep writes in
-    // order; waiting would add a network round trip to every key.
     remote.client = true;
     try {
       writePtyInput("r", "l");

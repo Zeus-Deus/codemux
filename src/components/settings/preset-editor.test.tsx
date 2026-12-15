@@ -4,9 +4,6 @@ import { render, screen, fireEvent } from "@testing-library/react";
 import { Input } from "@/components/ui/input";
 import { useState } from "react";
 
-// Verify that Input components without `disabled` are fully interactive.
-// This catches the bug where built-in preset inputs were disabled.
-
 function EditableInput({ initial, label }: { initial: string; label: string }) {
   const [value, setValue] = useState(initial);
   return (
@@ -74,18 +71,10 @@ describe("Preset editor inputs", () => {
     expect(input).toBeDisabled();
     expect(input.value).toBe("Original");
 
-    // fireEvent.change on a disabled input still fires in jsdom,
-    // but the real browser wouldn't allow it. The key assertion is
-    // that our preset inputs are NOT disabled.
   });
 
   it("built-in preset fields should NOT have disabled prop", () => {
-    // This test documents the expected behavior:
-    // All preset fields are editable, including built-in presets.
-    // Only the Delete button is restricted for built-ins.
 
-    // Render an input the way the preset editor does for built-ins
-    // (previously had disabled={preset.is_builtin}, now removed)
     render(<EditableInput initial="Claude Code" label="Builtin Name" />);
     const input = screen.getByLabelText("Builtin Name") as HTMLInputElement;
 

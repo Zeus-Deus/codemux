@@ -89,7 +89,6 @@ describe("preview.open", () => {
     expect(createBrowserPane).not.toHaveBeenCalled();
     expect(toast.info).toHaveBeenCalledTimes(1);
     const options = toast.info.mock.calls[0]![1] as { action: { onClick: () => void } };
-    // Clicked even after going back: an offer never splits a pane in a workspace.
     showWorkspace("ws-1");
     options.action.onClick();
     await vi.waitFor(() => expect(openExternalUrl).toHaveBeenCalledWith("https://example.com/report"));
@@ -128,7 +127,6 @@ describe("view.open offers for a side panel", () => {
   const openPanel = [{ type: "view.open" as const, viewId: "panel" }];
   const panelTab = `plugin:@${panelPlugin.installationId}:view.panel`;
 
-  /** ws-1 holds chats A (pane-a) and B (pane-b); `focused` is the one it shows. */
   function showTwoChats(focused: "pane-a" | "pane-b") {
     useAppStore.setState({
       appState: {
@@ -152,7 +150,6 @@ describe("view.open offers for a side panel", () => {
   }
   const fromChatA = () =>
     capturePluginTarget({ installation: panelPlugin, workspaceId: "ws-1", threadId: "thread-a", composer: true });
-  /** The offer toast's action, as the user clicks it later. */
   function acceptOffer() {
     const options = toast.info.mock.calls[toast.info.mock.calls.length - 1]![1] as { action: { onClick: () => void } };
     options.action.onClick();
@@ -161,7 +158,6 @@ describe("view.open offers for a side panel", () => {
   it("restores the captured chat after a same-workspace switch, and opens the panel only once it is shown", async () => {
     showTwoChats("pane-a");
     const captured = fromChatA();
-    // While the action runs, the user focuses chat B in the same workspace.
     showTwoChats("pane-b");
     let finishReveal: (ok: boolean) => void = () => {};
     openNotificationTarget.mockImplementationOnce(() => new Promise((resolve) => (finishReveal = resolve)));
@@ -195,7 +191,6 @@ describe("view.open offers for a side panel", () => {
     await vi.waitFor(() => expect(useUIStore.getState().rightPanelTabs["ws-1"]).toBe(panelTab));
     expect(useUIStore.getState().showSettings).toBe(false);
     expect(useUIStore.getState().showUsage).toBe(false);
-    // Still on the captured chat: nothing to restore.
     expect(openNotificationTarget).not.toHaveBeenCalled();
   });
 

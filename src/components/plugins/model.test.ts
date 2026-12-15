@@ -171,7 +171,6 @@ describe("sources, settings and failures", () => {
       ok: true,
       source: { kind: "git", url: "https://github.com/a/b.git", ref: "feature/x" },
     });
-    // A malformed escape is feedback, not a thrown submit.
     for (const malformed of ["https://example.com/repo.git#%", "https://example.com/repo.git#v1%E0%A4%A", "https://example.com/r#%zz"]) {
       expect(parsePluginSourceInput(malformed)).toEqual({ ok: false, message: "The ref after # has an invalid % escape." });
     }

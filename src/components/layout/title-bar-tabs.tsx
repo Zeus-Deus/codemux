@@ -56,8 +56,6 @@ import { leafPaneIds } from "@/lib/pane-navigation";
 
 type AgentChatPaneNode = Extract<PaneNodeSnapshot, { kind: "agent_chat" }>;
 
-// Stable empty ref so the pane_statuses selector doesn't return a fresh
-// object every render (which would loop useSyncExternalStore).
 const EMPTY_PANE_STATUSES: Record<string, PaneStatus> = {};
 
 const tabKindIcon: Record<TabKind, React.ReactNode> = {
@@ -78,15 +76,6 @@ function tabIcon(tab: TabSnapshot, chatPane: AgentChatPaneNode | null): React.Re
   return tabKindIcon[tab.kind];
 }
 
-// Only the active tab wears a fill. Inactive tabs are bare labels at rest and
-// pick up the soft fill on approach, so a strip of tabs reads as one row of
-// labels with one thing chosen rather than a row of boxes.
-//
-// The leading slot is the tab's close button: it shows the tab's provider
-// logo or kind icon, which turns into the × on hover or keyboard focus (and
-// stays a × on touch, where there is no hover). Same footprint either way, so
-// the tab never changes size. The button is a 24px target around the glyph:
-// `pl-1` plus its inset puts the icon 10px in, matching `pr-2.5`.
 const PILL_BASE = cn(
   "group/tab flex h-7 shrink-0 items-center gap-1 pl-1 pr-2.5 text-label transition-colors duration-100",
   BAND_CONTROL_RADIUS,
@@ -94,9 +83,6 @@ const PILL_BASE = cn(
 const PILL_ACTIVE = cn(BAND_ACTIVE_FILL, "text-foreground font-semibold");
 const PILL_INACTIVE =
   "font-medium text-muted-foreground hover:bg-sel hover:text-foreground";
-// `order-first`: drawn leading but kept after the label in the DOM, so the
-// label stays the tab's first stop for Tab and for the rename input's
-// refocus, which lands on the pill's first button.
 const CLOSE_BTN =
   "group/close order-first -mr-1 flex size-6 shrink-0 items-center justify-center rounded-sm transition-colors duration-100 hover:bg-sel hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring";
 const CLOSE_ICON =
@@ -104,12 +90,6 @@ const CLOSE_ICON =
 const CLOSE_X =
   "hidden size-3 group-hover/tab:block group-focus-visible/close:block pointer-coarse:block";
 
-/**
- * A tab's label. The selected tab is set in a heavier weight; an invisible,
- * zero-height heavy copy (a pseudo-element, so it is not read or matched as
- * text) reserves that width at all times, so selecting a tab only repaints
- * it and nothing to its right shifts.
- */
 function TabLabel({ title }: { title: string }) {
   return (
     <span
@@ -121,14 +101,12 @@ function TabLabel({ title }: { title: string }) {
   );
 }
 
-/** The pill's leading control: the tab's kind icon, a × on reveal. */
 function TabCloseButton({
   icon,
   title,
   onClose,
 }: {
   icon: React.ReactNode;
-  /** Names the tab, so a screen reader's button list tells closes apart. */
   title: string;
   onClose: (e: React.MouseEvent) => void;
 }) {
@@ -151,10 +129,8 @@ interface TitleBarTabsProps {
   workspace: WorkspaceSnapshot;
 }
 
-/** Width of the edge fade that marks tabs scrolled out of view. */
 const EDGE_FADE_PX = 16;
 
-/** Which ends of a horizontal scroller have content hidden past them. */
 function useOverflowEdges(scroller: HTMLElement | null, contentKey: string) {
   const [edges, setEdges] = useState({ start: false, end: false });
   useEffect(() => {
@@ -172,9 +148,6 @@ function useOverflowEdges(scroller: HTMLElement | null, contentKey: string) {
     const observer =
       typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
     observer?.observe(scroller);
-    // Once the island runs out of band width the scroller's own box stops
-    // changing, so a pill growing or shrinking (a rename, the active chat
-    // tab gaining its chevron) is only seen through the pills themselves.
     for (const pill of Array.from(scroller.children)) observer?.observe(pill);
     return () => {
       scroller.removeEventListener("scroll", update);
@@ -184,9 +157,6 @@ function useOverflowEdges(scroller: HTMLElement | null, contentKey: string) {
   return edges;
 }
 
-/** Re-reveals the active pill whenever the strip changes width. Activation
- *  alone is not enough: a panel or sidebar growing, or the window shrinking,
- *  narrows the strip after the fact and can push the selected tab out. */
 function useKeepActiveTabInView(
   scroller: HTMLElement | null,
   activeTabId: string | null,
@@ -214,22 +184,11 @@ function edgeFadeMask(start: boolean, end: boolean): string | undefined {
   return `linear-gradient(to right, ${from}, ${to})`;
 }
 
-/**
- * Workspace tabs merged into the title bar for GUI chrome. Each tab is a
- * compact pill; the active chat tab grows a chevron that opens the shared
- * session-history dropdown. Live subagent status no longer rides an
- * inline pill here — it lives in the `ComposerStrip` docked above
- * the composer. Tabs stay backend-owned — activation/close/reorder/rename go
- * through the existing commands, and the right-click menu, middle-click close
- * and inline rename are shared with the legacy `TabBar`. Reorder is a pointer-driven drag (see
- * `@/lib/tab-reorder`) rather than the legacy TabBar's HTML5 DnD.
- */
 export function TitleBarTabs({ workspace }: TitleBarTabsProps) {
   const paneStatuses = useAppStore(
     (s) => s.appState?.pane_statuses ?? EMPTY_PANE_STATUSES,
   );
 
-  // Per-tab status = highest-priority status across the tab's panes.
   const tabStatusMap = new Map<string, ActivePaneStatus>();
   for (const tab of workspace.tabs) {
     if (!tab.surface_id) continue;
@@ -245,9 +204,6 @@ export function TitleBarTabs({ workspace }: TitleBarTabsProps) {
     if (highest) tabStatusMap.set(tab.tab_id, highest);
   }
 
-  // Tabs stay backend-owned, so a drop hands the new order to the reorder
-  // command rather than a store. Shared with the right panel's pane deck —
-  // see `@/lib/tab-reorder`.
   const tabIds = workspace.tabs.map((t) => t.tab_id);
   const commitReorder = useCallback(
     (ids: string[]) => {
@@ -265,8 +221,6 @@ export function TitleBarTabs({ workspace }: TitleBarTabsProps) {
   // Attached natively so the gesture can be consumed rather than also
   // scrolling an ancestor. See `@/lib/wheel`.
   const attachWheelScroll = useHorizontalWheelScroll<HTMLDivElement>();
-  // The scroller is also the reorder hook's measurement container, so both
-  // consumers are fed from one ref callback.
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   const setScrollerNode = useCallback(
     (node: HTMLDivElement | null) => {
@@ -276,8 +230,6 @@ export function TitleBarTabs({ workspace }: TitleBarTabsProps) {
     },
     [attachWheelScroll, containerRef],
   );
-  // The strip hides its scrollbar, so a fade on whichever edge has tabs
-  // past it is the only hint that more tabs exist.
   const edges = useOverflowEdges(scroller, tabIds.join("\n"));
   const mask = edgeFadeMask(edges.start, edges.end);
   useKeepActiveTabInView(scroller, workspace.active_tab_id);
@@ -285,8 +237,6 @@ export function TitleBarTabs({ workspace }: TitleBarTabsProps) {
   return (
     <div
       ref={setScrollerNode}
-      // `scroll-px-4` matches EDGE_FADE_PX so a pill scrolled into view
-      // stops clear of the fade instead of losing its close button to it.
       className="no-scrollbar relative flex min-w-0 scroll-px-4 items-center gap-0.5 overflow-x-auto"
       data-testid="titlebar-tabs-scroll"
       data-overflow-start={edges.start ? "" : undefined}
@@ -340,8 +290,6 @@ export function TitleBarTabs({ workspace }: TitleBarTabsProps) {
   );
 }
 
-/** Keeps the selected pill visible when it is activated from outside the
- *  strip (Ctrl+1..9, the palette) while it sits past the clipped edge. */
 function useScrollIntoViewWhenActive(isActive: boolean) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -420,9 +368,6 @@ function TitleBarTab({
             <TabLabel title={tab.title} />
             {tab.kind === "editor" && <EditorDirtyDot tabId={tab.tab_id} />}
             {status && <StatusIndicator status={status} size="sm" />}
-            {/* An inactive chat tab keeps the active one's chevron slot,
-                unseen, so switching tabs only repaints: no pill changes
-                width and nothing to its right shifts. */}
             {chatPane && <ChevronDown className="invisible size-3 shrink-0" aria-hidden />}
           </button>
         )}
@@ -436,11 +381,6 @@ function TitleBarTab({
   );
 }
 
-/**
- * The chat's session history: past sessions of this pane's project, a new
- * chat, and the fork actions. `trigger` renders the control that opens it,
- * given whether it is open.
- */
 function ChatHistoryMenu({
   workspace,
   pane,
@@ -526,8 +466,6 @@ function ActiveChatTab({
     close();
   };
 
-  // Rename is reached from the context menu only: a click on the label
-  // already opens the session-history dropdown.
   return (
     <TabContextMenu
       workspace={workspace}
@@ -576,13 +514,6 @@ function ActiveChatTab({
   );
 }
 
-/**
- * The window's heading: the project, quietly, then the workspace title.
- *
- * A workspace with one tab shows no tab strip, so the heading carries what
- * that lone tab offered: its label, right-click menu and, for a chat, the
- * session-history chevron beside the title.
- */
 export function TitleBarHeading({
   workspace,
   projectName,

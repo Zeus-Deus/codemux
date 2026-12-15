@@ -40,8 +40,6 @@ function ContextMenuSub({
 
 function ContextMenuContent({
   className,
-  // Keeps a menu off the screen edge when collision handling has to flip or
-  // shift it: flush against the edge reads as clipped even when it isn't.
   collisionPadding = 8,
   ...props
 }: React.ComponentProps<typeof ContextMenuPrimitive.Content> & {

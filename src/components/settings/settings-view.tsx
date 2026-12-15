@@ -194,11 +194,7 @@ import { SettingsFooterPin } from "./settings-footer-pin";
  *  windows simply behave as before, and capped rather than fluid so an
  *  ultrawide monitor doesn't stretch the bars into abstraction. */
 const WIDE_SECTIONS: ReadonlySet<Section> = new Set<Section>(["usage"]);
-/** Sections laid out as a list beside a detail panel: wider than the
- *  reading measure so both columns fit, narrower than the dashboard. */
 const SPLIT_SECTIONS: ReadonlySet<Section> = new Set<Section>(["providers"]);
-/** Stacked pages with rows marked as this-device-only, which explain the
- *  mark once under the page description. */
 const DEVICE_SCOPED_PAGES: ReadonlySet<string> = new Set(["agents", "workspaces", "tools", "git"]);
 
 import { KeybindEditor } from "./keybind-editor";
@@ -236,8 +232,6 @@ import { Eyebrow } from "@/components/ui/eyebrow";
 import { useShortcutLabel } from "@/components/ui/menu-chrome";
 
 
-/** Section break — adds breathing room between subsections inside a
- *  single settings page. First subsection gets no extra top margin. */
 function SectionGroup({
   children,
   className,
@@ -250,10 +244,6 @@ function SectionGroup({
   );
 }
 
-/** Form field with label + helper + content. Used by any section
- *  that has free-form inputs (textareas, multi-input forms). Keeps
- *  label/helper rhythm identical across Projects, Git AI agent
- *  pickers, Hosts add-form, etc. */
 function FormField({
   label,
   helper,
@@ -266,7 +256,6 @@ function FormField({
   label: string;
   helper?: React.ReactNode;
   caption?: React.ReactNode;
-  /** Right of the label: a save confirmation or similar. */
   status?: React.ReactNode;
   htmlFor?: string;
   children: React.ReactNode;
@@ -330,9 +319,6 @@ function SettingsNavItem({ icon: Icon, label, active, onClick }: {
   );
 }
 
-/** The seam on the nav's right edge. Dragging it, or arrow keys while it is
- *  focused, resizes the nav — and with it the app sidebar, which shares the
- *  width. A double click restores the default. */
 function SettingsNavResizer({
   navRef,
   width,
@@ -351,8 +337,6 @@ function SettingsNavResizer({
     const left = nav.getBoundingClientRect().left;
     let next = width;
     let frame = 0;
-    // Track the cursor on the element itself and commit once on release, so
-    // a drag re-renders Settings once rather than on every move.
     const onMove = (ev: PointerEvent) => {
       next = clampSidebarWidth(Math.round(ev.clientX - left));
       cancelAnimationFrame(frame);
@@ -398,8 +382,6 @@ function SettingsNavResizer({
   );
 }
 
-/** The sections of a stacked page, listed under its nav row. The section
- *  being read is marked; choosing one scrolls to it. */
 function OnThisPage({
   sections,
   current,
@@ -431,9 +413,6 @@ function OnThisPage({
   );
 }
 
-/** Synced text setting that writes once per edit (blur or Enter) rather than
- *  per keystroke, so other devices never see a half-typed branch name. An
- *  empty value is refused and the saved one comes back. */
 function BaseBranchInput({ value, onCommit }: { value: string; onCommit: (v: string) => void }) {
   const [draft, setDraft] = useState(value);
   useEffect(() => setDraft(value), [value]);
@@ -450,7 +429,6 @@ function BaseBranchInput({ value, onCommit }: { value: string; onCommit: (v: str
   return (
     <Input
       aria-label="Default base branch"
-      // Flags a blank draft while typing; leaving the field restores the saved branch.
       aria-invalid={empty || undefined}
       title={empty ? "A base branch is required" : undefined}
       value={draft}
@@ -459,7 +437,6 @@ function BaseBranchInput({ value, onCommit }: { value: string; onCommit: (v: str
       onKeyDown={(e) => {
         if (e.key === "Enter") e.currentTarget.blur();
         else if (e.key === "Escape" && draft !== value) {
-          // Escape discards the unsaved edit.
           e.preventDefault();
           setDraft(value);
         }
@@ -470,8 +447,6 @@ function BaseBranchInput({ value, onCommit }: { value: string; onCommit: (v: str
   );
 }
 
-/** Slider whose value reads live beside it while dragging but persists only
- *  when the drag ends — one synced write instead of one per tick. */
 function CommitSlider({
   value,
   format,
@@ -509,10 +484,6 @@ function CommitSlider({
   );
 }
 
-/** Options for the default agent-browser viewport. "default" maps to
- *  null (built-in 1280×800 baseline); other values are `WxH` spec
- *  strings stored verbatim in `browser.default_viewport` and consumed
- *  by the Rust side (fresh-daemon apply + `viewport reset` target). */
 const DEFAULT_VIEWPORT_OPTIONS = [
   { value: "default", label: "Default (1280×800)" },
   { value: "1920x1080", label: "Full HD (1920×1080)" },
@@ -608,9 +579,6 @@ function BrowserSection() {
                   {o.label}
                 </SelectItem>
               ))}
-              {/* A custom value set elsewhere (CLI, another device) that
-                  isn't one of the canned options still renders instead of
-                  showing an empty trigger. */}
               {defaultViewport !== null &&
                 !DEFAULT_VIEWPORT_OPTIONS.some((o) => o.value === defaultViewport) && (
                   <SelectItem value={defaultViewport}>{defaultViewport}</SelectItem>
@@ -679,20 +647,15 @@ function BrowserSection() {
 const LAUNCH_FIELD_TRIGGER =
   "h-8 w-full justify-between rounded-md border border-line-strong bg-popover px-2.5 text-body-sm font-normal text-foreground hover:bg-sel";
 
-/** Wrap a string as a double-quoted shell argument. */
 function quotePrompt(value: string): string {
   return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 }
 
-/** Assemble a structured preset's launchable command: base agent command +
- *  the prompt as a trailing positional. Model/reasoning are NOT baked in —
- *  they ride in `model_selection` and are applied at launch. */
 function structuredCommandFor(agentCommand: string, prompt: string): string {
   const p = prompt.trim();
   return p ? `${agentCommand} ${quotePrompt(p)}` : agentCommand;
 }
 
-/** Report a failed write the user would otherwise never hear about. */
 function reportFailure(message: string) {
   return (error: unknown) => {
     console.error(`[settings] ${message}:`, error);
@@ -700,7 +663,6 @@ function reportFailure(message: string) {
   };
 }
 
-/** Deleting a custom preset cannot be undone, from the list or the editor. */
 function confirmPresetDelete(
   confirm: ReturnType<typeof useConfirm>["confirm"],
   name: string,
@@ -715,8 +677,6 @@ function confirmPresetDelete(
 
 type ProjectField = "includes" | "setup" | "teardown" | "run";
 
-/** Shape the Projects form into what `setProjectScripts` stores: one entry
- *  per non-blank line. */
 function projectScriptsFrom(
   setup: string,
   teardown: string,
@@ -733,7 +693,6 @@ function projectScriptsFrom(
   };
 }
 
-/** A brief "Saved" beside a Projects field after its blur-save lands. */
 function SavedNote({ visible }: { visible: boolean }) {
   return (
     <span
@@ -788,17 +747,12 @@ function PresetEditorSheet({
   preset: TerminalPreset | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** Builtin CLI agents shown in the Agent dropdown (id, command, icon). */
   agentOptions: TerminalPreset[];
-  /** When true, this is an unsaved new preset — nothing is persisted until
-   *  the user presses "Create preset". Edits stay local; auto-save is off. */
   isDraft?: boolean;
   onCreate: (payload: Parameters<typeof createPreset>[0]) => Promise<void>;
 }) {
   const mobile = useMobileLayout();
   const [creating, setCreating] = useState(false);
-  // Capability stores — shared with the New Workspace launch picker, so a
-  // preset picks models from the exact same live-harvested source.
   const claudeCaps = useProviderCapabilities((s) => s.claude);
   const codexCaps = useProviderCapabilities((s) => s.codex);
   const opencodeCaps = useProviderCapabilities((s) => s.opencode);
@@ -812,7 +766,6 @@ function PresetEditorSheet({
   const [pinned, setPinned] = useState(true);
   const [autoRunOnWorkspace, setAutoRunOnWorkspace] = useState(false);
   const [autoRunOnNewTab, setAutoRunOnNewTab] = useState(false);
-  // Structured ("agent launcher") state.
   const [structured, setStructured] = useState(false);
   const [agentCommand, setAgentCommand] = useState("");
   const [modelSelection, setModelSelection] = useState<ModelSelection>({
@@ -823,7 +776,6 @@ function PresetEditorSheet({
   const [prompt, setPrompt] = useState("");
   const { confirm, dialog: confirmDialog } = useConfirm();
 
-  // Sync when preset changes
   useEffect(() => {
     if (!preset) return;
     setName(preset.name);
@@ -842,7 +794,6 @@ function PresetEditorSheet({
     setPrompt(lc?.prompt ?? "");
   }, [preset]);
 
-  // ── Launch model/reasoning sourcing (mirrors new-workspace-dialog) ──
   const launchFamily = detectLaunchFamily(agentCommand);
   const launchProviderKind = launchFamily ? familyToProviderKind(launchFamily) : null;
   const launchCapabilitiesLoaded = useProviderCapabilities((state) =>
@@ -905,9 +856,6 @@ function PresetEditorSheet({
       ? modelSelection.context
       : null;
 
-  // Preset editing is explicit provider intent. Keep a persisted catalog on
-  // screen while its first live refresh for this renderer runs in the
-  // background, including when the cached slot is already non-null.
   useEffect(() => {
     if (!open || !launchProviderKind) return;
     void refreshProviderCapabilitiesForIntent(launchProviderKind);
@@ -915,17 +863,11 @@ function PresetEditorSheet({
 
   if (!preset) return null;
 
-  // The agent dropdown selection + icon, derived from the base command.
   const selectedAgentId =
     agentOptions.find((a) => a.commands[0] === agentCommand)?.id ?? "";
   const agentIcon =
     agentOptions.find((a) => a.id === selectedAgentId)?.icon ?? preset.icon;
 
-  // Unified save (no-op for drafts). Immediate handlers (pickers/selects
-  // fire before React state settles) pass explicit overrides. Structured
-  // presets store the assembled command + launch_config; raw presets store
-  // the literal commands. Fields not passed are left untouched on the Rust
-  // side, so e.g. the auto-run toggles never wipe launch_config.
   const save = (over?: Partial<{
     launchMode: LaunchMode;
     agentCommand: string;
@@ -979,8 +921,6 @@ function PresetEditorSheet({
     const opt = agentOptions.find((a) => a.id === agentId);
     if (!opt) return;
     const ac = opt.commands[0] ?? "";
-    // Model/reasoning are agent-specific — reset them when the agent
-    // changes; the user's prompt is preserved.
     const ms: ModelSelection = { model: null, reasoning: null, context: null };
     setAgentCommand(ac);
     setModelSelection(ms);
@@ -988,8 +928,6 @@ function PresetEditorSheet({
   };
 
   const handleModelChange = (model: string | null) => {
-    // Picking "Default" (null) clears reasoning/context too — they are
-    // attributes of a concrete model.
     const ms: ModelSelection =
       model === null
         ? { model: null, reasoning: null, context: null }
@@ -1010,7 +948,6 @@ function PresetEditorSheet({
     save({ modelSelection: ms });
   };
 
-  // Switch between the structured "agent launcher" and raw command editors.
   const handleModeChange = (mode: string) => {
     if (mode === "structured" && !structured) {
       const opt =
@@ -1059,8 +996,6 @@ function PresetEditorSheet({
     onOpenChange(false);
   };
 
-  // Text fields save on blur, but Escape or Done can close the sheet while one
-  // still has focus, and the unmount never blurs it. Flush those edits first.
   const textEdited =
     name !== preset.name ||
     description !== (preset.description ?? "") ||
@@ -1095,8 +1030,6 @@ function PresetEditorSheet({
     setPresetPinned(preset.id, checked).catch(reportFailure("Couldn't pin the preset"));
   };
 
-  // Snapshot of local editor state shaped for `createPreset` — used when a
-  // draft is confirmed.
   const buildCreatePayload = (): Parameters<typeof createPreset>[0] => {
     if (structured) {
       const cmd = structuredCommandFor(agentCommand, prompt);
@@ -1159,7 +1092,6 @@ function PresetEditorSheet({
   return (
     <Sheet open={open} onOpenChange={handleOpenChange}>
       <PresetSheetContent onDismiss={() => void handleOpenChange(false)}>
-        {/* Header */}
         <SheetHeader className="px-5 pt-5 pb-3">
           <SheetTitle className="flex items-center gap-2 text-body">
             <PresetIcon icon={agentIcon} className="size-4 shrink-0" />
@@ -1170,7 +1102,6 @@ function PresetEditorSheet({
           </SheetDescription>
         </SheetHeader>
 
-        {/* Scrollable content */}
         <div
           data-mobile-unsaved={mobile && draftEdited ? "" : undefined}
           className="flex-1 space-y-5 overflow-y-auto px-5 py-3"
@@ -1181,7 +1112,6 @@ function PresetEditorSheet({
             }
           }}
         >
-          {/* Name */}
           <div className="space-y-2">
             <label className="text-body-sm font-medium text-foreground">Name</label>
             <Input
@@ -1193,7 +1123,6 @@ function PresetEditorSheet({
             />
           </div>
 
-          {/* Description */}
           <div className="space-y-2">
             <label className="text-body-sm font-medium text-foreground">Description</label>
             <Input
@@ -1205,7 +1134,6 @@ function PresetEditorSheet({
             />
           </div>
 
-          {/* Type — agent launcher vs raw command */}
           <div className="space-y-2">
             <label className="text-body-sm font-medium text-foreground">Type</label>
             <Select value={structured ? "structured" : "raw"} onValueChange={handleModeChange}>
@@ -1226,7 +1154,6 @@ function PresetEditorSheet({
 
           {structured ? (
             <div className="space-y-5">
-              {/* Agent */}
               <div className="space-y-2">
                 <label className="text-body-sm font-medium text-foreground">Agent</label>
                 <Select value={selectedAgentId} onValueChange={handleAgentChange}>
@@ -1246,13 +1173,6 @@ function PresetEditorSheet({
                 </Select>
               </div>
 
-              {/* Model + reasoning — the same capability-driven pickers the
-                  New Workspace dialog uses, but styled as full-width form
-                  fields (via triggerClassName) to match the Select fields in
-                  this editor instead of the composer's rounded-full pills.
-                  Shown only for agents Codemux can inject a model flag for
-                  (Claude/Codex/OpenCode/Gemini); applied at launch via
-                  apply_model_selection. */}
               {launchFamily ? (
                 <>
                   <div className="space-y-2">
@@ -1300,7 +1220,6 @@ function PresetEditorSheet({
                 </div>
               )}
 
-              {/* Prompt */}
               <div className="space-y-2">
                 <label className="text-body-sm font-medium text-foreground">Prompt</label>
                 <Textarea
@@ -1317,7 +1236,6 @@ function PresetEditorSheet({
               </div>
             </div>
           ) : (
-            /* Raw commands */
             <div className="space-y-2">
               <label className="text-body-sm font-medium text-foreground">Commands</label>
               <div className="flex flex-col gap-1.5">
@@ -1360,11 +1278,9 @@ function PresetEditorSheet({
             </div>
           )}
 
-          {/* Advanced section */}
           <div className="space-y-5 pt-3">
             <Eyebrow>Advanced</Eyebrow>
 
-            {/* Launch Mode */}
             <div className="space-y-2">
               <label className="text-body-sm font-medium text-foreground">Launch mode</label>
               <Select
@@ -1384,8 +1300,6 @@ function PresetEditorSheet({
               </Select>
             </div>
 
-            {/* Auto-run — hidden for unsaved drafts (applies to an existing
-                preset; configurable after the preset is created). */}
             {!isDraft && (
             <div className="space-y-3">
               <label className="text-body-sm font-medium text-foreground">Auto-run</label>
@@ -1428,7 +1342,6 @@ function PresetEditorSheet({
             </div>
             )}
 
-            {/* Pinned */}
             <div className="flex items-center justify-between">
               <div className="space-y-0.5">
                 <p className="text-body-sm font-medium text-foreground">Show in preset bar</p>
@@ -1441,7 +1354,6 @@ function PresetEditorSheet({
           </div>
         </div>
 
-        {/* Footer */}
         <SheetFooter className="px-5 pt-3 pb-5 sm:flex-row sm:items-center sm:justify-between">
           {isDraft ? (
             <Button variant="ghost" size="sm" disabled={creating} onClick={() => void handleOpenChange(false)}>
@@ -1472,16 +1384,9 @@ function PresetEditorSheet({
   );
 }
 
-/** Commit-message agent row. With no override stored, commit messages run on
- *  whatever the Utility agent resolves to *at generation time*, so the picker
- *  only displays that resolution — writing it into the override keys would
- *  freeze today's automatic pick forever. Picking a model here is the
- *  deliberate override; "Use default" clears it again. */
 function AiCommitMessageAgentRow({ disabled }: { disabled: boolean }) {
   const config = useAppStore((s) => s.appState?.config);
   const storeSet = useSettingsStore((s) => s.set);
-  // Subscribed purely so the displayed fallback re-resolves when the Utility
-  // agent setting or a provider's model catalog changes.
   const settings = useSettingsStore((s) => s.settings);
   const capabilities = useProviderCapabilities();
   const utility = useMemo(
@@ -1501,11 +1406,6 @@ function AiCommitMessageAgentRow({ disabled }: { disabled: boolean }) {
   return (
     <div className="flex items-center gap-2">
       <MultiProviderModelPicker
-        // `generate_commit_message` dispatches through
-        // `build_resolver_argv`, whose only arms are claude / codex /
-        // opencode — an unrecognized CLI silently falls through to the
-        // claude arm and would run the claude binary with another
-        // provider's model slug.
         allowedProviders={NON_INTERACTIVE_CLI_PROVIDERS}
         provider={provider}
         model={model}
@@ -1543,10 +1443,7 @@ function AiCommitMessageAgentRow({ disabled }: { disabled: boolean }) {
   );
 }
 
-/** How far below the top of the content a section's heading counts as the
- *  one being read. */
 const SECTION_SPY_OFFSET = 120;
-/** Room left above a section heading scrolled to the top. */
 const SECTION_SCROLL_MARGIN = 24;
 
 function viewportOf(scrollArea: HTMLElement | null): HTMLElement | null {
@@ -1617,12 +1514,8 @@ export function SettingsView() {
     return st?.workspaces.find((w) => w.workspace_id === selectActiveWorkspaceId(s));
   });
   const projectRoot = activeWorkspace?.project_root ?? null;
-  // MCP lists the folder chat sessions prime, which for a worktree is the
-  // worktree itself, so its project servers show up here to approve.
   const mcpRoot =
     (activeWorkspace && !activeWorkspace.host_id && activeWorkspace.cwd) || projectRoot;
-  // Projects edits any known project, defaulting to the active one, so a
-  // Settings visit from Home or another project still has a target.
   const workspaces = useAppStore((s) => s.appState?.workspaces);
   const knownProjects = useMemo(
     () =>
@@ -1644,7 +1537,6 @@ export function SettingsView() {
 
   const enableAgentChat = useFeatureFlags((s) => s.enableAgentChat);
   const pages = useMemo(() => buildSettingsPages(enableAgentChat), [enableAgentChat]);
-  // Plugin settings pages get their own nav rows, absent without any.
   const pluginSettingsPages = usePluginSettingsPages();
   const pluginRecords = usePluginsStore((s) => s.records);
   const pluginNavItems = useMemo(
@@ -1656,20 +1548,13 @@ export function SettingsView() {
     [pluginSettingsPages, pluginRecords, remote],
   );
   const settingsNavigationVersion = useUIStore((s) => s.settingsNavigationVersion);
-  // The open page: a SettingsPageId, `plugin:<id>`, or — for a section the
-  // flags hide — that section's id, which matches no page and shows the
-  // unavailable notice.
   const pageIdFor = useCallback(
     (section: string) => settingsPageFor(section, enableAgentChat)?.id ?? section,
     [enableAgentChat],
   );
   const [activePage, setActivePage] = useState<string>(() => pageIdFor(settingsSection ?? "account"));
-  // Search and links name a section; its page opens scrolled to it, and to
-  // `anchor` (a row label) within it when given.
   const contentRef = useRef<HTMLDivElement>(null);
   const [revealRequest, setRevealRequest] = useState<{ section: string; anchor: string | null } | null>(null);
-  // Takes any id a caller may hold: a hidden section opens the unavailable
-  // notice, and `plugin:<id>` opens that plugin's page.
   const openSection = useCallback(
     (section: string, anchor: string | null = null) => {
       setActivePage(pageIdFor(section));
@@ -1677,7 +1562,6 @@ export function SettingsView() {
     },
     [pageIdFor],
   );
-  // Honor repeated requests too, even after local navigation within Settings.
   useEffect(() => {
     if (settingsSection !== null) openSection(settingsSection);
   }, [settingsSection, settingsNavigationVersion, openSection]);
@@ -1687,8 +1571,6 @@ export function SettingsView() {
   const pageSections = useMemo(() => page?.sections.map((item) => item.id) ?? [], [page]);
   const contentScrollRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    // Repeated Settings requests should scroll to the top while preserving
-    // local editor state, including unsaved preset fields in the sheet.
     const viewport = viewportOf(contentScrollRef.current);
     if (viewport) {
       viewport.scrollTop = 0;
@@ -1696,11 +1578,7 @@ export function SettingsView() {
     }
   }, [activePage, settingsNavigationVersion]);
 
-  // The section in view, for the "On this page" list and the footer pin.
   const [currentSection, setCurrentSection] = useState<Section | null>(null);
-  // A jump marks its target even where the scroll lands it lower than a
-  // reader's position would (a row centred by search, a short last
-  // section), until the reader scrolls on their own.
   const heldSection = useRef<Section | null>(null);
   const holdSection = useCallback((section: Section) => {
     heldSection.current = section;
@@ -1720,7 +1598,6 @@ export function SettingsView() {
       if (heldSection.current) return;
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
-        // A jump may have landed between the scroll and this frame.
         if (heldSection.current) return;
         const top = viewport.getBoundingClientRect().top;
         let current = pageSections[0];
@@ -1728,15 +1605,12 @@ export function SettingsView() {
           const el = viewport.querySelector(`[data-settings-section="${id}"]`);
           if (el && el.getBoundingClientRect().top - top <= SECTION_SPY_OFFSET) current = id;
         }
-        // The last sections may be too short to reach the top.
         if (viewport.scrollTop + viewport.clientHeight >= viewport.scrollHeight - 4) {
           current = pageSections[pageSections.length - 1];
         }
         setCurrentSection(current);
       });
     };
-    // Reader input lands on the whole scroll area: the scrollbar is the
-    // viewport's sibling, so a thumb drag never reaches the viewport.
     const input = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
     viewport.addEventListener("scroll", update, { passive: true });
     for (const type of input) scrollArea.addEventListener(type, release, { passive: true });
@@ -1757,7 +1631,6 @@ export function SettingsView() {
     });
   }, []);
 
-  // Settings search: a result opens its page, then lights the row it named.
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [mobileSearch, setMobileSearch] = useState(false);
   const closeKeys = useShortcutLabel("closeOverlay");
@@ -1767,21 +1640,18 @@ export function SettingsView() {
   );
   useEffect(() => {
     if (!revealRequest) return;
-    // After paint, so the destination page is the one being searched.
     const frame = requestAnimationFrame(() => {
       const root = contentRef.current;
       if (!root) return;
       const section = root.querySelector<HTMLElement>(`[data-settings-section="${revealRequest.section}"]`);
       if (section) holdSection(revealRequest.section as Section);
       if (revealRequest.anchor && revealSettingsAnchor(section ?? root, revealRequest.anchor)) return;
-      // A page's first section opens at the top, so the page title shows.
       if (section?.dataset.settingsSectionIndex === "0") viewportOf(contentScrollRef.current)?.scrollTo?.({ top: 0 });
       else scrollToSection(revealRequest.section, "auto");
     });
     return () => cancelAnimationFrame(frame);
   }, [revealRequest, scrollToSection, holdSection]);
 
-  // Ctrl+F anywhere, or "/" outside a text field, jumps to the search field.
   const commandPaletteOpenRef = useRef(commandPaletteOpen);
   commandPaletteOpenRef.current = commandPaletteOpen;
   useEffect(() => {
@@ -1808,11 +1678,8 @@ export function SettingsView() {
   const editors = useDetectedEditors();
   const [presetStore, setPresetStore] = useState<PresetStoreSnapshot | null>(null);
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
-  // An unsaved new preset being edited; persisted only on "Create preset".
   const [draftPreset, setDraftPreset] = useState<TerminalPreset | null>(null);
 
-  // Builtin CLI agents that populate the editor's Agent dropdown. Excludes
-  // the Shell (no command) and the Chat Agent (native pane) builtins.
   const agentOptions = useMemo(
     () =>
       presetStore?.presets.filter(
@@ -1821,11 +1688,6 @@ export function SettingsView() {
     [presetStore],
   );
 
-  // Drag-to-reorder presets list. 5px activation distance keeps a
-  // plain row click from engaging drag, so clicks still open the
-  // editor while drag motion engages sort. The reorder mutation
-  // writes to the global preset list — drag in the bar and drag
-  // here both flow through the same backend command.
   const presetSensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(KeyboardSensor, {
@@ -1843,8 +1705,6 @@ export function SettingsView() {
     const toIndex = ids.indexOf(String(over.id));
     if (fromIndex < 0 || toIndex < 0) return;
 
-    // Optimistic local update so the row settles into place even
-    // before the server emits the next snapshot.
     setPresetStore((prev) => {
       if (!prev) return prev;
       return {
@@ -1855,13 +1715,10 @@ export function SettingsView() {
 
     reorderPresets(String(active.id), toIndex).catch((err) => {
       console.error("[settings] reorderPresets failed:", err);
-      // Resync from server on error — listener will fire if our
-      // optimistic update is stale.
       getPresets().then((s) => setPresetStore(s)).catch(console.error);
     });
   };
 
-  // Project scripts state
   const [setupScripts, setSetupScripts] = useState("");
   const [teardownScripts, setTeardownScripts] = useState("");
   const [runCommand, setRunCommand] = useState("");
@@ -1880,8 +1737,6 @@ export function SettingsView() {
   };
   const setTerminalThemeMode = (v: string) => storeSet("terminal.color_theme", v);
 
-  // What the backend last confirmed for `scriptsRoot`, so a blur with no
-  // edits does not write, and a failed save stays dirty for the next blur.
   const savedScripts = useRef<{
     root: string;
     generation: number;
@@ -1905,7 +1760,6 @@ export function SettingsView() {
     if (savedTimer.current) clearTimeout(savedTimer.current);
   }, []);
 
-  // Load project scripts when switching to the projects section
   useEffect(() => {
     const generation = ++scriptsGeneration.current;
     ++scriptSaveGeneration.current;
@@ -1923,8 +1777,6 @@ export function SettingsView() {
     setSavedVisible(false);
     if (savedTimer.current) clearTimeout(savedTimer.current);
     if (!pageSections.includes("projects") || !scriptsRoot) return;
-    // A slow answer for the previously chosen project must not land in
-    // the form after the user picked another one.
     let stale = false;
     let selectionReviewId: string | undefined;
     const discardReview = (reviewId: string) => {
@@ -2044,16 +1896,10 @@ export function SettingsView() {
     return () => { unlisten.then((fn) => fn()); };
   }, []);
 
-  // Create a new structured preset (defaults to a Claude launcher) and
-  // open its editor. Used by the "New preset" button here and by the
-  // preset bar's gear menu (via the `pendingPresetCreate` ui-store flag).
   const handleNewPreset = useCallback(() => {
-    // Default the draft to a Claude launcher (first builtin as fallback).
     const claude =
       agentOptions.find((p) => p.id === "builtin-claude") ?? agentOptions[0] ?? null;
     const agentCommand = claude?.commands[0] ?? "claude --dangerously-skip-permissions";
-    // Open an unsaved draft — nothing is persisted until the user presses
-    // "Create preset" in the editor.
     setSelectedPresetId(null);
     setDraftPreset({
       id: "",
@@ -2076,7 +1922,6 @@ export function SettingsView() {
     });
   }, [agentOptions]);
 
-  // Persist a confirmed draft, then close the editor.
   const handleCreatePreset = useCallback(
     async (payload: Parameters<typeof createPreset>[0]) => {
       await createPreset(payload);
@@ -2085,8 +1930,6 @@ export function SettingsView() {
     [],
   );
 
-  // Honor a "new preset" request raised elsewhere (e.g. the preset bar's
-  // gear menu, which opens settings and sets this flag).
   const pendingPresetCreate = useUIStore((s) => s.pendingPresetCreate);
   useEffect(() => {
     if (!pendingPresetCreate) return;
@@ -2192,12 +2035,6 @@ export function SettingsView() {
         );
 
       case "appearance":
-        // Unchanged from before the Theming handoff, with one exception: the
-        // theme *grid* is gone. Picking a theme now lives in the command
-        // palette (open it, type "theme"), where the whole app repaints behind the list
-        // — so `ThemeSettings` is a single row stating what is on, and the
-        // studio it opens is an app-level overlay. Everything else on this
-        // page stayed exactly where it was.
         return (
           <div>
             <SectionHeader
@@ -2209,9 +2046,6 @@ export function SettingsView() {
                 </>
               }
             />
-            {/* Theme, Typography, Display and Sidebar are this page's
-                sections, so they take the section heading level other pages
-                use. */}
             <StackedSections>
               <div className="space-y-12">
                 <section>
@@ -2358,7 +2192,6 @@ export function SettingsView() {
               </div>
             </StackedSections>
 
-            {/* Plugin appearance options. Nothing renders without one. */}
             <Slot area={APPEARANCE_EXTRA_AREA} variant="block" />
           </div>
         );
@@ -2545,8 +2378,6 @@ export function SettingsView() {
               </a>
             </p>
 
-            {/* Editor sheet — renders via portal, not inline. A draft (new,
-                unsaved) preset takes precedence over a selected existing one. */}
             <PresetEditorSheet
               preset={draftPreset ?? selectedPreset}
               agentOptions={agentOptions}
@@ -2678,8 +2509,6 @@ export function SettingsView() {
               description={<>How chats start and behave. Set up agents and accounts in{" "}
                 <button type="button" className="text-foreground underline decoration-line-strong underline-offset-2 transition-colors duration-100 hover:decoration-foreground" onClick={() => openSection("providers")}>Providers</button>.</>}
             />
-            {/* Chat drafts are an Agent Chat surface; the CLI interface
-                launches agents from presets instead. */}
             {enableAgentChat && (
               <SectionGroup>
                 <SubsectionHeader title="New chats" />
@@ -2796,8 +2625,6 @@ export function SettingsView() {
                 </div>
               </SectionGroup>
             ) : <p className="mt-6 text-body-sm text-muted-foreground">Manage background agents and automatic resume on your desktop.</p>}
-            {/* GUI-mode background browser viewport pin: the peek popover
-                it affects is a GUI-chrome surface. */}
             {enableAgentChat && (
               <SectionGroup>
                 <SubsectionHeader title="Tools" />
@@ -2828,9 +2655,6 @@ export function SettingsView() {
         return <AboutSection />;
 
       case "usage":
-        // Same defensive guard as Permissions below: the nav row is
-        // hidden when the Agent Chat GUI is off, but a stale URL hash
-        // can still route here.
         return enableAgentChat ? <UsageSection showTitle={false} /> : <InterfaceSection />;
 
       case "workflows":
@@ -2839,10 +2663,6 @@ export function SettingsView() {
           : enableAgentChat ? <WorkflowsSection /> : <InterfaceSection />;
 
       case "permissions":
-        // Defensive guard: the nav row is hidden when the Agent Chat
-        // GUI is off, but a stale URL hash can still route here.
-        // Render the Interface toggle instead so the user lands
-        // somewhere useful and learns how to turn the GUI back on.
         return enableAgentChat ? (
           <PermissionsSection projectRoot={projectRoot} />
         ) : (
@@ -2961,8 +2781,6 @@ export function SettingsView() {
                         {p.projectName}
                       </SelectItem>
                     ))}
-                    {/* The active workspace's project, even when no other
-                        workspace lists it, so the trigger never goes blank. */}
                     {!knownProjects.some((p) => p.projectPath === scriptsRoot) && (
                       <SelectItem value={scriptsRoot}>{basename(scriptsRoot)}</SelectItem>
                     )}
@@ -3364,14 +3182,10 @@ export function SettingsView() {
           <RemoteConnectionBanner inline />
         </>
       )}
-      {/* Left nav: one quiet row per page, the open page's sections under
-          it. It shares the app sidebar's width, so opening Settings doesn't
-          shift the content edge, and resizing either one resizes both. */}
       {!mobile && (
         <nav
           ref={navRef}
           aria-label="Settings"
-          // Sidebar surface: selection fills resolve to the sidebar's own.
           data-slot="sidebar"
           style={{ width: navWidth }}
           data-settings-nav=""
@@ -3406,7 +3220,6 @@ export function SettingsView() {
             </h1>
             <span data-tauri-drag-region className="h-full min-w-0 flex-1" />
             <SettingsSyncIndicator />
-            {/* On a stacked page, the pin follows the section being read. */}
             {pageAvailable && !pluginSettingsId && currentSection && (
               <SettingsFooterPin section={currentSection} />
             )}
@@ -3420,10 +3233,6 @@ export function SettingsView() {
         )}
 
         <ScrollArea ref={contentScrollRef} className="min-h-0 flex-1">
-          {/* Every page starts at the same left edge and wider pages grow to
-              the right, so moving between pages never slides the column
-              sideways. `transition-none`: without it the enter animation
-              also tweens max-width from page to page. */}
           <div
             ref={contentRef}
             className={cn(
@@ -3448,10 +3257,6 @@ export function SettingsView() {
         </ScrollArea>
       </main>
 
-      {/* Settings replaces the whole shell, so the shell's palette isn't
-          mounted here. Appearance's "Change" opens the theme picker, and that
-          must not eject you from the page you were reading — so Settings
-          carries its own instance and the picker layers over it. */}
       <CommandPalette open={commandPaletteOpen} onOpenChange={setCommandPaletteOpen} />
       {confirmDialog}
     </div>
@@ -3466,8 +3271,6 @@ interface SortablePresetRowProps {
   onDelete: () => void;
 }
 
-/** The Run field's ", triggered via <keys>" tail, following the user's rebind
- *  and dropped when the action is unbound. */
 function RunShortcutHint() {
   const keys = useShortcutLabel("runDevCommand");
   if (!keys) return null;
@@ -3524,13 +3327,10 @@ function SortablePresetRow({
           <GripVertical className="size-3.5" />
         </button>
       )}
-      {/* The row body is one button, so Tab reaches it and Enter or Space
-          opens the editor. */}
       <button
         type="button"
         onClick={onSelect}
         aria-label={`Edit ${preset.name}`}
-        // Inset ring: the list clips anything drawn outside a row.
         className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-sm py-2 text-left focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-inset focus-visible:outline-none"
       >
         <PresetIcon icon={preset.icon} className="size-4 shrink-0" />
@@ -3549,9 +3349,6 @@ function SortablePresetRow({
         </div>
       </button>
       <div className="flex items-center gap-0.5 shrink-0">
-        {/* Delete sits to the LEFT of the pin so the pin stays anchored to
-            the row's right edge — keeping it aligned across builtin rows
-            (pin only) and custom rows (pin + delete). */}
         {!preset.is_builtin && (
           <Button
             variant="ghost"

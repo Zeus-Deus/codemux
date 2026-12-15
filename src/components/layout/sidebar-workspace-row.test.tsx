@@ -9,10 +9,6 @@ import type {
   SurfaceSnapshot,
 } from "@/tauri/types";
 
-// ── Mocks ──
-//
-// `vi.mock()` factories are hoisted above `import`s, so any spies they
-// reference must be created via `vi.hoisted` to survive that hoist.
 const {
   mockArchiveWorkspace,
   mockArchiveWorkspaceWithoutTeardown,
@@ -64,10 +60,6 @@ vi.mock("@/tauri/commands", () => ({
   getDefaultBranch: (...args: unknown[]) => mockGetDefaultBranch(...args),
   openInEditor: vi.fn().mockResolvedValue(undefined),
   runWorkspaceSetup: vi.fn().mockResolvedValue(undefined),
-  // Added in cloud-push step 2: the workspace row's context menu
-  // now lists configured hosts under "Move to host…" and surfaces
-  // Pull back / push handlers. Mock them as no-ops so the existing
-  // checkout-default tests keep passing.
   hostsList: vi.fn().mockResolvedValue([]),
   workspacePushToHost: vi
     .fn()
@@ -156,9 +148,6 @@ vi.mock("@/components/ui/hover-card", () => {
   };
 });
 
-// App store — the row derives `workspaceStatus` from `appState.pane_statuses`.
-// A hoisted holder lets individual tests inject a snapshot (with pane
-// statuses) to drive the working / permission / review density states.
 const { appStateHolder } = vi.hoisted(() => ({
   appStateHolder: { current: null as unknown },
 }));
@@ -177,7 +166,6 @@ vi.mock("@/stores/app-store", async (importOriginal) => ({
   ),
 }));
 
-// Late imports so the mocks above apply.
 import {
   SidebarWorkspaceRow,
   WorkspaceContextMenuItems,
@@ -187,7 +175,6 @@ import { useSidebarDensityStore } from "@/stores/sidebar-density-store";
 import { useUIStore } from "@/stores/ui-store";
 import { _resetEditorDiscoveryForTests } from "@/stores/editor-discovery-store";
 
-/** Build a single-terminal-pane surface carrying a known pane id. */
 function surfaceWithPane(paneId: string): SurfaceSnapshot {
   return {
     surface_id: "sf-1",
@@ -197,8 +184,6 @@ function surfaceWithPane(paneId: string): SurfaceSnapshot {
   };
 }
 
-/** Point the mocked app store at a snapshot whose single pane carries the
- *  given agent status, so the row derives that density state. */
 function setPaneStatus(paneId: string, status: PaneStatus) {
   appStateHolder.current = {
     active_workspace_id: "",
@@ -237,7 +222,6 @@ function makeWorkspace(
   };
 }
 
-/** Wait for the async `useDefaultBranch` fetch to resolve and propagate. */
 async function flushDefaultBranchFetch() {
   await act(async () => {
     await Promise.resolve();
@@ -248,9 +232,6 @@ async function flushDefaultBranchFetch() {
 beforeEach(() => {
   cleanup();
   remote.value = false;
-  // Default every row to idle (no agent status). Density tests set a pane
-  // status explicitly. Reset the non-persisted density store so seen /
-  // settled timestamps never leak between cases.
   appStateHolder.current = null;
   useSidebarDensityStore.setState({
     statusSince: {},
@@ -363,8 +344,6 @@ describe("Checkout default branch menu item", () => {
     const item = await screen.findByRole("menuitem", {
       name: /Checkout default branch/i,
     });
-    // Wait for the default-branch fetch to resolve and the row to re-render
-    // with the disabled state.
     await waitFor(() => expect(item).toBeDisabled());
   });
 
@@ -441,11 +420,6 @@ describe("Checkout default branch menu item", () => {
     });
   });
 
-  // ── Edge cases ──
-
-  // Never block on the fetch: the handler must be callable before we know the
-  // default branch (the backend's `Ok(None)` guard catches "already on
-  // default"), and the hook coerces the backend's "" (unresolvable) to null.
   it.each([
     ["the default-branch fetch is still in flight", () => new Promise<string>(() => {})],
     ["getDefaultBranch returns an empty string", () => Promise.resolve("")],
@@ -462,11 +436,6 @@ describe("Checkout default branch menu item", () => {
   });
 
   it("falls back to cwd when project_root is not yet stamped on a primary workspace", async () => {
-    // During the brief window between `create_workspace_at_path` and
-    // `set_workspace_project_root`, primary rows can momentarily have
-    // `project_root: null`. The hook's `project_root ?? cwd` fallback means
-    // the default-branch fetch still uses *some* path — and for primary
-    // workspaces the cwd is the repo root anyway, so it's the right answer.
     const ws = makeWorkspace({
       worktree_path: null,
       project_root: null,
@@ -484,10 +453,6 @@ describe("Checkout default branch menu item", () => {
   });
 
   it("does not fetch getDefaultBranch for worktree workspaces (project_root-scoped no-op)", async () => {
-    // Worktree rows don't expose the checkout action, so triggering the
-    // default-branch fetch would be wasted work. The fallback in
-    // `WorkspaceContextMenuItems` passes `null` for worktree workspaces
-    // when `project_root` is unset, and the hook no-ops on a null key.
     const ws = makeWorkspace({
       worktree_path: "/home/user/.codemux/worktrees/myapp/feature-x",
       project_root: null,
@@ -536,8 +501,6 @@ describe("Muted indicator on the workspace row", () => {
         />
       </TooltipProvider>,
     );
-    // Scoped to the row: the workspace context menu also carries a BellOff
-    // (its mute entry), and the mock renders that menu inline.
     expect(
       muted.container.querySelector('[role="button"] svg.lucide-bell-off'),
     ).toBeInTheDocument();
@@ -628,8 +591,6 @@ describe("Hover-reveal archive button", () => {
       ),
     );
 
-    // The toast's Undo closure restores via the archive id the backend
-    // returned, without switching to it: it wasn't the open workspace.
     const { onUndo } = mockToast.undoable.mock.calls[0][0];
     await onUndo();
     expect(mockUnarchiveWorkspace).toHaveBeenCalledWith("archive-42", { select: false });
@@ -710,9 +671,6 @@ describe("Hover-reveal archive button", () => {
     await user.keyboard("{/Shift}");
 
     expect(mockArchiveWorkspace).not.toHaveBeenCalled();
-    // Query by heading role — the (inline-mocked) context menu also
-    // renders a "Delete worktree…" item, so plain text would be
-    // ambiguous.
     expect(
       await screen.findByRole("heading", { name: /Delete worktree/i }),
     ).toBeInTheDocument();
@@ -836,7 +794,6 @@ describe("Remote / attach-only rows: close instead of archive", () => {
     expect(
       screen.queryByRole("heading", { name: /Delete worktree/i }),
     ).not.toBeInTheDocument();
-    // Shift-click behaves like a plain click: the non-destructive close.
     expect(mockCloseWorkspaceWithWorktree).toHaveBeenCalledWith(
       "ws-remote-wt",
       false,
@@ -1021,7 +978,6 @@ describe("State-driven row density", () => {
       makeWorkspace({ worktree_path: null, git_branch: "feature/x" }),
     );
     expect(container.textContent).toContain("Test Workspace");
-    // A bare branch alone does not expand a calm idle row.
     expect(container.textContent).not.toContain("feature/x");
   });
 
@@ -1054,13 +1010,10 @@ describe("State-driven row density", () => {
     const { container } = renderRow(
       wsWithStats({ surfaces: [surfaceWithPane("p-work")] }),
     );
-    // The agent orb replaces the leading icon.
     expect(
       container.querySelector("[aria-label='Agent working']"),
     ).not.toBeNull();
-    // Activity fallback line with a coarse elapsed.
     expect(container.textContent).toMatch(/Working · 6m/);
-    // Git line (line 3).
     expect(container.textContent).toContain("feature/x");
     expect(container.textContent).toContain("+5");
   });
@@ -1079,7 +1032,6 @@ describe("State-driven row density", () => {
       }),
     );
     expect(container.textContent).toMatch(/Waiting for your input/);
-    // Needs-you symbol (StatusIndicator, permission status).
     expect(container.querySelector('[data-status-kind="needs-you"]')).not.toBeNull();
   });
 
@@ -1108,7 +1060,7 @@ describe("State-driven row density", () => {
     useSidebarDensityStore.setState({
       statusSince: { "ws-1": { status: "review", at: now } },
       settledAt: { "ws-1": now - 1000 },
-      lastSeenAt: { "ws-1": now }, // seen after it settled
+      lastSeenAt: { "ws-1": now },
     });
     setPaneStatus("p-rev", "review");
     const { container } = renderRow(
@@ -1121,10 +1073,6 @@ describe("State-driven row density", () => {
   });
 
   it("re-marks an active workspace seen when it settles into review while active, collapsing the Done card", () => {
-    // Regression for the "active row that settles never auto-collapses" bug:
-    // markSeen only fired on the isActive false→true edge, so a workspace that
-    // finished while it was ALREADY the active one kept its 2-line Done card
-    // (and LIVE membership) until navigation or the ~1h fade.
     vi.useFakeTimers();
     try {
       vi.setSystemTime(1_000_000);
@@ -1132,7 +1080,6 @@ describe("State-driven row density", () => {
         worktree_path: null,
         surfaces: [surfaceWithPane("p-rev")],
       });
-      // Active + working: the user is looking at it while the agent runs.
       useSidebarDensityStore.setState({
         statusSince: { "ws-1": { status: "working", at: 1_000_000 } },
         settledAt: {},
@@ -1144,12 +1091,10 @@ describe("State-driven row density", () => {
           <SidebarWorkspaceRow workspace={ws} isActive />
         </TooltipProvider>,
       );
-      // Opening it stamped lastSeenAt at mount; no settle yet.
       expect(
         useSidebarDensityStore.getState().lastSeenAt["ws-1"],
       ).toBe(1_000_000);
 
-      // The agent finishes later, while the workspace is still the active one.
       vi.setSystemTime(1_005_000);
       setPaneStatus("p-rev", "review");
       act(() => {
@@ -1160,9 +1105,6 @@ describe("State-driven row density", () => {
         );
       });
 
-      // The row's observeStatus stamped the settle; the markSeen effect re-ran
-      // (settledAt advanced while active) and re-stamped lastSeenAt to the
-      // settle time — so the Done card collapses at once.
       const st = useSidebarDensityStore.getState();
       expect(st.settledAt["ws-1"]).toBe(1_005_000);
       expect(st.lastSeenAt["ws-1"]).toBeGreaterThanOrEqual(st.settledAt["ws-1"]!);
@@ -1189,7 +1131,6 @@ describe("State-driven row density", () => {
     expect(fresh.getByLabelText("Recently finished")).toBeInTheDocument();
     cleanup();
 
-    // Settled >1h ago: the ✓ has faded out and the row is a plain one-liner.
     useSidebarDensityStore.setState({
       statusSince: { "ws-1": { status: "review", at: now } },
       settledAt: { "ws-1": now - 2 * 60 * 60_000 },
@@ -1228,18 +1169,15 @@ describe("Living row — work titles + shipped tally", () => {
     setPaneStatus("p-rev", "review");
     const { container } = renderRow(
       makeWorkspace({
-        title: "auth-refactor", // worktree name
+        title: "auth-refactor",
         worktree_path: "/home/user/.codemux/worktrees/myapp/auth",
         git_branch: "feature/auth",
         linked_issue: issue(50, "Scroll pinning broken on send"),
         surfaces: [surfaceWithPane("p-rev")],
       }),
     );
-    // Scoped to the row itself — the context menu's identity header names the
-    // workspace on purpose, and the mock renders that menu inline.
     const row = container.querySelector('[role="button"]')!;
     expect(row.textContent).toContain("Scroll pinning broken on send");
-    // The worktree name is not the title anymore (it lives in the tooltip).
     expect(row.textContent).not.toContain("auth-refactor");
   });
 
@@ -1272,8 +1210,6 @@ describe("Living row — work titles + shipped tally", () => {
         linked_issue: issue(50, "Scroll pinning broken on send"),
       }),
     );
-    // Worktree name stays as the title; the issue title is NOT surfaced (only
-    // its #chip is, down in the git line).
     expect(container.textContent).toContain("auth-refactor");
     expect(container.textContent).not.toContain(
       "Scroll pinning broken on send",
@@ -1297,13 +1233,11 @@ describe("Living row — work titles + shipped tally", () => {
       </TooltipProvider>,
     );
 
-    // Before new work: a merged PR shows the violet merge icon, no tally.
     expect(container.querySelector("svg.lucide-git-merge")).not.toBeNull();
     expect(
       screen.queryByRole("button", { name: /shipped/i }),
     ).not.toBeInTheDocument();
 
-    // New work starts in the same workspace → different linked issue.
     rerender(
       <TooltipProvider>
         <SidebarWorkspaceRow
@@ -1313,19 +1247,16 @@ describe("Living row — work titles + shipped tally", () => {
       </TooltipProvider>,
     );
 
-    // The retired merge falls back to the plain branch icon…
     await waitFor(() =>
       expect(container.querySelector("svg.lucide-git-branch")).not.toBeNull(),
     );
     expect(container.querySelector("svg.lucide-git-merge")).toBeNull();
 
-    // …and a "1 shipped" tally appears, whose popover lists the shipped work.
     expect(
       screen.getByRole("button", { name: /^1 shipped$/ }),
     ).toBeInTheDocument();
     expect(screen.getByText("#50")).toBeInTheDocument();
     expect(screen.getByText("Work A title")).toBeInTheDocument();
-    // The merged PR + issue present at mount is the baseline that gets promoted.
     expect(
       useSidebarDensityStore.getState().workHistory["ws-ship"]?.shipped,
     ).toEqual([{ prNumber: 128, issueNumber: 50, title: "Work A title" }]);
@@ -1400,9 +1331,6 @@ describe("Workspace pin and lifecycle context-menu block", () => {
     );
     await flushDefaultBranchFetch();
 
-    // Compared by identity against name-based lookups rather than by
-    // textContent: rows now also carry a decorative keycap, which is not part
-    // of what the entry is called.
     expect(screen.getAllByRole("menuitem").slice(0, 4)).toEqual([
       screen.getByRole("menuitem", { name: "Pin workspace" }),
       screen.getByRole("menuitem", { name: "Un-settle workspace" }),
@@ -1433,8 +1361,6 @@ describe("Workspace pin and lifecycle context-menu block", () => {
     await userEvent.click(screen.getByText("Snooze until…"));
     await userEvent.click(await screen.findByText("In 1 hour"));
 
-    // Nothing upstream hands this menu a clock any more: the wake time is an
-    // hour past the moment the menu itself came into existence.
     expect(onSnooze).toHaveBeenCalledTimes(1);
     expect(onSnooze.mock.calls[0][0]).toBeGreaterThanOrEqual(
       mountedAt + 3_600_000,
@@ -1442,9 +1368,6 @@ describe("Workspace pin and lifecycle context-menu block", () => {
   });
 
   it("names the concrete wake time beside each relative label", async () => {
-    // Pinned to a Wednesday: on Sundays the "Next week" preset is
-    // deliberately withheld (it would duplicate "Tomorrow"), and this test
-    // is about the label, not that rule.
     const nowSpy = vi
       .spyOn(Date, "now")
       .mockReturnValue(new Date(2026, 5, 10, 12, 0, 0).getTime());
@@ -1466,8 +1389,6 @@ describe("Workspace pin and lifecycle context-menu block", () => {
 
       await userEvent.click(screen.getByText("Snooze until…"));
       const nextWeek = await screen.findByText("Next week");
-      // The row the user actually reads: "Next week" plus the Monday it
-      // lands on.
       expect(nextWeek.closest('[role="menuitem"]')?.textContent).toMatch(
         /Next week.+0?9[:.]00/,
       );
@@ -1496,9 +1417,6 @@ describe("Workspace pin and lifecycle context-menu block", () => {
   });
 });
 
-// The rename shortcut always targets the *active* workspace, so its keycap is
-// only truthful on the active row — and it has to come from the registry so a
-// rebind moves the label with it.
 describe("Rename workspace context-menu item", () => {
   function renderRenameRow(workspaceId: string, activeWorkspaceId: string) {
     appStateHolder.current = {

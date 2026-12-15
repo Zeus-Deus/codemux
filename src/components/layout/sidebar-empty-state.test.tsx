@@ -61,7 +61,6 @@ describe("SidebarEmptyState", () => {
     expect(screen.getByText(`— ${first.source}`)).toBeInTheDocument();
     cleanup();
 
-    // Same random draw, but plate 0 was just shown, so it must move on.
     render(<SidebarEmptyState filterName={null} />);
     expect(screen.queryByText(`“${first.quote}”`)).not.toBeInTheDocument();
     expect(screen.getByText(`“${PLATES[1].quote}”`)).toBeInTheDocument();

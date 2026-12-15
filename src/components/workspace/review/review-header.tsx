@@ -21,8 +21,6 @@ import {
   tzPanelTitle,
 } from "./review-ui";
 
-/** The state word beside its icon. The icon carries the state's colour
- *  (the same one the sidebar's PR icon uses); the word stays in ink. */
 const STATE_WORD: Record<string, string> = {
   open: "Open",
   draft: "Draft",
@@ -30,17 +28,7 @@ const STATE_WORD: Record<string, string> = {
   closed: "Closed",
 };
 
-/**
- * The header's branch control, for surfaces that are not standing in
- * the branch — i.e. the Pull Requests page.
- *
- * The panel doesn't pass one: it is nearly always already in the branch,
- * and a Check out button there would offer to do something that is
- * already done.
- */
 export interface CheckoutControl {
-  /** A workspace already has this branch: Switch to it rather than
-   *  cutting a second worktree for the same branch. */
   hasWorkspace: boolean;
   onCheckOut: () => void;
   onCopyBranch: () => void;
@@ -50,10 +38,7 @@ export interface CheckoutControl {
 interface Props {
   pr: PullRequestInfo;
   provider: ProviderPresentation;
-  /** `owner/name`, when the checkout could name it. */
   repoSlug: string | null;
-  /** True when the workspace is standing in the PR's head branch — the
-   *  panel says so instead of offering a Check out button. */
   checkedOutHere: boolean;
   checkout?: CheckoutControl;
   onRefresh: () => void;
@@ -119,9 +104,6 @@ export function ReviewHeader({
         )}
         {!checkedOutHere && checkout && (
           <span className="flex shrink-0 items-center overflow-hidden rounded-control shadow-[inset_0_0_0_1px_var(--color-line-strong)]">
-            {/* One click still checks out. The caret is a second target
-                rather than a wrapper around the first, so the common
-                action never costs two clicks. */}
             <button
               type="button"
               className={cn(
@@ -181,8 +163,6 @@ export function ReviewHeader({
         </DropdownMenu>
       </div>
 
-      {/* Two lines maximum: past that a title stops being a title and
-          starts pushing the checks below the fold. */}
       <h2
         className={cn(
           "line-clamp-2 pr-2 font-semibold leading-snug text-foreground",
@@ -222,8 +202,6 @@ export function ReviewHeader({
       >
         <span className="shrink-0">{pr.base_branch ?? "main"}</span>
         <span className="shrink-0">←</span>
-        {/* Truncated from the LEFT: the tail of a branch name is what
-            identifies it, the `agent/` prefix is not. */}
         <span
           dir="rtl"
           className="min-w-0 flex-1 truncate text-left"

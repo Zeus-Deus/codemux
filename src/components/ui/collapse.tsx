@@ -8,26 +8,10 @@ import {
 
 import { cn } from "@/lib/utils";
 
-/** Slightly past the `base` duration: settles the phase when no
- *  `transitionend` arrives (reduced motion, a hidden tab, jsdom). */
 const SETTLE_FALLBACK_MS = 250;
 
 type Phase = "closed" | "opening" | "open" | "closing";
 
-/**
- * Height disclosure: eases a `0fr → 1fr` grid row with a fade, so nothing has
- * to be measured and the content below glides instead of jumping a whole
- * body height in one frame. Opening takes `base` on the drawer curve; closing
- * takes `quick`. Content is clipped only while it moves, so focus rings and
- * hover fills can overhang once it has settled open.
- *
- * Children mount on the first open. By default they unmount again once the
- * close has played, which suits long lists (a folded sidebar project).
- * `keepMounted` keeps them after the first open instead — right for the
- * dense, mostly collapsed transcript, where re-mounting a heavy tool body on
- * every toggle costs more than holding it. Closed content is `inert`, so its
- * links and buttons leave the tab order.
- */
 export function Collapse({
   open,
   id,
@@ -42,8 +26,6 @@ export function Collapse({
   children: ReactNode;
 }) {
   const [mounted, setMounted] = useState(open);
-  // Lags `open` by one layout pass on the way in, so a freshly mounted body
-  // starts from the collapsed row and transitions open.
   const [phase, setPhase] = useState<Phase>(open ? "open" : "closed");
   const ref = useRef<HTMLDivElement>(null);
 
@@ -53,8 +35,6 @@ export function Collapse({
       return;
     }
     if (open && (phase === "closed" || phase === "closing")) {
-      // Commit the collapsed style before flipping it, or the browser
-      // coalesces both into one style pass and skips the transition.
       void ref.current?.offsetHeight;
       setPhase("opening");
     } else if (!open && (phase === "open" || phase === "opening")) {
@@ -74,10 +54,6 @@ export function Collapse({
   const moving = phase === "opening" || phase === "closing";
   useEffect(() => {
     if (!moving) return;
-    // Nothing to wait for when the transition is switched off: settle now
-    // rather than on a timer. Reduced motion either drops the property
-    // (`motion-reduce:transition-none`) or clamps every duration to 0.01ms
-    // (the global rule), so anything under 1ms counts as off.
     const element = ref.current;
     const style = element ? getComputedStyle(element) : null;
     if (
@@ -112,8 +88,6 @@ export function Collapse({
     >
       <div
         className={cn(
-          // min-w-0: a grid item's automatic minimum is its content width,
-          // so long rows would otherwise widen the whole column.
           "min-h-0 min-w-0",
           phase === "open" ? "overflow-visible" : "overflow-hidden",
           className,

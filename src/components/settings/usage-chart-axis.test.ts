@@ -9,8 +9,6 @@ describe("monotonePath", () => {
   });
 
   it("keeps a flat run on the baseline instead of overshooting", () => {
-    // A spike followed by zeros: a Catmull-Rom curve would dip below the
-    // baseline (y > 100 here) on the way down; a monotone one must not.
     const pts = [
       { x: 0, y: 100 },
       { x: 10, y: 0 },
@@ -45,7 +43,6 @@ describe("tickIndices", () => {
     expect(ticks[0]).toBe(0);
     expect(ticks[ticks.length - 1]).toBe(89);
     expect(ticks.length).toBeLessThanOrEqual(Math.floor(640 / 72));
-    // Evenly stepped apart from the final tick.
     const steps = new Set(ticks.slice(1, -1).map((t, i) => t - ticks[i]));
     expect(steps.size).toBe(1);
   });

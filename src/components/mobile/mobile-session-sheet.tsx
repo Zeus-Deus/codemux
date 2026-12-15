@@ -50,7 +50,6 @@ function SessionIcon({ kind }: { kind: string }) {
   );
 }
 
-/** Tabs and split leaves share one picker instead of consuming two phone rows. */
 export function MobileSessionSheet({
   workspace,
   open,

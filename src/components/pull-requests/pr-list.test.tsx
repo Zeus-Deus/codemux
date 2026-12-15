@@ -76,7 +76,6 @@ function renderList(over: Partial<Parameters<typeof PrList>[0]> = {}) {
   };
 }
 
-/** The rows in the order the DOM actually has them. */
 function domOrder(): number[] {
   return screen
     .getAllByRole("option")
@@ -104,7 +103,6 @@ describe("groups", () => {
     const watching = screen.getByTestId("pr-group-watching-toggle");
     expect(watching).toHaveAttribute("aria-expanded", "false");
     expect(watching).toHaveTextContent("1");
-    // Folded means not rendered: #30 is the only watching row.
     expect(domOrder()).toEqual([10, 20]);
 
     await userEvent.click(watching);
@@ -112,8 +110,6 @@ describe("groups", () => {
   });
 
   it("opens Watching by itself when it is the only populated group", async () => {
-    // Nothing is attributed to the viewer — a folded header would be
-    // the entire page, so the fold follows the content instead.
     renderList({ rows: [row({ number: 30 }), row({ number: 40 })] });
 
     expect(screen.getByTestId("pr-group-watching-toggle")).toHaveAttribute(
@@ -122,7 +118,6 @@ describe("groups", () => {
     );
     expect(domOrder()).toEqual([30, 40]);
 
-    // An explicit collapse still wins over the default.
     await userEvent.click(screen.getByTestId("pr-group-watching-toggle"));
     expect(screen.queryAllByRole("option")).toHaveLength(0);
   });
@@ -134,8 +129,6 @@ describe("rule 03 — order freezes while you are in the list", () => {
     row({ number: 20, author: VIEWER }),
     row({ number: 30, author: VIEWER }),
   ];
-  // A poll that would put #30 on top — the fixture ages by number, so a
-  // fresher timestamp is what a real update looks like.
   const after = [
     { ...before[2], updated_at: new Date().toISOString() },
     before[0],
@@ -365,17 +358,6 @@ describe("footer and empty states", () => {
   });
 });
 
-/**
- * Task: the hover action must not move anything.
- *
- * jsdom applies no stylesheets, so a pixel measurement here would read
- * zero either way and prove nothing. What it *can* prove is the stronger
- * property the fix actually relies on: hovering changes no DOM at all.
- * The action's slot is present and identically sized at rest, and the
- * button inside it is revealed by `visibility`, which by definition
- * cannot reflow its siblings — as opposed to the old `display` toggle,
- * which inserted a box into the title row and pushed the state label.
- */
 describe("row hover does not reflow the row", () => {
   const hoverRow = row({
     number: 41,
@@ -384,7 +366,6 @@ describe("row hover does not reflow the row", () => {
     review_requested_from: [VIEWER],
   });
 
-  /** The tag/testid shape of the title row, as a comparable snapshot. */
   function titleRowShape() {
     const label = screen.getByTestId("pr-row-state-label");
     const titleRow = label.parentElement!;
@@ -398,8 +379,6 @@ describe("row hover does not reflow the row", () => {
     const user = userEvent.setup();
     renderList({ rows: [hoverRow] });
 
-    // The slot is in the tree before anything is hovered, and sits out
-    // of flow, so revealing its button cannot push anything.
     const slot = screen.getByTestId("pr-row-action-slot");
     expect(slot).toBeInTheDocument();
     expect(slot.className.split(/\s+/)).toContain("absolute");
@@ -411,8 +390,6 @@ describe("row hover does not reflow the row", () => {
 
     await user.hover(screen.getByTestId(`pr-row-${ROOT}-41`));
 
-    // Same children, same order, same classes: there is no geometry
-    // change for the label to be pushed by.
     expect(titleRowShape()).toEqual(atRest);
     expect(
       Array.from(
@@ -427,14 +404,10 @@ describe("row hover does not reflow the row", () => {
 
     expect(action.className).toContain("invisible");
     expect(action.className).toContain("group-hover:visible");
-    // The old behaviour, explicitly ruled out: `hidden` + `group-hover:block`
-    // took the button out of flow and put it back on hover.
     expect(action.className).not.toContain("group-hover:block");
     expect(action.className.split(/\s+/)).not.toContain("hidden");
   });
 });
-
-// ── Stale and labelled beats blank (binding rule 2) ──────────────────
 
 describe("PrList — carried rows and the stale strip", () => {
   const carriedRows = [
@@ -448,8 +421,6 @@ describe("PrList — carried rows and the stale strip", () => {
       rows: carriedRows,
       carried: true,
       carriedAt: Date.now() - TWO_HOURS,
-      // A fresh mount would otherwise print "0s ago" over rows that are
-      // two hours old, which is the specific lie this label prevents.
       updatedAt: Date.now(),
     });
 
@@ -481,7 +452,6 @@ describe("PrList — carried rows and the stale strip", () => {
     expect(strip).toHaveTextContent("The latest refresh failed");
     expect(strip).toHaveTextContent("showing the list from 2h ago");
 
-    // The whole point: the rows are still there to read.
     expect(screen.getByTestId(`pr-row-${ROOT}-41`)).toBeInTheDocument();
     expect(screen.getByTestId(`pr-row-${ROOT}-42`)).toBeInTheDocument();
     expect(screen.queryByText("No open pull requests.")).not.toBeInTheDocument();
@@ -491,9 +461,6 @@ describe("PrList — carried rows and the stale strip", () => {
   });
 
   it("says the budget is spent, and when it refills, rather than 'it failed'", async () => {
-    // The one failure with a different answer to "what do I do about
-    // this": not Retry, but wait — so the strip says which, and how
-    // long, instead of inviting the retry that spends the recovery.
     const onRefresh = vi.fn();
     const resumesAt = Date.now() + 15 * 60_000;
     renderList({
@@ -508,16 +475,10 @@ describe("PrList — carried rows and the stale strip", () => {
 
     const strip = screen.getByTestId("pr-stale-strip");
     expect(strip).toHaveTextContent("Rate limit reached");
-    // A clock time, not a countdown: nothing is polling while the gate
-    // is up, so nothing re-renders, and "in 15m" would sit frozen at
-    // whatever it said when the strip first painted.
     expect(strip).toHaveTextContent(`resuming at ${clockTime(resumesAt)}`);
-    // Still the age of what is on screen: the rows did not become less
-    // readable because the reason for their age changed.
     expect(strip).toHaveTextContent("showing the list from 2h ago");
     expect(strip).not.toHaveTextContent("The latest refresh failed");
 
-    // And the rows are still there, exactly as in the ordinary case.
     expect(screen.getByTestId(`pr-row-${ROOT}-41`)).toBeInTheDocument();
 
     // A refresh cannot bypass the account cooldown from either control.
@@ -528,9 +489,6 @@ describe("PrList — carried rows and the stale strip", () => {
   });
 
   it("raises the strip on a spent budget before every root has been refused", () => {
-    // The polling is already paused at that point. A page that had
-    // quietly stopped refreshing while looking perfectly current is the
-    // one outcome worse than saying so.
     renderList({
       rows: carriedRows,
       updatedAt: Date.now() - 60_000,
@@ -557,17 +515,11 @@ describe("PrList — carried rows and the stale strip", () => {
   });
 
   it("does not raise a strip over an empty list", () => {
-    // There is nothing stale to show, so the empty state's own sentence
-    // is the honest one.
     renderList({ rows: [], allRootsFailed: true, refreshFailed: true });
     expect(screen.queryByTestId("pr-stale-strip")).not.toBeInTheDocument();
   });
 
   it("stays quiet while the cycle is still in flight", () => {
-    // One repository of five is permanently unreachable and answers
-    // first. Announcing a failed refresh in the gap before the other
-    // four land would be alarming and wrong, and it would happen on
-    // every single launch.
     renderList({
       rows: carriedRows,
       carried: true,
@@ -605,7 +557,6 @@ describe("PrList — rows whose checks have not landed", () => {
     });
     const dot = container.querySelector('[data-state="unknown"]');
     expect(dot).toBeInTheDocument();
-    // Not "no checks", which is a host that has answered.
     expect(container.querySelector('[data-state="none"]')).toBeNull();
   });
 
@@ -613,9 +564,6 @@ describe("PrList — rows whose checks have not landed", () => {
 
 describe("PrList — nothing to show, and why", () => {
   it("does not claim the list is empty when it never got an answer", () => {
-    // "No open pull requests" is an answer. Refused-for-budget means we
-    // do not have one, and on a cold start there are no rows to fall
-    // back on either — so the page has to say which of the two it is.
     renderList({
       rows: [],
       updatedAt: null,
@@ -626,8 +574,6 @@ describe("PrList — nothing to show, and why", () => {
 
     expect(screen.queryByText("No open pull requests.")).not.toBeInTheDocument();
     expect(screen.getByTestId("pr-list-unanswered")).toBeInTheDocument();
-    // And the strip still explains itself, with no rows above it — but
-    // does not say it is showing a list when there is no list.
     const strip = screen.getByTestId("pr-stale-strip");
     expect(strip).toHaveTextContent("Rate limit reached");
     expect(strip).toHaveTextContent("resuming at");
@@ -636,9 +582,6 @@ describe("PrList — nothing to show, and why", () => {
   });
 
   it("does not claim ignorance when other repositories answered", () => {
-    // One root over budget while twenty answered "nothing open" is an
-    // answer. Refusing to give it would be the same lie in the other
-    // direction, and this page has more repositories than budgets.
     renderList({
       rows: [],
       updatedAt: Date.now(),
@@ -671,14 +614,12 @@ describe("PrList — local-only and unreachable repositories", () => {
     const empty = screen.getByTestId("pr-list-all-failed");
     expect(empty).toHaveTextContent("Couldn't list pull requests for 1 repository.");
     expect(empty).toHaveTextContent("codemux: could not resolve host: code.example.com");
-    // A network failure is not a sign-in problem.
     expect(empty).not.toHaveTextContent("signed in");
   });
 
   it.each([
     ["To get started with GitHub CLI, please run: gh auth login", true],
     ["remote: Unauthorized. Requires authentication.", true],
-    // A repository named after auth is not a sign-in problem.
     ["GraphQL: Could not resolve to a Repository with the name 'acme/auth-service'.", false],
   ])("reads %j as a sign-in problem: %s", (message, signIn) => {
     renderList({

@@ -14,8 +14,6 @@ import {
   _defaultBranchInFlight,
 } from "./default-branch-cache";
 
-/** Drop the module-level default-branch cache between test cases so a
- * prior test's mocked answer doesn't leak into the next one. */
 export function __resetDefaultBranchCacheForTests() {
   _defaultBranchCache.clear();
   _defaultBranchInFlight.clear();

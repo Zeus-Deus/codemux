@@ -79,37 +79,19 @@ import { Spinner } from "@/components/ui/spinner";
 import { useDelayedPending } from "@/hooks/use-delayed-pending";
 import { useMobileLayout } from "@/hooks/use-mobile-layout";
 
-/** Which file sections the panel lists. Driven by the deck's pane-bar
- *  filter; `"all"` is the historic behavior. */
 export type ChangesSectionFilter = "all" | "staged" | "unstaged" | "conflicts";
 
 interface Props {
   workspace: WorkspaceSnapshot;
-  /** Bumped by the deck's pane-bar Refresh — the panel's own header (and
-   *  the refresh button in it) moved into the shared pane bar. */
   refreshKey?: number;
   sectionFilter?: ChangesSectionFilter;
-  /** Where a file row's diff opens. Defaults to a main-area diff tab; the
-   *  deck routes it to its own Diff pane so the click stays in the panel. */
   onOpenDiff?: (filePath: string, staged: boolean) => void;
-  /** The file whose diff the user just backed out of. Its row takes focus
-   *  once the list loads, so the keyboard review loop (Enter, Escape,
-   *  ArrowDown, Enter) picks up where it left off. */
   returnFocusPath?: string | null;
-  /** The deck's controls for this pane (filter, refresh). Given, the panel
-   *  draws its own summary bar with them: "5 files changed +12 −3". */
   headerActions?: ReactNode;
-  /** The file whose diff is showing, drawn as the selected row. */
   selectedFile?: { path: string; staged: boolean } | null;
-  /** The selected file's diff, shown under the list while that file is
-   *  still in it. `onBack` hands focus back to the file's row. */
   renderInlineDiff?: (onBack: () => void) => ReactNode;
 }
 
-// ── File status ──
-//
-// A modified file is the default and says nothing; every other status
-// names itself beside the counts, so it is never carried by colour alone.
 const STATUS_WORD: Record<string, string> = {
   added: "Added",
   deleted: "Deleted",
@@ -124,7 +106,6 @@ function fileName(path: string): string {
   return i >= 0 ? path.slice(i + 1) : path;
 }
 
-/** Move focus to the row `step` places away in the list; false at an end. */
 function focusSiblingRow(row: HTMLElement, step: 1 | -1): boolean {
   const list = row.closest("[data-changes-list]");
   if (!list) return false;
@@ -134,13 +115,9 @@ function focusSiblingRow(row: HTMLElement, step: 1 | -1): boolean {
   return !!next;
 }
 
-/** Hand focus on before a keyboard action moves or removes this row, so
- *  the next key lands on the next file instead of on nothing. */
 function handFocusOn(row: HTMLElement) {
   if (!focusSiblingRow(row, 1)) focusSiblingRow(row, -1);
 }
-
-// ── FileRow ──
 
 function FileRow({
   file,
@@ -180,9 +157,6 @@ function FileRow({
     }
   };
 
-  // Two-tap discard so a stray hover-click can't blow away uncommitted
-  // work. The 3s timeout reverts the row to its idle state if the user
-  // doesn't follow through.
   const discard = async () => {
     if (confirmTimer.current) clearTimeout(confirmTimer.current);
     if (!confirmDiscard) {
@@ -199,8 +173,6 @@ function FileRow({
     setConfirmDiscard(false);
   };
 
-  // Keys act on the row itself only: on its buttons, Enter and Space
-  // must stay those buttons' own.
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.target !== e.currentTarget || e.ctrlKey || e.metaKey || e.altKey) return;
     const row = e.currentTarget;
@@ -215,7 +187,6 @@ function FileRow({
         e.preventDefault();
         focusSiblingRow(row, e.key === "ArrowDown" ? 1 : -1);
         return;
-      // Caps Lock or Shift must not turn the stage key into a no-op.
       case "s":
       case "S":
         e.preventDefault();
@@ -330,8 +301,6 @@ function FileRow({
   );
 }
 
-// ── FileSection (Staged / Changed grouping) ──
-
 const BULK_ACTIONS = {
   stage: { label: "Stage all" },
   unstage: { label: "Unstage all" },
@@ -354,7 +323,6 @@ function FileSection({
   onRefresh: () => void;
   onOpenDiff: (filePath: string, staged: boolean) => void;
   selectedFile: { path: string; staged: boolean } | null;
-  /** The section-wide counterpart of the rows' own +/− button. */
   bulkAction?: keyof typeof BULK_ACTIONS;
 }) {
   if (files.length === 0) return null;
@@ -404,8 +372,6 @@ function FileSection({
   );
 }
 
-// ── BranchLabel ──
-
 function BranchLabel({ info }: { info: GitBranchInfo | null }) {
   if (!info?.branch) return <span className="flex-1" />;
   const ahead = info.ahead ?? 0;
@@ -436,8 +402,6 @@ function BranchLabel({ info }: { info: GitBranchInfo | null }) {
   );
 }
 
-// ── ChangesPanel ──
-
 export function ChangesPanel({
   workspace,
   refreshKey = 0,
@@ -452,16 +416,11 @@ export function ChangesPanel({
   const queryClient = useQueryClient();
 
   const [files, setFiles] = useState<GitFileStatus[]>([]);
-  // Which checkout the status above belongs to. Until the first read for
-  // this one lands, an empty list means "not read yet", not "clean".
   const [loadedCwd, setLoadedCwd] = useState<string | null>(null);
   const loaded = loadedCwd === cwd;
   const listRef = useRef<HTMLDivElement>(null);
   const focusReturned = useRef(false);
 
-  // Back from a diff, the row it came from takes focus again — but only
-  // when focus fell to the page (the diff unmounted under it), never away
-  // from something the user picked.
   useEffect(() => {
     if (!loaded || !returnFocusPath || focusReturned.current) return;
     focusReturned.current = true;
@@ -501,9 +460,6 @@ export function ChangesPanel({
   const isMerging = !!(mergeState?.is_merging || mergeState?.is_rebasing);
   const totalChanges = files.length;
 
-  // Non-git project folder: `getGitStatus` errors (swallowed to `[]`), so
-  // without this flag the panel would render a false "Working tree clean".
-  // Instead we name the state and offer the explicit, opt-in `git init`.
   const showNoGit = showNoGitState(workspace, homeDir);
   const { initialize, initializing } = useInitializeGit(workspace);
 
@@ -514,10 +470,6 @@ export function ChangesPanel({
       getGitBranchInfo(cwd).catch(() => null),
       getMergeState(cwd).catch(() => null as MergeState | null),
     ]).then(([s, info, merge]) => {
-      // This refresh runs every 10 s over three IPC calls, and a quiet
-      // working tree returns the same payloads every time. Keeping the
-      // previous objects when nothing moved makes the idle tick a React
-      // bail-out instead of a full panel re-render.
       setFiles((prev) => keepIfUnchanged(prev, s));
       setLoadedCwd(cwd);
       if (info) setBranchInfo((prev) => keepIfUnchanged(prev, info));
@@ -533,8 +485,6 @@ export function ChangesPanel({
     };
   }, [refresh]);
 
-  // The pane bar's Refresh: fetch remote refs, then re-read status. Same
-  // work the panel's old header button did, driven from the shared bar.
   useEffect(() => {
     if (refreshKey === 0 || !cwd) return;
     setBusy("fetch");
@@ -544,7 +494,6 @@ export function ChangesPanel({
         setBusy(null);
         refresh();
       });
-    // `refresh`/`cwd` are stable per workspace; the bump is the trigger.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshKey]);
 
@@ -554,9 +503,6 @@ export function ChangesPanel({
     }
   }, [aiEnabled]);
 
-  // Invalidate Review-tab queries so the PR badge reflects a fresh
-  // commit / push / pull immediately instead of waiting for the 60s
-  // background poll.
   const invalidateReviewQueries = useCallback(() => {
     queryClient.invalidateQueries({
       predicate: (q) =>
@@ -586,13 +532,6 @@ export function ChangesPanel({
     [workspace, diffSetFile, diffInitTab, onOpenDiffOverride],
   );
 
-  // ── Commit flow ──
-  //
-  // One button does it all: stage anything unstaged, ask the AI for a
-  // message, surface a preview the user can confirm or edit. If AI is
-  // unavailable we drop straight into the textarea so the user always
-  // has a path forward. `andPush` lets the dropdown's "Commit & Push"
-  // option chain a push after the commit lands.
   const beginCommit = async (andPush: boolean = false) => {
     if (busy) return;
     if (totalChanges === 0) return;
@@ -607,8 +546,6 @@ export function ChangesPanel({
       }
     }
     const { cli, model } = aiTextCliSelection(config, utilitySelectionFromStores());
-    // Only claude has an availability preflight; when it says "missing" we
-    // fall back to the manual textarea instead of a doomed spawn.
     const canUseAi = aiEnabled && (cli !== "claude" || claudeReady !== false);
     if (canUseAi) {
       requestGeneration(workspace.workspace_id, cwd, cli, model);
@@ -645,9 +582,6 @@ export function ChangesPanel({
     }
   };
 
-  // Push, Pull and Sync confirm on the button itself — a brief check
-  // where the spinner was — instead of a toast for something you just
-  // watched happen.
   const flashDone = useCallback((action: RemoteAction) => {
     if (justDoneTimer.current) clearTimeout(justDoneTimer.current);
     setJustDone(action);
@@ -665,8 +599,6 @@ export function ChangesPanel({
     if (busy) return;
     setBusy("amend");
     try {
-      // Nothing staged means "amend with everything", and the menu item
-      // says so; the toast repeats it so the scope is never a surprise.
       const stagedAll = unstaged.length > 0 && staged.length === 0;
       if (stagedAll) {
         await gitStageFiles(cwd, unstaged.map((f) => f.path));
@@ -729,8 +661,6 @@ export function ChangesPanel({
     }
   };
 
-  // Watch AI generation — drop the result into the preview banner on
-  // success, surface the error and reset on failure.
   useEffect(() => {
     if (!generation) return;
     if (generation.status === "error") {
@@ -825,8 +755,6 @@ export function ChangesPanel({
     }
   };
 
-  // ── Render ──
-
   const generatedMsg = generation?.status === "done" ? generation.message ?? "" : "";
   const isGenerating = generation?.status === "generating";
   const showPreview = !!generatedMsg && !editing;
@@ -835,8 +763,6 @@ export function ChangesPanel({
   const messageBody = messageRest.join("\n").trim();
 
   const changedPaths = useMemo(() => new Set(files.map((f) => f.path)), [files]);
-  // The diff belongs to a row, not a path: staging the selected file moves
-  // it to another row, and a section filter can hide the one it was on.
   const selectedRowVisible = useMemo(() => {
     if (!selectedFile) return false;
     const shows = (section: ChangesSectionFilter) =>
@@ -1031,9 +957,6 @@ export function ChangesPanel({
         </div>
       )}
 
-      {/* Hidden for non-git folders — every action here (commit, push, pull,
-          fetch) needs a repo, and the empty state above already offers
-          Initialize Git. */}
       {!showNoGit && (
       <div data-changes-footer className="flex shrink-0 flex-col gap-2 px-2.5 pt-2 pb-2.5">
         {showPreview && (
@@ -1160,7 +1083,6 @@ type RemoteAction = "push" | "pull" | "sync";
 
 const DONE_FLASH_MS = 1200;
 
-/** What the primary says while an action from it or its menu runs. */
 const IN_FLIGHT_LABEL: Partial<Record<string, string>> = {
   push: "Pushing…",
   pull: "Pulling…",
@@ -1178,12 +1100,6 @@ const DONE_LABEL: Record<RemoteAction, string> = {
   sync: "Synced",
 };
 
-// ── SmartCommitButton ──
-//
-// Primary action morphs with state: Commit when there's something to
-// commit, Push when ahead, Pull when behind, Sync when both, Fetch when
-// clean and even. Dropdown always exposes every action so power users
-// aren't trapped by the heuristic.
 export function SmartCommitButton({
   loading,
   hasChanges,
@@ -1205,7 +1121,6 @@ export function SmartCommitButton({
   ahead,
   behind,
 }: {
-  /** Status not read yet: no action is the right one until it is. */
   loading: boolean;
   hasChanges: boolean;
   staged: number;
@@ -1256,13 +1171,9 @@ export function SmartCommitButton({
     }
     return { label: "Fetch", icon: <Download className="size-3" />, action: onFetch, disabled: busy !== null, idle: true };
   })();
-  // On a phone a bright footer button reads as "act now"; a clean, synced
-  // tree has nothing pending, so its Fetch steps down to secondary.
   const mobile = useMobileLayout();
   const variant = mobile && primary && "idle" in primary ? "secondary" : "default";
 
-  // A running action (from the primary or the menu) takes over the
-  // primary's label in place, then briefly confirms; the box never moves.
   const inFlight = busy ? IN_FLIGHT_LABEL[busy] : undefined;
   const display = !primary
     ? null

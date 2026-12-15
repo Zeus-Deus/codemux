@@ -36,15 +36,9 @@
  * to bound work across panes that never see each other.
  */
 
-/**
- * Handle returned by the injectable scheduler. `requestAnimationFrame` /
- * `requestIdleCallback` return a `number`; the `setTimeout` fallbacks return a
- * Node/DOM timer handle. The union covers both.
- */
 export type TeardownHandle = number | ReturnType<typeof setTimeout>;
 
 export interface DeferredTeardown {
-  /** Session whose pane is tearing down. Used by `flushTeardown`. */
   sessionId: string;
   /** The parked work. Runs exactly once, and never throws to the caller. */
   run: () => void;
@@ -57,13 +51,8 @@ export interface TeardownScheduler {
   cancelIdle: (handle: TeardownHandle) => void;
 }
 
-/** A parked job holds a live xterm Terminal (buffers + a GPU context), so the
- *  bound is a memory bound, not a throughput one. Two covers the realistic
- *  worst case — a multi-pane workspace switch lands one job per visible pane
- *  and the third park drains the oldest synchronously. */
 export const MAX_PARKED_TEARDOWNS = 2;
 
-/** Upper bound on how long a parked job can wait for a genuine idle slot. */
 const IDLE_TIMEOUT_MS = 500;
 /** Fallback delay where `requestIdleCallback` is unavailable (older WebKitGTK,
  *  jsdom). Long enough to clear the switch, short enough to bound the park. */
@@ -97,8 +86,6 @@ const defaultScheduler: TeardownScheduler = {
 
 let scheduler: TeardownScheduler = defaultScheduler;
 
-/** Swap the scheduler so tests can drive the rAF/idle chain deterministically.
- *  Passing `null` restores the feature-detected default. */
 export function setTeardownScheduler(next: TeardownScheduler | null): void {
   scheduler = next ?? defaultScheduler;
 }
@@ -110,7 +97,6 @@ interface ParkedJob {
   cancel: () => void;
 }
 
-// Oldest first, so eviction and `flushAllTeardowns` drain in park order.
 const queue: ParkedJob[] = [];
 
 function runJob(job: ParkedJob): void {
@@ -124,15 +110,11 @@ function runJob(job: ParkedJob): void {
   try {
     job.run();
   } catch (err) {
-    // A failed teardown must not take down the caller — in the flush path that
-    // caller is a pane that is trying to mount.
     console.error("[codemux::terminal-teardown] parked teardown failed:", err);
   }
 }
 
 function schedule(job: ParkedJob): void {
-  // Captured per job: a scheduler swap mid-park must still cancel with the
-  // implementation that issued the handle.
   const owned = scheduler;
   let handle: TeardownHandle | null = null;
   let waitingOnFrame = true;
@@ -144,8 +126,6 @@ function schedule(job: ParkedJob): void {
     handle = null;
   };
 
-  // Double rAF: the first callback runs before the pending commit's paint, the
-  // second after it — so the incoming pane is on screen before we start.
   handle = owned.requestFrame(() => {
     handle = owned.requestFrame(() => {
       waitingOnFrame = false;
@@ -157,16 +137,7 @@ function schedule(job: ParkedJob): void {
   });
 }
 
-/**
- * Park a teardown to run after the next paint, at idle.
- *
- * Parking a third job runs the oldest synchronously first, so the number of
- * live-but-abandoned terminals is deterministically bounded.
- */
 export function parkTeardown(job: DeferredTeardown): void {
-  // A second job for the same session means a pane remounted without the
-  // mount-side flush. Finish the older one first so its serialize/persist can
-  // never land after the newer one's and resurrect stale scrollback.
   flushTeardown(job.sessionId);
   while (queue.length > 0 && queue.length >= MAX_PARKED_TEARDOWNS) {
     runJob(queue[0]);
@@ -181,20 +152,16 @@ export function parkTeardown(job: DeferredTeardown): void {
   schedule(parked);
 }
 
-/** Run this session's parked teardown synchronously now. Idempotent, and a
- *  no-op when nothing is parked for the session. */
 export function flushTeardown(sessionId: string): void {
   for (let i = queue.length - 1; i >= 0; i--) {
     if (queue[i].sessionId === sessionId) runJob(queue[i]);
   }
 }
 
-/** Run every parked teardown synchronously now, in park order. Idempotent. */
 export function flushAllTeardowns(): void {
   while (queue.length > 0) runJob(queue[0]);
 }
 
-/** Sessions with a teardown still parked, oldest first. Diagnostics + tests. */
 export function pendingTeardownSessionIds(): string[] {
   return queue.map((job) => job.sessionId);
 }

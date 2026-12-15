@@ -23,7 +23,6 @@ function manyModels(count: number): LaunchModel[] {
 
 type PickerProps = Parameters<typeof LaunchModelPicker>[0];
 
-/** Render the picker with sensible defaults; override per test. */
 function renderPicker(overrides: Partial<PickerProps> = {}) {
   const props: PickerProps = {
     providerKind: "claude",
@@ -61,7 +60,6 @@ describe("LaunchModelPicker — pill and selection", () => {
   it("with a model: shows its label alone and checks only its row", async () => {
     const { trigger } = renderPicker({ selectedModel: "sonnet" });
     expect(trigger.textContent).toContain("Claude Sonnet");
-    // Reasoning/context live in the sibling LaunchReasoningPicker pill.
     expect(trigger.textContent).not.toContain("·");
     await userEvent.click(trigger);
     expect(screen.queryByText("Reasoning")).not.toBeInTheDocument();
@@ -81,7 +79,6 @@ describe("LaunchModelPicker — interaction", () => {
     await userEvent.click(trigger);
     await userEvent.click(screen.getByText("Claude Opus"));
     expect(onModelChange).toHaveBeenCalledWith("opus");
-    // Popover closes on pick — the model list is gone.
     expect(screen.queryByText("Claude Sonnet")).not.toBeInTheDocument();
   });
 
@@ -89,7 +86,6 @@ describe("LaunchModelPicker — interaction", () => {
     const onModelChange = vi.fn();
     const { trigger } = renderPicker({ selectedModel: "opus", onModelChange });
     await userEvent.click(trigger);
-    // Exactly one "Default" in the whole popover — the master row.
     expect(screen.getAllByText("Default")).toHaveLength(1);
     await userEvent.click(screen.getByText("Default"));
     expect(onModelChange).toHaveBeenCalledWith(null);
@@ -106,8 +102,6 @@ describe("LaunchModelPicker — adaptive search", () => {
     await userEvent.click(trigger);
     const input = document.querySelector('[cmdk-input=""]') as HTMLElement;
     expect(input).toHaveFocus();
-    // Deliberately NO click on the input — keystrokes must land in it
-    // straight from the popover's open-autofocus.
     await userEvent.keyboard("Model 3");
     expect(input).toHaveValue("Model 3");
     expect(screen.getByText("Model 3")).toBeInTheDocument();

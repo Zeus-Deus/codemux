@@ -12,14 +12,8 @@ import {
 
 interface Props {
   lines: DiffLine[];
-  /** Line review. Absent on the Changes pane, which only reads. */
   selection?: DiffSelection;
-  /** Render at natural height inside someone else's scroll container —
-   *  what a per-file review section needs, since a PR is one scroll
-   *  through many files rather than one scrollbar per file. */
   flow?: boolean;
-  /** Soft-wrap long lines instead of scrolling sideways. The gutter
-   *  stays pinned to the first visual line of its row. */
   wrap?: boolean;
 }
 
@@ -50,27 +44,19 @@ export const DiffUnifiedView = forwardRef<DiffViewHandle, Props>(
 
     useImperativeHandle(ref, () => ({ scrollToHunk }), [scrollToHunk]);
 
-    // Review's taller row and slightly larger gutter, or the Changes
-    // pane's original density.
     const rowHeight = flow ? "min-h-5.5" : "min-h-5";
     const gutterSize = flow ? "text-body-sm" : "text-label";
 
     return (
       <div
         ref={containerRef}
-        // `relative` is load-bearing: it makes this the offsetParent, so each
-        // hunk's offsetTop is a scroll position rather than a page coordinate
-        // measured from the app shell above the toolbar.
+        // External: In scroll mode the positioned container makes hunk offsetTop relative to the scroller.
         className={
           flow
             ? "code-surface select-text"
             : "code-surface select-text relative flex-1 overflow-auto"
         }
       >
-        {/* Review reads a diff the way you read prose — top to bottom,
-            many files, deciding as you go — so its rows get the taller
-            leading. The Changes pane is a working surface you scrub, and
-            keeps the tighter one. */}
         <div className="py-0.5">
           {lines.map((line, i) => {
             if (line.type === "hunk-header") {
@@ -80,8 +66,6 @@ export const DiffUnifiedView = forwardRef<DiffViewHandle, Props>(
                   data-diff-hunk
                   className={cn(
                     "flex mt-1 first:mt-0",
-                    // Wrapped like the code rows, so the function context
-                    // after the range stays readable in a narrow pane.
                     wrap ? "whitespace-pre-wrap" : "whitespace-pre",
                     rowHeight,
                   )}
@@ -125,8 +109,7 @@ export const DiffUnifiedView = forwardRef<DiffViewHandle, Props>(
                     selected ? SELECTED_ROW_CLASS : style.bgClass,
                   )}
                 >
-                  {/* The gutter is the click target, not the row: dragging
-                      across code to copy it must stay a text selection. */}
+                  {/* External: Keep clicks on the gutter so dragging over code still selects text. */}
                   <span
                     data-diff-line={selectable ? `${side}:${lineNo}` : undefined}
                     className={cn(
@@ -136,8 +119,6 @@ export const DiffUnifiedView = forwardRef<DiffViewHandle, Props>(
                     onMouseDown={
                       selectable
                         ? (e) => {
-                            // Shift-click extends; without this the browser
-                            // paints a text selection over the whole range.
                             if (e.shiftKey) e.preventDefault();
                           }
                         : undefined

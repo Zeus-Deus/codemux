@@ -49,7 +49,6 @@ vi.mock("@/lib/toast", () => ({
 
 import { BrowserPane, MAX_AUTO_START_RETRIES } from "./BrowserPane";
 
-/** Opens on the next tick and records what the pane sends. */
 class FakeWebSocket {
   static readonly OPEN = 1;
   static sent: Array<Record<string, unknown>> = [];
@@ -127,7 +126,6 @@ function setPresetBrowser(browserId: string, url = "https://example.com") {
   });
 }
 
-/** Like vi.waitFor, but advances fake time in 50ms steps instead of waiting it out. */
 async function until(check: () => void, maxMs = 10_000) {
   for (let elapsed = 0; ; elapsed += 50) {
     try {
@@ -172,7 +170,6 @@ afterEach(() => {
 });
 
 describe("BrowserPane start failures", () => {
-  // Fake timers make the pane's 1.5s/2s approval and preset polls instant.
   beforeEach(() => { vi.useFakeTimers(); });
 
   it("shows a confirmation raised by an agent while the pane is connected", async () => {
@@ -630,7 +627,6 @@ describe("BrowserPane start failures", () => {
       expect(mocks.startBrowserStream).toHaveBeenCalledTimes(2);
       await act(async () => { await vi.advanceTimersByTimeAsync(10); });
       expect(FakeWebSocket.opened).toBe(1);
-      // The reconnect itself must not go looking for a confirmation prompt.
       expect(mocks.agentBrowserPendingConfirmation).not.toHaveBeenCalled();
       if (!cachedPreset) return;
       act(emitFrame);
@@ -913,14 +909,12 @@ describe("BrowserPane start failures", () => {
       });
     }
     expect(mocks.startBrowserStream).toHaveBeenCalledTimes(MAX_AUTO_START_RETRIES + 1);
-    // Out of automatic attempts: no countdown, no more starts.
     expect(screen.queryByText(/Retrying in/)).toBeNull();
     await act(async () => {
       vi.advanceTimersByTime(60_000);
     });
     expect(mocks.startBrowserStream).toHaveBeenCalledTimes(MAX_AUTO_START_RETRIES + 1);
 
-    // Retry now starts again and re-arms the automatic retries.
     fireEvent.click(screen.getByRole("button", { name: "Retry now" }));
     await act(async () => {});
     expect(mocks.startBrowserStream).toHaveBeenCalledTimes(MAX_AUTO_START_RETRIES + 2);
@@ -1034,7 +1028,6 @@ describe("BrowserPane keyboard", () => {
   async function renderLive() {
     mocks.startBrowserStream.mockResolvedValue("ws://127.0.0.1:9999");
     renderPane();
-    // Stream start, then the socket's open on a later tick.
     await act(async () => {
       await vi.waitFor(() => expect(FakeWebSocket.opened).toBe(1));
     });
@@ -1082,7 +1075,6 @@ describe("BrowserPane keyboard", () => {
 
     expect(FakeWebSocket.sent.filter((m) => m.type === "input_keyboard")).toEqual([]);
 
-    // Ordinary keys still reach the page, release included.
     fireEvent.keyDown(canvas, { key: "a", code: "KeyA" });
     fireEvent.keyUp(canvas, { key: "a", code: "KeyA" });
     expect(keyUps()).toEqual([expect.objectContaining({ key: "a" })]);
@@ -1114,7 +1106,6 @@ describe("BrowserPane viewport presets", () => {
   const resizes = () => FakeWebSocket.sent.filter((m) => m.type === "resize");
 
   it("pins the agent's viewport to a preset and hands it back on Fit pane", async () => {
-    // jsdom lays nothing out; give the pane container a real size.
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(900);
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
     await renderLive();

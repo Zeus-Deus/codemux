@@ -1,12 +1,4 @@
 /// <reference types="@testing-library/jest-dom/vitest" />
-/**
- * A metadata change should touch only its domain's subscribers.
- *
- * Unlike `sidebar-inbox.test.tsx`, this file uses the REAL app store — the
- * whole point is the path from `applyAppStateDelta` through the store's
- * narrow selectors to the memo boundary on the cards. A mocked store would
- * assert nothing about that path.
- */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { memo } from "react";
 import { render, act, cleanup } from "@testing-library/react";
@@ -55,12 +47,7 @@ vi.mock("@/stores/hosts-store", () => ({
   useHosts: () => [],
 }));
 
-// Render probe. `memo` with the default shallow comparison is exactly the
-// boundary `SidebarInboxCard` itself declares, so a count that stays put means
-// every prop the parent handed this card was reference-equal — which is the
-// property under test.
 const cardRenders: Record<string, number> = {};
-// A card can skip rendering while its parent still runs every drag hook.
 const sortableRenders = vi.hoisted(() => vi.fn<(id: string) => void>());
 vi.mock("@dnd-kit/sortable", async (importOriginal) => {
   const mod = await importOriginal<typeof import("@dnd-kit/sortable")>();
@@ -328,8 +315,6 @@ describe("SidebarInbox — domain deltas touch only their own subscribers", () =
   });
 
   it("keeps every card memoized across a no-op full snapshot", async () => {
-    // Structural sharing means an unchanged snapshot reconciles to the same
-    // references, so the memo boundary holds for the full-snapshot path too.
     await mountInbox();
 
     await act(async () => {

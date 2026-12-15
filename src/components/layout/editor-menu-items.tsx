@@ -9,7 +9,6 @@ import { groupEditors } from "@/lib/editor-groups";
 import { cn } from "@/lib/utils";
 import type { EditorInfo } from "@/tauri/types";
 
-/** The "choose an editor" menu body, grouped by editor family. */
 export function EditorMenuItems({
   editors,
   defaultEditorId,
@@ -19,7 +18,6 @@ export function EditorMenuItems({
   editors: EditorInfo[];
   defaultEditorId: string | null;
   onOpen: (editorId: string) => void;
-  /** Row density override for menus opened from a denser surface. */
   itemClassName?: string;
 }) {
   const groupedEditors = groupEditors(editors);

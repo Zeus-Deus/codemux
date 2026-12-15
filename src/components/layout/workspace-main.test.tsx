@@ -7,7 +7,6 @@ import type { TasksSnapshot } from "@/tauri/events";
 import { ChatTranscript } from "@/components/chat/ChatTranscript";
 import type { WorkspaceSnapshot } from "@/tauri/types";
 
-// ── Mutable mock state ──
 const state = {
   workspace: null as WorkspaceSnapshot | null,
   workspaces: null as WorkspaceSnapshot[] | null,
@@ -34,7 +33,6 @@ vi.mock("@/hooks/use-active-chat-tasks", () => ({
   useActiveChatTasks: () => ({ threadId: null, tasks: state.tasks }),
 }));
 
-// Child rows → sentinels so we can assert which chrome rendered.
 vi.mock("./tab-bar", () => ({
   TabBar: () => <div data-testid="tab-bar" />,
 }));
@@ -315,7 +313,6 @@ describe("WorkspaceMain chrome rows", () => {
     const surface = getByTestId("workspace-content-surface");
     state.detailsCardPinned = true;
     rerender(<WorkspaceMain />);
-    // A terminal surface stays edge to edge under the card.
     expect(surface.style.paddingRight).toBe("");
 
     state.workspace = makeWorkspace({ surfaces: [SOLE_CHAT_SURFACE] });
@@ -348,9 +345,6 @@ describe("WorkspaceMain draft branch chrome", () => {
     expect(view.queryByTestId("preset-bar")).not.toBeInTheDocument();
   });
 
-  // Regression coverage (Beta on): the draft branch used to render PresetBar
-  // unconditionally, so pressing "+" in GUI mode flashed the legacy preset
-  // strip until the workspace materialised.
   it.each([false, true])(
     "renders the legacy PresetBar above the draft surface only while the Beta is off (Beta on: %s)",
     async (beta) => {
@@ -406,11 +400,6 @@ describe("WorkspaceMain right-panel stale-tab guard", () => {
 
 });
 
-// Full expand ("⤢" in the titlebar's fixed cluster) hands the panel the whole
-// content row. The workspace column collapses to zero width rather than
-// unmounting, so terminals keep their PTYs and the transcript keeps its
-// scroll position — and the panel drops its inline width rather than
-// overwriting it, which is what makes the restore exact and free.
 describe("WorkspaceMain right-panel full expand", () => {
   it("overlays mobile tools without shrinking the mounted conversation", () => {
     state.enableAgentChat = true;
@@ -460,8 +449,6 @@ describe("WorkspaceMain right-panel full expand", () => {
       rectSpy.mockRestore();
     });
 
-    // The measurement only caps a panel that would squeeze the workspace
-    // column; a stored width that fits is drawn as it is.
     it("keeps a stored width that fits as it is", () => {
       state.enableAgentChat = true;
       state.rightPanelTabs = { "ws-1": "files" };
@@ -475,7 +462,6 @@ describe("WorkspaceMain right-panel full expand", () => {
       state.rightPanelTabs = { "ws-1": "files" };
       state.rightPanelWidth = 3000;
       const { getByTestId } = render(<WorkspaceMain />);
-      // min(800 * 0.75, 800 - 240) = 560
       expect(getByTestId("right-panel-column").style.width).toBe("560px");
     });
   });
@@ -487,17 +473,13 @@ describe("WorkspaceMain right-panel full expand", () => {
     const { getByTestId, queryByTestId } = render(<WorkspaceMain />);
 
     const panel = getByTestId("right-panel-column");
-    // No inline width at all — the stored one is left untouched, so
-    // restoring returns to it exactly.
     expect(panel.style.width).toBe("");
     expect(panel).toHaveClass("flex-1");
 
     const workspace = getByTestId("workspace-content-column");
     expect(workspace).toHaveClass("w-0", "flex-none");
-    // Still mounted: the pane tree keeps its terminals and scroll state.
     expect(workspace.querySelector("[data-testid=\'pane-container\']")).not.toBeNull();
 
-    // Nothing left to drag the boundary against.
     expect(queryByTestId("right-panel-resizer")).toBeNull();
   });
 
@@ -513,9 +495,6 @@ describe("WorkspaceMain right-panel full expand", () => {
 describe("WorkspaceMain content row measurement", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  // The panel is clamped against this row. WorkspaceMain renders nothing
-  // until a workspace exists, so the row mounts *after* the first render —
-  // and has to be measured then, not only on mount.
   it("measures the row when it mounts after the first render", () => {
     const observed: Element[] = [];
     vi.stubGlobal(
@@ -545,10 +524,6 @@ describe("WorkspaceMain content row measurement", () => {
     }
   });
 
-  // Regression: the observer attached in an effect keyed on a stable ref
-  // object. A first mount through an early return (no workspace yet) left
-  // the ref null, and the effect never re-ran once the row appeared, so the
-  // published row width stayed 0 for the session.
   it("starts measuring once the row mounts after an early return", () => {
     const observers: { cb: ResizeObserverCallback; el: Element | null }[] = [];
     vi.stubGlobal(
@@ -584,7 +559,6 @@ describe("WorkspaceMain content row measurement", () => {
   });
 });
 
-// The seam was pointer-only and could not be reset after an over-drag.
 describe("WorkspaceMain right panel resizer keyboard and reset", () => {
   it("is focusable and reports the panel width", () => {
     state.rightPanelTabs = { "ws-1": "files" };
@@ -604,7 +578,6 @@ describe("WorkspaceMain right panel resizer keyboard and reset", () => {
     expect(dbSetUiState).toHaveBeenCalledWith(RIGHT_PANEL_WIDTH_UI_KEY, "384");
 
     fireEvent.keyDown(seam, { key: "ArrowRight" });
-    // 320 - 16 is under the floor, so it clamps to the minimum.
     expect(state.panelWidths[1]).toBe(360);
   });
 
@@ -612,8 +585,6 @@ describe("WorkspaceMain right panel resizer keyboard and reset", () => {
     state.rightPanelTabs = { "ws-1": "files" };
     const { getByRole } = render(<WorkspaceMain />);
     fireEvent.doubleClick(getByRole("separator", { name: "Resize right panel" }));
-    // Back to the window-relative default, with the saved width cleared so
-    // a restart does not restore the dragged one.
     expect(state.panelResets).toBe(1);
     expect(state.panelWidths).toEqual([]);
     expect(dbSetUiState).toHaveBeenLastCalledWith(RIGHT_PANEL_WIDTH_UI_KEY, "");

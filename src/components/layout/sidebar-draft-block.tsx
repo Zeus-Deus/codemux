@@ -41,9 +41,6 @@ interface DraftProjectIdentity {
   name: string;
 }
 
-/** Stable project lookup shared by the isolated draft block and the inbox's
- *  count-only selector. Existing-workspace drafts resolve through the same
- *  grouped labels as regular sidebar cards, including Home and host suffixes. */
 export interface SidebarDraftCatalog {
   homeDir: string | null;
   nameByProjectPath: ReadonlyMap<string, string>;
@@ -109,14 +106,6 @@ function draftMatchesFilter(
   return projectForDraft(draft, catalog).path === filterPath;
 }
 
-/** Primitive count subscriptions keep the enormous SidebarInbox from
- *  repainting on every composer keystroke. The count changes only on the
- *  empty↔invested boundary, draft lifecycle transitions, attachment changes,
- *  or project-filter changes.
- *
- *  The active draft is counted through `frozenActive`, the same snapshot the
- *  block renders from, so the count can never disagree with what is on screen
- *  (a draft that was empty at activation renders no row and must not count). */
 export function useVisibleSidebarDraftCount(
   catalog: SidebarDraftCatalog,
   filterPath: string | null,
@@ -192,9 +181,6 @@ function toDraftRowData(
   };
 }
 
-/** The active draft's row, captured once and then held still. `row === null`
- *  means the active draft renders no row at all — it was empty when activated,
- *  or the project filter excludes it. */
 export interface FrozenActiveDraftRow {
   draftId: DraftId | null;
   filterPath: string | null;
@@ -224,14 +210,6 @@ function captureActiveDraftRow(
   return { ...frozen, row: toDraftRowData(draft, attachmentCount, catalog) };
 }
 
-/** Capture the active row exactly when it becomes active. A fresh empty draft
- *  captures null and therefore does not sprout a row while the user types.
- *  Reopening an existing row captures its current preview and freezes it until
- *  the user leaves again, preventing sidebar repaint churn per keystroke.
- *
- *  Recaptured on project-filter changes too: a draft activated while the filter
- *  hid it captures null, and would otherwise stay invisible after the filter
- *  clears. Typing still never recaptures, so the preview stays frozen. */
 export function useFrozenActiveDraftRow(
   catalog: SidebarDraftCatalog,
   filterPath: string | null,
@@ -337,21 +315,14 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
   );
 });
 
-/** A draft's project tag, resolving the project's colour. Its own component
- *  so the appearance hook runs unconditionally. */
 function DraftProjectTag({ name, path }: { name: string; path: string }) {
   const appearance = useProjectAppearance(path);
   return <ProjectTag name={name} color={appearance.customColor} />;
 }
 
-/** Invested, unsent drafts live above the workspace inbox. It owns the
- *  high-frequency store subscriptions so typing only repaints this tiny block,
- *  while each row is memoized and the active row is a frozen snapshot. */
 export const SidebarDraftBlock = memo(function SidebarDraftBlock(props: {
   catalog: SidebarDraftCatalog;
   filterPath: string | null;
-  /** Owned by the inbox (`useFrozenActiveDraftRow`) so the rows below and the
-   *  empty state agree on whether the active draft shows. */
   frozenActive: FrozenActiveDraftRow;
 }) {
   const draftsById = useChatDraftStore((state) => state.draftsById);

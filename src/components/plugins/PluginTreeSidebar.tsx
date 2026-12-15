@@ -35,17 +35,8 @@ export type PluginTreeLayout = {
 const flattenRows = (rows: ReadonlyArray<ProjectsRow>): WorkspaceSnapshot[] =>
   rows.flatMap((row) => [row.workspace, ...flattenRows(row.children)]);
 
-/** Fold entries are stored per tree, so two trees never share a section's fold. */
 const foldPrefix = (treeKey: string) => `${treeKey}\0`;
 
-/**
- * The chosen plugin tree laid over the Projects view's live rows, or null to
- * show the built-in grouping. Rows come from the host's own model (with its
- * filter), so the tree can only arrange what the sidebar already lists.
- * Project headings resolve against every project Codemux knows, archived-only
- * ones too, and one the tree asks for stays even with no rows, unless the
- * sidebar is filtered to another project.
- */
 export function usePluginTreeLayout(input: {
   readonly nodes: ReadonlyArray<PluginTreeNode> | null;
   readonly treeKey: string | null;
@@ -66,7 +57,6 @@ export function usePluginTreeLayout(input: {
       ...model.projects.flatMap((section) => flattenRows(section.rows)),
       ...model.quietProjects.flatMap((section) => flattenRows(section.rows)),
     ];
-    // The open workspace always shows, even when it is parked.
     const active = live.some((ws) => ws.workspace_id === activeWorkspaceId)
       ? null
       : (allWorkspaces.find((ws) => ws.workspace_id === activeWorkspaceId) ?? null);
@@ -78,8 +68,6 @@ export function usePluginTreeLayout(input: {
     for (const group of projectGroups) {
       for (const ws of group.workspaces) groupByProjectId.set(pluginProjectIdOf(ws), group);
     }
-    // A project only archived workspaces hold gets a heading of its own; one
-    // whose root an open group already shows shares that group's heading.
     const groupByPath = new Map(projectGroups.map((group) => [group.projectPath, group]));
     for (const known of knownProjects) {
       if (groupByProjectId.has(known.id)) continue;
@@ -101,7 +89,6 @@ export function usePluginTreeLayout(input: {
         const group = groupByProjectId.get(projectId);
         return group ? { key: group.projectPath, project: group } : null;
       },
-      // As in the built-in grouping, the home folder is the Chats section, not a project.
       showsEmptyProject: (group) => group.projectPath !== homeDir && (filter === null || group.projectPath === filter),
       folds: scopedFolds,
       routeKey: activeWorkspaceId || null,
@@ -121,7 +108,6 @@ export function togglePluginTreeSection(treeKey: string, sectionKey: string, col
 const toProjectsRows = (rows: ReadonlyArray<PluginTreeRow<WorkspaceSnapshot>>): ProjectsRow[] =>
   rows.map((row) => ({ workspace: row.item, children: toProjectsRows(row.children) }));
 
-/** Indent per heading level; rows keep the Projects view's own geometry. */
 const LEVEL_INDENT_PX = 12;
 
 function SectionToggle({
@@ -159,10 +145,6 @@ function SectionToggle({
   );
 }
 
-/**
- * The tree's sections, drawn with the Projects view's own rows and project
- * headers, so row actions, hover cards, status and activation are the host's.
- */
 export function PluginTreeSections({
   layout,
   treeKey,
@@ -226,10 +208,6 @@ export function PluginTreeSections({
   );
 }
 
-/**
- * The layout picker beside the Projects toggle. Renders nothing until a
- * plugin offers a layout, so the sidebar is unchanged without one.
- */
 export function PluginSidebarLayoutMenu() {
   return (
     <PluginBoundary label="Sidebar layout menu" fallback={null}>

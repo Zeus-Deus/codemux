@@ -1,22 +1,3 @@
-// Visible sync-status surface (Stage 5 of Step 10).
-//
-// Stages 1-4 shipped fully-working sync underneath the surface;
-// before this component the only way a user knew sync was
-// happening was watching `~/.codemux/skills/` change on disk.
-// SyncStatusDisplay is the dashboard.
-//
-// Layout:
-//
-//   [icon] Sync ready              [Sync now]
-//          Last synced 3 minutes ago
-//
-//   [error banner only when state="error"]
-//
-// The icon + label react to the engine's state machine via
-// `useSkillsSyncStatus`. The "Last synced X ago" string ages on
-// its own via `useTickEvery(30s)` so the user sees the relative
-// label drift forward without a manual refresh.
-
 import { AlertCircle, Check, RefreshCw } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -29,10 +10,6 @@ import { Spinner } from "@/components/ui/spinner";
 
 export type SyncStateKind = "idle" | "syncing" | "error";
 
-/// State icon as a small inline element. Kept here rather than a
-/// separate file because there's nothing else that uses it; if
-/// Stage 6 adds a top-bar status badge it can lift this into its
-/// own component then.
 export function SyncStateIcon({ state }: { state: SyncStateKind }) {
   switch (state) {
     case "idle":
@@ -70,15 +47,8 @@ function stateLabel(state: SyncStateKind): string {
 export function SyncStatusDisplay() {
   const { status, syncNow, isSyncing } = useSkillsSyncStatus();
   const sessionStatus = useAuthStore((s) => s.sessionStatus);
-  // Re-render every 30s so "Last synced N minutes ago" advances
-  // without re-fetching the underlying timestamp. 30s is enough
-  // resolution for the buckets — the smallest one is "just now"
-  // → "1 minute ago" at the 60s line.
   useTickEvery(30_000);
 
-  // The skills API tags request/transport failures with `network:`.
-  // Match that contract, not arbitrary words in an HTTP or filesystem error:
-  // actionable failures must remain visible even when auth is also offline.
   const networkError = status?.state === "error" &&
     status.lastError?.startsWith("network:");
   const offline = networkError ||
@@ -152,9 +122,6 @@ export function SyncStatusDisplay() {
   );
 }
 
-/// Loader shown for the brief window between mount and the first
-/// `skillsSyncStatus()` resolution. Same shape as the loaded
-/// state so the layout doesn't shift.
 function SyncStatusSkeleton() {
   return (
     <div className="flex min-h-7 items-center gap-3" aria-busy="true" aria-label="Loading sync status">

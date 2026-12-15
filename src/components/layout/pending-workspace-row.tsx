@@ -5,9 +5,6 @@ import { cn } from "@/lib/utils";
 import { useUIStore } from "@/stores/ui-store";
 import type { PendingWorkspace } from "@/tauri/types";
 
-/** Optimistic sidebar row for a workspace that is still being created, or
- *  that failed. A failed row that carries the dialog's draft stays put
- *  until the user retries from the reopened dialog or dismisses it. */
 export function PendingWorkspaceRow({
   pending,
   className,

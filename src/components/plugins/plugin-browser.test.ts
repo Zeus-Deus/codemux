@@ -37,7 +37,6 @@ describe("plugin list", () => {
     expect(needs(installation({ consentedDigest: null, status: "needs-consent" }))).toBe(true);
     expect(needs(installation({ status: "quarantined" }))).toBe(true);
     expect(needs(installation({ observerError: "Delivery stopped." }))).toBe(true);
-    // Off: it observes nothing, so a paused delivery is not news yet.
     expect(needs(installation({ enabled: false, status: "disabled", observerError: "Delivery stopped." }))).toBe(false);
     const unavailable = { compatibility: { available: false, missingCapabilities: ["future.cap"] }, status: "incompatible" as const };
     expect(needs(installation(unavailable))).toBe(true);

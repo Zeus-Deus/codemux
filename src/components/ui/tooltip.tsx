@@ -6,8 +6,6 @@ import { cn } from "@/lib/utils"
 import { useShortcutLabel } from "@/components/ui/menu-chrome"
 
 function TooltipProvider({
-  // Matches the app root, so a nested provider never makes its tooltips
-  // instant by accident.
   delayDuration = 300,
   skipDelayDuration = 300,
   ...props
@@ -28,12 +26,6 @@ function Tooltip({
   return <TooltipPrimitive.Root data-slot="tooltip" {...props} />
 }
 
-/** Whether the last key pressed moves focus by navigation: Tab, or an arrow
- *  key roving through a toolbar or list. Everything else that lands focus on
- *  a control — a popup auto-focusing its first item after Enter or a
- *  shortcut, a closing popup handing focus back after Esc or a click, a
- *  shortcut jumping to a control — happens after some other key or a pointer
- *  press, and only this tells the two apart. */
 let navigating = false
 if (typeof document !== "undefined") {
   document.addEventListener("keydown", (event) => {
@@ -70,8 +62,6 @@ function TooltipTrigger({
   )
 }
 
-/** The keycap a tooltip carries for its control's binding. Resolved through
- *  the user's overrides, and absent when the action is unbound. */
 function TooltipShortcut({ actionId }: { actionId: string }) {
   const keys = useShortcutLabel(actionId)
   if (!keys) return null
@@ -80,9 +70,6 @@ function TooltipShortcut({ actionId }: { actionId: string }) {
   )
 }
 
-/** A tooltip is a small popover: the popover surface, border and bevel at
- *  the control-label size, with no arrow. An inverted chip shouted over the
- *  quiet surfaces around it, and an arrow can't carry the border. */
 function TooltipContent({
   className,
   sideOffset = 4,
@@ -92,10 +79,7 @@ function TooltipContent({
   children,
   ...props
 }: React.ComponentProps<typeof TooltipPrimitive.Content> & {
-  /** A `keybind-registry` action id whose binding is shown after the label. */
   shortcut?: string
-  /** A secondary line under the label (e.g. a modifier-click variant). The
-   *  keycap stays on the right, centred against both lines. */
   hint?: React.ReactNode
 }) {
   return (
@@ -106,9 +90,6 @@ function TooltipContent({
         collisionPadding={collisionPadding}
         className={cn(
           "z-50 inline-flex w-fit max-w-xs items-center gap-2 rounded-md bg-popover px-2 py-1 text-label text-popover-foreground shadow-float **:data-[slot=kbd]:relative **:data-[slot=kbd]:isolate **:data-[slot=kbd]:z-50",
-          // Only a tooltip that waited out its delay fades in. One that opens
-          // instantly mid-sweep (`instant-open`) hard-cuts, so dragging the
-          // pointer along a toolbar never stacks fades on top of each other.
           "origin-(--radix-tooltip-content-transform-origin) duration-100 ease-drawer motion-safe:data-[state=delayed-open]:animate-in motion-safe:data-[state=delayed-open]:fade-in-0 motion-safe:data-[state=delayed-open]:zoom-in-97",
           className
         )}
@@ -128,15 +109,12 @@ function TooltipContent({
   )
 }
 
-/** A bottom tooltip naming a control and showing the binding for the same
- *  action, for icon buttons that would otherwise rely on a native `title`. */
 function ShortcutTooltip({
   label,
   shortcut,
   children,
 }: {
   label: React.ReactNode
-  /** A `keybind-registry` action id. */
   shortcut: string
   children: React.ReactNode
 }) {

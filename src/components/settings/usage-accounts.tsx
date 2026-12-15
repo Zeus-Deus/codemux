@@ -7,7 +7,6 @@ import { formatCount, formatMoney, formatPercent, formatTokens, isKnownProvider,
 import { limitWindowLabel, remainingPercent } from "./usage-limits";
 import type { UsageMetric } from "./usage-preferences";
 
-/** The windows worth a glance in a row: the short one and the weekly. */
 const GLANCE_KINDS = new Set(["five_hour", "seven_day"]);
 
 const value = (usage: AccountUsage, metric: UsageMetric) =>
@@ -15,7 +14,6 @@ const value = (usage: AccountUsage, metric: UsageMetric) =>
 
 const format = (n: number, metric: UsageMetric) => (metric === "cost" ? formatMoney(n) : formatTokens(n));
 
-/** Fill tone by quota left, matching Limits. */
 function leftTone(left: number): string {
   if (left <= 15) return "font-semibold text-needs-you";
   return "text-muted-foreground";

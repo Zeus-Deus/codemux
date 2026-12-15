@@ -86,9 +86,6 @@ function FactList({ rows }: { rows: ReadonlyArray<{ label: string; value: string
 
 const GIT_INSTALL_PAUSED = "Git URL installs are temporarily paused. Choose a local plugin folder.";
 
-// ── install ───────────────────────────────────────────────────────────
-
-/** Copies the plugin and reads its manifest. Nothing runs until it is reviewed. */
 export function InstallPlatformPluginDialog({
   onClose,
   onInstalled,
@@ -174,16 +171,9 @@ export function InstallPlatformPluginDialog({
   );
 }
 
-// ── missed runs ───────────────────────────────────────────────────────
-
 export type BacklogOutcome = { proceed: false } | { proceed: true; eventBacklog?: PluginEventBacklogPolicy };
-/** Nothing to ask: proceed without a missed-runs choice. */
 export const PROCEED: BacklogOutcome = { proceed: true };
 
-/**
- * Before a plugin starts observing again, asks the host what it missed.
- * Missed runs are delivered or skipped only by the user's explicit choice.
- */
 export function usePluginEventBacklog(recoverySupported: boolean) {
   const [prompt, setPrompt] = useState<{
     name: string;
@@ -245,8 +235,6 @@ export function usePluginEventBacklog(recoverySupported: boolean) {
   return { resolveBacklog, backlogDialog };
 }
 
-// ── review ────────────────────────────────────────────────────────────
-
 const REVIEW_TITLES: Record<PluginReviewRevision, string> = {
   install: "Review",
   update: "Update",
@@ -275,11 +263,6 @@ function reviewFooterLabels(revision: PluginReviewRevision, runningLocalFix: boo
   }
 }
 
-/**
- * Projects a grant can name: every project Codemux knows (open and archived
- * workspaces), plus any already granted that it no longer knows, so a grant
- * can still be withdrawn. Nothing is guessed from paths.
- */
 function useGrantableProjects(granted: ReadonlyArray<string>) {
   const known = usePluginKnownProjects();
   const projects: { id: string; title: string; detail: string }[] = known.map((project) => ({
@@ -292,11 +275,6 @@ function useGrantableProjects(granted: ReadonlyArray<string>) {
   return projects;
 }
 
-/**
- * What the user approves: the exact fingerprint shown, the permissions they
- * tick, and the projects those apply to. The host refuses an approval whose
- * fingerprint no longer matches the staged files.
- */
 export function ReviewPlatformPluginDialog({
   installation,
   recoverySupported,
@@ -315,7 +293,6 @@ export function ReviewPlatformPluginDialog({
   const currentRevisionNote = pluginCurrentRevisionNote(installation);
   const unsupported = capabilities.filter((entry) => !entry.known && !entry.optional).map((entry) => entry.capability);
   const labels = reviewFooterLabels(subject.revision, runningLocalFix);
-  // The running version's availability says nothing about a staged update.
   const incompatible = (!isUpdate && isPluginUnavailable(installation)) || pluginHasUnsupportedRequirement(manifest);
   const [grants, setGrants] = useState<PluginGrants>(() => initialPluginGrants(installation));
   const projects = useGrantableProjects(grants.projectIds);
@@ -355,7 +332,6 @@ export function ReviewPlatformPluginDialog({
     setSaving(true);
     setError(null);
     try {
-      // Asked before anything is saved, so cancelling leaves the plugin as it was.
       const backlogStep = pluginApprovalBacklogStep(installation);
       const backlog = backlogStep === null ? PROCEED : await resolveBacklog(installation);
       if (!backlog.proceed) return;
@@ -366,7 +342,6 @@ export function ReviewPlatformPluginDialog({
         grants,
         ...(backlogStep === "consent" ? eventBacklog : {}),
       });
-      // Approving an update keeps the plugin's on/off choice; a first approval turns it on.
       if (!isUpdate && !consented.enabled) {
         try {
           await platformSetEnabled({
@@ -501,7 +476,6 @@ export function ReviewPlatformPluginDialog({
                       <label className="flex min-h-11 items-center gap-2.5">
                         <Checkbox
                           className="min-h-0! after:-inset-y-3.5 after:-inset-x-3.5"
-                          // Indexed: project ids are paths, which may hold spaces.
                           aria-labelledby={`${id}-project-${index}`}
                           disabled={!projectScopedGranted || saving}
                           checked={grants.projectIds.includes(project.id)}
@@ -583,9 +557,6 @@ export function ReviewPlatformPluginDialog({
   );
 }
 
-// ── remove ────────────────────────────────────────────────────────────
-
-/** Keeps settings and data by default, so reinstalling picks up where it left off. */
 export function RemovePlatformPluginDialog({
   installation,
   onClose,
@@ -650,9 +621,6 @@ export function RemovePlatformPluginDialog({
   );
 }
 
-// ── details and previous version ──────────────────────────────────────
-
-/** Why a plugin is in its state; versions as recorded, no guessed causes. */
 export function PlatformPluginDetailsDialog({
   installation,
   onClose,
@@ -699,11 +667,6 @@ export function PlatformPluginDetailsDialog({
   );
 }
 
-/**
- * Running the kept previous code is not a rollback: data, files and outside
- * effects stay as the current version left them. Staging it still goes
- * through the normal review.
- */
 export function UsePreviousPlatformPluginDialog({
   installation,
   previousVersion,

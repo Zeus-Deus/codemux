@@ -44,15 +44,8 @@ import {
   type StatusKind,
 } from "@/components/ui/status-indicator";
 
-/** The hosted web client; the user picks the device there. */
 const HOSTED_CLIENT_URL = "https://app.codemux.org";
 
-/**
- * Body of the Devices page. One scroll column: the local one-liner with its
- * sweep chip, a card per configured device (its synced workspaces grouped by
- * project), then "Add device". Local workspaces are deliberately absent —
- * the sidebar owns them; this page moves work between machines.
- */
 export function DevicesSection() {
   const cards = useDeviceCards();
   const loaded = useAppStore((s) => s.appState !== null);
@@ -63,10 +56,8 @@ export function DevicesSection() {
   const setShowSettings = useUIStore((s) => s.setShowSettings);
   const setTransferError = useAppStore((s) => s.setWorkspacePushPullError);
 
-  // Pull dialog: the sync row whose adoption is in progress; null = closed.
   const [pullRow, setPullRow] = useState<WorkspaceSyncView | null>(null);
 
-  // Project-first pull: root + every worktree in one action.
   const [pullingProjectUid, setPullingProjectUid] = useState<string | null>(null);
   const handlePullProject = useCallback(
     async (projectUid: string, projectName: string) => {
@@ -94,7 +85,6 @@ export function DevicesSection() {
         toast.error(`Failed to pull ${projectName}`, {
           description: err instanceof Error ? err.message : String(err),
         });
-        // Keeps the footer's device dot amber until a later transfer runs.
         setTransferError(`Pull failed: ${projectName}`);
       } finally {
         setPullingProjectUid(null);
@@ -159,14 +149,9 @@ export function DevicesSection() {
   );
 }
 
-// ── This device ─────────────────────────────────────────────────
-
 function ThisDeviceRow({ workspaceCount }: { workspaceCount: number }) {
   const label = isRemoteClient() ? "Paired desktop" : "This device";
   const [sweepOpen, setSweepOpen] = useState(false);
-  // The action appears with the count as soon as the backend says which
-  // settled worktrees qualify; the "~1.2 GB" fragment sums whatever sizes
-  // it could measure.
   const { candidates, knownBytes } = useSweepCandidates();
   const count = candidates.length;
 
@@ -202,9 +187,6 @@ function ThisDeviceRow({ workspaceCount }: { workspaceCount: number }) {
   );
 }
 
-// ── Device ──────────────────────────────────────────────────────
-
-/** Each device state as a status word, from the one vocabulary. */
 const TONE_STATUS: Record<DeviceTone, StatusKind> = {
   online: "done",
   updating: "working",
@@ -230,9 +212,6 @@ function DeviceCardView({
   onRequestPull: (row: WorkspaceSyncView) => void;
   onOpened: () => void;
 }) {
-  // A reachable device is one you can act on, so it starts open;
-  // everything else folds to its header. A click overrides either default
-  // until the page remounts.
   const reachable = card.tone === "online" || card.tone === "attention";
   const [expandedOverride, setExpandedOverride] = useState<boolean | null>(null);
   const expanded = expandedOverride ?? reachable;
@@ -252,8 +231,6 @@ function DeviceCardView({
   ]
     .filter(Boolean)
     .join(" · ");
-  // A degraded device says what is wrong in place of its meta line — that
-  // is the only thing worth reading about it.
   const problem = card.tone === "attention" && card.statusDetail ? card.statusDetail : null;
 
   return (
@@ -363,8 +340,6 @@ function DeviceCardView({
   );
 }
 
-// ── Project cluster ─────────────────────────────────────────────
-
 function ProjectCluster({
   card,
   project,
@@ -382,7 +357,6 @@ function ProjectCluster({
   onRequestPull: (row: WorkspaceSyncView) => void;
   onOpened: () => void;
 }) {
-  // The first project opens; the rest read as one-line headers until clicked.
   const [expanded, setExpanded] = useState(initiallyExpanded);
 
   return (
@@ -439,8 +413,6 @@ function ProjectCluster({
   );
 }
 
-// ── Workspace row ───────────────────────────────────────────────
-
 function WorkspaceRow({
   row,
   card,
@@ -454,11 +426,8 @@ function WorkspaceRow({
 }) {
   const { sync } = row;
   const [opening, setOpening] = useState(false);
-  // Opening in place needs an SSH route, so only configured hosts offer it.
   const canOpenOnHost = card.host !== null;
 
-  // A pull keyed on this row's server id is in flight. The row watches its
-  // own key so an unrelated transfer never re-renders the whole page.
   const pullStartedAt = useAppStore((s) =>
     s.workspacePushPullInFlight === `pending-adopt-${sync.server_id}`
       ? s.workspacePushPullStartedAt
@@ -515,8 +484,6 @@ function WorkspaceRow({
           )}
         </span>
       ) : !isRemoteClient() && (
-        // Revealed on hover or focus, so a long list is not a column of
-        // repeated buttons; always shown where there is no hover.
         <span className="flex shrink-0 items-center opacity-0 transition-opacity duration-100 group-hover/row:opacity-100 group-focus-within/row:opacity-100 pointer-coarse:opacity-100">
           {canOpenOnHost && (
             <Button
@@ -542,8 +509,6 @@ function WorkspaceRow({
     </li>
   );
 }
-
-// ── Add device / empty state ────────────────────────────────────
 
 function AddDeviceRow({ onClick }: { onClick: () => void }) {
   return (
@@ -572,8 +537,6 @@ function EmptyDevices() {
     </Empty>
   );
 }
-
-// ── Glyphs ──────────────────────────────────────────────────────
 
 function LaptopGlyph({ className }: { className?: string }) {
   return (

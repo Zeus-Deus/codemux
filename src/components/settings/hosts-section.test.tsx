@@ -30,8 +30,6 @@ vi.mock("@/tauri/commands", async (importActual) => {
   };
 });
 
-// The status store subscribes to the poller's event; there is no Tauri
-// runtime in jsdom.
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(() => Promise.resolve(() => {})),
 }));
@@ -116,14 +114,11 @@ const NEEDS_INSTALL = {
   uname: "Linux x86_64",
 };
 
-/** Hosts the backend holds; hostsAdd/hostsDelete keep it in sync so the
- *  store refresh after each mutation reads the change back. */
 let backendHosts: HostView[] = [];
 
 const initialDialogState = useAddDeviceDialogStore.getState();
 
 beforeEach(() => {
-  // Drops queued once-values a failed test may have left behind.
   for (const fn of Object.values(mocked)) fn.mockReset();
   backendHosts = [];
   mocked.hostsList.mockImplementation(() => Promise.resolve([...backendHosts]));
@@ -212,7 +207,6 @@ describe("HostsSection — list", () => {
     expect(screen.getByText("Needs setup")).toBeInTheDocument();
     expect(screen.getByText("Offline")).toBeInTheDocument();
     expect(screen.getByText("Checking…")).toBeInTheDocument();
-    // Live status comes from the poller, without pressing Test.
     expect(mocked.hostsTestConnection).not.toHaveBeenCalled();
   });
 
@@ -235,7 +229,6 @@ describe("HostsSection — Add device", () => {
     fireEvent.change(within(dialog).getByLabelText("SSH host"), {
       target: { value: "pi@raspberrypi.local" },
     });
-    // The name defaults to the first DNS label of the host.
     expect(within(dialog).getByLabelText(/^Name/)).toHaveAttribute(
       "placeholder",
       "raspberrypi",
@@ -249,14 +242,12 @@ describe("HostsSection — Add device", () => {
     expect(mocked.hostsBootstrapInstall).toHaveBeenCalledWith(7, "Linux x86_64");
     expect(mocked.hostsTestConnection).toHaveBeenCalledTimes(2);
     await waitFor(() => expect(useAddDeviceDialogStore.getState().open).toBe(false));
-    // The store refresh brings the new device into the list.
     expect(await screen.findByText("SSH pi@raspberrypi.local")).toBeInTheDocument();
     expect(screen.getByText("Connected")).toBeInTheDocument();
   });
 
   it("skips the install when the helper is already there", async () => {
     mocked.hostsTestConnection.mockResolvedValue(READY);
-    // Keep the dialog open after success so the step list can be read.
     const setOpen = vi.fn();
     useAddDeviceDialogStore.setState({ setOpen });
     render(<HostsSection />);
@@ -311,7 +302,6 @@ describe("HostsSection — Add device", () => {
   });
 
   it("continues setup on a device already saved for the same target", async () => {
-    // Saved by an earlier attempt the dialog was closed on.
     backendHosts = [makeHost({ name: "homelab" })];
     mocked.hostsTestConnection.mockResolvedValue(READY);
     mocked.hostsUpdate.mockImplementation((id, name, sshTarget) =>
@@ -325,7 +315,6 @@ describe("HostsSection — Add device", () => {
     });
     fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
 
-    // No name typed: the device keeps its own.
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("homelab is ready"));
     expect(mocked.hostsAdd).not.toHaveBeenCalled();
     expect(mocked.hostsUpdate).not.toHaveBeenCalled();
@@ -384,7 +373,6 @@ describe("HostsSection — Add device", () => {
       target: { value: "deus@zeus" },
     });
     fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
-    // The run is waiting on its final check.
     await waitFor(() => expect(mocked.hostsTestConnection).toHaveBeenCalledTimes(2));
 
     act(() => useAddDeviceDialogStore.getState().setOpen(false));
@@ -399,7 +387,6 @@ describe("HostsSection — Add device", () => {
 
     await act(async () => finishCheck(READY));
 
-    // The device really is ready, so the toast still fires.
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("zeus is ready"));
     expect(useAddDeviceDialogStore.getState().open).toBe(true);
     expect(
@@ -419,7 +406,6 @@ describe("HostsSection — Add device", () => {
     const dialog = await openAddDialog();
     const chip = await within(dialog).findByRole("button", { name: "homelab" });
     expect(within(dialog).queryByRole("button", { name: "deus@zeus" })).toBeNull();
-    // A different SSH user on the same host is still offered.
     expect(within(dialog).getByRole("button", { name: "Deus@zeus" })).toBeInTheDocument();
 
     fireEvent.click(chip);
@@ -498,7 +484,6 @@ describe("HostsSection — row actions", () => {
       { description: "installed" },
     ));
     expect(mocked.hostsBootstrapInstall).toHaveBeenCalledWith(1, uname);
-    // A helper that needs installing follows the fresh install path.
     expect(mocked.hostsReinstallRemote).not.toHaveBeenCalled();
     expect(mocked.hostsTestConnection).toHaveBeenCalledTimes(2);
     expect(screen.getByText("Connected")).toBeInTheDocument();

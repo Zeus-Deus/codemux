@@ -19,8 +19,6 @@ import type {
   WorkspaceSnapshot,
 } from "@/tauri/types";
 
-// shadcn SidebarProvider uses useIsMobile → window.matchMedia, which jsdom
-// doesn't implement. Stub a minimal shape so the provider can mount.
 if (typeof window !== "undefined" && !window.matchMedia) {
   Object.defineProperty(window, "matchMedia", {
     writable: true,
@@ -191,7 +189,6 @@ async function renderView() {
   return utils;
 }
 
-/** Seed the persisted inbox lifecycle the store loads on mount. */
 function persistInbox(state: {
   settled?: { id: string; at: number }[];
   snoozed?: { id: string; at: number; until: number }[];
@@ -206,8 +203,6 @@ function persistInbox(state: {
   });
 }
 
-/** Render the real sidebar mount point (view switch + lifecycle host) with the
- *  Projects view selected, so the inbox view is never mounted. */
 function sidebarTree() {
   return (
     <SidebarProvider>
@@ -232,7 +227,6 @@ async function renderSidebar() {
   return utils;
 }
 
-/** Re-render in place: the app-store mock is read fresh on every render. */
 async function rerenderSidebar(rerender: (ui: React.ReactElement) => void) {
   rerender(sidebarTree());
   await flush();
@@ -374,8 +368,6 @@ describe("SidebarProjectsView", () => {
     ) as HTMLElement;
     expect(nest).not.toBeNull();
     expect(nest.className).toContain("border-l");
-    // Built on the shared sidebar menu: the child list is a sub menu and
-    // each row a list item, so the tree reads as nested lists.
     expect(nest).toHaveAttribute("data-sidebar", "menu-sub");
     expect(nest.tagName).toBe("UL");
     expect(
@@ -405,7 +397,6 @@ describe("SidebarProjectsView", () => {
     const groups = [...container.querySelectorAll("[data-shelf-group]")].map((el) =>
       el.getAttribute("data-shelf-group"),
     );
-    // Most recently settled first: lib's workspace was settled last.
     expect(groups).toEqual([LIB, APP]);
     expect(screen.getByText("parked one")).toBeInTheDocument();
     expect(screen.getByText("parked two")).toBeInTheDocument();
@@ -431,7 +422,6 @@ describe("SidebarProjectsView", () => {
     fireEvent.click(lib);
     expect(lib).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByText("old lib work")).toBeInTheDocument();
-    // A session-only fold: nothing persisted for a project with no live rows.
     expect(useSidebarViewStore.getState().folded).toEqual({});
   });
 
@@ -543,14 +533,12 @@ describe("SidebarProjectsView", () => {
     act(() => {
       useSidebarInboxStore.getState().settle("ws-1");
     });
-    // The settled row plays a short exit before it unmounts.
     await vi.waitFor(() => expect(screen.queryByText("row")).toBeNull());
     expect(screen.getByRole("button", { name: "Settled 1" })).toBeInTheDocument();
   });
 });
 
 describe("SidebarViewSwitch", () => {
-  // Persistence of the choice itself is covered by sidebar-view-store.test.ts.
   it("offers Activity and Projects, defaults to Activity, and toggles between them", () => {
     __resetSidebarViewStoreForTests();
     render(
@@ -568,12 +556,10 @@ describe("SidebarViewSwitch", () => {
     expect(useSidebarViewStore.getState().view).toBe("projects");
     expect(projects).toHaveAttribute("aria-pressed", "true");
 
-    // Pressing Projects again toggles back.
     fireEvent.click(projects);
     expect(useSidebarViewStore.getState().view).toBe("activity");
     expect(projects).toHaveAttribute("aria-pressed", "false");
 
-    // Activity is reached directly too, and pressing it again keeps it.
     fireEvent.click(projects);
     fireEvent.click(activity);
     expect(activity).toHaveAttribute("aria-pressed", "true");
@@ -612,9 +598,7 @@ describe("SidebarProjectsView — inbox lifecycle while Projects is shown", () =
 
     paneStatuses = { p1: "working" };
     await rerenderSidebar(rerender);
-    // The durable write landed, not just a presentation override.
     expect(useSidebarInboxStore.getState().settled).toEqual([]);
-    // Resurfacing is activity, not a user decision: it clears the pin.
     expect(useSidebarInboxStore.getState().keepActive["ws-1"]).toBeUndefined();
 
     paneStatuses = { p1: "review" };

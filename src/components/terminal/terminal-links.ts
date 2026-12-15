@@ -2,8 +2,6 @@ import type { IBufferLine, IBufferRange, Terminal } from "@xterm/xterm";
 
 import { isAbsolute, normalizePath } from "@/lib/agent-chat/file-links";
 
-/** A link found in one logical (unwrapped) terminal line. Offsets are
- *  UTF-16 indices into that line's text, end exclusive. */
 export type TerminalLinkMatch =
   | { kind: "url"; start: number; end: number; url: string }
   | {
@@ -27,12 +25,10 @@ const URL_RE = /\bhttps?:\/\/[^\s"'`<>]+/g;
 const FILE_RE =
   /(?<![\w.~/@+\\-])((?:[A-Za-z]:[\\/]|\.{1,2}[\\/]|\/)?(?:[\w.@+-]+[\\/])*[\w@+-][\w.@+-]*\.[A-Za-z][A-Za-z0-9]{0,9})(?::(\d+)(?::(\d+))?|\((\d+),(\d+)\))?/g;
 
-/** Punctuation that ends a sentence rather than a URL. */
 const URL_TRAILING = /[.,;:!?'")\]}>]+$/;
 
 function trimUrl(raw: string): string {
   let url = raw.replace(URL_TRAILING, "");
-  // Keep a closing paren that balances one inside the URL (Wikipedia-style).
   const tail = raw.slice(url.length);
   if (tail.startsWith(")")) {
     const open = (url.match(/\(/g) ?? []).length;
@@ -42,7 +38,6 @@ function trimUrl(raw: string): string {
   return url;
 }
 
-/** Find URLs and `path[:line[:column]]` references in a line of terminal text. */
 export function findTerminalLinks(text: string): TerminalLinkMatch[] {
   const links: TerminalLinkMatch[] = [];
   for (const m of text.matchAll(URL_RE)) {
@@ -71,16 +66,12 @@ export function findTerminalLinks(text: string): TerminalLinkMatch[] {
   return links.sort((a, b) => a.start - b.start);
 }
 
-/** Resolve a path printed in a terminal against the pane's working directory.
- *  Returns null for a relative path when the directory is unknown. */
 export function resolveTerminalPath(path: string, cwd: string | null | undefined): string | null {
   const absolute = isAbsolute(path);
   if (!absolute && !cwd) return null;
   return normalizePath(absolute ? path : `${cwd}/${path}`);
 }
 
-/** The loopback hosts a dev server prints. These open inside Codemux, so
- *  only web addresses qualify: `file://localhost/...` is not a dev server. */
 export function isLoopbackUrl(url: string): boolean {
   try {
     const parsed = new URL(url);
@@ -116,12 +107,6 @@ export function terminalHyperlinkTarget(uri: string): string | null {
   }
 }
 
-/** The host (port included) a confirmed web link opens, shown on its own
- *  line because a long user-info part (`https://github.com:...@evil.example/`)
- *  can push it far along the full address. Internationalized hosts come back
- *  in their ASCII (`xn--`) form. Null for mail links: their recipients can
- *  sit in the path and in `to`/`cc`/`bcc` fields, so only the full address
- *  shows them all. */
 export function hyperlinkDestination(target: string): string | null {
   try {
     const url = new URL(target);
@@ -136,17 +121,11 @@ const MAX_TITLE_URL = 500;
 /** Hover text for an OSC 8 hyperlink: its real address, then how to open it. */
 export function hyperlinkTitle(uri: string, hint: string): string {
   const target = terminalHyperlinkTarget(uri);
-  // A refused address is shown raw, minus control and format (bidi) characters.
   let shown = target ?? uri.replace(/[\p{Cc}\p{Cf}]/gu, "");
   if (shown.length > MAX_TITLE_URL) shown = `${shown.slice(0, MAX_TITLE_URL)}…`;
   return `${shown}\n${target ? hint : "This kind of link can't be opened from the terminal"}`;
 }
 
-/**
- * The logical line containing buffer row `row` (0-based): the text of every
- * soft-wrapped row joined together, plus where each UTF-16 unit sits on
- * screen. Built cell by cell so wide glyphs (CJK, emoji) keep their columns.
- */
 export function readLogicalLine(
   term: Pick<Terminal, "buffer">,
   row: number,
@@ -175,7 +154,6 @@ export function readLogicalLine(
   return { text, cells };
 }
 
-/** Screen range (1-based, inclusive) for a match within a logical line. */
 export function rangeForMatch(
   cells: { x: number; y: number; width: number }[],
   start: number,

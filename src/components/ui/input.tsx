@@ -2,11 +2,6 @@ import * as React from "react"
 
 import { cn } from "@/lib/utils"
 
-/** A 32px field: the same height as a default button and select trigger, so
- *  a field and its action line up. A box goes around what you type into: a
- *  1px stronger line on the raised surface, 8px corner. Focus adds a soft
- *  ring drawn inside the border, which a scrolling or clipped parent can't
- *  cut off. */
 function Input({ className, type, ...props }: React.ComponentProps<"input">) {
   return (
     <input

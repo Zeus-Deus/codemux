@@ -64,7 +64,6 @@ describe("InspectorPanel", () => {
     );
     const send = screen.getByRole("button", { name: "Send to agent" });
     expect(send).toBeDisabled();
-    // The reason is readable without hovering: the disabled button points at it.
     expect(send).toHaveAccessibleDescription("No agent in this workspace");
   });
 

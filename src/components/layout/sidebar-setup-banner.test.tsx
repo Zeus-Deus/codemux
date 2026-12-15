@@ -37,9 +37,6 @@ vi.mock("@/stores/app-store", async (importOriginal) => ({
   useHomeDir: vi.fn(() => mockHomeDir),
 }));
 
-// The banner now reads the sidebar collapse state to hide itself in the
-// icon rail. These tests render it outside a SidebarProvider, so stub the
-// hook to the expanded state (where the banner's own visibility logic applies).
 vi.mock("@/components/ui/sidebar", () => ({
   useSidebar: () => ({ state: "expanded" }),
 }));
@@ -83,8 +80,6 @@ describe("SidebarSetupBanner", () => {
     );
     expect(mockGetProjectScripts).toHaveBeenCalledWith("/home/user/myapp");
 
-    // One quiet row: the whole label is the Configure button, with the
-    // dismiss × beside it in the same row.
     const configure = screen.getByRole("button", {
       name: "Add setup scripts for myapp",
     });
@@ -118,10 +113,6 @@ describe("SidebarSetupBanner", () => {
     expect(screen.getByText("Add setup scripts for myapp")).toBeInTheDocument();
   });
 
-  // A "New agent" chat that materialises in the home dir creates a workspace
-  // whose project_root IS the home dir. The setup-scripts affordance is
-  // project-specific, so without the homeDir guard the banner would treat
-  // $HOME as a project literally named after the user's home folder.
   it.each([
     { name: "no project root", ws: { project_root: null, worktree_path: "/tmp/wt-1" } },
     { name: "a home-rooted workspace (project_root === $HOME)", ws: { workspace_id: "ws-home", project_root: "/home/user", worktree_path: null } },

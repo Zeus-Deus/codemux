@@ -12,17 +12,9 @@ import { cn } from "@/lib/utils";
 
 interface LazyBoundaryProps {
   children: ReactNode;
-  /** Human-readable surface name used by both loading and error states. */
   label: string;
   className?: string;
-  /** Overlay chunks retain the visible shell and load inside a compact card. */
   presentation?: "surface" | "overlay";
-  /**
-   * For an overlay kept mounted while closed: its loading and error states
-   * show only while open, and closing clears a failure so the next open
-   * retries. Without this, a dialog that threw would leave its full-screen
-   * error over the app after Escape.
-   */
   open?: boolean;
 }
 
@@ -32,8 +24,6 @@ interface ChunkErrorBoundaryState {
   error: Error | null;
 }
 
-/** A rejected dynamic import is a render error, not a Suspense state. Keep the
- * shell usable and give the user a deterministic recovery path. */
 class ChunkErrorBoundary extends Component<
   ChunkErrorBoundaryProps,
   ChunkErrorBoundaryState
@@ -119,7 +109,6 @@ function Loading({
   );
 }
 
-/** Shared loading/error contract for route, overlay, and pane chunks. */
 export function LazyBoundary({
   children,
   label,
@@ -144,9 +133,6 @@ export function LazyBoundary({
   );
 }
 
-/** Suspense can hold a resolved chunk behind its fallback for ~300 ms.
- * The first pane owns keyboard input. Share the import across mounts and
- * allow the owner to commit as soon as its code is available. */
 export function createPaneLoader<T>(load: () => Promise<T>) {
   type Result = { value: T } | { error: unknown };
   let ready: Result | undefined;

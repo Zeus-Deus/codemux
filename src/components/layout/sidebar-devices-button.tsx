@@ -17,11 +17,6 @@ import { cn } from "@/lib/utils";
 import { hasDevicesToShow } from "./footer-availability";
 import type { HostView, WorkspaceSyncView } from "@/tauri/commands";
 
-/**
- * Reduce the synced rows to one label per diverged branch. Both copies of a
- * forked branch come back flagged; the tooltip should say the branch once
- * and name a configured device that holds a copy, never "this device".
- */
 function divergedLabels(
   rows: readonly WorkspaceSyncView[],
   hosts: readonly HostView[],
@@ -56,17 +51,6 @@ function divergedLabels(
   return labels;
 }
 
-/**
- * The Devices destination. Present once the page has something to show: a
- * configured device, or work the account knows about on a device this
- * install hasn't configured (the "Another device" card). A fresh install
- * never has to wonder what it is — adding a device lives in Settings, and
- * the command palette reaches the page regardless. The dot is the app's
- * only ambient signal for cross-device state; see `computeDevicesIndicator`.
- *
- * Divergence reads the sync store's last snapshot plus one load on mount.
- * The Devices page polls while open; the footer deliberately does not.
- */
 export function SidebarDevicesButton({
   tooltipSide = "top",
   labeled = false,
@@ -120,8 +104,6 @@ export function SidebarDevicesButton({
               data-testid="sidebar-devices-dot"
               data-tone={dot}
               className={cn(
-                // Ringed in the footer's own colour so it reads as sitting on
-                // the icon rather than clipped by it.
                 "absolute right-1.5 top-1.5 size-1.5 rounded-full ring-2 ring-sidebar",
                 dot === "amber" ? "bg-needs-you" : "bg-ok",
               )}

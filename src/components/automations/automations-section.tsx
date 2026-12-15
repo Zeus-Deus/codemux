@@ -58,8 +58,6 @@ import {
 } from "./agent-readiness";
 import { WEBHOOK_PLACEHOLDERS, WebhookPanel } from "./webhook-panel";
 
-/** A project currently open in the Codemux sidebar — the source for
- *  the project picker. */
 interface ProjectOption {
   name: string;
   path: string;
@@ -122,14 +120,10 @@ interface BuilderState {
   weekday: string;
 }
 
-/** Best-effort reverse of `composeSchedule` so editing an automation
- *  re-opens the builder pre-filled. Returns null for any schedule the
- *  builder cannot represent — the form then falls back to a raw field. */
 function parseSchedule(schedule: string): BuilderState | null {
   const freq = schedule.match(/FREQ=(HOURLY|DAILY|WEEKLY)/);
   if (!freq) return null;
   const frequency = freq[1] as Frequency;
-  // Reject anything the builder does not emit (intervals, bounds).
   if (/INTERVAL=|COUNT=|UNTIL=/.test(schedule)) return null;
 
   if (frequency === "HOURLY") {
@@ -153,7 +147,6 @@ function parseSchedule(schedule: string): BuilderState | null {
   return { frequency, hour, minute, weekday: "MO" };
 }
 
-/** Human one-liner for the detail pane and list. */
 function describeSchedule(schedule: string): string {
   const parsed = parseSchedule(schedule);
   if (!parsed) return "Custom schedule";
@@ -166,7 +159,6 @@ function describeSchedule(schedule: string): string {
   return `Weekly on ${day} at ${time}`;
 }
 
-/** One-line description of what starts an automation's runs. */
 function describeTrigger(automation: AutomationView): string {
   return automation.trigger_type === "webhook"
     ? "On webhook"
@@ -185,9 +177,7 @@ const browserTimezone = (): string => {
   }
 };
 
-/** Draft state for the create/edit form. */
 interface FormDraft {
-  /** Fixed once the automation exists. */
   trigger: AutomationTrigger;
   name: string;
   prompt: string;
@@ -197,14 +187,9 @@ interface FormDraft {
   projectPath: string;
   retentionLimit: number;
   builder: BuilderState;
-  /** Raw schedule string — used when `rawMode` is on. */
   rawSchedule: string;
   rawMode: boolean;
-  /** True once the user has chosen "Other path…" in the project picker,
-   *  so the manual-path input stays open even while it is still empty. */
   projectCustom: boolean;
-  /** True for a saved agent or an explicit user choice. Automatic defaults
-   *  may follow fresh readiness answers until the user chooses an agent. */
   agentPicked: boolean;
 }
 
@@ -259,27 +244,18 @@ function draftToInput(draft: FormDraft): AutomationInput {
     agent: draft.agent,
     schedule,
     timezone: draft.timezone.trim(),
-    // Webhook requests arrive at this machine, so the run happens here too.
     host_id: webhook ? null : draft.hostId,
     project_path: draft.projectPath.trim() || null,
     retention_limit: draft.retentionLimit,
   };
 }
 
-/** What a form's draft holds that the person typed or chose. An agent the
- *  form picked on its own is not their input, so it does not count. */
 function draftSignature(draft: FormDraft): string {
   return JSON.stringify({ ...draft, agent: draft.agentPicked ? draft.agent : null, agentPicked: null });
 }
 
 export interface AutomationsSectionProps {
-  /**
-   * Places the page actions (New automation) and the body. The page puts
-   * the actions in its header; on its own the section stacks them.
-   */
   frame?: (actions: React.ReactNode, body: React.ReactNode, backToDetail?: () => void) => React.ReactNode;
-  /** Leave the page. Given, Escape leaves it — after asking, when a form
-   *  holds input that has not been saved. */
   onClose?: () => void;
 }
 
@@ -299,28 +275,17 @@ export function AutomationsSection({ frame = defaultFrame, onClose }: Automation
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // The project picker lists the projects currently open in the
-  // sidebar — derived from the live workspace snapshot the same way
-  // the sidebar groups them — not every repo ever opened. A project
-  // that is not currently open stays reachable through "Other path…",
-  // and editing an automation keeps its saved path via custom mode.
   const openWorkspaces = useAppStore((s) => s.appState?.workspaces);
   const homeDir = useHomeDir();
   const projects = useMemo<ProjectOption[]>(() => {
-    // Disambiguate a project that lives both locally and on a remote
-    // host by host name (local stays clean, remote gets " · <host>"),
-    // consistent with the sidebar. `hosts` may be empty until the
-    // first load resolves — the memo recomputes when it arrives.
     const hostNameById = new Map(hosts.map((h) => [h.id, h.name] as const));
     return groupWorkspacesByProject(openWorkspaces ?? [], homeDir, hostNameById)
       .map((g) => ({ name: g.projectName, path: g.projectPath }))
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [openWorkspaces, homeDir, hosts]);
 
-  // `null` = not editing. A draft with no matching automation = create.
   const [draft, setDraft] = useState<FormDraft | null>(null);
   const [creating, setCreating] = useState(false);
-  // The draft as the form opened, to tell typed input from an untouched form.
   const [baseline, setBaseline] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
@@ -348,8 +313,6 @@ export function AutomationsSection({ frame = defaultFrame, onClose }: Automation
 
   useEffect(() => {
     void reload();
-    // Mount-only — `reload` closes over `selectedId` but we only want
-    // the initial fetch here.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -453,9 +416,6 @@ export function AutomationsSection({ frame = defaultFrame, onClose }: Automation
     if (!busy && canDiscard()) cancelForm();
   }, [busy, canDiscard, cancelForm]);
 
-  // Escape leaves the page, but never takes typed input with it: the key
-  // belongs to a field, menu or dialog that has focus, and an open form
-  // with unsaved input asks first.
   useEffect(() => {
     if (!onClose) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -477,8 +437,6 @@ export function AutomationsSection({ frame = defaultFrame, onClose }: Automation
     );
   }
 
-  // First run: no automations and not mid-create. A single inviting
-  // hero reads far better than an empty list beside an empty pane.
   if (automations.length === 0 && draft === null) {
     return frame(
       null,
@@ -646,8 +604,6 @@ function ErrorLine({ message }: { message: string }) {
   );
 }
 
-/** The one state worth a word in the list; a healthy enabled automation
- *  says nothing. */
 function listStatus(
   automation: AutomationView,
 ): { kind: StatusKind; word: string; className?: string } | null {
@@ -655,8 +611,6 @@ function listStatus(
   if (automation.last_run_status === "failed") return { kind: "failed", word: "Last run failed" };
   return null;
 }
-
-// ── Detail view ──
 
 function AutomationDetail({
   automation,
@@ -746,8 +700,6 @@ function AutomationDetail({
       </div>
 
       {webhook && (
-        // Keyed so a slow load or rotation for one automation can never land
-        // in another's panel.
         <WebhookPanel key={automation.id} automation={automation} onChanged={onChanged} />
       )}
 
@@ -795,8 +747,6 @@ function formatStamp(stamp: string | null): string {
   if (Number.isNaN(date.getTime())) return stamp;
   return date.toLocaleString();
 }
-
-// ── Run history ──
 
 const RUN_STATUS: Record<string, { kind: StatusKind; word: string }> = {
   scheduled: { kind: "idle", word: "Scheduled" },
@@ -899,8 +849,6 @@ function RunHistory({ automationId }: { automationId: number }) {
     </section>
   );
 }
-
-// ── Create / edit form ──
 
 function AutomationForm({
   draft,
@@ -1254,10 +1202,6 @@ function ScheduleField({
   );
 }
 
-/** The project picker — choose one of the projects currently open in
- *  the sidebar, or fall back to a manual path. Solves the "why am I
- *  typing a path?" confusion: you pick a project, the automation
- *  handles the worktree. */
 function ProjectField({
   draft,
   patch,
@@ -1268,8 +1212,6 @@ function ProjectField({
   projects: ProjectOption[];
 }) {
   const known = projects.some((p) => p.path === draft.projectPath);
-  // Custom mode: the user explicitly chose "Other path…", or we are
-  // editing an automation whose project is not currently open.
   const custom = draft.projectCustom || (draft.projectPath !== "" && !known);
   const selectValue = custom ? "__custom__" : known ? draft.projectPath : "";
 
@@ -1292,9 +1234,6 @@ function ProjectField({
         <SelectTrigger id="automation-project" className="w-full">
           <SelectValue placeholder="Choose a project…" />
         </SelectTrigger>
-        {/* `popper` + a capped height keeps the menu anchored under
-            the trigger and scrollable when many projects are open,
-            instead of stretching into a full-height strip. */}
         <SelectContent position="popper" className="max-h-72">
           {projects.map((project) => (
             <SelectItem key={project.path} value={project.path}>
@@ -1317,11 +1256,6 @@ function ProjectField({
   );
 }
 
-/** Live "can this host reach the repo" status. Renders nothing for
- *  "This machine" (the project is local — no access question). For a
- *  remote host it probes on mount and offers a "Check again" link, so
- *  the user fixes credentials and re-verifies without waiting for a
- *  scheduled run. Never blocks — purely informational. */
 function RepoAccessRow({
   hostId,
   projectPath,
@@ -1352,7 +1286,6 @@ function RepoAccessRow({
     check();
   }, [check]);
 
-  // "This machine" uses the local project — no repo-access question.
   if (hostId === null) return null;
 
   return (
@@ -1393,8 +1326,6 @@ function RepoAccessRow({
   );
 }
 
-/** A form row: the label in a fixed column, the control and its hint
- *  beside it. Stacks on a narrow window. */
 function Field({
   label,
   htmlFor,
@@ -1405,7 +1336,6 @@ function Field({
   label: string;
   htmlFor?: string;
   hint?: string;
-  /** A short hint that sits beside a narrow control instead of under it. */
   inlineHint?: string;
   children: React.ReactNode;
 }) {

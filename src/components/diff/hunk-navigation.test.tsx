@@ -10,7 +10,6 @@ function line(type: DiffLine["type"], content: string): DiffLine {
   return { type, content, oldLine: 1, newLine: 1 };
 }
 
-// Three hunks with two context lines between them.
 const LINES: DiffLine[] = [
   line("hunk-header", "@@ -1,2 +1,2 @@"),
   line("context", "one"),
@@ -22,9 +21,6 @@ const LINES: DiffLine[] = [
   line("context", "five"),
 ];
 
-/** jsdom has no layout, so stand in for it: every hunk sits 100px apart in
- * container coordinates, which is what the `relative` scroll container makes
- * `offsetTop` mean. */
 function stubLayout(container: HTMLElement): void {
   container.querySelectorAll<HTMLElement>("[data-diff-hunk]").forEach((hunk, index) => {
     Object.defineProperty(hunk, "offsetTop", { configurable: true, value: index * 100 });
@@ -39,8 +35,6 @@ describe("diff hunk navigation", () => {
     const { container } = render(<DiffUnifiedView ref={ref} lines={LINES} />);
     const scroller = container.querySelector<HTMLElement>(".code-surface")!;
 
-    // Positioned on purpose: it makes each hunk's offsetTop a scroll offset
-    // rather than a coordinate measured from the app shell above the toolbar.
     expect(scroller.className).toContain("relative");
 
     stubLayout(scroller);

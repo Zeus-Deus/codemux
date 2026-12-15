@@ -72,8 +72,6 @@ vi.mock("@/stores/auth-store", () => ({
   useAuthStore: (selector: (state: typeof mocks.auth) => unknown) => selector(mocks.auth),
 }));
 
-// Use the real inbox subscriptions to cover its asynchronous first read.
-
 vi.mock("@/stores/sidebar-density-store", () => ({
   formatElapsed: () => "1m",
   useSidebarDensityStore: (selector: (state: unknown) => unknown) =>
@@ -131,14 +129,10 @@ import { fallbackTheme } from "@/hooks/use-theme-colors";
 const GRAPHITE = BUILT_IN_THEMES[0]!;
 const EMBER = BUILT_IN_THEMES.find((t) => t.id === "ember")!;
 
-/** The variable the runtime writes — proof the whole app repainted, not
- *  just that a row highlighted. */
 const liveThemeId = () => document.documentElement.dataset.themeId;
 const liveAccent = () =>
   document.documentElement.style.getPropertyValue("--cm-theme-brand-accent");
 
-/** The palette's `pr ` mode reads the shared pull-request query, so the
- *  dialog mounts inside a client here as it does in the shell. */
 function withClient(node: React.ReactNode) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, refetchInterval: false } },
@@ -150,8 +144,6 @@ function renderPalette() {
   return render(withClient(<CommandPalette open onOpenChange={vi.fn()} />));
 }
 
-// jsdom implements neither, and cmdk + the list's scroll-to-top effect both
-// reach for them on every keystroke.
 Element.prototype.scrollTo ??= () => {};
 Element.prototype.scrollIntoView ??= () => {};
 
@@ -237,13 +229,10 @@ describe("command palette — theme picker", () => {
     }
     expect(screen.getByText("Make a theme from two colors…")).toBeInTheDocument();
     expect(screen.getByText("Paste a VS Code or shadcn theme…")).toBeInTheDocument();
-    // Exactly one row is the real choice — the preview never moves the tag.
     await waitFor(() => expect(screen.getAllByText("Current")).toHaveLength(1));
     expect(screen.getByText(GRAPHITE.label).closest("[cmdk-item]")).toHaveTextContent("Current");
     expect(screen.getByText("Abyss").closest("[cmdk-item]")).toHaveTextContent("dark");
 
-    // "light" is how you ask for the one light theme in an otherwise dark
-    // list — it is part of the row's search text, not just its label.
     await user.clear(screen.getByRole("combobox"));
     await user.type(screen.getByRole("combobox"), "light");
     expect(screen.getByText("Graphite Light").closest("[cmdk-item]")).toHaveTextContent("light");
@@ -255,7 +244,6 @@ describe("command palette — theme picker", () => {
     const { unmount } = renderPalette();
     await user.type(screen.getByRole("combobox"), "ember");
 
-    // Highlighting Ember is enough — no click, no Enter.
     await waitFor(() => expect(liveThemeId()).toBe("ember"));
     expect(liveAccent()).toBe(EMBER.roles.brandAccent);
     expect(mocks.synced.updateSettings).not.toHaveBeenCalled();
@@ -263,7 +251,6 @@ describe("command palette — theme picker", () => {
     expect(screen.getByText("back to Graphite")).toBeInTheDocument();
     expect(screen.getByText("syncs to your account")).toBeInTheDocument();
 
-    // Esc / click-away both unmount the body; that is the single revert path.
     unmount();
     expect(liveThemeId()).toBe("default");
     expect(liveAccent()).toBe(GRAPHITE.roles.brandAccent);
@@ -292,7 +279,6 @@ describe("command palette — theme picker", () => {
 
     expect(mocks.synced.updateSettings).toHaveBeenCalledWith(expect.objectContaining({ appearance: expect.objectContaining({ theme: "ember" }) }));
     expect(onOpenChange).toHaveBeenCalledWith(false);
-    // The commit must survive the close — the revert path has to stand down.
     cleanup();
     expect(liveThemeId()).toBe("ember");
   });
@@ -354,8 +340,6 @@ describe("command palette — theme picker", () => {
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
 
-    // Conversation hits arrive later, but the deep link keeps Themes first
-    // instead of allowing that asynchronous result to shift the target away.
     const conversation = await screen.findByText("Theme notes from an older conversation");
     expect(themesHeader?.compareDocumentPosition(conversation)).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
@@ -432,7 +416,6 @@ describe("command palette — stable async sections", () => {
     expect(screen.getAllByRole("option")[0]).toHaveAttribute("data-value", "ws:ws-1");
     expect(selectedValue()).toBe("cmd:settings:about");
     expect(document.querySelector('[cmdk-item][aria-selected="true"]')).toBe(row);
-    // Enter runs after cmdk's scheduled item cleanup has had time to settle.
     await user.keyboard("{Enter}");
     expect(selectedValue()).toBe("cmd:settings:about");
     expect(mocks.ui.setShowSettings).toHaveBeenCalledWith(true, "about");
@@ -659,8 +642,6 @@ describe("command palette — conversation search", () => {
       snippet: "The anchor is preserved.",
       created_at: "2026-08-10 10:00:00",
     } as const;
-    // A fresh state object with fresh workspace objects — what every pane
-    // status or streaming emit produces, even when nothing relevant moved.
     const stateWith = (ids: string[]) => ({
       active_workspace_id: ids[0] ?? "",
       pane_statuses: {},
@@ -686,13 +667,11 @@ describe("command palette — conversation search", () => {
     mocks.app.appState = stateWith(["ws-1"]);
     rerender(withClient(<CommandPalette open onOpenChange={vi.fn()} />));
 
-    // Rows stay put, and nothing re-queries once the debounce window passes.
     expect(screen.getByText("Anchor preserved")).toBeInTheDocument();
     await new Promise((resolve) => setTimeout(resolve, 250));
     expect(mocks.backend.agentChatSearch).toHaveBeenCalledTimes(1);
     expect(screen.getByText("Anchor preserved")).toBeInTheDocument();
 
-    // A real change to the open set is still worth a fresh query.
     mocks.app.appState = stateWith(["ws-1", "ws-2"]);
     rerender(withClient(<CommandPalette open onOpenChange={vi.fn()} />));
     await waitFor(() =>
@@ -720,10 +699,6 @@ describe("command palette — reload interface", () => {
 });
 
 describe("command palette — across opens", () => {
-  // jsdom has no CSS animations, so Radix would unmount the content the
-  // instant it closes and every reopen would remount the body regardless.
-  // Reporting an exit animation on `data-state="closed"` keeps the content
-  // mounted until `animationend`, as it is in the app.
   beforeEach(() => {
     const realGetComputedStyle = window.getComputedStyle.bind(window);
     vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) => {
@@ -749,7 +724,6 @@ describe("command palette — across opens", () => {
     expect(screen.getByRole("combobox")).toHaveValue("ember");
 
     view.rerender(withClient(<CommandPalette open={false} onOpenChange={onOpenChange} />));
-    // Still mounted for the exit animation, with the old query in place.
     expect(screen.getByRole("dialog", { hidden: true })).toHaveAttribute("data-state", "closed");
     expect(screen.getByRole("combobox", { hidden: true })).toHaveValue("ember");
 
@@ -859,7 +833,6 @@ describe("command palette — group order", () => {
     [...document.querySelectorAll("[data-palette-group]")].map((el) =>
       el.getAttribute("data-palette-group"),
     );
-  // Both match "sett" only as a subsequence.
   const subsequenceHits = [
     workspace("ws-a", "Fix the select tooltip"),
     workspace("ws-b", "Speed up startup tests"),
@@ -889,7 +862,6 @@ describe("command palette — group order", () => {
 
 describe("command palette — command catalogue", () => {
   it("offers every window-level keybind action", () => {
-    // Pure slot actions and the guards that exist only to swallow a key.
     const notCommands = new Set(["commandPalette", "closeOverlay", "blockReload", "blockHardReload", "blockF5Reload"]);
     const missing = KEYBIND_REGISTRY.filter(
       (entry) =>
@@ -970,7 +942,6 @@ describe("command palette — this workspace", () => {
     const user = userEvent.setup();
     renderPalette();
     await waitFor(() => expect(selectedValue()).toBe("cmd:stop-agent"));
-    // Live work is never swept aside.
     expect(screen.queryByText("Settle workspace")).toBeNull();
     await user.click(screen.getByRole("option", { name: /Stop agent/ }));
     expect(mocks.backend.agentChatInterruptTurn).toHaveBeenCalledWith("claude", "thread-1", null);

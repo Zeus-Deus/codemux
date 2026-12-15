@@ -52,10 +52,8 @@ import {
   type PluginStartPage,
 } from "./start-page";
 
-/** Below this section width the list and the selected plugin take turns. */
 const TWO_PANE_MIN_PX = 640;
 
-/** The section's width once laid out; 0 until measured (and in tests), which reads as wide. */
 function useMeasuredWidth() {
   const ref = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
@@ -72,27 +70,18 @@ function useMeasuredWidth() {
   return [ref, width] as const;
 }
 
-/**
- * Settings → Plugins, isolated section: plugins from `codemux-plugin.json`
- * packages that run in their own worker process, with grants over the
- * Codemux APIs they may call (not an OS sandbox). Separate from the
- * renderer plugins above, which keep their own management.
- */
 export function PlatformPluginsSection() {
   const { catalogue, loaded, error } = usePlatformCatalogue();
   const sectionRef = useRef<HTMLElement>(null);
   const requestedInstallationId = useUIStore((state) => state.pendingPluginSettingsSelection);
   const [dialog, setDialog] = useState<PluginDialog | null>(null);
   const [startPage, setStartPage] = useState<PluginStartPage | null>(() => readPluginStartPage());
-  // Set when the user picks a plugin; until then the first one is shown.
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  // On a narrow screen the list and the selected plugin take turns.
   const [detailOpen, setDetailOpen] = useState(false);
   const installations = catalogue?.installations ?? [];
   const executionDisabled = catalogue?.executionDisabled === true;
   const recoverySupported = catalogue?.recoverySupported === true;
   const find = (installationId: string) => installations.find((entry) => entry.installationId === installationId);
-  // An older preference names only the plugin id; it counts only while that id is unambiguous.
   const startInstallationId = pluginStartPageInstallationId(startPage, installations);
   const chooseStartPage = (next: PluginStartPage | null) => {
     writePluginStartPage(next);
@@ -115,12 +104,10 @@ export function PlatformPluginsSection() {
       ? undefined
       : (find(dialog.installationId) ?? (dialog.kind === "review" ? dialog.installed : undefined));
 
-  // Unsaved settings belong to one set of files; a removed or replaced plugin's go.
   useEffect(() => {
     if (catalogue) prunePluginSettingsDrafts(catalogue.installations);
   }, [catalogue]);
 
-  // The platform isn't in this build or its store failed: core work is unaffected.
   const unavailable = catalogue?.unavailable?.message ?? (catalogue === null && loaded ? error : null);
 
   return (
@@ -209,7 +196,6 @@ export function PlatformPluginsSection() {
           onClose={close}
           onRemoved={() => {
             close();
-            // The next plugin in the list takes its place.
             setSelectedId(null);
             setDetailOpen(false);
           }}
@@ -244,7 +230,6 @@ export function PlatformPluginsSection() {
   );
 }
 
-/** Turning a plugin on asks about missed runs first; one prompt serves the whole list. */
 function usePluginToggle(recoverySupported: boolean, onReview: (installationId: string) => void) {
   const { resolveBacklog, backlogDialog } = usePluginEventBacklog(recoverySupported);
   const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set());
@@ -340,13 +325,11 @@ function PluginBrowser({
 
   const select = (installationId: string) => {
     flushSync(() => onSelect(installationId));
-    // On a narrow screen the list just went away; take focus to what replaced it.
     if (narrow) headingRef.current?.focus();
   };
   const back = () => {
     flushSync(onBack);
     const row = selected === null ? null : document.getElementById(rowId(selected.installation.installationId));
-    // A search or the attention filter may have hidden the row since it was opened.
     if (row) row.focus();
     else searchRef.current?.focus();
   };
@@ -355,7 +338,6 @@ function PluginBrowser({
     setAttentionOnly(false);
     searchRef.current?.focus();
   };
-  // Arrow keys move between rows, so a long list is not a long run of tab stops.
   const moveFocus = (event: KeyboardEvent<HTMLUListElement>) => {
     const keys = ["ArrowDown", "ArrowUp", "Home", "End"];
     if (!keys.includes(event.key)) return;
@@ -486,7 +468,6 @@ function PluginBrowser({
   );
 }
 
-/** Selecting a row only shows its plugin; the switch beside it is the one control that acts. */
 function PluginListRow({
   id,
   installation,
@@ -502,7 +483,6 @@ function PluginListRow({
   installation: PluginInstallation;
   summary: string;
   tone: keyof typeof TONE_STATUS;
-  /** Tells a same-named plugin apart. */
   hint: string | null;
   selected: boolean;
   busy: boolean;
@@ -562,7 +542,6 @@ function PluginListRow({
         size="sm"
         className={COMPACT_SWITCH}
         checked={installation.enabled}
-        // Turning off always works; turning on needs a host that can run it.
         disabled={busy || readOnly || (!installation.enabled && unavailable)}
         aria-label={`${installation.enabled ? "Turn off" : "Turn on"} ${name}`}
         onCheckedChange={onToggle}

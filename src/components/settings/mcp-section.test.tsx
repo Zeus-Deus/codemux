@@ -100,15 +100,12 @@ describe("McpSection", () => {
     expect(screen.getByTestId("mcp-group-claudeUser")).toBeInTheDocument();
     expect(screen.getByTestId("mcp-group-cursorUser")).toBeInTheDocument();
     expect(screen.getByText("fs")).toBeInTheDocument();
-    // The Codemux self row is always on, with no toggle; others have one.
     expect(screen.getByText("Always on")).toBeInTheDocument();
     expect(screen.queryByTestId("mcp-row-codemux-self-toggle")).not.toBeInTheDocument();
     expect(screen.getByTestId("mcp-row-id-github-toggle")).toBeInTheDocument();
-    // Command previews: args for stdio, the URL plus a badge for HTTP.
     expect(screen.getByText("npx -y @scope/server")).toBeInTheDocument();
     expect(screen.getByText("HTTP")).toBeInTheDocument();
     expect(screen.getByText("https://mcp.linear.app/mcp")).toBeInTheDocument();
-    // A name that appears once needs no disambiguator.
     expect(screen.queryByTestId("mcp-row-id-github-disambig")).not.toBeInTheDocument();
 
     expect(screen.getByText(/OpenCode 1\.x chats receive no Codemux MCP tools/)).toBeInTheDocument();
@@ -141,8 +138,6 @@ describe("McpSection", () => {
     expect(screen.getByTestId("mcp-error").textContent).toContain("boom");
   });
 
-  // ── Dedupe / collision behavior ─────────────────────────────────────
-
   it("renders an 'also:' label for deduped multi-source rows", async () => {
     listMcpServersMock.mockResolvedValueOnce([
       makeServer({
@@ -164,7 +159,6 @@ describe("McpSection", () => {
     const label = screen.getByTestId("mcp-row-id-omarchy-extra-sources");
     expect(label.textContent).toContain("also: Cursor · User");
 
-    // Row lives in the canonical (Claude · User) group, NOT a Cursor group.
     expect(screen.getByTestId("mcp-group-claudeUser")).toBeInTheDocument();
     expect(screen.queryByTestId("mcp-group-cursorUser")).not.toBeInTheDocument();
   });
@@ -200,8 +194,6 @@ describe("McpSection", () => {
     ).toContain("Cursor · User");
   });
 
-  // ── Stage 2 runtime + toggle behavior ───────────────────────────────
-
   it.each([
     { verb: "start", command: "startMcpServerCmd", testId: "toggle" },
     { verb: "stop", command: "stopMcpServerCmd", testId: "toggle" },
@@ -215,8 +207,6 @@ describe("McpSection", () => {
       commands[command].mockRejectedValueOnce(new Error("process busy"));
       vi.spyOn(console, "warn").mockImplementation(() => {});
       mockToastError.mockClear();
-      // Start fires when re-enabling a disabled row; restart only renders
-      // for an errored row.
       useMcpStore.setState({ disabledIds: verb === "start" ? ["id-fail"] : [] });
       if (verb === "restart") {
         commands.getMcpRuntimeStatus.mockResolvedValueOnce([
@@ -294,7 +284,6 @@ describe("McpSection", () => {
       {
         id: "id-repo",
         name: "repo-lint",
-        // The host strips the definition and fingerprint for paired devices.
         status: { kind: "needsApproval" },
         toolsCount: 0,
         errorMessage: null,

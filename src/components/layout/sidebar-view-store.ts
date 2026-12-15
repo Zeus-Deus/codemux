@@ -1,27 +1,11 @@
 import { create } from "zustand";
 import { dbGetUiState, dbSetUiState } from "@/tauri/commands";
 
-/** Which list the expanded sidebar shows.
- *
- *  - `activity`: the flat workspace inbox (`SidebarInbox`) — the default, and
- *    exactly what the sidebar was before the switch existed.
- *  - `projects`: chats on top, then one foldable group per project
- *    (`SidebarProjectsView`). */
 export type SidebarView = "activity" | "projects";
 
-/** Persisted UI-state key for the chosen view. */
 export const SIDEBAR_VIEW_UI_STATE_KEY = "sidebar.view";
-/** Persisted UI-state key for the folded project groups in the Projects view:
- *  a JSON array of project paths. One blob rather than one key per project so
- *  the view reads its whole fold state in a single round trip. */
 export const SIDEBAR_FOLDED_PROJECTS_UI_STATE_KEY = "sidebar.projects.folded";
-/** Persisted UI-state key for the plugin layout the Projects view uses: a
- *  native tree (`<installationId>/tree:<treeId>`) or declared view
- *  (`<installationId>/<viewId>`), or empty for the built-in grouping. Kept while the
- *  plugin is off or unavailable, so turning it back on restores it. */
 export const SIDEBAR_PLUGIN_LAYOUT_UI_STATE_KEY = "sidebar.pluginLayout";
-/** Persisted UI-state key for the person's folds in plugin trees: a JSON
- *  array of section keys (`+key` records an unfold against the default). */
 export const SIDEBAR_PLUGIN_TREE_FOLDS_UI_STATE_KEY = "sidebar.pluginTree.folds";
 
 export const DEFAULT_SIDEBAR_VIEW: SidebarView = "activity";
@@ -56,24 +40,15 @@ function parseFolded(raw: string | null | undefined): Record<string, true> {
 }
 
 interface SidebarViewStore {
-  /** True once the persisted choice has been read (or failed to read). The
-   *  list waits for it so a user who left the sidebar on Projects never sees
-   *  the inbox mount and unmount on launch. */
   loaded: boolean;
   view: SidebarView;
-  /** Project paths whose group is folded in the Projects view. */
   folded: Record<string, true>;
-  /** The plugin layout the Projects view uses, or null for the built-in
-   *  grouping. Only a choice: the view falls back to the built-in grouping
-   *  whenever the plugin cannot serve it. */
   pluginLayout: string | null;
-  /** Fold entries for plugin tree sections. */
   pluginTreeFolds: string[];
   load: () => Promise<void>;
   setView: (view: SidebarView) => void;
   toggleView: () => void;
   setFolded: (projectPath: string, folded: boolean) => void;
-  /** Choose a plugin layout (switching to Projects), or null for the built-in grouping. */
   setPluginLayout: (key: string | null) => void;
   setPluginTreeFolds: (folds: string[]) => void;
 }
@@ -102,8 +77,6 @@ export const useSidebarViewStore = create<SidebarViewStore>((set, get) => ({
       dbGetUiState(SIDEBAR_PLUGIN_LAYOUT_UI_STATE_KEY).catch(() => null),
       dbGetUiState(SIDEBAR_PLUGIN_TREE_FOLDS_UI_STATE_KEY).catch(() => null),
     ]).then(([rawView, rawFolded, rawLayout, rawTreeFolds]) => {
-      // A choice made before the read resolved (a click or the shortcut in
-      // the first frames) wins over the stored value.
       if (get().loaded) return;
       set({
         loaded: true,
@@ -148,7 +121,6 @@ export const useSidebarViewStore = create<SidebarViewStore>((set, get) => ({
   },
 }));
 
-/** Test-only: reset the load memoization and store state. */
 export function __resetSidebarViewStoreForTests(): void {
   loadPromise = null;
   useSidebarViewStore.setState({

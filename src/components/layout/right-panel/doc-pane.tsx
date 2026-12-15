@@ -1,16 +1,3 @@
-/**
- * Doc pane — a file opened as a pane in the right-panel deck.
- *
- * The body is the existing `EditorPane`, mounted `embedded` so the deck's
- * shared pane bar (not a second toolbar) carries the source toggle, wrap,
- * copy and file-tree controls. Editing, saving (Ctrl+S), syntax
- * highlighting, image and rendered-markdown views are the same code paths
- * the main-area editor tab uses — this pane changes where the file shows
- * up, not what a file view can do.
- *
- * Pane state lives in the deck, keyed by pane id, so switching tabs and
- * coming back preserves raw/wrap/tree exactly as you left it.
- */
 import { useEffect, useRef, type Ref } from "react";
 import { Search } from "lucide-react";
 
@@ -40,8 +27,6 @@ export function DocPane({
   treeOpen: boolean;
   onOpenFile: (filePath: string) => void;
   onSearchFiles: () => void;
-  /** Asks the deck to show source — a source reference targeting a line in a
-   *  markdown file has nothing to reveal in the rendered view. */
   onRequestRawView?: () => void;
   treeRefreshKey: number;
 }) {
@@ -49,20 +34,12 @@ export function DocPane({
   const storedPath = useEditorStore((s) => s.tabs[tabId]?.filePath ?? null);
   const revealNonce = useEditorStore((s) => s.tabs[tabId]?.revealRequest?.nonce);
 
-  // The deck seeds this when it opens the pane; this is the reload path
-  // (persisted pane list restored before the editor store is consulted).
   useEffect(() => {
     if (storedPath !== filePath) {
       useEditorStore.getState().initTab(tabId, { filePath });
     }
   }, [tabId, filePath, storedPath]);
 
-  // A citation with a line number has to land in the source view: a markdown
-  // doc opens rendered, where the CodeMirror container is hidden and the
-  // reveal would be invisible. Flip the deck's own raw flag rather than
-  // overriding it locally, so the pane bar's rendered/source toggle keeps
-  // matching what the pane shows. The nonce guard makes this fire once per
-  // request — a remount after the reveal was consumed leaves it alone.
   const revealedNonceRef = useRef<number | undefined>(undefined);
   useEffect(() => {
     if (revealNonce == null || revealNonce === revealedNonceRef.current) return;

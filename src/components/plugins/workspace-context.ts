@@ -1,10 +1,3 @@
-/**
- * How platform plugin vocabulary maps onto Codemux state. A plugin "thread" is
- * an agent chat thread; its "project" is the workspace's project identity
- * (`project_uid`, else the project root, else the workspace folder), the same
- * id the host's plugin services use. The client's "location" is what the user
- * is looking at, so a slow plugin answer can tell whether they moved on.
- */
 import { selectUtilityPage } from "@/lib/utility-pages";
 import { findPane } from "@/lib/pane-navigation";
 import { selectActiveWorkspaceId, useAppStore } from "@/stores/app-store";
@@ -19,7 +12,6 @@ function collectChats(node: PaneNodeSnapshot, out: { paneId: string; threadId: s
   else if (node.kind === "agent_chat" && node.thread_id) out.push({ paneId: node.pane_id, threadId: node.thread_id });
 }
 
-/** Every chat in a workspace, active surface first. */
 export function workspaceChats(workspace: WorkspaceSnapshot): { paneId: string; threadId: string }[] {
   const out: { paneId: string; threadId: string }[] = [];
   const surfaces = [...workspace.surfaces].sort(
@@ -29,7 +21,6 @@ export function workspaceChats(workspace: WorkspaceSnapshot): { paneId: string; 
   return out;
 }
 
-/** The chat the workspace shows: its focused chat pane, else its first chat. */
 export function workspaceActiveThreadId(workspace: WorkspaceSnapshot | null | undefined): string | null {
   if (!workspace) return null;
   const surface = workspace.surfaces.find((candidate) => candidate.surface_id === workspace.active_surface_id);
@@ -38,7 +29,6 @@ export function workspaceActiveThreadId(workspace: WorkspaceSnapshot | null | un
   return workspaceChats(workspace)[0]?.threadId ?? null;
 }
 
-/** The workspace and pane that hold a chat thread, if one is open. */
 export function findThreadLocation(
   threadId: string,
   workspaces: ReadonlyArray<WorkspaceSnapshot> = useAppStore.getState().appState?.workspaces ?? [],
@@ -55,10 +45,6 @@ export function workspaceById(workspaceId: string | null | undefined): Workspace
   return useAppStore.getState().appState?.workspaces.find((ws) => ws.workspace_id === workspaceId) ?? null;
 }
 
-/**
- * What the user is looking at now: the open page (settings, a utility page)
- * or the active workspace and its focused pane.
- */
 export function currentPluginLocationKey(): string {
   const ui = useUIStore.getState();
   const page = ui.showSettings ? "settings" : (selectUtilityPage(ui) ?? "");
@@ -69,7 +55,6 @@ export function currentPluginLocationKey(): string {
   return [page, workspaceId, surface?.active_pane_id ?? ""].join("|");
 }
 
-/** Composer key: one composer per workspace and chat thread. */
 export const pluginComposerKey = (workspaceId: string, threadId: string) => `${workspaceId}\0${threadId}`;
 
 export function parsePluginComposerKey(key: string): { workspaceId: string; threadId: string } | null {

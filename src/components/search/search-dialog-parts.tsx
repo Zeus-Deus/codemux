@@ -17,11 +17,6 @@ export function openMobileSearchResult(workspaceId: string, filePath: string) {
   return openRightPanelDoc(workspaceId, filePath);
 }
 
-/**
- * The query field both search dialogs share. The pending-search spinner
- * lives inside the input's right edge so the result list below never moves
- * while the user types.
- */
 export function SearchQueryInput({
   inputRef,
   value,
@@ -63,8 +58,6 @@ export function SearchQueryInput({
   );
 }
 
-/** Classes for a result list that is about to be replaced: still readable,
- *  visibly stale, never shifted. */
 export function staleListClass(stale: boolean) {
   return cn(
     "motion-safe:transition-opacity motion-safe:duration-150",
@@ -72,7 +65,6 @@ export function staleListClass(stale: boolean) {
   );
 }
 
-/** The key hints both dialogs end with, in the palette's footer chrome. */
 export function SearchFooter({ hints }: { hints: Array<{ keys: string; label: string }> }) {
   return (
     <div data-search-hints className="flex h-9 flex-none items-center gap-3.5 px-3.5">
@@ -83,8 +75,6 @@ export function SearchFooter({ hints }: { hints: Array<{ keys: string; label: st
   );
 }
 
-/** Closes a result list that stopped at the backend's limit, so a full page
- *  of results is never mistaken for every match. */
 export function ResultCapNotice({ limit }: { limit: number }) {
   return (
     <p className="px-2 pt-2 pb-1 text-center text-caption text-muted-foreground tabular-nums">
@@ -93,13 +83,11 @@ export function ResultCapNotice({ limit }: { limit: number }) {
   );
 }
 
-/** `path` relative to the workspace root, for display. */
 export function pathUnderRoot(root: string, path: string): string {
   const prefix = root.endsWith("/") ? root : `${root}/`;
   return root && path.startsWith(prefix) ? path.slice(prefix.length) : path;
 }
 
-/** Where `query` first occurs in `text`, ignoring case, as [start, end). */
 export function findMatchRange(text: string, query: string): [number, number] | null {
   const needle = query.trim().toLowerCase();
   if (!needle) return null;
@@ -107,8 +95,6 @@ export function findMatchRange(text: string, query: string): [number, number] | 
   return start < 0 ? null : [start, start + needle.length];
 }
 
-/** Renders `text` with `[start, end)` emphasized; plain text when the range
- *  is missing or out of bounds. */
 export function MatchHighlight({
   text,
   range,

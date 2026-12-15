@@ -74,11 +74,9 @@ describe("TerminalFindBar", () => {
     fireEvent.change(view.getByRole("textbox", { name: "Find in terminal" }), {
       target: { value: "ERROR" },
     });
-    // Mounting with an empty query clears once; only later clears matter here.
     search.clearDecorations.mockClear();
 
     fireEvent.click(view.getByRole("button", { name: "Match case" }));
-    // The clear must precede the re-run, or the addon keeps the old highlights.
     expect(search.clearDecorations).toHaveBeenCalledTimes(1);
     expect(search.clearDecorations).toHaveBeenCalledWith();
     const findOrder = search.findNext.mock.invocationCallOrder;
@@ -91,7 +89,6 @@ describe("TerminalFindBar", () => {
     expect(search.clearDecorations).toHaveBeenCalledTimes(2);
     expect(search.findNext).toHaveBeenLastCalledWith("ERROR", expect.objectContaining({ regex: true }));
 
-    // Stepping through matches keeps the cached term.
     fireEvent.click(view.getByRole("button", { name: "Next match" }));
     expect(search.clearDecorations).toHaveBeenCalledTimes(2);
   });

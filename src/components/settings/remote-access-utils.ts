@@ -13,19 +13,12 @@ import type {
   WebRemoteStatus,
 } from "@/tauri/types";
 
-// ── Bind scope (which interfaces the server listens on) ──────────────
-
 export interface BindScopeOption {
   value: WebRemoteBindScope;
-  /** Short control label. */
   label: string;
-  /** One-line explanation shown under the control. */
   detail: string;
 }
 
-/** The three access-scope choices, in the order the segmented control
- *  renders them. Kept here (not inline in the component) so the copy and
- *  ordering are unit-testable and reused by the dev mock. */
 export const BIND_SCOPE_OPTIONS: BindScopeOption[] = [
   {
     value: "all",
@@ -47,16 +40,10 @@ export const BIND_SCOPE_OPTIONS: BindScopeOption[] = [
   },
 ];
 
-/** Whether the LAN listener ("On my network") is switched on. Absent means on:
- *  before the transports were split, `enabled` *was* the listener. */
 export function lanEnabledOf(status: WebRemoteStatus | null): boolean {
   return status?.lan_enabled ?? true;
 }
 
-// ── Exposure (what the current configuration actually opens) ─────────
-
-/** Where the LAN listener is reachable for a scope, phrased to follow
- *  "listens on …". */
 export function lanExposurePhrase(scope: WebRemoteBindScope): string {
   switch (scope) {
     case "tailscale":
@@ -68,11 +55,6 @@ export function lanExposurePhrase(scope: WebRemoteBindScope): string {
   }
 }
 
-/**
- * One sentence describing what this configuration exposes — derived from the
- * actual switches and scope, never a blanket claim. While remote access is off
- * it previews what turning it on would open.
- */
 export function describeExposure(status: WebRemoteStatus | null): string {
   const enabled = status?.enabled ?? false;
   const lan = lanEnabledOf(status);
@@ -93,10 +75,6 @@ export function describeExposure(status: WebRemoteStatus | null): string {
     }
     return "Turning this on doesn't open anything by itself — you choose how devices connect next.";
   }
-  // Once on, describe what is actually live, whatever the switches say: a
-  // listener counts only while it is bound, and the relay only while its
-  // endpoint is up and nothing is failing (a relay endpoint that couldn't
-  // start, or a device the account can't list, reaches nobody).
   const listening = lan && (status?.running ?? false);
   const relayLive =
     relay && (status?.relay_running ?? false) && !status?.registration_error;
@@ -122,59 +100,27 @@ export function describeExposure(status: WebRemoteStatus | null): string {
   return "Nothing can reach this machine yet — turn on a way to connect below.";
 }
 
-/** The effective bind scope for a status payload, defaulting to loopback when
- *  the field is absent. */
 export function bindScopeOf(status: WebRemoteStatus | null): WebRemoteBindScope {
   return status?.bind_scope ?? "loopback";
 }
 
-/** The short control label for a scope, for interpolating into copy. Falls
- *  back to the raw value if the scope is somehow unknown. */
 export function bindScopeLabel(scope: WebRemoteBindScope): string {
   return BIND_SCOPE_OPTIONS.find((o) => o.value === scope)?.label ?? scope;
 }
 
-// ── Rebind cutoff prediction (web client) ────────────────────────────
-//
-// Changing the bind scope from a *web* client rebinds the server, dropping
-// this browser's socket. Whether it can reconnect depends on the origin it
-// loaded from versus what the new scope still serves:
-//
-//   - `all`       binds every interface → every origin survives.
-//   - `tailscale` binds the tailnet address(es) *plus* loopback → a loopback
-//                 or tailnet/MagicDNS origin survives; a LAN-IP origin does not.
-//   - `loopback`  binds `127.0.0.1` only → only a loopback origin survives.
-//
-// Predicting this before applying lets us confirm an intentional cutoff up
-// front (rather than leaving the user stranded on an infinite reconnect).
-
-/** How reachable the origin this client loaded from is, relative to the
- *  server's bind scopes. */
 export type OriginReach = "loopback" | "tailnet" | "lan";
 
-/**
- * Classify the host portion of the origin the web client loaded from
- * (`window.location.hostname`) into an {@link OriginReach} bucket. IPv6
- * literals may arrive bracket-wrapped (`[::1]`), so brackets are stripped
- * first. Anything not recognisably loopback or tailnet is treated as `lan`
- * — the most conservative bucket, so an unclassifiable origin errs toward
- * warning about a cutoff rather than silently stranding the device.
- */
 export function classifyOriginHost(hostname: string): OriginReach {
   const host = (hostname || "")
     .trim()
     .replace(/^\[/, "")
     .replace(/\]$/, "")
     .toLowerCase();
-  // Loopback: localhost, IPv4 127.0.0.0/8, IPv6 ::1.
   if (host === "localhost" || host.endsWith(".localhost")) return "loopback";
   if (host === "::1") return "loopback";
   if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return "loopback";
-  // Tailscale MagicDNS name (`machine.tailnet.ts.net`).
   if (host.endsWith(".ts.net")) return "tailnet";
-  // Tailscale IPv6 ULA prefix (`fd7a:115c:a1e0::/48`).
   if (host.startsWith("fd7a:115c:a1e0")) return "tailnet";
-  // Tailnet CGNAT IPv4 range `100.64.0.0/10`.
   const v4 = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(host);
   if (v4) {
     const a = Number(v4[1]);
@@ -184,7 +130,6 @@ export function classifyOriginHost(hostname: string): OriginReach {
   return "lan";
 }
 
-/** Whether an origin of the given reach is still served under `scope`. */
 export function originSurvivesScope(
   reach: OriginReach,
   scope: WebRemoteBindScope,
@@ -201,9 +146,6 @@ export function originSurvivesScope(
   }
 }
 
-/** Convenience over {@link classifyOriginHost} + {@link originSurvivesScope}:
- *  would the current window origin (`hostname`) still reach the server after
- *  switching to `scope`? `false` means applying it cuts this device off. */
 export function originHostSurvivesScope(
   hostname: string,
   scope: WebRemoteBindScope,
@@ -211,17 +153,6 @@ export function originHostSurvivesScope(
   return originSurvivesScope(classifyOriginHost(hostname), scope);
 }
 
-// ── Rebind-disconnect classification (web client) ────────────────────
-
-/**
- * True when an invoke rejection is the transport's *disconnect* signal
- * rather than a backend-returned error. A port or scope change rebinds the
- * server, which drops this browser's socket before the
- * `web_remote_set_config` response can return — so on a web client the
- * invoke rejects with a transport-level "connection lost" / "not connected"
- * message even though the backend applied the change. The desktop path
- * (native IPC) never rebinds its own transport, so it never hits this.
- */
 export function isRebindDisconnectError(err: unknown): boolean {
   const msg =
     err instanceof Error
@@ -234,22 +165,13 @@ export function isRebindDisconnectError(err: unknown): boolean {
 
 // ── Endpoint security ────────────────────────────────────────────────
 
-/**
- * True when a browser loading this endpoint gets a *secure context*
- * (clipboard, notifications, service workers all work). Loopback over
- * plain HTTP qualifies (the backend reports `secure: true` for it); any
- * `https://` origin qualifies; everything else is a plain-HTTP origin
- * where those browser APIs are disabled.
- */
 export function endpointIsSecure(ep: WebRemoteEndpoint): boolean {
   return ep.secure || /^https:/i.test(ep.url);
 }
 
 export interface EndpointSecurityHint {
   secure: boolean;
-  /** One-word status word for the badge. */
   badge: string;
-  /** Full sentence for the row's helper text. */
   detail: string;
 }
 
@@ -286,8 +208,6 @@ export function endpointSecurityHint(ep: WebRemoteEndpoint): EndpointSecurityHin
   };
 }
 
-// ── Endpoint grouping ────────────────────────────────────────────────
-
 export type EndpointGroupId =
   | "this_device"
   | "local_network"
@@ -297,18 +217,11 @@ export type EndpointGroupId =
 
 export interface EndpointGroupMeta {
   id: EndpointGroupId;
-  /** Section header. */
   title: string;
-  /** One-line explanation shown under the header. */
   explanation: string;
-  /** When true the group is tucked behind a default-closed disclosure. */
   collapsible: boolean;
 }
 
-/**
- * The display order + copy for the endpoint sections. The backend's coarse
- * `group` maps 1:1 onto these; anything unrecognised falls into "other".
- */
 export const ENDPOINT_GROUPS: EndpointGroupMeta[] = [
   {
     id: "this_device",
@@ -350,12 +263,6 @@ export interface EndpointGroupView extends EndpointGroupMeta {
 
 const KNOWN_GROUP_IDS = new Set<string>(ENDPOINT_GROUPS.map((g) => g.id));
 
-/**
- * Bucket endpoints into the display groups, preserving the backend's order
- * within each group and dropping groups that ended up empty. Any unknown
- * `group` value degrades into "other" so a future backend addition never
- * disappears from the UI.
- */
 export function groupEndpoints(
   endpoints: WebRemoteEndpoint[],
 ): EndpointGroupView[] {
@@ -374,19 +281,13 @@ export function groupEndpoints(
   })).filter((g) => g.endpoints.length > 0);
 }
 
-// ── Pairing URL composition ──────────────────────────────────────────
-
-/** Compose the full auto-pair URL for an endpoint: `<url>/#pair=<token>`. */
 export function composePairUrl(
   endpoint: WebRemoteEndpoint,
   pairing: WebRemotePairingInfo,
 ): string {
-  // `url_path` is a root-relative `/#pair=...`; endpoint.url has no
-  // trailing slash, so a direct concat yields `http://host:port/#pair=...`.
   return `${endpoint.url}${pairing.url_path}`;
 }
 
-/** Relay descriptors are not browser origins and cannot open pairing links. */
 export function browserPairingEndpoints(
   endpoints: WebRemoteEndpoint[],
 ): WebRemoteEndpoint[] {
@@ -397,10 +298,6 @@ export function browserPairingEndpoints(
   );
 }
 
-/**
- * Choose a browser endpoint for a pairing link. Prefer the backend's
- * recommended address, then an off-device address, then local loopback.
- */
 export function pickPrimaryEndpoint(
   endpoints: WebRemoteEndpoint[],
 ): WebRemoteEndpoint | null {
@@ -412,37 +309,22 @@ export function pickPrimaryEndpoint(
   return networked ?? browserEndpoints[0];
 }
 
-// ── Session partitioning ─────────────────────────────────────────────
-
-/** Devices still awaiting approval (approval mode on). */
 export function pendingSessions(
   status: WebRemoteStatus | null,
 ): WebRemoteSessionView[] {
   return status?.sessions.filter((s) => !s.approved) ?? [];
 }
 
-/** Approved (paired) devices. */
 export function approvedSessions(
   status: WebRemoteStatus | null,
 ): WebRemoteSessionView[] {
   return status?.sessions.filter((s) => s.approved) ?? [];
 }
 
-/** Count of live-connected devices — the backend's authoritative
- *  `connected_sessions` (distinct devices with a live WebSocket; connected
- *  implies approved). Read straight off the status payload rather than
- *  recomputed so the badge always matches the server's own count. */
 export function connectedSessionCount(status: WebRemoteStatus | null): number {
   return status?.connected_sessions ?? 0;
 }
 
-/**
- * The ids of devices that are pending in `next` but were NOT pending in
- * `prev` — i.e. brand-new approval requests. Drives the "new device
- * requesting access" question (useRemotePairingRequests). A device that flips from approved
- * back to pending (impossible today, but cheap to be correct about) also
- * counts.
- */
 export function newlyPendingSessionIds(
   prev: WebRemoteSessionView[],
   next: WebRemoteSessionView[],
@@ -455,23 +337,14 @@ export function newlyPendingSessionIds(
     .map((s) => s.id);
 }
 
-// ── Device labelling ─────────────────────────────────────────────────
-
 export type DeviceKind = "phone" | "tablet" | "laptop" | "desktop" | "unknown";
 
 export interface DeviceDescription {
-  /** Best display name: the reported name, else a derived platform label. */
   title: string;
-  /** Short OS/browser summary, e.g. "iOS · Safari". Empty when unknown. */
   platform: string;
   kind: DeviceKind;
 }
 
-/**
- * Best-effort friendly description of a paired device from the name it
- * reported at pairing time plus its `User-Agent`. Never throws; unknown
- * agents degrade to "Unknown device".
- */
 export function describeDevice(
   name: string | null,
   userAgent: string | null,
@@ -522,9 +395,6 @@ function detectKind(ua: string, os: OsInfo): DeviceKind {
   return /mobile/i.test(ua) ? "phone" : "unknown";
 }
 
-// ── Time formatting ──────────────────────────────────────────────────
-
-/** `mm:ss` for a non-negative millisecond duration; clamps at `0:00`. */
 export function formatCountdown(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));
   const m = Math.floor(total / 60);
@@ -532,27 +402,17 @@ export function formatCountdown(ms: number): string {
   return `${m}:${s.toString().padStart(2, "0")}`;
 }
 
-/** Milliseconds until `expiresAtIso`, floored at 0. `NaN`-safe (returns 0
- *  for an unparseable timestamp). */
 export function msUntil(expiresAtIso: string, now: number = Date.now()): number {
   const t = Date.parse(expiresAtIso);
   if (Number.isNaN(t)) return 0;
   return Math.max(0, t - now);
 }
 
-/**
- * Compact relative time for "last seen" / "paired" rows: "just now",
- * "3m ago", "2h ago", "5d ago", falling back to a locale date for older
- * timestamps. Returns "never" for a null input.
- */
 export function relativeTime(
   iso: string | null,
   now: number = Date.now(),
 ): string {
   if (!iso) return "never";
-  // SQLite's datetime('now') yields UTC as "YYYY-MM-DD HH:MM:SS" with no
-  // timezone designator; Date.parse would read that as *local* time and
-  // skew the result by the machine's UTC offset. Normalize to ISO-8601 UTC.
   const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(iso)
     ? `${iso.replace(" ", "T")}Z`
     : iso;
@@ -571,18 +431,12 @@ export function relativeTime(
   return new Date(t).toLocaleDateString();
 }
 
-// ── Port validation ──────────────────────────────────────────────────
-
 export interface PortValidation {
   valid: boolean;
   value: number | null;
   error: string | null;
 }
 
-/**
- * Validate a port field. Accepts 1024–65535 (ports below 1024 need root
- * on Unix and are a footgun for a user-toggled server).
- */
 export function validatePort(raw: string): PortValidation {
   const trimmed = raw.trim();
   if (!/^\d+$/.test(trimmed)) {

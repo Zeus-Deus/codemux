@@ -4,8 +4,6 @@ import { cleanup, fireEvent, render } from "@testing-library/react";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { SidebarProvider } from "@/components/ui/sidebar";
 
-// shadcn SidebarProvider uses useIsMobile → window.matchMedia, which
-// jsdom doesn't implement. Stub a minimal shape so the effect runs.
 if (typeof window !== "undefined" && !window.matchMedia) {
   Object.defineProperty(window, "matchMedia", {
     writable: true,
@@ -60,8 +58,6 @@ import { SidebarActionRow, SidebarHeaderActions } from "./sidebar-action-row";
 import { useChatDraftStore } from "@/stores/chat-draft-store";
 import { useDraftComposerFocusStore } from "@/stores/draft-composer-focus-store";
 
-/** Expanded renders `SidebarHeaderActions` too: Search + New agent live in
- *  the inbox's header row. `collapsed` renders the icon-rail variant. */
 function renderRow(collapsed = false) {
   const utils = render(
     <TooltipProvider>
@@ -94,8 +90,6 @@ beforeEach(() => {
 });
 
 describe("SidebarActionRow — New agent button", () => {
-  // Home singleton retired: without lazy creation every press opens the
-  // dialog, and Shift always does regardless of the lazy flag.
   it.each([
     { agentChat: false, lazy: false, shiftKey: false },
     { agentChat: false, lazy: false, shiftKey: true },
@@ -162,8 +156,6 @@ describe("SidebarActionRow — New agent button", () => {
       }
     });
 
-    // A repeat press lands on the draft already on screen, so the only
-    // visible response is the caret moving into its composer.
     it("asks for composer focus on every press, including a repeat", () => {
       useDraftComposerFocusStore.setState({ request: null });
       const { newAgent } = renderRow();
@@ -207,9 +199,6 @@ describe.each([
   { variant: "expanded", collapsed: false, legacy: "pt-3" },
   { variant: "collapsed", collapsed: true, legacy: "pt-2" },
 ])("SidebarActionRow ($variant) — floating-titlebar clearance", ({ variant, collapsed, legacy }) => {
-  // Regression: the clearance shipped ungated, so with the GUI flag off —
-  // where `TitleBar` renders the in-flow `h-9` bar and nothing floats over
-  // the sidebar — the search row sat under ~32px of dead padding.
   it("keeps the legacy inset while the title bar renders in normal flow", () => {
     const row = renderRow(collapsed).getByTestId(`sidebar-action-row-${variant}`);
     expect(row).toHaveClass(legacy);

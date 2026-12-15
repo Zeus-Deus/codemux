@@ -26,10 +26,6 @@ export function AppSidebar() {
     }
   }, [remoteJumpId, isMobile, open, openMobile, setOpen, setOpenMobile]);
 
-  // Mounted here (not inside SidebarWorkspaceList) so it stays mounted in
-  // both expanded and collapsed-rail states — otherwise clicking "New
-  // agent"/"New workspace" while collapsed sets the open flag but the dialog
-  // only appears once the sidebar is expanded and that subtree mounts.
   const showNewWorkspaceDialog = useUIStore((s) => s.showNewWorkspaceDialog);
   const setShowNewWorkspaceDialog = useUIStore(
     (s) => s.setShowNewWorkspaceDialog,
@@ -38,8 +34,6 @@ export function AppSidebar() {
   return (
     <Sidebar side="left" variant="sidebar" collapsible="icon">
       <SidebarActionRow />
-      {/* Override the primitive's icon-mode `overflow-hidden` so the project
-          rail can still scroll vertically when there are many projects. */}
       <SidebarContent className="group-data-[collapsible=icon]:overflow-auto has-[[data-sidebar-sticky-foot]]:[--sidebar-sticky-foot-h:2.5rem]">
         <SidebarWorkspaceList />
         <Slot area={SIDEBAR_SECTION_AREA} variant="block" />

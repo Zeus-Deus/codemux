@@ -1,12 +1,3 @@
-/**
- * Plugin layouts for the sidebar's Projects view: declared views (rules over
- * the host's own project grouping) and native trees (a plugin-served
- * arrangement of the rows the host lists). The choice is remembered by
- * installation and view/tree id: a reinstall from the same source keeps it,
- * and another source's plugin with the same id never inherits it. It applies
- * only while that installation is active and offers it with its capability
- * granted. Otherwise the sidebar shows its own grouping, and the choice waits.
- */
 import { useEffect, useRef, useState } from "react";
 import { create } from "zustand";
 import { useSidebarViewStore } from "@/components/layout/sidebar-view-store";
@@ -28,7 +19,6 @@ import { pluginProjectIdOf, workspaceChats } from "./workspace-context";
 interface LayoutOptionFields {
   readonly key: string;
   readonly installationId: string;
-  /** The tree or view id within the plugin. */
   readonly localId: string;
   readonly pluginName: string;
   readonly title: string;
@@ -38,11 +28,9 @@ export type PluginSidebarLayoutOption =
   | (LayoutOptionFields & { readonly kind: "tree"; readonly tree: PluginNativeTree })
   | (LayoutOptionFields & { readonly kind: "view"; readonly view: PluginSidebarView });
 
-/** Tree and view ids share no namespace in the manifest, so their keys must not collide. */
 export const pluginSidebarTreeKey = (installationId: string, treeId: string) => `${installationId}/tree:${treeId}`;
 export const pluginSidebarViewKey = (installationId: string, viewId: string) => `${installationId}/${viewId}`;
 
-/** Trees read chats, so they need that grant as well as their own. */
 const offersNativeTrees = (installation: PluginInstallation) =>
   isPluginActive(installation) &&
   installation.grants.capabilities.includes("ui.native-trees") &&
@@ -51,7 +39,6 @@ const offersNativeTrees = (installation: PluginInstallation) =>
 const offersSidebarViews = (installation: PluginInstallation) =>
   isPluginActive(installation) && installation.grants.capabilities.includes("ui.sidebar-views");
 
-/** A rule value from a newer contract drops that one view; the rest of the plugin still loads. */
 function isKnownSidebarView(view: PluginSidebarView): boolean {
   return (
     view.groupBy === "project" &&
@@ -61,7 +48,6 @@ function isKnownSidebarView(view: PluginSidebarView): boolean {
   );
 }
 
-/** Pass runnable installations, so safe mode contributes nothing. */
 export function pluginSidebarLayoutOptions(
   installations: ReadonlyArray<PluginInstallation>,
 ): ReadonlyArray<PluginSidebarLayoutOption> {
@@ -113,7 +99,6 @@ function findTreeInstallation(
 
 const NODE_KINDS = new Set(["group", "project", "thread"]);
 
-/** Drops malformed nodes rather than the whole tree; the host validates too. */
 export function sanitizePluginTreeNodes(nodes: unknown): ReadonlyArray<PluginTreeNode> {
   if (!Array.isArray(nodes)) return [];
   return nodes.slice(0, MAX_PLUGIN_TREE_NODES).filter((node): node is PluginTreeNode => {
@@ -131,7 +116,6 @@ interface TreeSnapshot {
   readonly key: string;
   readonly installationId: string;
   readonly generation: string;
-  /** The last snapshot this generation served; kept while a refresh fails. */
   readonly nodes: ReadonlyArray<PluginTreeNode> | null;
   readonly failed: boolean;
 }
@@ -145,7 +129,6 @@ function report(
   update: { kind: "identity" } | { kind: "ready"; nodes: ReadonlyArray<PluginTreeNode> } | { kind: "failed" },
 ) {
   useTreeSnapshotStore.setState(({ snapshot }) => {
-    // A new installation or generation may have other grants; its predecessor's rows go.
     const same =
       snapshot !== null &&
       snapshot.key === key &&
@@ -164,20 +147,9 @@ function report(
   });
 }
 
-/**
- * How long host changes gather before the chosen tree is read again. Not reset
- * by later changes, so a steady stream of snapshots still refreshes the tree
- * within this long, and costs at most one read per window.
- */
 export const PLUGIN_TREE_HOST_REFRESH_MS = 750;
-/** Thread metadata and time-based grouping can change without a workspace delta. */
 export const PLUGIN_TREE_HOST_POLL_MS = 30_000;
 
-/**
- * The host-owned facts a tree arranges that the plugin is never told about:
- * which chats each workspace holds, its project, title and nesting, and
- * whether its agent is busy (a turn that ends moves the chat's activity).
- */
 function hostTreeFingerprint(appState: AppStateSnapshot | null | undefined): string {
   if (!appState) return "";
   const statuses = appState.pane_statuses ?? {};
@@ -199,7 +171,6 @@ function hostTreeFingerprint(appState: AppStateSnapshot | null | undefined): str
     .join("\u0002");
 }
 
-/** Counts settled host changes while `enabled`; the mount read already covers the first state seen. */
 function useHostTreeRevision(enabled: boolean): number {
   const fingerprint = useAppStore((state) => (enabled ? hostTreeFingerprint(state.appState) : null));
   const [revision, setRevision] = useState(0);
@@ -248,17 +219,12 @@ function useHostTreeRevision(enabled: boolean): number {
 
 export interface PluginSidebarLayoutState {
   readonly options: ReadonlyArray<PluginSidebarLayoutOption>;
-  /** The remembered choice when it can be shown now. */
   readonly selected: PluginSidebarLayoutOption | null;
-  /** The chosen tree's nodes; null until served, so the built-in grouping shows meanwhile. */
   readonly nodes: ReadonlyArray<PluginTreeNode> | null;
-  /** The chosen declared view's rules. */
   readonly view: PluginSidebarView | null;
-  /** One line when a tree read failed. */
   readonly notice: string | null;
 }
 
-/** The offered layouts and the remembered one when it can be shown now. Reads nothing. */
 export function usePluginSidebarLayoutChoice(): Pick<PluginSidebarLayoutState, "options" | "selected"> {
   const { catalogue } = usePlatformCatalogue();
   const remembered = useSidebarViewStore((state) => state.pluginLayout);
@@ -266,15 +232,6 @@ export function usePluginSidebarLayoutChoice(): Pick<PluginSidebarLayoutState, "
   return { options, selected: options.find((option) => option.key === remembered) ?? null };
 }
 
-/**
- * Reads the chosen tree while the Projects view shows it: on mount, when the
- * plugin's generation changes, when the plugin signals `tree:<id>`, and shortly
- * after the host's own workspaces, chats or activity change (a plugin is not
- * told about those). A visible tree also refreshes every 30 seconds for
- * metadata-only changes and time-based grouping. Never per row. Declared views need no reads. Only the
- * Projects view calls this; anything else that only needs the choice uses
- * `usePluginSidebarLayoutChoice`, so each trigger costs one read.
- */
 export function usePluginSidebarLayout(): PluginSidebarLayoutState {
   const { catalogue } = usePlatformCatalogue();
   const remembered = useSidebarViewStore((state) => state.pluginLayout);
@@ -331,7 +288,6 @@ export function usePluginSidebarLayout(): PluginSidebarLayoutState {
   };
 }
 
-/** Test-only reset. */
 export function resetPluginSidebarLayoutForTests(): void {
   useTreeSnapshotStore.setState({ snapshot: null });
 }

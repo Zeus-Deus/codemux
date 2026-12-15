@@ -34,7 +34,6 @@ const state = {
   toggleMaximized: vi.fn(),
 };
 
-// Heavy / GUI-only children → sentinels.
 vi.mock("./title-bar-tabs", () => ({
   TitleBarTabs: () => <div data-testid="titlebar-tabs" />,
   TitleBarHeading: ({ projectName }: { projectName: string | null }) => (
@@ -45,8 +44,6 @@ vi.mock("./run-button", async () => {
   const { useState } = await import("react");
   let mounts = 0;
   return {
-    // `data-mount` changes only when the component is mounted afresh, the
-    // way the real one loses its open form and draft.
     RunButton: ({ variant }: { variant?: string }) => {
       const [mount] = useState(() => ++mounts);
       return <div data-testid="titlebar-run" data-variant={variant} data-mount={mount} />;
@@ -121,13 +118,8 @@ const chatPresetSnapshot: PresetStoreSnapshot = {
   presets: [chatPreset],
 };
 
-// Mutable so individual tests can swap in a pinned CLI preset alongside the
-// chat favorite without affecting the other describe blocks.
 let presetSnapshot: PresetStoreSnapshot = chatPresetSnapshot;
 
-// Measured sidebar width. jsdom renders no `[data-slot="sidebar-gap"]`
-// node, so without this mock the hook would always sit on its 256px
-// fallback and the collapsed-rail alignment branch would be untestable.
 let sidebarGapWidth = 256;
 vi.mock("@/hooks/use-sidebar-gap-width", () => ({
   useSidebarGapWidth: () => sidebarGapWidth,
@@ -175,7 +167,6 @@ vi.mock("@/stores/chat-draft-store", () => {
   });
   return {
     useChatDraftStore: vi.fn((sel: (s: unknown) => unknown) => sel(snapshot())),
-    // Mirror the real selector so TitleBarDraftSlots resolves the draft.
     selectActiveDraft: (s: MockDraftState) =>
       s.activeDraftId ? s.draftsById[s.activeDraftId] ?? null : null,
   };
@@ -274,9 +265,6 @@ import { TitleBar } from "./title-bar";
 
 function renderBar() {
   return render(
-    // `delayDuration={0}` short-circuits Radix's default hover delay so
-    // `userEvent.hover` + `findByText` can settle within the test timeout
-    // (same pattern used in preset-bar.test.tsx).
     <TooltipProvider delayDuration={0}>
       <TitleBar sidebarOpen onToggleSidebar={() => {}} />
     </TooltipProvider>,
@@ -301,9 +289,6 @@ beforeEach(() => {
   presetSnapshot = chatPresetSnapshot;
   vi.mocked(agentChatCreatePane).mockClear();
   vi.mocked(applyPreset).mockClear();
-  // Titlebar tile pins are opt-in and persisted (localStorage) — reset to
-  // the real default (empty) before every test so tests don't leak into
-  // each other or depend on ordering.
   localStorage.clear();
   useTitlebarPinsStore.setState({ pinnedIds: [] });
 });
@@ -374,7 +359,6 @@ describe("TitleBar chrome gating", () => {
     expect(getByTestId("titlebar-heading")).toBeInTheDocument();
     expect(getByTestId("titlebar-tabs")).toBeInTheDocument();
     expect(getByTestId("agent-launcher")).toBeInTheDocument();
-    // Rehomed right cluster.
     const detailsToggle = getByTestId("workspace-details-toggle");
     const resourceMonitor = getByTestId("resource-monitor");
     const panelToggle = getByRole("button", { name: "Open panel" });
@@ -390,17 +374,10 @@ describe("TitleBar chrome gating", () => {
       panelToggle.compareDocumentPosition(windowControls) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    // Pinned tiles are opt-in (see the dedicated describe blocks below) —
-    // the titlebar-pins store defaults empty, so no tile renders here even
-    // though the fixture's chat preset has `pinned: true` (that flag is
-    // the unrelated legacy-PresetBar concept).
     expect(queryByTestId("titlebar-favorite-builtin-chat-agent")).toBeNull();
   });
 
   it("renders GUI chrome as frameless floating clusters instead of a full-width bar", () => {
-    // Transcript text dissolves before it reaches the band (see the
-    // `--transcript-top-clear` mask in globals.css), so the controls never
-    // need a background, frame or plate of their own.
     state.enableAgentChat = true;
     const { getByTestId, queryByTestId } = renderBar();
     const root = getByTestId("floating-titlebar");
@@ -436,8 +413,6 @@ describe("TitleBar chrome gating", () => {
     ) as Element;
     expect(sidebarIcon).toBeInTheDocument();
     expect(panelIcon).toBeInTheDocument();
-    // Mirrored means identical: the same box. Stroke weight is one
-    // base-layer rule for the whole app, so neither glyph carries one.
     expect(geometryFingerprint(sidebarIcon)).toBe(
       geometryFingerprint(panelIcon),
     );
@@ -451,38 +426,27 @@ describe("TitleBar chrome gating", () => {
     const details = getByRole("button", { name: "Workspace details" });
     const panel = getByRole("button", { name: "Open panel" });
 
-    // Run and the editor launcher moved into the details card.
     expect(queryByTestId("titlebar-primary-actions")).toBeNull();
     expect(queryByRole("button", { name: "Choose editor" })).toBeNull();
-    // The monitor leads the fixed corner cluster rather than riding the
-    // workspace band, so it keeps its place when the panel opens.
     expect(getByTestId("titlebar-action-island")).not.toContainElement(monitor);
     for (const el of [monitor, details, panel]) expect(cluster).toContainElement(el);
     expect(monitor).toHaveAttribute("data-variant", "ghost");
     expect(monitor.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(details.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    // One 4px rhythm (32px glyph pitch, like the window buttons).
     expect(cluster).toHaveClass("gap-1");
   });
 
   it("renders the GUI draft chrome (draft pill + draft launcher) while a lazy-creation draft is active", () => {
-    // Regression coverage: the draft used to fall back to the legacy
-    // h-9 bar + PresetBar rows, so pressing "+" flashed the old chrome
-    // until the first prompt materialised the workspace.
     state.enableAgentChat = true;
     state.enableLazy = true;
     state.activeDraftId = "draft-1";
     const { getByTestId, queryByRole, queryByTestId } = renderBar();
     expect(getByTestId("titlebar-draft-tab")).toBeInTheDocument();
     expect(getByTestId("draft-agent-launcher")).toBeInTheDocument();
-    // Workspace slots + workspace-scoped controls stay off — the
-    // backend's "active workspace" is whatever was focused before the
-    // draft opened, which is not what's on screen.
     expect(queryByTestId("titlebar-tabs")).toBeNull();
     expect(queryByTestId("agent-launcher")).toBeNull();
     expect(queryByTestId("workspace-details-toggle")).toBeNull();
     expect(queryByRole("button", { name: "Open panel" })).toBeNull();
-    // Shared shell bits still render.
     expect(getByTestId("titlebar-sidebar-cluster")).toBeInTheDocument();
     expect(getByTestId("window-controls")).toBeInTheDocument();
   });
@@ -502,15 +466,6 @@ describe("TitleBar GUI chrome — floating placement", () => {
     state.enableAgentChat = true;
     const { getByTestId } = renderBar();
     const band = getByTestId("titlebar-floating-band");
-    // jsdom has no real `SidebarProvider` DOM to measure (no
-    // `[data-slot="sidebar-gap"]` node exists in this test tree), so
-    // `useSidebarGapWidth` stays on its fallback — which matches
-    // `SidebarProvider`'s own default width (256px). The floating band
-    // begins six pixels beyond that edge and stops one 4px rhythm gap
-    // before the fixed cluster and the window controls (100, plus 2). The
-    // synced-settings mock reads every setting as unset, so the monitor's
-    // slot is not reserved: details + panel toggle = 28 + 4 + 28. The hidden
-    // expand control must not leave an empty slot while the panel is closed.
     expect(band.style.left).toBe("262px");
     expect(band.style.right).toBe("166px");
   });
@@ -522,8 +477,6 @@ describe("TitleBar GUI chrome — floating placement", () => {
     expect(getByTestId("titlebar-floating-band").style.right).toBe("328px");
   });
 
-  // Once the row is measured the panel draws the stored width clamped to it
-  // (320px stored, 360px drawn), so the band must stop at that drawn edge.
   it("keeps the band at the drawn panel edge once the row is measured", () => {
     state.enableAgentChat = true;
     state.rightPanelTab = "files";
@@ -540,19 +493,12 @@ describe("TitleBar GUI chrome — floating placement", () => {
 
   it("centres the sidebar toggle over the collapsed icon rail", () => {
     state.enableAgentChat = true;
-    // `--sidebar-width-icon` = 3.25rem: the rail centres its 28px icon
-    // column, so the 28px toggle sits at (52 - 28) / 2 to join that axis.
     sidebarGapWidth = 52;
     const { getByTestId } = renderBar();
     expect(getByTestId("titlebar-sidebar-cluster").style.left).toBe("12px");
   });
 
   it("spans the full width for a draft even when the backend workspace has its panel open", () => {
-    // Regression: the band read `rightPanelTabs` for the backend-active
-    // workspace, which during a lazy draft is whatever was focused *before*
-    // the draft opened. The draft surface never renders that panel, so the
-    // band stopped ~328px short of the right edge with the resource monitor
-    // floating mid-air over empty space.
     state.enableAgentChat = true;
     state.enableLazy = true;
     state.activeDraftId = "draft-1";
@@ -562,10 +508,6 @@ describe("TitleBar GUI chrome — floating placement", () => {
   });
 });
 
-// The complaint this cluster answers: with the panel closed the toggle sat
-// at the window's top-right; opening the panel moved it hundreds of pixels
-// left, to the *left edge* of a 40px empty strip above the panel's own tabs.
-// Nothing about a panel control should depend on the panel's width.
 describe("TitleBar GUI chrome — workspace details card", () => {
   it("hands the host the workspace column and matches the gap below the titlebar buttons", () => {
     state.enableAgentChat = true;
@@ -583,7 +525,6 @@ describe("TitleBar GUI chrome — workspace details card", () => {
     state.rightPanelRowWidth = 1600;
     const { getByTestId } = renderBar();
     const host = getByTestId("workspace-details-host");
-    // 320px stored, drawn at the 360px minimum.
     expect(host).toHaveAttribute("data-column-width", "1240");
     expect(host).toHaveAttribute("data-right-inset", "360");
     expect(host).toHaveAttribute("data-edge-gap", "10");
@@ -641,8 +582,6 @@ describe("TitleBar GUI chrome — fixed panel cluster", () => {
       state.rightPanelRowWidth = rowWidth;
       const { getByTestId } = renderBar();
       expect(getByTestId("titlebar-floating-band")).toHaveClass("hidden");
-      // Maximized, the panel starts where the sidebar ends, so the drag layer
-      // covers only the sidebar gap.
       const layer = getByTestId("titlebar-drag-layer");
       expect(layer.style.width).toBe("256px");
       expect(layer.style.right).toBe("");
@@ -656,11 +595,6 @@ describe("TitleBar GUI chrome — fixed panel cluster", () => {
     expect(state.setRightPanelTab).toHaveBeenCalledWith("ws-1", "empty");
   });
 
-  // A collapsed panel is not a surface: leaving the agent browser docked
-  // would tell the backend the user can see a browser they can't. That rule
-  // lives in the store's one collapse path (`ui-store.test.ts` covers the
-  // undock itself) — what matters here is that the cluster routes through it
-  // instead of writing `null` past it.
   it("collapses through the store's collapse path, not a raw tab write", () => {
     state.enableAgentChat = true;
     state.rightPanelTab = "files";
@@ -685,8 +619,6 @@ describe("TitleBar GUI chrome — drag regions", () => {
     );
   });
 
-  // The tab island used to stop at 58% of the band, so tabs scrolled while
-  // the drag gap beside them sat empty. The gap's floor is the cap now.
   it("lets the tabs fill the band down to the drag gap's floor", () => {
     state.enableAgentChat = true;
     const { getByTestId } = renderBar();
@@ -735,8 +667,6 @@ describe("TitleBar GUI chrome — pinned preset tiles", () => {
       ...chatPresetSnapshot,
       presets: [chatPreset, pinnedCliPreset],
     };
-    // Opt both builtins into the titlebar-pin store so this describe block
-    // still exercises tile rendering/launch behavior end to end.
     useTitlebarPinsStore.setState({
       pinnedIds: ["builtin-chat-agent", "cli-claude"],
     });
@@ -754,8 +684,6 @@ describe("TitleBar GUI chrome — pinned preset tiles", () => {
   });
 
   it("still renders the tile for a CLI preset with preset.pinned=false, as long as its id is in the titlebar-pins store", () => {
-    // `preset.pinned` is the unrelated legacy-PresetBar flag — the tile
-    // here is gated purely on titlebar-pin store membership.
     presetSnapshot = {
       ...chatPresetSnapshot,
       presets: [chatPreset, { ...pinnedCliPreset, pinned: false }],
@@ -778,9 +706,6 @@ describe("TitleBar GUI chrome — pinned preset tiles", () => {
 
   it("splits a pinned CLI preset on Shift-click", () => {
     const { getByTestId } = renderBar();
-    // userEvent v14's shift-modifier syntax doesn't reliably set
-    // `MouseEvent.shiftKey` on the synthetic click; use `fireEvent.click`
-    // with an explicit init, matching the pattern in preset-bar.test.tsx.
     fireEvent.click(getByTestId("titlebar-pin-cli-claude"), { shiftKey: true });
     expect(vi.mocked(applyPreset)).toHaveBeenCalledWith(
       "ws-1",

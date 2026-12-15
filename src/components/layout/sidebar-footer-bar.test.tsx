@@ -16,8 +16,6 @@ import type {
   WorkspaceSyncView,
 } from "@/tauri/commands";
 
-// shadcn SidebarProvider uses useIsMobile → window.matchMedia, which
-// jsdom doesn't implement. Stub a minimal shape so the effect runs.
 if (typeof window !== "undefined" && !window.matchMedia) {
   Object.defineProperty(window, "matchMedia", {
     writable: true,
@@ -39,8 +37,6 @@ const toggleCommandPaletteMock = vi.fn();
 const setShowAutomationsMock = vi.fn();
 const setShowDevicesMock = vi.fn();
 
-// The Devices button reads three stores; each is a plain variable so a
-// test can set up "no devices", "one online", or "a diverged branch".
 let hosts: HostView[] = [];
 let statuses: Record<number, HostStatusView> = {};
 let syncRows: WorkspaceSyncView[] = [];
@@ -73,8 +69,6 @@ vi.mock("@/stores/ui-store", () => ({
   }),
 }));
 
-// The ports popover pulls in the app store + tauri commands; a stub keeps
-// this suite focused on the footer chrome while preserving DOM order.
 vi.mock("./sidebar-ports-popover", () => ({
   SidebarPortsPopover: () => <button type="button" aria-label="Ports" />,
 }));
@@ -101,10 +95,6 @@ import {
   __resetUpdateStatusStoreForTests,
 } from "@/stores/update-status-store";
 
-// This project runs Vitest without `globals`, so RTL never registers its own
-// auto-cleanup. The dropdown renders into a portal on document.body, so
-// unmounting between tests is what keeps one test's open menu out of the next
-// one's `document.querySelector('[role="menu"]')`.
 afterEach(cleanup);
 beforeEach(() => {
   useFooterPinsStore.getState().reset();
@@ -112,8 +102,6 @@ beforeEach(() => {
 });
 
 function renderFooter(open: boolean) {
-  // The Pull Requests entry carries a live count, so the footer now sits
-  // inside the app's query client the same way it does in the shell.
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, refetchInterval: false } },
   });
@@ -145,8 +133,6 @@ describe("SidebarFooterBar — expanded", () => {
     const footer = container.querySelector(
       '[data-testid="sidebar-footer"]',
     ) as HTMLElement;
-    // No Workspaces button; the menu is pinned first and is not a drag
-    // handle; every destination is.
     expect(
       Array.from(footer.querySelectorAll("button")).map((el) =>
         el.getAttribute("aria-label"),
@@ -158,10 +144,8 @@ describe("SidebarFooterBar — expanded", () => {
         (el) => el.querySelector("button")?.getAttribute("aria-label"),
       ),
     ).toEqual(["Automations", "Devices · 1 online", "Pull requests", "Usage", "Ports"]);
-    // Nothing pushes a group to the right, so the strip stays left-aligned.
     expect(footer.querySelector(".ml-auto")).toBeNull();
 
-    // Automations is icon-only.
     const automations = within(footer).getByRole("button", { name: "Automations" });
     expect(automations).not.toHaveTextContent("Automations");
     fireEvent.click(automations);
@@ -176,7 +160,6 @@ describe("SidebarFooterBar — expanded", () => {
     const devices = container.querySelector(
       '[data-testid="sidebar-devices"]',
     ) as HTMLElement;
-    // The dot's meaning is in the name, not only in the hover tooltip.
     expect(devices).toHaveAttribute("aria-label", "Devices · 1 online");
     expect(
       container.querySelector('[data-testid="sidebar-devices-dot"]'),
@@ -213,9 +196,6 @@ describe("SidebarFooterBar — expanded", () => {
     ) as HTMLElement;
     await userEvent.click(menu);
 
-    // The open dropdown renders into a portal with role="menu". Scope
-    // assertions to it so the footer's own Automations button label
-    // doesn't leak into the check.
     let menuEl: HTMLElement | null = null;
     await waitFor(() => {
       menuEl = document.querySelector('[role="menu"]');
@@ -226,7 +206,6 @@ describe("SidebarFooterBar — expanded", () => {
     const menuText = menuEl!.textContent ?? "";
     expect(menuText).not.toContain("Automations");
     expect(menuText).not.toContain("Workspaces");
-    // Sanity: the dropdown really is open (other items still present).
     expect(menuText).toContain("Documentation");
     expect(menuText).toContain("Sign out");
   });
@@ -237,7 +216,6 @@ describe("AppMenuFooter — update strip", () => {
     __resetUpdateStatusStoreForTests();
   });
 
-  /** Open the gear menu and hand back its portal content. */
   async function openMenu() {
     const { container } = renderFooter(true);
     await userEvent.click(
@@ -277,8 +255,6 @@ describe("AppMenuFooter — update strip", () => {
   it("claims no update status before a checker has published", async () => {
     const menuEl = await openMenu();
 
-    // Dev builds and the window before the first check land here: the version
-    // is known, the update state is not.
     expect(menuEl.textContent).not.toContain("Up to date");
     await waitFor(() => expect(menuEl.textContent).toContain("v0.14.3"));
   });
@@ -304,8 +280,6 @@ describe("AppMenuFooter — update strip", () => {
   });
 
   it("opens the release page instead of downloading on a package-manager install", async () => {
-    // The in-app updater cannot replace a pacman/deb/rpm binary; calling
-    // `startDownload` there used to end in a reasonless "Update failed".
     const startDownload = vi.fn();
     publish({
       state: "update-available",
@@ -346,8 +320,6 @@ describe("AppMenuFooter — update strip", () => {
   });
 
   it("asks the desktop to update when the remote client clicks the strip", async () => {
-    // The remote client has no updater plugin, so `startDownload` is a no-op
-    // there — clicking must take the toast's request-the-desktop path instead.
     const startDownload = vi.fn();
     const requestDesktopUpdate = vi.fn();
     publish({

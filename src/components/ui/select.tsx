@@ -62,7 +62,6 @@ function SelectContent({
   children,
   position = "item-aligned",
   align = "center",
-  // Like every other popup: never flush with the window edge.
   collisionPadding = 8,
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Content>) {

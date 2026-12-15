@@ -99,28 +99,12 @@ import {
 } from "./pr-drafts";
 
 
-/**
- * Head-SHA history, so a force-push can be noticed at all.
- *
- * Module-level rather than component state because the panel unmounts
- * whenever the pane deck switches tabs, and a force-push that happened
- * while you were reading the Files pane is exactly the one you need to
- * be told about when you come back.
- */
 const headOidSeen = new Map<string, { oid: string; changedAt: number | null }>();
 
-/** Reset force-push tracking — for tests only. */
 export function _resetHeadOidTracking(): void {
   headOidSeen.clear();
 }
 
-/**
- * Record the head we are looking at, and say when it last moved.
- *
- * Called from an effect, never during render: it writes module state and
- * reads the clock, and doing either while rendering makes the same
- * render produce different answers on a replay.
- */
 function noteHeadOid(key: string, oid: string | null, merged: boolean): number | null {
   if (!oid) return null;
   const prev = headOidSeen.get(key);
@@ -129,22 +113,11 @@ function noteHeadOid(key: string, oid: string | null, merged: boolean): number |
     return null;
   }
   if (prev.oid === oid) return prev.changedAt;
-  // A merge rewrites the head too; that is not a force-push and has its
-  // own, louder notice.
   const changedAt = merged ? null : Date.now();
   headOidSeen.set(key, { oid, changedAt });
   return changedAt;
 }
 
-/**
- * The force-push notice has been acted on; stop raising it.
- *
- * It used to be cleared only by a merge, so one force-push pinned
- * "Force-pushed 3h ago" to the panel for the rest of the session — long
- * after the notes had been re-anchored and there was nothing left to do
- * about it. A notice with nothing left to say is not information, it is
- * a permanent occupant of the one slot the surface has.
- */
 function clearHeadOidChange(key: string): void {
   const prev = headOidSeen.get(key);
   if (prev?.changedAt != null) headOidSeen.set(key, { oid: prev.oid, changedAt: null });
@@ -158,66 +131,25 @@ export interface ReviewDetailProps {
   checksLoading: boolean;
   commentsLoading: boolean;
   cwd: string;
-  /**
-   * The workspace this detail is being read *in*, when there is one.
-   *
-   * Null on the Pull Requests page: a pull request there belongs to a
-   * project, not to a workspace, and everything workspace-shaped below
-   * (draft scope, "switch to main", the handoff's you-are-already-here
-   * route) reads that null as "no workspace to act in" rather than
-   * pretending one exists.
-   */
   workspaceId: string | null;
-  /** Repository root — where an agent handoff would cut a worktree. */
   projectRoot: string;
   provider: ProviderPresentation;
-  /**
-   * What may be *done* on this checkout, declared by the backend adapter.
-   *
-   * Every write control below renders from this rather than from
-   * `provider.kind`: a control whose operation is undeclared is never
-   * drawn, so there is no disabled button anyone has to explain and no
-   * request that can reach a host which would refuse it.
-   */
   operations: ProviderOperations;
   repoSlug: string | null;
-  /** Authenticated account, for author-vs-reviewer. Null ⇒ reviewer. */
   viewerLogin: string | null;
   checkedOutHere: boolean;
-  /**
-   * A *different* workspace standing on this PR's head branch, if any.
-   * Resolved by the parent, which already subscribes to the workspace
-   * list, so this component never scans it per render.
-   */
   existingWorkspaceId?: string | null;
-  /** Offer the branch controls in the header. The panel leaves this
-   *  off: it is already standing in the branch. */
   showCheckout?: boolean;
-  /** Commits on the remote this worktree doesn't have. */
   gitBehind: number;
-  /** Uncommitted files here — decides whether Pull may be offered. */
   gitDirtyFiles: number;
-  /** Age of the newest good data when polls are failing; null when the
-   *  polls are healthy. Content is never blanked either way. */
   staleAgeMs: number | null;
   onRefresh: () => void;
-  /** Explicit refresh clears native successful reads first. Mutations
-   * use onRefresh because the host already invalidates after writes. */
   onManualRefresh?: () => void;
-  /** Absent on surfaces with no Changes pane to open. */
   onOpenChanges?: () => void;
 }
 
 const NO_THREADS: PrReviewThread[] = [];
 
-/**
- * The PR detail surface.
- *
- * This is the whole component the Pull Requests page will render in its
- * detail column at a wider measure — it takes no panel-specific props
- * and lays itself out in a column, so widening it is a container
- * decision rather than a fork.
- */
 export function ReviewDetail(props: ReviewDetailProps) {
   const {
     pr,
@@ -244,10 +176,6 @@ export function ReviewDetail(props: ReviewDetailProps) {
     onOpenChanges,
   } = props;
 
-  // Drafts are scoped to the surface writing them. Without a workspace
-  // the project root is that scope, which keeps the page's half-written
-  // review separate from the panel's on the same PR — two places to
-  // type, two drafts, neither overwriting the other (binding rule 4).
   const key = makeDraftKey(workspaceId ?? `page:${projectRoot}`, pr.number);
   const mobile = useMobileLayout();
   // Provider operations describe the forge. A paired browser also has
@@ -260,7 +188,6 @@ export function ReviewDetail(props: ReviewDetailProps) {
   const [merging, setMerging] = useState(false);
   const [mergeError, setMergeError] = useState<string | null>(null);
   const [inFlight, setInFlight] = useState<PendingWork | null>(null);
-  // The state above lags a render behind a double-click; this does not.
   const inFlightRef = useRef(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -278,10 +205,6 @@ export function ReviewDetail(props: ReviewDetailProps) {
     !!pr.author &&
     viewerLogin.toLowerCase() === pr.author.toLowerCase();
 
-  // Read from the module map on mount so a force-push noticed while you
-  // were on another pane is still there when you come back, then kept in
-  // state — the recording itself is a side effect and belongs in an
-  // effect, not in the middle of a render.
   const [forcePushedAt, setForcePushedAt] = useState<number | null>(
     () => headOidSeen.get(key)?.changedAt ?? null,
   );
@@ -299,14 +222,6 @@ export function ReviewDetail(props: ReviewDetailProps) {
   const paused = useRateLimitPause() > 0 && budgetApplies(provider.kind);
   const canFetch = pollingActive && !paused;
 
-  // ── Review threads ──
-  //
-  // Like the other conversation queries — a reply is not something
-  // you sit and watch arrive. Gated on `list_read` rather than on the
-  // two thread *write* operations, because reading who said what is
-  // reading: a host that serves threads but declares neither write shows
-  // them, without a composer or a Resolve button. A host that declares
-  // nothing never reaches this component at all.
   const threadsQuery = useQuery({
     queryKey: ["pr", "review-threads", cwd, pr.number] as const,
     queryFn: () => getPrReviewThreads(cwd, pr.number),
@@ -317,23 +232,8 @@ export function ReviewDetail(props: ReviewDetailProps) {
     retry: prQueryRetry,
   });
 
-  // Stale and labelled beats blank: a failed refetch keeps the threads
-  // that are on screen (react-query holds the last good data), and the
-  // notice slot already says how old the surface's data is.
   const threads: PrReviewThread[] = threadsQuery.data ?? NO_THREADS;
 
-  // ── The diff ──
-  //
-  // Fetched for the Code tab, and also whenever notes are pending even
-  // if you're reading Summary: a force-push has to be able to tell you
-  // how many of your notes stopped matching without you going looking.
-  // Keyed AND fetched against the head SHA. Native rejects a changed head
-  // before/after fetching: concurrent detail refreshes must never put a
-  // new patch into an old-head cache entry or re-anchor notes against it.
-  //
-  // A suggestion is shown as a change against the lines it replaces, and
-  // those lines come from the diff — so a thread carrying one is a reason
-  // to fetch it even on Summary.
   const threadsHaveSuggestions = useMemo(
     () => threads.some((t) => t.comments.some((c) => hasSuggestion(c.body))),
     [threads],
@@ -352,23 +252,12 @@ export function ReviewDetail(props: ReviewDetailProps) {
 
   useEffect(() => {
     if (!diffText || !pr.head_ref_oid) return;
-    // Snapshot first: once the notes are re-anchored, the diff they were
-    // written against is the only record of what the author saw, and a
-    // force-pushed commit is not guaranteed to be fetchable later.
     putDiffSnapshot(key, pr.head_ref_oid, diffText);
     reanchorLineDrafts(key, diffText, pr.head_ref_oid);
   }, [diffText, pr.head_ref_oid, key]);
 
-  // ── Suggestions ──
-  //
-  // Applied only where this branch is checked out, and only on the new
-  // side: that is the file a suggestion edits. Anywhere else the change
-  // is still shown, and the thread's Send to agent still hands it over.
   const anchorIndex = useMemo(() => indexDiffRows(diffText), [diffText]);
   const canApplySuggestions = checkedOutHere && !readOnly;
-  // Kept up here, not in the suggestion block: folding a thread in Code
-  // remounts its comments, and a block that forgot it was applied would
-  // offer Apply again, then fail the match check on the second click.
   const appliedSuggestions = useRef(new Set<string>());
   const suggestionTargetFor = useCallback<SuggestionResolver>(
     ({ path, side, start, end }) => {
@@ -397,16 +286,6 @@ export function ReviewDetail(props: ReviewDetailProps) {
   const unanchoredCount = lineDrafts.filter((d) => d.status === "unanchored").length;
   const blockedSubmitReason = submitBlockedReason(lineDrafts, pr.head_ref_oid);
 
-  // The force-push notice exists to get lost notes re-anchored. Once the
-  // last one has found a line again it has nothing left to say, so it
-  // stands down by itself rather than waiting for a merge.
-  //
-  // "The last one" has to mean this pull request's. This component is not
-  // keyed by PR, so the flag below would otherwise survive the switch:
-  // leaving A with notes unanchored and selecting B, which has none,
-  // reads as "they were all just re-anchored" and dismisses a notice for
-  // B that nobody has seen yet. The key it was raised under is therefore
-  // part of the flag.
   const hadUnanchored = useRef<string | null>(null);
   useEffect(() => {
     if (unanchoredCount > 0) {
@@ -414,7 +293,6 @@ export function ReviewDetail(props: ReviewDetailProps) {
       return;
     }
     if (hadUnanchored.current !== key) {
-      // A different pull request's business, or nothing to acknowledge.
       hadUnanchored.current = null;
       return;
     }
@@ -422,12 +300,6 @@ export function ReviewDetail(props: ReviewDetailProps) {
     acknowledgeForcePush();
   }, [key, unanchoredCount, acknowledgeForcePush]);
 
-  // ── The timeline ──
-  //
-  // Like the other conversation queries: history is not something
-  // you sit and watch change. Fetched only while the tab is open — the
-  // rail is the only thing that reads it, and a poll for a tab nobody is
-  // looking at is a request per PR per half-minute for nothing.
   const timelineEnabled = activeTab === "timeline" && operations.timeline;
   const timelineQuery = useQuery({
     queryKey: ["pr", "timeline", cwd, pr.number] as const,
@@ -448,13 +320,9 @@ export function ReviewDetail(props: ReviewDetailProps) {
         cwd,
         pr.number,
         thread.id,
-        // GitHub addresses the reply to the thread's first comment;
-        // GitLab addresses the discussion and ignores this.
         thread.comments[0]?.database_id ?? null,
         body,
       );
-      // Only after the host has taken it: the composer clears on this
-      // promise resolving and on nothing else (binding rule 4).
       await threadsQuery.refetch();
     },
     [cwd, pr.number, threadsQuery],
@@ -468,9 +336,6 @@ export function ReviewDetail(props: ReviewDetailProps) {
     [cwd, pr.number, threadsQuery],
   );
 
-  // Local agent runs for this PR. Subscribed to the store rather than
-  // read once, so a handoff started from the Summary tab shows up on the
-  // rail without a refetch — there is nothing to fetch, it is local.
   const allRuns = usePrAgentRunsStore((s) => s.runs);
   const prRef = prRefKey(repoSlug, pr.number);
   const agentRuns = useMemo(
@@ -486,8 +351,6 @@ export function ReviewDetail(props: ReviewDetailProps) {
         pr,
         events: timelineQuery.data ?? [],
         runs: agentRuns,
-        // The live checks query, not the timeline payload — the last row
-        // is a fact about now.
         checks,
         filter: timelineFilter,
       }),
@@ -509,14 +372,10 @@ export function ReviewDetail(props: ReviewDetailProps) {
     setCodeIntent({ kind: "focus", path, side, line, nonce: Date.now() });
   }, []);
 
-  // Dropped once the Code tab has acted on it: that tab remounts on
-  // every visit (and per PR), and a kept intent would replay the old
-  // jump each time.
   const clearCodeIntent = useCallback((nonce: number) => {
     setCodeIntent((current) => (current?.nonce === nonce ? null : current));
   }, []);
 
-  // ── Check arithmetic, shared by the bar sentence and the rail ──
   const { passedCount, failedCount, runningCount } = useMemo(() => {
     let passed = 0;
     let failed = 0;
@@ -535,7 +394,6 @@ export function ReviewDetail(props: ReviewDetailProps) {
   const conflicted =
     pr.mergeable === "CONFLICTING" || pr.merge_state_status === "DIRTY";
 
-  /** The blocking condition, in words. Null when nothing blocks. */
   const blockedReason = useMemo((): string | null => {
     if (conflicted) return `Conflicts with ${baseBranch}`;
     if (failedCount > 0) return `${plural(failedCount, "check")} failed`;
@@ -577,15 +435,12 @@ export function ReviewDetail(props: ReviewDetailProps) {
       : `Closed without merging.`
     : blockedReason ?? greenSentence;
 
-  // ── Mutations ──
-
   const runSubmit = useCallback(
     async (event: string, body: string) => {
       setSubmitting(true);
       setSubmitError(null);
       try {
         await submitPrReview(cwd, pr.number, event, body);
-        // Only a successful send clears the text.
         clearReviewDraft(key);
         onRefresh();
         toast.success(
@@ -596,7 +451,6 @@ export function ReviewDetail(props: ReviewDetailProps) {
               : "Comment posted",
         );
       } catch (err) {
-        // The text stays exactly where it was; the notice offers Retry.
         setSubmitError(String(err));
       } finally {
         setSubmitting(false);
@@ -605,18 +459,8 @@ export function ReviewDetail(props: ReviewDetailProps) {
     [cwd, pr.number, key, onRefresh],
   );
 
-  /** What the last submit tried to send, so Retry sends the same thing. */
   const lastSubmit = useRef<{ verdict: string; body: string } | null>(null);
 
-  /**
-   * The pending review, sent whole.
-   *
-   * One request carrying the verdict, the overall body and every line
-   * note — GitHub creates all of them or none of them, so there is no
-   * state where the author sees half a review. The anchors were checked
-   * against the current diff before this ran; if one still fails, the
-   * drafts survive and the notice offers Retry.
-   */
   const submitWithNotes = useCallback(
     async (verdict: string, body: string) => {
       lastSubmit.current = { verdict, body };
@@ -649,7 +493,6 @@ export function ReviewDetail(props: ReviewDetailProps) {
               : "Review sent",
         );
       } catch (err) {
-        // Nothing was created host-side, and nothing is dropped here.
         setSubmitSheetOpen(false);
         setSubmitError(String(err));
       } finally {
@@ -676,8 +519,6 @@ export function ReviewDetail(props: ReviewDetailProps) {
         onRefresh();
         toast.success(`Merged #${pr.number}`);
       } catch (err) {
-        // The sheet stays open with the refusal in it, so the fix (or
-        // Cancel) is decided with the reason still on screen.
         setMergeError(String(err));
       } finally {
         setMerging(false);
@@ -686,13 +527,6 @@ export function ReviewDetail(props: ReviewDetailProps) {
     [cwd, pr.number, onRefresh],
   );
 
-  /**
-   * Run one request with its button showing progress.
-   *
-   * A second click while one is in flight is dropped: these requests
-   * (ready, close, pull) are not idempotent from the user's side, and a
-   * duplicate either errors or does the thing twice.
-   */
   const track = useCallback(
     async (work: PendingWork, failTitle: string, run: () => Promise<void>) => {
       if (inFlightRef.current) return;
@@ -791,15 +625,6 @@ export function ReviewDetail(props: ReviewDetailProps) {
     [pr.url],
   );
 
-  // ── Agent handoffs ──
-  //
-  // A failing check, a review comment and a conflict are three ways of
-  // saying "someone has to go and do something on this branch". All
-  // three go through one helper, which decides whether that means a
-  // thread here, a thread in the workspace that already has the branch,
-  // or a fresh worktree.
-
-  /** Everything but the task itself — the same for all three buttons. */
   const handoffBase = useMemo(
     (): Omit<HandoffRequest, "task"> => ({
       pr: {
@@ -812,8 +637,6 @@ export function ReviewDetail(props: ReviewDetailProps) {
       prRef: `${repoSlug ?? ""}${providerRef(provider, pr.number)}`,
       projectRoot,
       cwd,
-      // Standing in the branch is the panel's normal case, and it is
-      // the one that needs no worktree at all.
       currentWorkspaceId: checkedOutHere ? workspaceId : null,
       cli: provider.cli,
       providerKind: provider.kind,
@@ -833,19 +656,8 @@ export function ReviewDetail(props: ReviewDetailProps) {
     ],
   );
 
-  // A merged or closed PR is a record. Sending an agent to fix its
-  // checks would be work with nowhere to land.
   const canHandOff = !readOnly && operations.list_read;
 
-  /**
-   * What the button will do *here*, said in the panel's own terms.
-   *
-   * The canvas caption ("checks out the branch into a worktree, opens a
-   * thread") is only true from the pull-requests page. In this panel you
-   * are usually already standing in the branch, and promising a worktree
-   * that won't be created is the kind of small lie that costs trust in
-   * everything else the surface says.
-   */
   const handoffCaption = checkedOutHere
     ? "opens a thread in this workspace"
     : pr.head_branch && findWorkspaceForBranch(projectRoot, pr.head_branch)
@@ -875,8 +687,6 @@ export function ReviewDetail(props: ReviewDetailProps) {
     () => handOffToAgent({ ...handoffBase, task: { kind: "conflicts" } }),
     [handoffBase],
   );
-
-  // ── Drift ──
 
   const notice = useMemo((): DriftNotice | null => {
     const pending = getReviewDraft(key) || lineDrafts.length > 0;
@@ -952,16 +762,9 @@ export function ReviewDetail(props: ReviewDetailProps) {
               } a line`}
           </>
         ),
-        // Both primary actions acknowledge the notice: the user has read
-        // it and is now dealing with it, and a notice that keeps shouting
-        // through the work it asked for is just occupying the slot the
-        // next thing needs. Re-anchoring also clears it on its own once
-        // the last note lands, above.
         actions:
           lineDrafts.length > 0
             ? [
-                // The diff they were written against — not refetched,
-                // because a force-pushed commit may already be gone.
                 { label: "Show on old diff", onClick: () => openCodeTab("old-diff") },
                 {
                   label: "Re-anchor",
@@ -985,11 +788,6 @@ export function ReviewDetail(props: ReviewDetailProps) {
       });
     }
 
-    // Deliberately no conflict notice. The author's bar already names the
-    // conflict in words, and a reviewer can't resolve someone else's
-    // conflict from this panel anyway — so a notice here would spend the
-    // one slot on a message nobody in this surface can act on.
-
     if (gitBehind > 0 && !readOnly) {
       if (gitDirtyFiles > 0) {
         candidates.push({
@@ -1001,7 +799,6 @@ export function ReviewDetail(props: ReviewDetailProps) {
               modified here
             </>
           ),
-          // Pull is never offered blind over uncommitted work.
           actions: [
             ...(onOpenChanges
               ? [{ label: "Review changes", onClick: onOpenChanges }]
@@ -1011,7 +808,6 @@ export function ReviewDetail(props: ReviewDetailProps) {
               onClick: () => void stashAndPull(),
               busy: inFlight === "stash-pull",
               busyLabel: "Pulling",
-              // track() drops this click while a bar state change runs.
               disabled: inFlight != null,
             }]),
             ...(onOpenChanges
@@ -1069,7 +865,6 @@ export function ReviewDetail(props: ReviewDetailProps) {
           {
             label: "Retry",
             onClick: () => {
-              // Retry sends exactly what failed — the notes included.
               const last = lastSubmit.current;
               if (lineDrafts.length > 0) {
                 void submitWithNotes(
@@ -1090,7 +885,6 @@ export function ReviewDetail(props: ReviewDetailProps) {
       candidates.push({
         kind: "stale-data",
         tone: "muted",
-        // Stale and labelled beats blank: the content above stays put.
         message: <>Showing data from {shortAge(staleAgeMs)} ago</>,
         actions: [{ label: "Retry now", onClick: onManualRefresh }],
       });
@@ -1133,8 +927,6 @@ export function ReviewDetail(props: ReviewDetailProps) {
     submitWithNotes,
   ]);
 
-  // ── Branch controls (page only) ──
-
   const [checkingOut, setCheckingOut] = useState(false);
 
   const checkOut = useCallback(() => {
@@ -1156,20 +948,12 @@ export function ReviewDetail(props: ReviewDetailProps) {
     else toast.error("Couldn't copy the branch name");
   }, [pr.head_branch]);
 
-  // The strip takes a list, so Timeline arrives without the layout below
-  // it moving. A host that does not declare the timeline operation gets
-  // no Timeline tab — not an empty one.
   const tabs: ReviewTab[] = [
     { id: "summary", label: "Summary" },
     ...(operations.timeline ? [{ id: "timeline", label: "Timeline" }] : []),
     { id: "code", label: "Code", count: pr.changed_files ?? null },
   ];
 
-  // A host that declares nothing cannot even be read here, so there is
-  // no detail to render — only the sentence and the browser (4b). The
-  // backend refuses these operations anyway; drawing the surface first
-  // and letting each control fail would be the same answer delivered
-  // five times, badly.
   if (!operations.list_read) {
     return <UnsupportedHostState provider={provider} url={pr.url} />;
   }
@@ -1412,15 +1196,11 @@ export function ReviewDetail(props: ReviewDetailProps) {
 
       {submitSheetOpen && (
         <ReviewSubmitSheet
-          // Same reason as the merge sheet: body and verdict are seeded
-          // once per mount, so the mount has to end when the PR changes.
           key={key}
           open
           prNumber={pr.number}
           draftKey={key}
           drafts={lineDrafts}
-          // One draft pool: whatever is half-written in the action bar
-          // is the same text this review's body starts from.
           initialBody={getReviewDraft(key)}
           initialVerdict={getLastVerdict(key)}
           canComment={operations.comment}
@@ -1442,11 +1222,6 @@ export function ReviewDetail(props: ReviewDetailProps) {
 
       {mergeSheetOpen && (
         <MergeSheet
-          // The commit title is seeded from props into `useState`, which
-          // is only ever right because a fresh sheet is a fresh mount.
-          // The panel's `ReviewDetail` is not keyed by pull request, so
-          // the PR under an open sheet can change; keying it here makes
-          // the assumption true rather than lucky.
           key={pr.number}
           open
           prNumber={pr.number}

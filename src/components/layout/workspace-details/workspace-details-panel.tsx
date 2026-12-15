@@ -1,22 +1,3 @@
-/**
- * Workspace details — the floating card behind the toggle in the title
- * bar's fixed top-right cluster.
- *
- * A column of facts about the workspace, each a quiet label and its value,
- * showing only the rows that apply:
- *
- *   Project · Runs on · Branch · Pull request · Watch · Changes · Issue
- *   Agent · Tasks · Context · Subagents · Workflow · Browser · Live
- *
- * then two quiet actions: open in an editor, and the git action this
- * workspace most likely wants next (its chevron lists the rest).
- *
- * It is pinned and on by default: it sits in the workspace column's
- * top-right corner while you work, and only the toggle (or its shortcut)
- * hides it — which then sticks across restarts (`ui-store`). When the
- * column is too narrow to hold it beside the chat, it turns into a
- * light-dismiss popover in the same corner, closed until asked for.
- */
 import {
   useEffect,
   useLayoutEffect,
@@ -178,11 +159,9 @@ export function resolveDetailsCardPlacement({
   soleChat,
 }: {
   columnWidth: number;
-  /** The card's inset from the column's right edge, px. */
   edgeGap: number;
   viewportHeight: number;
   remPx: number;
-  /** The active surface is a single agent-chat pane. */
   soleChat: boolean;
 }): { top: number; width: number; maxHeight: number } | null {
   if (!soleChat) return null;
@@ -195,12 +174,6 @@ export function resolveDetailsCardPlacement({
   return { top, width, maxHeight };
 }
 
-/**
- * Whether the selected tab shows exactly one agent-chat pane. Resolved from
- * the active *tab*, like `workspace-main.tsx`: editor and diff tabs have no
- * surface, and selecting one leaves `active_surface_id` on the last pane
- * surface, so reading that directly would pin the card over an editor.
- */
 export function isSoleChatSurface(workspace: WorkspaceSnapshot | null): boolean {
   if (!workspace) return false;
   const tab = workspace.tabs.find((t) => t.tab_id === workspace.active_tab_id);
@@ -220,17 +193,10 @@ const TOGGLE_SELECTOR = "[data-testid='workspace-details-toggle']";
 
 const CARD_SCROLL = "thin-scrollbar overflow-y-auto";
 
-/** One floating-panel recipe for both forms, so the card reads as the same
- *  object pinned or as a popover. */
 const PINNED_SURFACE = cn(CARD_SCROLL, "rounded-lg bg-popover shadow-float");
 
 const POPOVER_SURFACE = cn(CARD_SCROLL, "cm-menu-surface");
 
-/**
- * Renders the card for the active workspace: pinned in the column's corner
- * when there is room, a light-dismiss popover in the same corner when there
- * is not. Mounted by the title bar, which owns the geometry it needs.
- */
 export function WorkspaceDetailsHost({
   workspaceId,
   columnWidth,
@@ -239,14 +205,9 @@ export function WorkspaceDetailsHost({
   remPx,
 }: {
   workspaceId: string;
-  /** Width of the workspace column (content row minus an open panel). */
   columnWidth: number;
-  /** Distance from the window's right edge to the column's right edge. */
   rightInset: number;
-  /** The card's inset from the column's right edge, matching its gap
-   *  below the titlebar buttons. */
   edgeGap: number;
-  /** The live root font size (`useRootFontPx`). */
   remPx: number;
 }) {
   const height = useSyncExternalStore(subscribeResize, viewportHeight);
@@ -266,32 +227,18 @@ export function WorkspaceDetailsHost({
   const setPopoverOpen = useUIStore((s) => s.setWorkspaceDetailsPopoverOpen);
   const setHosted = useUIStore((s) => s.setWorkspaceDetailsHosted);
   const contentRef = useRef<HTMLDivElement>(null);
-  /** Set when the popover closes while focus is inside it (Escape, the
-   *  shortcut, a row that navigates): focus goes back where it was before the
-   *  popover opened rather than being dropped on <body>. A click elsewhere
-   *  still moves focus to wherever that click lands, after this runs. */
   const restoreFocusRef = useRef(false);
-  /** What had focus as the popover opened — the toggle after a click or
-   *  Enter, the composer after the shortcut. */
   const focusOriginRef = useRef<HTMLElement | null>(null);
 
-  // The toggle and its shortcut act on whichever form is showing, and the
-  // chat lane makes room for a pinned card; a layout effect so the lane
-  // moves in the same frame the card appears.
   useLayoutEffect(() => {
     setMode(mode);
   }, [mode, setMode]);
 
-  // The shortcut handler gates on this, and the chat lane only makes room
-  // for a card that is mounted (never under Settings, the new-project
-  // screen, a utility page, a draft or a fully expanded panel).
   useLayoutEffect(() => {
     setHosted(true);
     return () => setHosted(false);
   }, [setHosted]);
 
-  // Runs synchronously inside the store update, before React removes the
-  // popover, so focus is still where the user left it.
   useEffect(
     () =>
       useUIStore.subscribe((state, prev) => {
@@ -331,8 +278,6 @@ export function WorkspaceDetailsHost({
 
   return (
     <Popover open={popoverOpen} onOpenChange={setPopoverOpen}>
-      {/* A zero-height anchor along the band's bottom edge, so the popover
-          opens in the very corner the pinned card would occupy. */}
       <PopoverAnchor asChild>
         <span
           aria-hidden
@@ -365,8 +310,6 @@ export function WorkspaceDetailsHost({
           restoreFocusRef.current = false;
           focusOriginRef.current = null;
         }}
-        // The toggle closes it itself; letting the outside-press close it
-        // first would make that click reopen it.
         onInteractOutside={(e) => {
           const target = e.target as Element | null;
           if (target?.closest?.(TOGGLE_SELECTOR)) e.preventDefault();
@@ -382,9 +325,6 @@ export function WorkspaceDetailsHost({
   );
 }
 
-// ── Toggle ──
-
-/** The title-bar button in the fixed corner cluster. */
 export function WorkspaceDetailsToggle({ disabled = false }: { disabled?: boolean }) {
   const visible = useUIStore((s) =>
     s.workspaceDetailsMode === "pinned"
@@ -415,8 +355,6 @@ export function WorkspaceDetailsToggle({ disabled = false }: { disabled?: boolea
         shortcut="toggleWorkspaceDetails"
         onClick={toggle}
       />
-      {/* Hidden card, live agents or browser: a quiet dot says there is
-          something to watch behind the button. */}
       {dot && (
         <span
           aria-hidden
@@ -428,7 +366,6 @@ export function WorkspaceDetailsToggle({ disabled = false }: { disabled?: boolea
   );
 }
 
-/** True while the closed card hides running subagents or a workflow run. */
 function useAgentsRunning(cardOpen: boolean): boolean {
   const workspace = useActiveWorkspace();
   const { threadId } = useActiveChatTasks(workspace);
@@ -448,15 +385,11 @@ function useAgentsRunning(cardOpen: boolean): boolean {
   );
 }
 
-// ── Card ──
-
 function WorkspaceDetailsCard({
   workspaceId,
   onNavigate,
 }: {
   workspaceId: string;
-  /** Called after a row takes the user somewhere else. The popover form
-   *  closes on it; the pinned card stays, as it sits beside the panel. */
   onNavigate?: () => void;
 }) {
   const workspace = useActiveWorkspace();
@@ -480,7 +413,6 @@ function WorkspaceDetailsCard({
   );
 }
 
-/** A group of rows. Every row in it may render nothing; it then hides. */
 function Section({
   children,
   testId,
@@ -495,12 +427,9 @@ function Section({
   );
 }
 
-/** The label column of a row. */
 function Key({ children }: { children?: React.ReactNode }) {
   return <span className={DETAILS_KEY}>{children}</span>;
 }
-
-// ── Workspace: project and where it runs ──
 
 function WorkspaceSection({ workspace }: { workspace: WorkspaceSnapshot }) {
   const hosts = useHosts();
@@ -529,8 +458,6 @@ function WorkspaceSection({ workspace }: { workspace: WorkspaceSnapshot }) {
   );
 }
 
-// ── Version control: branch, PR, watch, issue, changes ──
-
 type GitOp = "push" | "publish" | "pull" | "sync" | "fetch";
 
 const GIT_OP_BUSY: Record<GitOp, string> = {
@@ -557,12 +484,10 @@ const GIT_OP_DONE: Record<GitOp, string> = {
   fetch: "Fetched",
 };
 
-/** The one git step this workspace most likely wants next. */
 export function primaryGitAction(input: {
   changedFiles: number;
   ahead: number;
   behind: number;
-  /** `null` until the branch's upstream has been read. */
   hasUpstream: boolean | null;
 }): { kind: "commit" } | { kind: GitOp; label: string } {
   const { changedFiles, ahead, behind, hasUpstream } = input;
@@ -605,7 +530,6 @@ function VersionControlSection({
             </span>
           </button>
         )}
-        {/* A watch outlives its branch; keep its Stop reachable. */}
         <PrWatchRow workspace={workspace} />
         <IssueRow workspace={workspace} />
       </Section>
@@ -634,7 +558,6 @@ function VersionControlSection({
   );
 }
 
-/** The workspace lives on another device rather than in a local checkout. */
 function isHostBacked(workspace: WorkspaceSnapshot): boolean {
   return workspace.host_id != null || !!workspace.attach_only;
 }
@@ -718,8 +641,6 @@ function PullRequestRow({
   );
 }
 
-/** The workspace's linked issue; opens the same details popover the
- *  sidebar row does, beside the card. */
 function IssueRow({ workspace }: { workspace: WorkspaceSnapshot }) {
   const issue = workspace.linked_issue;
   if (!issue) return null;
@@ -763,7 +684,6 @@ function DiffStat({
 }) {
   if (files === 0) return <span className={cn(DETAILS_VALUE, "text-muted-foreground")}>clean</span>;
   const fileText = `${files} ${files === 1 ? "file" : "files"}`;
-  // Untracked, binary and renamed-only files change no line counts.
   if (additions === 0 && deletions === 0) {
     return <span className={DETAILS_VALUE}>{fileText}</span>;
   }
@@ -781,8 +701,6 @@ function DiffStat({
   );
 }
 
-// ── Footer: open in an editor, and the next git step ──
-
 function ActionsFooter({
   workspace,
   openPane,
@@ -798,10 +716,6 @@ function ActionsFooter({
       className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 pt-1.5 empty:hidden"
     >
       <OpenInEditorAction onOpened={onClose} />
-      {/* Push / pull / fetch / publish and the upstream probe run git in a
-          local path. A workspace on another device (or attached in place
-          there) has no local checkout to run them in, so — like the right
-          panel's host-local panes — the action is left out for it. */}
       {workspace.git_branch && !isHostBacked(workspace) && (
         <GitAction workspace={workspace} openPane={openPane} />
       )}
@@ -863,10 +777,6 @@ function GitAction({
   openPane: (pane: RightPanelTab) => void;
 }) {
   const cwd = workspace.worktree_path ?? workspace.cwd;
-  // Everything this action learns or starts belongs to one checkout +
-  // branch. A result that lands after the branch changed (or a publish that
-  // finishes after it) describes the old branch and must not leak into the
-  // new one, so state is stored against this key and ignored once stale.
   const contextKey = `${cwd}\n${workspace.git_branch ?? ""}`;
   const [upstreamByKey, setUpstreamByKey] = useState<Record<string, boolean | null>>({});
   const setUpstream = (key: string, value: boolean | null) =>
@@ -904,8 +814,6 @@ function GitAction({
         await gitPullChanges(cwd);
         await gitPushChanges(cwd, false);
       } else await gitPushChanges(cwd, op === "publish" || hasUpstream === false);
-      // Recorded for the branch it published, never for whichever branch is
-      // current by the time it finishes.
       if (op === "publish") setUpstream(key, true);
       toast.success(GIT_OP_DONE[op]);
     } catch (err) {
@@ -992,9 +900,6 @@ function GitAction({
   );
 }
 
-// ── Live: tools the agent is driving in the background ──
-
-/** Host (and port) of a page, for a row's value. */
 function pageHost(url: string | null | undefined): string | null {
   if (!url) return null;
   try {
@@ -1016,8 +921,6 @@ function LiveSection({
   const peekOpen = useBrowserPeekStore((s) => s.openWorkspaceId === workspaceId);
   const togglePeek = useBrowserPeekStore((s) => s.toggle);
   const { threadId } = useActiveChatTasks(workspace);
-  // Plugin chips render nothing while idle; only give them a row when one
-  // is actually showing, never over an empty slot.
   const hasStatus = useHasComposerStatus({ workspaceId, threadId });
   if (!session && !hasStatus) return null;
   const host = pageHost(session?.current_url);
@@ -1030,8 +933,6 @@ function LiveSection({
           data-testid="workspace-details-browser"
           data-state={peekOpen ? "open" : "closed"}
           aria-pressed={peekOpen}
-          // The peek closes on any press outside it, this row included, so
-          // stop the press here and let the click decide.
           onPointerDown={(e) => e.stopPropagation()}
           onClick={() => {
             togglePeek(workspaceId);
@@ -1058,9 +959,6 @@ function LiveSection({
   );
 }
 
-// ── Agents: the chat's agent and context, subagents, workflow, tasks ──
-
-/** "Running" from a workflow run's raw status. */
 function humanizeRunStatus(status: string): string {
   const text = status.replace(/_/g, " ");
   return text.charAt(0).toUpperCase() + text.slice(1);
@@ -1073,10 +971,8 @@ function runStatusKind(status: string) {
   return "idle" as const;
 }
 
-/** Context fuller than this reads as a warning. */
 const CONTEXT_WARN_PERCENT = 90;
 
-/** The active chat's provider and model, and how full its context is. */
 function AgentRows({
   threadId,
   provider,
@@ -1099,9 +995,6 @@ function AgentRows({
   );
   if (!provider) return null;
   const model = selectModel(caps, settings.model);
-  // Named the way the composer's model button names it: a model the shared
-  // catalog does not list (an account-specific one) by its id, and no
-  // choice yet as the provider's default.
   const modelLabel =
     model?.label ??
     (settings.model ? fallbackModelLabel(settings.model) : (caps?.models[0]?.label ?? null));
@@ -1186,8 +1079,6 @@ function AgentsSection({
     return { waves, ...subagentPaneModel(waves, new Set(dismissed)) };
   }, [messages, dismissed]);
 
-  // Same gate as the right panel: a run still awaiting approval lives in
-  // its approval card, not the Orchestration pane.
   const workflowRun =
     workflow.run && workflow.run.status !== "pending_approval" ? workflow.run : null;
   const taskList = tasks && tasks.tasks.length > 0 ? tasks.tasks : null;
@@ -1196,8 +1087,6 @@ function AgentsSection({
   const shown = running.slice(0, MAX_SUBAGENT_ROWS);
 
   const openSubagent = (subagentId: string) => {
-    // A delegated task is a real chat of its own: open its tab rather than
-    // the read-only drill-in, which has nothing to show for it.
     const childThread = childThreadIdOf(subagentId);
     if (childThread) void openDelegatedChat(childThread);
     else if (threadId) requestEnterSubagent(threadId, subagentId);

@@ -1,10 +1,3 @@
-/**
- * The drop cue for a tab strip mid-drag: a vertical mirror of the sidebar's
- * leading-dot + thin neutral line. No accent color, so it reads as a UI
- * cue rather than an alert. Positioned in the strip's content coordinate
- * space (see `useTabReorder`'s `dropIndicatorLeft`), so the host strip must
- * be `relative`.
- */
 export function TabDropIndicator({ left }: { left: number }) {
   return (
     <div

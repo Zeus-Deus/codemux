@@ -113,7 +113,6 @@ describe("buildPluginViewDocument", () => {
     ]);
     expect(document.startsWith("<!doctype html><html><head><meta charset=\"utf-8\">")).toBe(true);
     expect(document.indexOf(PLUGIN_VIEW_CONTENT_SECURITY_POLICY)).toBeLessThan(document.indexOf("<body>hi"));
-    // The token cannot close the bridge script early.
     expect(document).not.toContain("</script><b>");
     expect(PLUGIN_VIEW_CONTENT_SECURITY_POLICY).toContain("connect-src 'none'");
   });

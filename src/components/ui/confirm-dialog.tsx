@@ -13,13 +13,9 @@ import {
 export interface ConfirmOptions {
   title: string;
   description: React.ReactNode;
-  /** Names the action, e.g. "Clear all data", never a bare "OK". */
   confirmLabel: string;
   cancelLabel?: string;
-  /** Paints the confirm button as destructive. */
   destructive?: boolean;
-  /** Where focus goes when the dialog closes. Needed when nothing on the
-   *  page opened it (no trigger for the dialog to return focus to). */
   returnFocus?: () => void;
 }
 
@@ -34,7 +30,6 @@ export function useConfirm(): {
   dialog: React.ReactNode;
 } {
   const [open, setOpen] = useState(false);
-  // Kept after closing so the dialog keeps its text while it fades out.
   const [options, setOptions] = useState<ConfirmOptions | null>(null);
   const resolveRef = useRef<((confirmed: boolean) => void) | null>(null);
 
@@ -45,8 +40,6 @@ export function useConfirm(): {
   }, []);
 
   const confirm = useCallback((next: ConfirmOptions) => {
-    // A newer request replaces one still on screen; the older caller
-    // gets a "no" rather than a promise that never settles.
     resolveRef.current?.(false);
     setOptions(next);
     setOpen(true);

@@ -21,8 +21,6 @@ import {
   type DraftKey,
 } from "./pr-drafts";
 
-/** Past this many lines a description stops being context and starts
- *  being the page. Fold, and remember the fold per PR. */
 const FOLD_AFTER_LINES = 40;
 
 interface Props {
@@ -30,10 +28,7 @@ interface Props {
   cwd: string;
   prNumber: number;
   draftKey: DraftKey;
-  /** False on hosts with no adapter: the `edit` affordance is simply
-   *  not drawn rather than drawn dead. */
   canEdit: boolean;
-  /** Merged/closed PRs are a record, not a form. */
   readOnly: boolean;
   onSaved: () => void;
 }
@@ -54,16 +49,12 @@ export function ReviewDescription({
   const [folded, setFolded] = useState(
     () => getDescriptionFold(draftKey) ?? foldable,
   );
-  // `undefined` = not editing. An empty string is a description the user
-  // deliberately cleared and must survive a refetch like any other text.
   const [draft, setDraft] = useState<string | undefined>(() =>
     getDescriptionDraft(draftKey),
   );
   const [saving, setSaving] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
-  // Re-key when the panel switches PR: pick up that PR's own scratch
-  // state rather than carrying this one's into it.
   const lastKey = useRef(draftKey);
   useEffect(() => {
     if (lastKey.current === draftKey) return;
@@ -73,18 +64,12 @@ export function ReviewDescription({
   }, [draftKey, foldable]);
 
   const editing = draft !== undefined;
-  // Fold state is remembered per PR, but whether a description is long
-  // enough to fold is a property of the text in front of us right now.
-  // Only clip when both agree, so clipped content always has a control
-  // beside it to open it back up.
   const isFolded = folded && foldable;
 
   const startEdit = () => {
     const initial = getDescriptionDraft(draftKey) ?? text;
     setDraft(initial);
     setDescriptionDraft(draftKey, initial);
-    // Editing a folded description would hide half of what you're
-    // editing.
     setFolded(false);
     setDescriptionFold(draftKey, false);
   };
@@ -95,8 +80,6 @@ export function ReviewDescription({
   };
 
   const cancel = () => {
-    // The only two ways typed text goes away: saved, or explicitly
-    // discarded here.
     clearDescriptionDraft(draftKey);
     setDraft(undefined);
   };
@@ -111,7 +94,6 @@ export function ReviewDescription({
       onSaved();
       toast.success("Description updated");
     } catch (err) {
-      // Failure keeps the draft exactly as typed.
       toast.failure("Couldn't update the description", err);
     } finally {
       setSaving(false);
@@ -195,8 +177,6 @@ export function ReviewDescription({
           >
             <MarkdownRendered content={text} inline untrusted />
             {isFolded && (
-              // Scrim only — the last visible line fades out instead of
-              // being sliced through. The control below is the control.
               <div
                 aria-hidden
                 className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-background via-background/80 to-transparent"

@@ -9,12 +9,6 @@ import {
   type TeardownHandle,
 } from "./deferred-teardown";
 
-/**
- * The queue tests drive the rAF → rAF → idle chain through an injected
- * scheduler that captures callbacks, so a test decides exactly when a frame or
- * an idle slot happens. The default (feature-detected) scheduler gets its own
- * block at the bottom, driven through stubbed globals.
- */
 function setup() {
   const frames = new Map<number, () => void>();
   const idles = new Map<number, () => void>();
@@ -71,10 +65,8 @@ describe("deferred-teardown", () => {
     expect(run).not.toHaveBeenCalled();
     expect(pendingTeardownSessionIds()).toEqual(["a"]);
 
-    // First frame: still inside the commit that is about to paint.
     s.frame();
     expect(run).not.toHaveBeenCalled();
-    // Second frame: the incoming pane has painted; now we wait for idle.
     s.frame();
     expect(run).not.toHaveBeenCalled();
     expect(s.pendingIdles()).toBe(1);
@@ -107,8 +99,6 @@ describe("deferred-teardown", () => {
     s.frame();
     s.frame();
     flushTeardown("a");
-    // The idle callback would still fire if the scheduler ignored the cancel
-    // (a real rIC cancel can lose the race); the job's own guard must hold.
     s.idle();
     flushTeardown("a");
     flushAllTeardowns();
@@ -140,8 +130,6 @@ describe("deferred-teardown", () => {
     expect(order).toEqual([]);
     expect(pendingTeardownSessionIds()).toEqual(["a", "b"]);
 
-    // Third park: the oldest runs NOW so the number of live-but-abandoned
-    // terminals stays bounded.
     parkTeardown(jobs[2]);
     expect(order).toEqual(["a"]);
     expect(pendingTeardownSessionIds()).toEqual(["b", "c"]);
@@ -254,8 +242,6 @@ describe("deferred-teardown default scheduler", () => {
     const run = vi.fn();
     mod.parkTeardown({ sessionId: "a", run });
 
-    // Three timer stages stand in for frame → frame → idle; each
-    // `runOnlyPendingTimers` fires exactly the stage queued by the previous.
     expect(run).not.toHaveBeenCalled();
     await vi.runOnlyPendingTimersAsync();
     expect(run).not.toHaveBeenCalled();
