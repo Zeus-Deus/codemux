@@ -31,7 +31,6 @@ function turnCompleted(turnId = "turn-1"): ProviderRuntimeEvent {
   };
 }
 
-/** Manual rAF: `runFrame()` stands in for the browser's next paint. */
 function manualScheduler() {
   let pending: (() => void) | null = null;
   return {
@@ -121,7 +120,6 @@ describe("agent-chat event batcher", () => {
       "content_delta",
       "turn_completed",
     ]);
-    // The pending frame is cancelled, not left to fire on an empty queue.
     expect(frames.scheduled).toBe(false);
   });
 
@@ -138,7 +136,6 @@ describe("agent-chat event batcher", () => {
       });
 
       batcher.enqueue(THREAD, delta("a"));
-      // rAF never fires for a hidden document, so nothing may depend on it.
       expect(frames.scheduled).toBe(false);
       expect(apply).not.toHaveBeenCalled();
 
@@ -183,7 +180,6 @@ describe("agent-chat event batcher", () => {
     batcher.enqueue(THREAD, delta("a"));
     batcher.flush(THREAD);
     expect(apply).toHaveBeenCalledTimes(1);
-    // Nothing queued -> a redundant flush is a no-op, not an empty apply.
     batcher.flush(THREAD);
     expect(apply).toHaveBeenCalledTimes(1);
   });
@@ -223,9 +219,6 @@ describe("agent-chat event batcher — hold ownership", () => {
   }
 
   it("a superseded hold's drop is a no-op and leaves the newer hold intact", () => {
-    // Hydrate #1 is still in its IPC window when the pane remounts and
-    // hydrate #2 takes the hold. #1's teardown must not unpark the thread:
-    // events would then apply mid-read and #2's tail would double-apply.
     const apply = vi.fn();
     const b = batcher(apply);
 
@@ -264,8 +257,6 @@ describe("agent-chat event batcher — hold ownership", () => {
 
     b.enqueue(THREAD, turnCompleted());
     b.release(THREAD, token);
-    // The second enqueue flushed on its own (unheld); the stale release
-    // must not double-deliver it.
     expect(apply).toHaveBeenCalledTimes(2);
   });
 
@@ -308,10 +299,6 @@ describe("agent-chat event batcher — the scheduler idles while held", () => {
   }
 
   it("stops re-arming when every queued thread is held", () => {
-    // The hold spans a hydrate's IPC round trip. Re-arming for a queue only
-    // `release` can move means one wakeup per frame that drains nothing and
-    // schedules itself again — a 60 Hz no-op loop, running exactly while the
-    // main thread is busy hydrating.
     const frames = manualScheduler();
     const apply = vi.fn();
     const b = createAgentChatEventBatcher({
@@ -324,17 +311,15 @@ describe("agent-chat event batcher — the scheduler idles while held", () => {
     b.enqueue(THREAD, delta("a"));
     expect(frames.scheduled).toBe(true);
 
-    // The hydrate takes the hold before the frame lands.
     b.hold(THREAD);
     frames.runFrame();
 
     expect(apply).not.toHaveBeenCalled();
-    expect(b.pending(THREAD)).toBe(1); // still owed, still held
+    expect(b.pending(THREAD)).toBe(1);
     expect(frames.scheduled).toBe(false);
   });
 
   it("keeps draining an unheld thread while another is held", () => {
-    // The idle rule must be "nothing drainable", not "anything held".
     const frames = manualScheduler();
     const apply = vi.fn();
     const b = createAgentChatEventBatcher({
@@ -351,7 +336,6 @@ describe("agent-chat event batcher — the scheduler idles while held", () => {
     frames.runFrame();
     expect(apply).toHaveBeenCalledTimes(1);
     expect(apply.mock.calls[0][0]).toBe(OTHER);
-    // Only the held queue is left, so nothing is owed to the scheduler.
     expect(frames.scheduled).toBe(false);
     expect(b.pending(THREAD)).toBe(1);
   });
@@ -372,17 +356,13 @@ describe("agent-chat event batcher — the scheduler idles while held", () => {
     expect(frames.scheduled).toBe(false);
 
     b.release(THREAD, token);
-    // The release drains its own thread synchronously…
     expect(apply).toHaveBeenCalledTimes(1);
     expect(apply.mock.calls[0][0]).toBe(THREAD);
-    // …and leaves no phantom timer behind.
     expect(frames.scheduled).toBe(false);
     expect(b.pending(THREAD)).toBe(0);
   });
 
   it("drop re-arms the flush for a thread that is still owed one", () => {
-    // Two threads held, one dropped: the survivor's queue becomes drainable
-    // only if something re-arms, and `flushAll` deliberately no longer does.
     const frames = manualScheduler();
     const apply = vi.fn();
     const b = createAgentChatEventBatcher({
@@ -395,13 +375,11 @@ describe("agent-chat event batcher — the scheduler idles while held", () => {
     const heldToken = b.hold(THREAD);
     b.enqueue(THREAD, delta("held"));
     b.enqueue(OTHER, otherDelta("also-queued"));
-    // Park the second thread too, so the frame finds nothing drainable.
     const otherToken = b.hold(OTHER);
     frames.runFrame();
     expect(apply).not.toHaveBeenCalled();
     expect(frames.scheduled).toBe(false);
 
-    // Dropping one hold makes the OTHER queue reachable again.
     b.release(OTHER, otherToken);
     expect(apply).toHaveBeenCalledTimes(1);
     expect(apply.mock.calls[0][0]).toBe(OTHER);

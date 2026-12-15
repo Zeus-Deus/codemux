@@ -25,23 +25,6 @@ import {
   ULTRATHINK_PROMPT_PREFIX,
 } from "./ultrathink";
 
-// ────────────────────────────────────────────────────────────────────
-// planEffortChange — user clicked a new effort in the picker
-// ────────────────────────────────────────────────────────────────────
-
-/**
- * Recipe for what should happen when the user picks a new effort.
- *
- * - `updateDraft`: the composer draft needs to change. `prepend`
- *   re-prepends the Ultrathink prefix (idempotent); `strip` removes
- *   a leading prefix; `null` leaves the draft alone.
- * - `setEffort`: the new effort value to write to the thread slice.
- *   `null` means "do not write effort" — used for the ultrathink
- *   branch where the prompt itself carries the signal.
- * - `restart`: true when the provider is per-session (Claude) and the
- *   effort change therefore requires a silent session restart. Always
- *   false for per-turn providers (Codex).
- */
 export interface EffortChangePlan {
   updateDraft:
     | { kind: "prepend"; nextDraft: string }
@@ -58,7 +41,6 @@ export interface PlanEffortChangeInput {
   provider: AgentChatProviderKind;
 }
 
-/** Case-insensitive check for the canonical ultrathink prefix. */
 function hasLeadingUltrathinkPrefix(text: string): boolean {
   return /^Ultrathink:\s*/i.test(text);
 }
@@ -69,16 +51,11 @@ export function planEffortChange(
   const { nextEffort, model, currentDraft, provider } = input;
   if (!model) return null;
 
-  // Prompt-injected branch — write the prefix into the draft and do
-  // NOT store the effort. The prompt is the signal.
   if (model.prompt_injected_effort_levels.includes(nextEffort)) {
     const prepended = applyClaudePromptEffortPrefix(
       currentDraft,
       "ultrathink",
     );
-    // `applyClaudePromptEffortPrefix` returns empty for an empty
-    // input. For an empty composer we want to seed the prefix so the
-    // user sees immediate feedback.
     const nextDraft = prepended.length > 0 ? prepended : ULTRATHINK_PROMPT_PREFIX;
     return {
       updateDraft: { kind: "prepend", nextDraft },
@@ -87,8 +64,6 @@ export function planEffortChange(
     };
   }
 
-  // Switching OUT of ultrathink while the draft still carries the
-  // prefix — strip it so state and prompt stay consistent.
   const stripIfPresent = hasLeadingUltrathinkPrefix(currentDraft)
     ? currentDraft.replace(/^Ultrathink:\s*/i, "")
     : null;
@@ -102,10 +77,6 @@ export function planEffortChange(
     restart: provider === "claude",
   };
 }
-
-// ────────────────────────────────────────────────────────────────────
-// planModelChange — user picked a new model in the ModelPicker
-// ────────────────────────────────────────────────────────────────────
 
 /**
  * Compatibility-reset plan when the user switches models. `undefined`
@@ -152,19 +123,6 @@ export function planModelChange(
   };
 }
 
-// ────────────────────────────────────────────────────────────────────
-// planSubmit — user pressed Send
-// ────────────────────────────────────────────────────────────────────
-
-/**
- * Transformed payload for a send-turn call.
- *
- * - `text`: the user's draft, possibly with the ultrathink prefix
- *   re-applied as a belt-and-braces defense for Claude.
- * - `effortOverride`: the per-turn effort to pass to providers whose
- *   runtime applies reasoning dynamically. `null` for Claude (which applies
- *   effort at session init).
- */
 export interface SubmitPlan {
   text: string;
   effortOverride: string | null;
@@ -194,27 +152,6 @@ export function planSubmit(input: PlanSubmitInput): SubmitPlan {
   };
 }
 
-// ────────────────────────────────────────────────────────────────────
-// planPermissionModeChange — user picked a new permission mode
-// ────────────────────────────────────────────────────────────────────
-
-/**
- * Recipe for a permission-mode change.
- *
- * - `setPermissionMode`: the new value to write to the thread slice.
- *   Never null — a picker selection always represents an intent.
- * - `restart`: true when the provider requires a session restart to
- *   apply the mode (PerSession granularity).
- * - `applyLive`: true when the adapter accepts the mode on the running
- *   session (PerTurn granularity), so the caller must push it through
- *   `agent_chat_set_permission_mode`. Persisting alone is NOT enough:
- *   every `sendTurn` call site passes `permission_mode_override: null`,
- *   so a mode that is only written to the DB never reaches the live
- *   session and the picker silently lies until the next restart.
- *
- * The two are mutually exclusive — a mode change always has to land
- * somewhere.
- */
 export interface PermissionModeChangePlan {
   setPermissionMode: string;
   restart: boolean;
@@ -243,10 +180,6 @@ export function planPermissionModeChange(
   };
 }
 
-// ────────────────────────────────────────────────────────────────────
-// planProviderOrCapabilityChange — reset orphaned permission mode
-// ────────────────────────────────────────────────────────────────────
-
 /**
  * Compatibility-reset plan when the provider changes (or its
  * capabilities snapshot arrives late). If the thread's current
@@ -267,8 +200,6 @@ export function planCapabilityCompatReset(input: {
   if (!capabilities) return { resetPermissionMode: undefined };
   const current = currentPermissionMode ?? null;
   if (!current) {
-    // Seed with the provider default if we have one, else leave
-    // unset.
     if (capabilities.default_permission_mode) {
       return { resetPermissionMode: capabilities.default_permission_mode };
     }

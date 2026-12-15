@@ -11,7 +11,6 @@ import type { ChatModelInfo, ServiceTierOption } from "@/tauri/types";
  * support.
  */
 
-/** True iff `value` is one of the model's natively-supported effort levels. */
 export function hasEffortLevel(
   model: ChatModelInfo | null | undefined,
   value: string,
@@ -19,7 +18,6 @@ export function hasEffortLevel(
   return !!model?.effort_levels.includes(value);
 }
 
-/** True iff `value` is a prompt-injected level (e.g. `"ultrathink"`). */
 export function isPromptInjectedEffort(
   model: ChatModelInfo | null | undefined,
   value: string,
@@ -27,16 +25,6 @@ export function isPromptInjectedEffort(
   return !!model?.prompt_injected_effort_levels.includes(value);
 }
 
-/**
- * Resolve a raw effort value against the model.
- *
- * - If the value is natively supported, return it.
- * - If the value is a prompt-injected level (ultrathink), return it
- *   unchanged — the caller is responsible for NOT sending it to the
- *   SDK/RPC effort param (see `effortForApi`).
- * - Otherwise fall back to the model default. `null` if the model has
- *   no effort levels at all (Haiku).
- */
 export function resolveEffort(
   model: ChatModelInfo | null | undefined,
   raw: string | null | undefined,
@@ -50,11 +38,6 @@ export function resolveEffort(
   return model.default_effort ?? null;
 }
 
-/**
- * Strip prompt-injected values before handing the effort to the
- * backend's SDK/RPC effort param. `ultrathink` never reaches the SDK —
- * it rides in the prompt text instead.
- */
 export function effortForApi(
   model: ChatModelInfo | null | undefined,
   effort: string | null | undefined,
@@ -66,7 +49,6 @@ export function effortForApi(
   return effort;
 }
 
-/** True iff `value` is one of the model's context-window options. */
 export function hasContextWindowOption(
   model: ChatModelInfo | null | undefined,
   value: string,
@@ -74,18 +56,12 @@ export function hasContextWindowOption(
   return !!model?.context_window_options.some((o) => o.value === value);
 }
 
-/** Default context-window value for the model, or `null` if none. */
 export function getDefaultContextWindow(
   model: ChatModelInfo | null | undefined,
 ): string | null {
   return model?.context_window_options.find((o) => o.is_default)?.value ?? null;
 }
 
-/**
- * Resolve a raw context-window value. If missing or unsupported, fall
- * back to the model default. `null` when the model doesn't expose a
- * context-window picker.
- */
 export function resolveContextWindow(
   model: ChatModelInfo | null | undefined,
   raw: string | null | undefined,
@@ -118,7 +94,6 @@ export function resolveClaudeApiModelId(
   return modelId;
 }
 
-/** Standard is always available. Older providers expose only a Fast boolean. */
 export function serviceTierOptions(
   model: ChatModelInfo | null | undefined,
 ): ServiceTierOption[] {
@@ -133,7 +108,6 @@ export function serviceTierOptions(
   ];
 }
 
-/** Resolve saved choices against the model, including the legacy Fast alias. */
 export function resolveServiceTier(
   model: ChatModelInfo | null | undefined,
   raw: string | null | undefined,

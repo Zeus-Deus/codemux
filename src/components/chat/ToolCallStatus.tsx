@@ -6,11 +6,6 @@ import type { ToolCallItem } from "@/lib/agent-chat/types";
 import { isRecord } from "@/lib/is-record";
 import { numberField } from "@/lib/agent-chat/tool-fields";
 
-/**
- * One-line tool summary for the single tool line: the verb in prose, a
- * code-like target and the argument in mono, the argument dimmed. Truncation is applied by the
- * parent card wrapper.
- */
 export function ToolCallStatus({ item }: { item: ToolCallItem }) {
   const { verb, target, targetMono, argument } = describeToolCall(item);
 
@@ -40,9 +35,6 @@ export interface ToolDescription {
   argument: string | null;
 }
 
-// Map known tool names to natural-English verbs. Unknown tools fall
-// back to "Called <tool_name>" so nothing is silently dropped. Extend
-// as providers expose new tools.
 const VERB_MAP: Record<string, string> = {
   Read: "Read",
   Write: "Wrote",
@@ -71,8 +63,6 @@ export function describeToolCall(item: ToolCallItem): ToolDescription {
   }
   const learning = hermesLearningLabel(item);
   if (learning) return { verb: learning, target: null, targetMono: false, argument: null };
-  // Codex native items describe as the tool they stand for (a command as
-  // Bash, an MCP call as its own tool) rather than as their envelope type.
   const { name: toolName, input } = toolPresentation(item);
   const verb = VERB_MAP[toolName] ?? `Called ${toolName}`;
   const inputRecord = isRecord(input) ? input : {};
@@ -122,7 +112,6 @@ export function describeToolCall(item: ToolCallItem): ToolDescription {
       return { verb, target: url, targetMono: true, argument: null };
     }
     default: {
-      // Unknown tool — show the first string argument as the target, if any.
       const firstStr = Object.values(inputRecord).find(
         (v) => typeof v === "string",
       ) as string | undefined;

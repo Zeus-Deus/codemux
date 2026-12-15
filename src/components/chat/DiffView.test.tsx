@@ -30,8 +30,6 @@ describe("computeLineDiff", () => {
 describe("computeLineDiff past the LCS table limit", () => {
   const lines = (prefix: string, count: number) =>
     Array.from({ length: count }, (_, i) => `${prefix}${i}`);
-  // A full table for these inputs would be ~400M cells; both cases must
-  // finish without building one.
   const size = 20_000;
 
   it("diffs a small change inside a huge edit by its middle alone", () => {
@@ -129,10 +127,8 @@ describe("DiffView with a git patch", () => {
     expect(screen.getByText("−1")).toBeInTheDocument();
     expect(screen.getByText("@@ -10,3 +10,3 @@ function a() {")).toBeInTheDocument();
     expect(screen.getByText("@@ -40,2 +40,3 @@")).toBeInTheDocument();
-    // Context lines carry the file's own line numbers, not a running count.
     expect(screen.getByText("keep ten").previousSibling).toHaveTextContent("10");
     expect(screen.getByText("keep forty-two").previousSibling).toHaveTextContent("42");
-    // File headers are not rows, and the trailing newline adds no empty row.
     expect(screen.queryByText(/index 1111111/)).not.toBeInTheDocument();
     const rows = container.querySelectorAll(".code-surface > div");
     expect(rows).toHaveLength(9);

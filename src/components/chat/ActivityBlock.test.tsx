@@ -80,7 +80,6 @@ function renderBlock(items: WorkEntry[], working: boolean, workspaceId?: string)
   );
 }
 
-/** The collapsed line is the only collapsed disclosure in the block. */
 function openLog(container: HTMLElement) {
   const line = container.querySelector('button[aria-expanded="false"]');
   if (!line) throw new Error("no collapsed work-log line");
@@ -90,9 +89,7 @@ function openLog(container: HTMLElement) {
 describe("ActivityBlock — one-line work log", () => {
   it("collapses a stretch to the newest action plus totals", () => {
     renderBlock([read(0, "/a"), bash(1, "cargo test", { status: "running" })], true);
-    // Trace lines read as a sentence in the step's tense.
     expect(screen.getByRole("button", { name: /Running cargo test/ })).toBeInTheDocument();
-    // Totals wait for the stretch to settle (see "live line" below).
     expect(screen.queryByText("2 tools")).toBeNull();
     expect(screen.queryByText("/a")).toBeNull();
     expect(screen.queryByText(/previous/)).toBeNull();
@@ -200,7 +197,6 @@ describe("ActivityBlock — step timing", () => {
       false,
     );
     openLog(container);
-    // The tense carries "ok"; only the duration remains.
     expect(screen.getByRole("button", { name: /Ran cargo build/ })).toHaveTextContent(/3s$/);
   });
 
@@ -254,7 +250,6 @@ describe("ActivityBlock — subagent runs", () => {
     expect(screen.getByText("npm test")).toBeInTheDocument();
     expect(screen.getByText("2 tools · 2 subagents")).toBeInTheDocument();
     expect(screen.queryByText(/work log · settled/)).toBeNull();
-    // Jump anchors stay mounted while the run is folded out of view.
     expect(container.querySelector("[data-subagent-card='run-1']")).not.toBeNull();
     expect(container.querySelector("[data-subagent-run-id='run-1']")).not.toBeNull();
   });
@@ -309,7 +304,6 @@ describe("ActivityBlock — step-row inline detail", () => {
     });
     const { container } = renderBlock([withResult, read(1, "/b")], false);
     openLog(container);
-    // Detail hidden until the row is clicked.
     expect(screen.queryByText("hello world content")).toBeNull();
     fireEvent.click(screen.getByText("/a"));
     expect(screen.getByText("hello world content")).toBeInTheDocument();
@@ -322,17 +316,10 @@ describe("ActivityBlock — step-row inline detail", () => {
     );
     openLog(container);
     expect(screen.queryByText(/hidden detail line/)).toBeNull();
-    // Row shows only the first line; clicking reveals the full thought.
     fireEvent.click(screen.getByText("short first"));
     expect(screen.getByText(/hidden detail line/)).toBeInTheDocument();
   });
 });
-
-// ── The live line ──
-//
-// While the turn runs, the collapsed line is the thread's one live row. It
-// names a tool only while that tool runs and otherwise reads a steady
-// "Thinking…"; nothing on it ticks or counts up.
 
 describe("ActivityBlock — live line", () => {
   const liveLine = () =>

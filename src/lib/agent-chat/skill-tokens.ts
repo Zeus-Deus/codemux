@@ -1,31 +1,17 @@
-// Skill-token parser for the Cursor-style inline composer. Recognized tokens
-// resolve to stable ids; the backend revalidates those ids at turn time and
-// chooses the provider-specific invocation mechanism.
-
 import type { Skill, SkillProvider } from "@/tauri/commands";
 import type { AgentChatProviderKind } from "@/tauri/types";
 
 export interface SkillTokenMatch {
-  /** Inclusive start offset, pointing at `/` or `$`. */
   start: number;
-  /** Exclusive end offset (one past the last char of the name). */
   end: number;
-  /** Literal token, e.g. `/codemux-release`. Useful for highlight render. */
   token: string;
-  /** Bare skill name, e.g. `codemux-release`. */
   name: string;
-  /** Resolved skill from the registry. */
   skill: Skill;
 }
 
-// The trigger must sit at start-of-text or be preceded by whitespace, mirroring
-// the rule in `findSlashAtCursor`. The name is `[A-Za-z0-9_-]+` and must
-// end at a non-name character (or end-of-text). Lookbehind + lookahead
-// keep matches non-greedy and boundary-respecting.
 const SKILL_TOKEN_RE =
   /(?<=^|\s)[/$]([A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+){0,3})(?=[^A-Za-z0-9_:-]|$)/g;
 
-/** Match chat adapters to the projection the backend invokes for them. */
 function projectionProviderForChat(
   provider: AgentChatProviderKind,
 ): SkillProvider | null {
@@ -34,9 +20,6 @@ function projectionProviderForChat(
     case "codex":
     case "opencode":
       return provider;
-    // Cursor, Grok and Antigravity get no native SKILL.md inventory from
-    // Codemux. The backend feeds them the portable `.agents/skills` / Codex
-    // projection.
     case "acp":
     case "hermes":
       return null;
@@ -47,9 +30,6 @@ function projectionProviderForChat(
   }
 }
 
-/** Keep popup tokens, highlighting, and send-time resolution on the same
- * target-provider inventory. An unavailable name collision must not change
- * the token address after the user selects it. */
 export function skillsForProvider(
   skills: Skill[],
   provider: AgentChatProviderKind,
@@ -72,8 +52,6 @@ export function skillsForProvider(
   });
 }
 
-/** Stable textual address for one exact definition. Unique names keep the
- * friendly `/name`; collisions are qualified by provider and scope. */
 export function skillTokenFor(skill: Skill, skills: Skill[]): string {
   const conflicts = skills.filter((candidate) => candidate.name === skill.name);
   if (conflicts.length <= 1) return `/${skill.name}`;
@@ -100,16 +78,6 @@ export function skillTokenFor(skill: Skill, skills: Skill[]): string {
   return `/${skill.provider}:${skill.scope}:${skill.name}${suffix}`;
 }
 
-/**
- * Find every `/skill-name` token in `text` whose name matches a skill
- * in `skills`. Match order follows source position.
- *
- * Names are matched case-sensitively to avoid surprising substitutions
- * (`/Plan` should not silently expand to a skill named `plan`). The
- * regex itself doesn't reject mismatched names — that filter happens
- * after the regex pass so the highlight UI can decide to render
- * unmatched `/foo` differently if it ever wants to.
- */
 export function parseSkillTokens(
   text: string,
   skills: Skill[],
@@ -117,16 +85,11 @@ export function parseSkillTokens(
 ): SkillTokenMatch[] {
   if (!text || skills.length === 0) return [];
 
-  // Build an exact-address lookup once per call. Conflicting definitions
-  // have distinct qualified tokens, so no discovery-order winner exists.
   const byToken = new Map(
     skills.map((skill) => [skillTokenFor(skill, skills).slice(1), skill]),
   );
 
   const matches: SkillTokenMatch[] = [];
-  // Reset stateful regex's lastIndex per call — `g` flag mutates the
-  // RegExp object across executions, which would otherwise drop matches
-  // on the second invocation.
   SKILL_TOKEN_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
   while ((m = SKILL_TOKEN_RE.exec(text)) !== null) {
@@ -136,8 +99,6 @@ export function parseSkillTokens(
     if (!skill) continue;
     const start = m.index;
     const end = start + m[0].length;
-    // Native commands own the leading slash; dollar syntax always picks
-    // the exact skill even when its name matches a provider command.
     if (m[0].startsWith("/") && text.slice(0, start).trim() === "" &&
         providerCommands.some((command) => command.name.toLowerCase() === name.toLowerCase())) continue;
     matches.push({ start, end, token: m[0], name, skill });
@@ -147,13 +108,9 @@ export function parseSkillTokens(
 
 export interface ResolvedSkillSelection {
   skillIds: string[];
-  /** Prompt text with Codemux-owned skill tokens removed. */
   text: string;
 }
 
-/** Rebind path-derived ids after a deferred worktree is created. Skills
- * outside the source cwd (for example user skills) retain their exact id;
- * project skills are matched by their path relative to the old/new cwd. */
 export function rebaseSkillSelection(
   selection: ResolvedSkillSelection,
   sourceSkills: Skill[],
@@ -207,8 +164,6 @@ export function resolveSkillSelection(
     let removeStart = match.start;
     let removeEnd = match.end;
     if (removeEnd < text.length && /[ \t]/.test(text[removeEnd])) {
-      // Consume one token delimiter, leaving any additional whitespace
-      // exactly as the user typed it.
       removeEnd += 1;
     } else if (
       removeStart > cursor &&
@@ -230,16 +185,6 @@ export function resolveSkillSelection(
   };
 }
 
-/**
- * Concatenate the bodies of every matched skill in `text`, framed by
- * markdown rules so the model can distinguish multiple stacked skills.
- * Returns `null` when no skills match (so callers can fall through to
- * the existing "no skill prefix" branch in `applyAllPrefixes`).
- *
- * Stacked order matches source order — the first skill mentioned is
- * the first body emitted. Duplicate mentions are deduped by skill id;
- * mentioning `/foo /foo` injects the body once.
- */
 export function resolveSkillBodies(
   text: string,
   skills: Skill[],

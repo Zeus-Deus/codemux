@@ -53,11 +53,6 @@ function openWorkflowSettings() {
   useUIStore.getState().setShowSettings(true, "workflows");
 }
 
-/**
- * The Workflows pane shows runs: a history list, one run's live inspector,
- * and an optional custom-script editor. Who runs a workflow, file access and
- * limits live in Settings → Workflows; everyday runs start with `/workflow`.
- */
 export function WorkflowPanel({ workspaceId }: { workspaceId: string }) {
   const runtime = useWorkflowRuntime(workspaceId);
   const settings = useWorkflowSettings();
@@ -77,7 +72,6 @@ export function WorkflowPanel({ workspaceId }: { workspaceId: string }) {
   }), [settings, capabilities]);
   const run = runtime.snapshot.data;
   const launch = (mode: "dry_run" | "live") => {
-    // A dry run calls no model, so it may use any enabled provider.
     const enabled: WorkflowRoute[] = WORKFLOW_PROVIDERS.filter((provider) => settings.providers[provider].enabled).map((provider) => {
       const model = settings.providers[provider].model.trim() || null;
       return { id: workflowRouteId(provider, model), provider, model, effort: null };
@@ -195,8 +189,6 @@ function RunInspector({ run, busy, onControl, onEditScript }: { onEditScript: ()
   useLayoutEffect(() => {
     const element = panel.current;
     if (!element) return;
-    // Retained selection can render on a remounted pane. Choose its layout
-    // before paint so an expanded inspector never flashes a single column.
     setWide(element.getBoundingClientRect().width >= 720);
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(([entry]) => setWide(entry.contentRect.width >= 720));

@@ -50,7 +50,6 @@ describe("DebugExitDialog", () => {
   it("pressing Escape routes through onOpenChange to onChoose('cancel')", () => {
     const onChoose = vi.fn();
     render(<DebugExitDialog open onChoose={onChoose} />);
-    // Radix Dialog listens for Escape on the document while open.
     fireEvent.keyDown(document.body, {
       key: "Escape",
       code: "Escape",
@@ -62,12 +61,6 @@ describe("DebugExitDialog", () => {
   it("clicking the overlay (onOpenChange(false)) routes to onChoose('cancel')", () => {
     const onChoose = vi.fn();
     render(<DebugExitDialog open onChoose={onChoose} />);
-    // Radix exposes the overlay with role="dialog" parent; the overlay
-    // itself dispatches `pointerDownOutside` → `onOpenChange(false)`.
-    // We simulate the same effect by triggering Escape on a fresh
-    // outside element; behaviour is identical from the dialog's
-    // perspective. The button-level cancel test covers the explicit
-    // button path; this guards the implicit dismiss paths.
     const dialogs = document.querySelectorAll('[role="dialog"]');
     expect(dialogs.length).toBeGreaterThan(0);
     fireEvent.keyDown(dialogs[0], { key: "Escape" });

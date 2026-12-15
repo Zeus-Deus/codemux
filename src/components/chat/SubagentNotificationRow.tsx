@@ -29,8 +29,6 @@ export const plainTaskDetail = (text: string) =>
     .replace(/\s+/g, " ")
     .trim();
 
-/** Only presentation metadata and the durable result are rendered. Agent
- * framing is deliberately absent from this component's inputs. */
 export function SubagentNotificationRow({
   notification,
   timestamp,
@@ -114,8 +112,6 @@ export function SubagentNotificationRow({
   );
   const className =
     "flex w-full items-center gap-2.5 rounded-sm px-2 py-1.5 transition-colors duration-100 hover:bg-sel focus-visible:outline-2 focus-visible:outline-ring";
-  // The hover fill reaches past the column so the row's content lines up
-  // with the prose around it.
   return (
     <div className="-mx-2">
       {open ? (

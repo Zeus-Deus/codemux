@@ -21,11 +21,6 @@ import { Eyebrow } from "@/components/ui/eyebrow";
 type AgentFilter = "all" | "running" | "issues";
 const AGENT_FILTERS: readonly AgentFilter[] = ["all", "running", "issues"];
 
-/**
- * Phases level of the Orchestration panel — one card per phase (planned
- * or live), in order. Phases carrying agents expand into a filterable
- * agent list; row click drills into `onSelectAgent`.
- */
 export function WorkflowPhaseList({
   run,
   now,
@@ -238,8 +233,6 @@ function PhaseAgents({
   );
 }
 
-/** A check only for work that completed: a failure gets a cross and work
- *  that was stopped, interrupted or never started gets a dash. */
 export function TerminalStatusIcon({
   outcome,
   className,

@@ -14,7 +14,6 @@ export interface SnapshotArtifact {
   changed_paths: string[];
 }
 
-/** Checks displayable metadata; the host validates the retained bytes at preview and apply. */
 export function isSnapshotArtifact(value: unknown): value is SnapshotArtifact {
   if (!value || typeof value !== "object") return false;
   if (!("kind" in value) || value.kind !== "workspace_snapshot") return false;
@@ -29,7 +28,6 @@ export function isSnapshotArtifact(value: unknown): value is SnapshotArtifact {
 }
 
 export function currentTaskAttempt(task: WorkflowTaskSnapshot): WorkflowAttempt | null {
-  // Older snapshots omit current_attempt after settlement. Never fall back past a replacement generation.
   const attempt = task.current_attempt ?? task.attempts[task.attempts.length - 1];
   return attempt?.generation === task.generation ? attempt : null;
 }
@@ -65,7 +63,6 @@ export function checkpointGroups(run: WorkflowRunSnapshot): CheckpointGroups {
   const cancelled = run.cancel_requested || run.status === "cancelled";
   const reviewIds = new Set(currentFileChanges(run).map(({ task }) => task.spec.id));
   for (const task of run.tasks) {
-    // Unverified execution remains actionable, including after cancellation or retirement.
     if (task.status === "unknown") groups.needsYou.push(task);
     else if (task.retired) groups.settled.push(task);
     else if (!cancelled && (task.status === "failed" || task.status === "blocked" || (task.status === "cancelled" && task.spec.required))) groups.needsYou.push(task);
@@ -102,7 +99,6 @@ export function workflowCapacity(run: WorkflowRunSnapshot): WorkflowCapacity {
   }
   const held = active + unknown;
   const ceiling = Math.max(0, Math.floor(run.resolved_limits.concurrency));
-  // Missing admission metadata cannot prove that a remaining slot is free.
   const represented = unconfirmed ? held + unconfirmed : Math.max(held, ceiling);
   const count = Math.min(8, represented);
   const markers: CapacityMarker[] = Array.from({ length: count }, (_, index) => index < unknown ? "unknown" : index < held ? "active" : unconfirmed ? "unconfirmed" : "free");

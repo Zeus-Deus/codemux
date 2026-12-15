@@ -9,13 +9,10 @@ import { acpCatalogKey, useCustomAcp } from "@/stores/custom-acp-store";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
 import { ScrollEdgeFade, useScrollEdges } from "@/components/ui/scroll-edge-fade";
 
-/** Models and runtime controls for one custom agent. The picker rail lists
- *  each agent separately; picking a model here binds the chat to `agentId`. */
 export function CustomAcpModels({ agentId, threadId, projectPath, active, model, onSelect, disabled: controlsDisabled = false }: {
   agentId: string | null;
   threadId?: string | null;
   projectPath?: string | null;
-  /** Whether the chat currently uses this agent. */
   active: boolean;
   model: string | null;
   onSelect: (model: string | null) => void;
@@ -31,7 +28,6 @@ export function CustomAcpModels({ agentId, threadId, projectPath, active, model,
   const showProbing = useDelayedPending(probing);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const edges = useScrollEdges(scrollRef);
-  // Thread errors describe the agent the chat uses, not one being browsed.
   const error = fixed || active ? threadError : null;
   const streaming = useAgentChatStore(s => threadId ? s.threads[threadId]?.streaming ?? false : false);
   const disabled = controlsDisabled || streaming || loading || busy || probing || !!error || !threadId || !agent?.enabled;

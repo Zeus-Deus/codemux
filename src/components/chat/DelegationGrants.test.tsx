@@ -18,7 +18,6 @@ it("allows workspace access to be revoked offline and confirms the exact target 
   renderHook(() => useDelegationTasks("pane", "thread-1"));
   render(<DelegationGrants paneId="pane" threadId="thread-1" writable />);
   fireEvent.click(screen.getByText("Authorized targets in this workspace"));
-  // jsdom does not implement the details toggle default action.
   const details = screen.getByText("Authorized targets in this workspace").closest("details")!;
   details.open = true;
   fireEvent(details, new Event("toggle"));

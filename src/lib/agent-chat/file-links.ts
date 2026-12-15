@@ -1,5 +1,3 @@
-/** Parsing for source references emitted in agent Markdown. */
-
 import { basename } from "@/lib/path";
 
 export const CHAT_FILE_LINK_TAG = "chat-file-link";
@@ -8,13 +6,6 @@ export interface ChatFileLinkMeta {
   filePath: string;
   basename: string;
   displayPath: string;
-  /**
-   * The same relative reference resolved against the workspace root, when the
-   * chip resolved against a tool working directory that differs from it (the
-   * agent ran in a subdirectory, or in another project entirely). Click-time
-   * resolution tries this after `filePath`: prose that names a repo-root file
-   * while the last command ran in a subdirectory must still open.
-   */
   workspacePath?: string;
   line?: number;
   column?: number;
@@ -115,12 +106,6 @@ export interface ResolveChatFileLinkOptions {
    * to a confident chip that opens the wrong file. Defaults to `true`.
    */
   allowSpaces?: boolean;
-  /**
-   * The workspace root, when `cwd` is a tool working directory rather than
-   * the workspace itself. Produces `workspacePath`, the click-time fallback
-   * candidate that keeps repo-root references working while a tool runs in a
-   * subdirectory.
-   */
   workspaceCwd?: string | null;
 }
 
@@ -135,9 +120,7 @@ export function resolveChatFileLink(
   let decoded = candidate.trim();
   try {
     decoded = decodeURIComponent(decoded);
-  } catch {
-    // Keep the literal form when malformed percent escapes arrive mid-stream.
-  }
+  } catch {}
   if (!decoded || decoded.startsWith("#")) return null;
   if (/^file:\/\//i.test(decoded)) decoded = decoded.replace(/^file:\/\//i, "");
   else if (SCHEME.test(decoded) && !WINDOWS_ABSOLUTE.test(decoded)) return null;
@@ -152,10 +135,6 @@ export function resolveChatFileLink(
     ? normalizePath(location.path)
     : normalizePath(`${root}/${location.path}`);
 
-  // Relative references are only meaningful inside the directory they were
-  // emitted from. Keep rejecting `../outside.ts`, but do not apply that rule
-  // to an explicit absolute path: agents can work in another project from a
-  // Home workspace, and the absolute path is already the unambiguous target.
   if (!absoluteReference && !withinRoot(resolved, root)) return null;
 
   const relative = withinRoot(resolved, root)
@@ -176,8 +155,6 @@ export function resolveChatFileLink(
   };
 }
 
-/** The relative reference resolved against the workspace root instead, when
- *  that is a different, in-root path than the primary resolution. */
 function workspaceFallbackPath(
   relativePath: string,
   workspaceCwd: string | null | undefined,
@@ -201,9 +178,7 @@ function looksLikeSourceHref(candidate: string): boolean {
   let decoded = candidate.trim();
   try {
     decoded = decodeURIComponent(decoded);
-  } catch {
-    // The resolver will preserve malformed escapes as literal text too.
-  }
+  } catch {}
   if (!decoded || decoded.startsWith("#") || decoded.includes("?")) return false;
   if (/^file:\/\//i.test(decoded)) decoded = decoded.replace(/^file:\/\//i, "");
   else if (SCHEME.test(decoded) && !WINDOWS_ABSOLUTE.test(decoded)) return false;
@@ -226,8 +201,6 @@ function visitFileLinks(node: HastNode) {
   for (const child of node.children ?? []) visitFileLinks(child);
 }
 
-/** Stable rehype transform. Resolution stays in the React component so
- * Streamdown's processor cache cannot capture the first workspace root. */
 export function rehypeChatFileLinks() {
   return (tree: HastNode) => visitFileLinks(tree);
 }

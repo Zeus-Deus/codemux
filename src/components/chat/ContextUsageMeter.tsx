@@ -15,12 +15,8 @@ import {
 } from "@/lib/agent-chat/context-usage";
 import type { ContextUsageSnapshot } from "@/tauri/events";
 
-/** Percentage past which the composer warns: the point where a turn is
- *  plausibly one long tool result away from hitting the wall. */
 const WARN_PERCENT = 90;
 
-/** Whether the context window is full enough for the composer to warn.
- *  An unknown window never warns: we never divide by a guessed size. */
 export function contextNearlyFull(
   usage: ContextUsageSnapshot | null | undefined,
   seedMaxTokens: number | null = null,
@@ -30,9 +26,6 @@ export function contextNearlyFull(
   return usedPercentage !== null && usedPercentage > WARN_PERCENT;
 }
 
-/** The composer's context readout text, or null when it shows none: on the
- *  desktop only the nearly-full warning, on a phone (no details card) a
- *  quiet readout at every level. */
 export function contextReadoutText(
   usage: ContextUsageSnapshot | null | undefined,
   seedMaxTokens: number | null,
@@ -49,26 +42,11 @@ export function contextReadoutText(
 }
 
 interface Props {
-  /** Latest snapshot for the thread. `null` renders nothing. */
   usage: ContextUsageSnapshot | null;
-  /** Capability-registry window size, used only until the provider
-   *  reports its own. */
   seedMaxTokens?: number | null;
-  /** Display name of the agent for the auto-compaction note. Falls
-   *  back to a generic phrase when the provider is unknown. */
   providerLabel?: string | null;
 }
 
-/**
- * The composer's nearly-full context warning. The context meter itself
- * lives in the workspace details card; the composer only speaks up once
- * the window is past {@link WARN_PERCENT}, as a quiet "Context 94% full"
- * that opens the exact numbers.
- *
- * The phone layout has no details card, so there the composer keeps a quiet
- * readout at every level: the percentage, or the bare token count when the
- * provider reports no window size.
- */
 export function ContextUsageMeter({
   usage,
   seedMaxTokens = null,

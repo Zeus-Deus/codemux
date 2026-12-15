@@ -7,9 +7,6 @@ import {
   type AgentChatSearchResult,
 } from "@/tauri/commands";
 
-/** Open a global conversation hit. Navigation intent is written first so the
- * pane can consume it even when the backend state emit mounts the transcript
- * before the invoke promise resolves. */
 export async function openConversationSearchResult(
   result: AgentChatSearchResult,
 ): Promise<void> {

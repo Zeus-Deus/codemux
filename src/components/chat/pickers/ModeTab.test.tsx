@@ -44,7 +44,6 @@ describe("ModeTab", () => {
       MODE_CONFIG[mode].text,
       MODE_CONFIG[mode].border,
     );
-    // Flush on the card's top edge: no bottom border.
     expect(tab).toHaveClass("border-b-0");
   });
 
@@ -57,11 +56,9 @@ describe("ModeTab", () => {
     const onRemove = vi.fn();
     render(<ModeTab provider="claude" mode="plan" onRemove={onRemove} />);
     const leave = screen.getByRole("button", { name: "Leave Plan mode" });
-    // Icon and × share one grid cell, so the swap can't resize the tab.
     const [icon, x] = Array.from(leave.querySelectorAll("svg"));
     expect(icon).toHaveClass("col-start-1", "row-start-1", "group-hover/tab:opacity-0");
     expect(x).toHaveClass("col-start-1", "row-start-1", "opacity-0", "group-hover/tab:opacity-100");
-    // Touch has no hover, so the × is always there.
     expect(x).toHaveClass("pointer-coarse:opacity-100", "group-focus-visible/leave:opacity-100");
     fireEvent.click(leave);
     expect(onRemove).toHaveBeenCalledTimes(1);

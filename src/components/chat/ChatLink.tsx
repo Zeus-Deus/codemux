@@ -10,7 +10,6 @@ import type { AgentChatSessionRecord } from "@/tauri/commands";
 import { cn } from "@/lib/utils";
 import { openDelegatedChat } from "./delegation-actions";
 
-/** A chat destination is opened by the app; the webview never follows it. */
 export function ChatLink({ threadId, children, className, onClick, onAuxClick, ...props }: ComponentProps<"a"> & { threadId: string }) {
   const [shell, setShell] = useState<AgentChatSessionRecord | null | undefined>();
   const workspace = useAppStore((s) => s.appState?.workspaces.find((w) => w.workspace_id === shell?.workspace_id));

@@ -28,8 +28,6 @@ export type MessageDelivery = (typeof MESSAGE_DELIVERY_OPTIONS)[number]["value"]
 export const STEERING_UNAVAILABLE =
   "Safe steering is unavailable for this provider. Choose Queue or Interrupt and send.";
 
-/** Only a leading, complete command is control syntax. Paths, quoted
- * examples and commands in the body remain literal user content. */
 export function parseMessageDelivery(draft: string): {
   delivery: MessageDelivery;
   text: string;

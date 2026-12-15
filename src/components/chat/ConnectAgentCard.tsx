@@ -14,27 +14,15 @@ import { ProviderLogo } from "./provider-logo";
 import { cn } from "@/lib/utils";
 import { CHAT_COLUMN } from "./chat-column";
 
-/** The agents a fresh machine is offered, each with a one-click way in.
- *  The rest live behind "More agents". */
 const CARD_PROVIDERS: readonly AgentChatProviderKind[] = ["claude", "codex", "opencode"];
 
 const openProvidersSettings = () => useUIStore.getState().setShowSettings(true, "providers");
 
-/**
- * First-run landing when no agent on this machine can run yet: one row per
- * agent with the step that fixes it (sign in, or install), plus the way to
- * the rest of them. The landing re-checks as the user comes back, and
- * switches to the normal composer as soon as one agent can run, or when the
- * user continues anyway.
- */
 export function ConnectAgentCard({ agents }: { agents: FirstRunAgents }) {
   const rows = CARD_PROVIDERS.filter((p) => agents.providers.includes(p));
   return (
-    // The whole card is the backdrop's quiet ground: the agent rows have no
-    // surface of their own to read against.
     <div className={cn(CHAT_COLUMN, "flex flex-col gap-7")} data-testid="connect-agent" data-backdrop-calm>
       <div className="flex flex-col gap-2">
-        {/* Only a fresh machine sees this card, so it is also the welcome. */}
         <p className="cm-eyebrow mb-1">Welcome to Codemux</p>
         <h1 className="text-[2rem] font-medium leading-tight tracking-[-0.025em] text-foreground">
           Connect an agent <i className="cm-serif-accent">to start</i>
@@ -63,8 +51,6 @@ export function ConnectAgentCard({ agents }: { agents: FirstRunAgents }) {
             Sign in and Install open a terminal. Install only types the command; nothing runs until
             you press Enter.
           </p>
-          {/* Detection can be wrong (an agent on a PATH the probe can't see,
-              a sign-in it can't read), so the card is never a dead end. */}
           <button
             type="button"
             onClick={dismissConnectAgent}
@@ -106,15 +92,11 @@ function AgentRow({
   } else if (readiness === "not_installed") {
     detail = provider === "opencode" ? "Not installed · has free models" : "Not installed";
     action = (
-      // Install only types a command into a terminal: a secondary step, so
-      // the one ink-filled button on the card stays the sign-in.
       <Button variant="outline" size="sm" disabled={opening} onClick={() => run(() => installProvider(provider, name))}>
         Install
       </Button>
     );
   } else if (defaultSignedOut) {
-    // The CLI login command would sign in a different account. Settings
-    // offers sign-in for the selected extra account or a new default.
     detail = "Default account · not signed in";
     action = <Button size="sm" onClick={openProvidersSettings}>Set up</Button>;
   } else if (report.login_command) {
@@ -137,9 +119,6 @@ function AgentRow({
     );
   }
 
-  // A ChatGPT plan signs Codex in without a separate account; the CLI is
-  // still what runs, so Install stays next to it. Sign-in finishes in the
-  // browser, so its errors arrive later, through the store.
   let planAction: ReactNode = null;
   let planErrors: ReactNode = null;
   if (provider === "codex" && readiness !== "ready") {
@@ -195,11 +174,9 @@ function Row({
   logo: ReactNode;
   name: string;
   detail: string;
-  /** A ready agent's line reads in the secondary ink, the rest quiet. */
   ready?: boolean;
   title?: string;
   testId?: string;
-  /** Under the row, aligned with its text. */
   below?: ReactNode;
   children: ReactNode;
 }) {

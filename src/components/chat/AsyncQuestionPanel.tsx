@@ -33,7 +33,6 @@ function readDraft(key: string): string[] {
   }
 }
 
-/** Shared presentation; only adapters emitting native async questions reach it. */
 export function AsyncQuestionPanel({
   items,
   threadId,
@@ -84,8 +83,6 @@ export function AsyncQuestionPanel({
     },
     [threadId],
   );
-  // Dismissed questions live in the transcript, where each one can be
-  // reopened; the panel above the composer is only for open questions.
   if (!selected) return null;
   return (
     <QuestionsSection entryId={selected.question.id} sectionRef={sectionRef}>
@@ -170,8 +167,6 @@ export function AsyncQuestionPanel({
   );
 }
 
-/** Mounts when the panel appears, so the entry eases in when a question first
- *  arrives but not when the pane remounts on a tab or session switch. */
 function QuestionsSection({
   entryId,
   sectionRef,
@@ -198,14 +193,11 @@ function QuestionsSection({
   );
 }
 
-/** Send a question action and fold the result into the thread. Throws when
- *  the command fails or the provider reports the answer failed. */
 async function resolveQuestion(
   threadId: string,
   id: string,
   action: QuestionAction,
 ): Promise<void> {
-  // An answer that starts a new turn runs in the mode it was given in.
   const slice = useAgentChatStore.getState().threads[threadId];
   const resolution = await agentChatAnswerQuestion(
     threadId,
@@ -229,21 +221,13 @@ async function resolveQuestion(
   if (resolution.status === "answered") {
     try {
       localStorage.removeItem(draftKey(threadId, id));
-    } catch {
-      /* storage may be unavailable */
-    }
+    } catch {}
   }
   if (resolution.status === "failed") throw new Error(resolution.message);
 }
 
-/** The thread a transcript belongs to, for rows that act on it. `null` for
- *  a read-only transcript, which must not offer actions. */
 export const AsyncQuestionThreadContext = createContext<string | null>(null);
 
-/**
- * A question's record in the transcript. A dismissed question can be
- * reopened from here, which puts it back above the composer.
- */
 export function AsyncQuestionRecord({ item }: { item: AsyncQuestionItem }) {
   const threadId = useContext(AsyncQuestionThreadContext);
   const [reopening, setReopening] = useState(false);
@@ -311,9 +295,7 @@ function QuestionCard({
     (answers: QuestionAnswer[]) => {
       try {
         localStorage.setItem(key, JSON.stringify(answers.map(questionAnswerText)));
-      } catch {
-        /* Form remains usable without storage. */
-      }
+      } catch {}
     },
     [key],
   );
@@ -321,7 +303,6 @@ function QuestionCard({
     () =>
       item.question.questions.map((q) => ({
         question: q.title,
-        // The provider sends no header of its own.
         header: "Question",
         allowOther: true,
         multiSelect: false,

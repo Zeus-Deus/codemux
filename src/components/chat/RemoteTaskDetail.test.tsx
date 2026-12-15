@@ -17,12 +17,7 @@ async function component() {
   expect(modules['./RemoteTaskDetail.tsx'], 'remote detail must exist').toBeTypeOf('function');
   return (await modules['./RemoteTaskDetail.tsx']() as typeof import('./RemoteTaskDetail')).RemoteTaskDetail;
 }
-// Source-faithful wire fixture only: no SDK/provider/native execution. Bind the
-// emitter -> parser -> raw translator -> worker projection to the actual source
-// so changing task.provider or inventing a metadata envelope cannot qualify it.
 function claudeRawApprovalFixture(toolName: string, kind: string, rawSidecarInput: Record<string, unknown>, requestId = 'raw-tool'): RemoteApproval {
-  // Checkout EOLs are source formatting, not wire/request data. Keep the exact
-  // producer assertions and never apply this conversion to any actual payload.
   const source = (path: string) => readFileSync(`${process.cwd()}/${path}`, 'utf8').replace(/\r\n/g, '\n');
   expect(source('sidecar/claude-agent/src/permissions.ts')).toContain('emit.notification("request-opened", {\n      threadId,\n      requestId,\n      toolName,\n      toolInput,');
   expect(source('src-tauri/src/agent_provider/claude/protocol.rs')).toContain('tool_input: field_value(&params, "toolInput")');
@@ -44,8 +39,6 @@ it.each(['LF', 'CRLF'] as const)('source-faithful %s checkout preserves original
     'src-tauri/src/remote/tasks/worker.rs',
   ].map(path => `${process.cwd()}/${path}`);
   const seen: string[] = [];
-  // Only the file-I/O seam changes: every specimen is the actual repository
-  // source, with checkout line endings converted. No invented producer projection.
   const sourceReads = vi.mocked(readFileSync);
   sourceReads.mockImplementation(((path, options) => {
     const original = actual.readFileSync(path, options);
@@ -431,7 +424,6 @@ async function assertUnsupportedApproval(request_kind: string, payload: unknown)
   const before = [...native.invoke.mock.calls];
   const propsKey = Object.keys(allow).find(key => key.startsWith('__reactProps'))!;
   await act(async () => (allow as unknown as Record<string, { onClick: () => void }>)[propsKey].onClick());
-  // Admission, not disabled HTML, must reject before retention or any IPC.
   expect(native.invoke.mock.calls).toEqual(before);
   expect(retainedDelegationResponse('pane', 'thread-1', task.id, request.request_id)).toBeUndefined();
   expect(allow).toBeDisabled();
@@ -768,7 +760,6 @@ it('consent client never recaptures a changed payload for a retained displayed A
  renderHook(()=>useDelegationTasks('pane','thread-1'));render(<Detail task={task} paneId="pane" writable onBack={vi.fn()}/>);
  await waitFor(()=>expect(screen.getByRole('button',{name:'Allow request displayed'})).toBeEnabled());
  const button=screen.getByRole('button',{name:'Allow request displayed'});
- // Keep the actual rendered callback, not a replacement mutation function.
  const propsKey=Object.keys(button).find(key=>key.startsWith('__reactProps'))!;
  const displayed=(button as unknown as Record<string,{onClick:()=>void}>)[propsKey].onClick;
  reading={...task,remote:remoteFixture({pending_requests:[{...request,payload:{command:'Replacement command'}}]})};
@@ -800,7 +791,6 @@ it.each(['unmounted', 'mounted-owner-replaced'] as const)('closure retry fences 
   owner=renderHook(()=>useDelegationTasks('pane','thread-1'));
   if(schedule==='unmounted')view=render(<Detail {...props}/>);else view.rerender(<Detail {...props}/>);
   await waitFor(()=>expect(screen.getByRole('button',{name:'Refresh task'})).toBeEnabled());
-  // A new owner receives a fresh question draft as well as fresh callbacks.
   if(kind==='question')fireEvent.change(screen.getByPlaceholderText('Your answer…'),{target:{value:'Exact original answer'}});
   const before=delegationResponseReadBoundary('pane','thread-1',task.id)!;
   expect(before.owner).not.toBe(originalOwner);
@@ -810,7 +800,6 @@ it.each(['unmounted', 'mounted-owner-replaced'] as const)('closure retry fences 
   expect(delegationResponseReadBoundary('pane','thread-1',task.id)).toEqual(before);
   expect(retainedDelegationResponse('pane','thread-1',task.id,request.request_id)).toBeUndefined();
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-  // A routine render preserves current owner authority; new callbacks work.
   view.rerender(<Detail {...props}/>);
   await waitFor(()=>expect(screen.getByRole('button',{name})).toBeEnabled());
   fireEvent.click(screen.getByRole('button',{name}));
@@ -925,8 +914,6 @@ it.each(['read-before-reject' ,'read-after-reject','reopen-pending','readonly-pe
  const view=render(<Owner/>);await waitFor(()=>expect(screen.getByRole('button',{name:'Allow request boundary'})).toBeEnabled());
  fireEvent.click(screen.getByRole('button',{name:'Allow request boundary'}));
  await waitFor(()=>expect(native.invoke.mock.calls.filter(([cmd])=>cmd==='delegation_respond')).toHaveLength(1));
- // Force an actual native-event -> shared store -> revision detail read while
- // the mutation is unresolved. Disabling pagination alone cannot close this.
  deferRead=true;listed={...original,updated_at:'event-read-during-response'};
  await act(async()=>invalidate({payload:{parent_thread_id:'thread-1'}}));
  await waitFor(()=>expect(lateRead).toBeTypeOf('function'));
@@ -939,7 +926,6 @@ it.each(['read-before-reject' ,'read-after-reject','reopen-pending','readonly-pe
  expect(screen.queryByRole('button',{name:'Retry exact response boundary'})).not.toBeInTheDocument();
  expect(screen.getByRole('button',{name:'Deny request boundary'})).toBeDisabled();
  expect(native.invoke.mock.calls.filter(([cmd])=>cmd==='delegation_respond')).toHaveLength(1);
- // Only an explicit fresh read begun after rejection can establish retry.
  deferRead=false;if(schedule==='readonly-pending')view.rerender(<Owner/>);
  fireEvent.click(screen.getByRole('button',{name:'Refresh task'}));
  const retry=await screen.findByRole('button',{name:'Retry exact response boundary'});await waitFor(()=>expect(retry).toBeEnabled());

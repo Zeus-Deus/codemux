@@ -15,25 +15,12 @@ import type {
   ToolCallItem,
 } from "./types";
 
-/**
- * Pure subagent view helpers, shared by the reducer, the orchestration
- * card, the drill-in, and the pane header. Kept side-effect-free so the
- * snapshot merge, status precedence, and the derived elapsed / tool-count
- * / activity fallbacks can be unit-tested directly.
- */
-
-/** Rank used to keep `status` monotonic across dribbled snapshots: a
- *  provider that re-emits the default `pending` must never regress a row
- *  that is already running or finished. */
 const STATUS_RANK: Record<SubagentViewStatus, number> = {
   pending: 0,
   running: 1,
   completed: 2,
   failed: 2,
   stopped: 2,
-  // View-only forced-settle state — terminal rank so a stray `running`
-  // snapshot can't quietly regress it via `mergeStatus`; the revive rule
-  // in `mergeSnapshot` is the ONLY path back to `running`.
   interrupted: 2,
 };
 
@@ -56,7 +43,6 @@ export function mergeStatus(
   return incoming;
 }
 
-/** Deterministic small hash → tone index (design tone cycle). */
 export function toneIndexForId(id: string): number {
   let h = 0;
   for (let i = 0; i < id.length; i++) {
@@ -65,7 +51,6 @@ export function toneIndexForId(id: string): number {
   return Math.abs(h) % 5;
 }
 
-/** Fresh view for a newly-seen subagent id (pre-snapshot stub). */
 export function newSubagentView(id: string, startedAt: number): SubagentView {
   return {
     id,
@@ -76,8 +61,6 @@ export function newSubagentView(id: string, startedAt: number): SubagentView {
   };
 }
 
-/** Merge a wire snapshot into a view: non-null fields win, status stays
- *  monotonic. Snake_case wire names → camelCase view names. */
 export function mergeSnapshot(
   view: SubagentView,
   snap: SubagentSnapshot,
@@ -85,10 +68,6 @@ export function mergeSnapshot(
 ): SubagentView {
   const next: SubagentView = { ...view };
   const status = snap.metadata_only ? "pending" : snap.status;
-  // Revive rule: a real `running` snapshot un-settles a row that was
-  // inferred to have finished (interrupted, or any assumed status —
-  // e.g. a Claude background task re-emitting `running` via task_progress
-  // after its spawn tool_result was derived as settled).
   if (
     status === "running" &&
     (view.status === "interrupted" || view.statusAssumed)
@@ -97,10 +76,6 @@ export function mergeSnapshot(
     next.statusAssumed = false;
   } else {
     next.status = mergeStatus(view.status, status);
-    // A REAL terminal snapshot (completed/failed/stopped) that wins by
-    // rank clears a previously-assumed flag — the settlement is now
-    // authoritative. Guarded on `view.statusAssumed` so a normal (never
-    // assumed) view's shape stays byte-identical (no stray `false` key).
     if (
       view.statusAssumed &&
       next.status === status &&
@@ -109,10 +84,6 @@ export function mergeSnapshot(
       next.statusAssumed = false;
     }
   }
-  // Sticky once set: a provider that only flags the first task event for a
-  // background job must not have a later unflagged snapshot promote it
-  // back to "real subagent" (the same additive-merge rule as every other
-  // field — a snapshot never clobbers a known value with an absent one).
   if (snap.background_task) next.backgroundTask = true;
   if (snap.task_id != null) next.taskId = snap.task_id;
   if (snap.parent_item_id != null) next.parentItemId = snap.parent_item_id;
@@ -120,8 +91,6 @@ export function mergeSnapshot(
   if (snap.name != null) next.name = snap.name;
   if (snap.agent_type != null) next.agentType = snap.agent_type;
   if (snap.description != null) next.description = snap.description;
-  // Sticky like every other merged field: `task_progress` ticks carry no
-  // `task_kind`, so a null must never un-classify a known watch loop.
   if (snap.task_kind != null) next.taskKind = snap.task_kind;
   if (snap.model != null) next.model = snap.model;
   if (snap.effort != null) next.effort = snap.effort;
@@ -134,12 +103,6 @@ export function mergeSnapshot(
   return stampSettle(view, next, now);
 }
 
-/**
- * Keep `finishedAt` in step with a status change: stamp it the moment a
- * row leaves the running set (only when a clock was supplied), and clear
- * it when a revive puts the row back to `running`. Untouched otherwise so
- * an unchanged view keeps its exact shape.
- */
 function stampSettle(
   prev: SubagentView,
   next: SubagentView,
@@ -168,15 +131,11 @@ export function isDone(view: SubagentView): boolean {
   );
 }
 
-/** Tool-count: provider usage when present, else count of child tool
- *  calls in the sub-transcript (the fallback Synara never built). */
 export function subagentToolCount(view: SubagentView): number {
   if (view.toolUseCount != null) return view.toolUseCount;
   return view.items.filter((i) => i.kind === "tool_call").length;
 }
 
-/** Elapsed ms: provider duration when present, else derived from the
- *  first-seen timestamp against the supplied clock. */
 export function subagentElapsedMs(
   view: SubagentView,
   now: number,
@@ -184,20 +143,12 @@ export function subagentElapsedMs(
   if (view.durationMs != null) return view.durationMs;
   if (view.startedAt == null) return null;
   if (isRunning(view)) return Math.max(0, now - view.startedAt);
-  // Settled: freeze at the settle stamp. A settled row with no stamp gets
-  // no elapsed at all rather than a readout that keeps growing from its
-  // start time forever (the "18295m" tombstones). A delegated task's only
-  // honest figure is the backend's duration: one that ended without it
-  // (Codemux closed mid-task) would otherwise count the closed hours.
   if (view.finishedAt != null && !isDelegatedRow(view)) {
     return Math.max(0, view.finishedAt - view.startedAt);
   }
   return null;
 }
 
-/** Longest elapsed among delegated rows ("2m 14s", see
- *  `formatDelegationElapsed`), "" when none has one. A group of parallel
- *  tasks took as long as its longest. */
 export function delegationElapsedLabel(
   views: ReadonlyArray<SubagentView | null>,
   now: number,
@@ -210,7 +161,6 @@ export function delegationElapsedLabel(
   return longest == null ? "" : formatDelegationElapsed(longest);
 }
 
-/** "2m 41s" style compact duration. */
 export function formatElapsed(ms: number): string {
   const total = Math.max(0, Math.round(ms / 1000));
   const m = Math.floor(total / 60);
@@ -218,14 +168,11 @@ export function formatElapsed(ms: number): string {
   return `${m}m ${s.toString().padStart(2, "0")}s`;
 }
 
-/** A row's elapsed readout ("2m 41s"), empty when nothing is derivable so
- *  no number is fabricated. */
 export function subagentElapsedLabel(view: SubagentView, now: number): string {
   const ms = subagentElapsedMs(view, now);
   return ms == null ? "" : formatElapsed(ms);
 }
 
-/** Mono meta line: "2m 41s · 28 tools". Omits a segment it can't derive. */
 export function subagentMetaLine(view: SubagentView, now: number): string {
   const parts: string[] = [];
   const elapsed = subagentElapsedMs(view, now);
@@ -300,8 +247,6 @@ function firstString(...values: unknown[]): string | null {
   return null;
 }
 
-/** Describe a child tool call as `verb target · meta` parts for the
- *  activity line and the inline peek rows. */
 export function describeToolCall(item: ToolCallItem): {
   verb: string;
   target: string;
@@ -339,7 +284,6 @@ export function describeToolCall(item: ToolCallItem): {
   return { verb, target, meta };
 }
 
-/** Latest child tool call (for the derived activity line + the peek). */
 export function latestToolCall(view: SubagentView): ToolCallItem | null {
   for (let i = view.items.length - 1; i >= 0; i--) {
     const item = view.items[i];
@@ -348,7 +292,6 @@ export function latestToolCall(view: SubagentView): ToolCallItem | null {
   return null;
 }
 
-/** Up-to-N most recent child tool calls (newest last), for the peek. */
 export function recentToolCalls(view: SubagentView, n: number): ToolCallItem[] {
   const out: ToolCallItem[] = [];
   for (let i = view.items.length - 1; i >= 0 && out.length < n; i--) {
@@ -363,9 +306,6 @@ function firstLine(text: string): string {
   return (line ?? text).trim();
 }
 
-/** Activity-line precedence (locked decision 6): provider summary →
- *  latest child tool call as `verb target` → status text. Done rows show
- *  the result first line or "Done". */
 export function subagentActivityLine(view: SubagentView): string {
   if (isRunning(view)) {
     if (view.activity) return view.activity;
@@ -392,15 +332,6 @@ export function subagentActivityLine(view: SubagentView): string {
   }
 }
 
-/**
- * The row's latest output, for the inline expansion under a rail row.
- *
- * Unlike {@link subagentActivityLine} — a single ellipsized line for the
- * collapsed row — this keeps the provider's full multi-line result so the
- * expansion can render it `pre-wrap`. Precedence mirrors the activity line
- * (result → provider summary → latest tool call) and returns `null` rather
- * than a placeholder, so the caller decides how to say "nothing yet".
- */
 export function subagentLatestOutput(view: SubagentView): string | null {
   const result = view.resultText?.trim();
   if (result) return result;
@@ -416,7 +347,6 @@ export function subagentLatestOutput(view: SubagentView): string | null {
   return null;
 }
 
-/** Status label for the breadcrumb / banner. */
 export function subagentStatusLabel(view: SubagentView): string {
   switch (view.status) {
     case "running":
@@ -434,9 +364,6 @@ export function subagentStatusLabel(view: SubagentView): string {
   }
 }
 
-/** Design-token classes keyed off status: running = status-working
- *  (amber), completed = status-open (green), failed = status-attention
- *  (red), stopped / pending = muted. No hardcoded colours. */
 export interface SubagentToneClasses {
   text: string;
   chipBg: string;
@@ -455,9 +382,6 @@ export function statusTone(status: SubagentViewStatus): SubagentToneClasses {
         border: "border-status-working/25",
       };
     case "interrupted":
-      // Muted amber — settled-but-unresolved (forced stop / left mid-run).
-      // Same hue as running (status-working) but dimmed, so it reads as
-      // "was working, now halted" rather than success/failure.
       return {
         text: "text-status-working",
         chipBg: "bg-status-working/10 text-status-working",
@@ -488,45 +412,12 @@ export function statusTone(status: SubagentViewStatus): SubagentToneClasses {
   }
 }
 
-// ── Whole-thread lookups (used by the pane header + drill-in) ──
-
-/** Every subagent run card in a transcript. */
 export function subagentRunItems(messages: ChatViewItem[]): SubagentRunItem[] {
   return messages.filter(
     (m): m is SubagentRunItem => m.kind === "subagent_run",
   );
 }
 
-/**
- * Whether a subagent row should read as **live activity** right now.
- *
- * Running/pending is necessary but not sufficient, for three independent
- * reasons:
- *
- * - A **watch loop** (`taskKind === "monitor"`) is never agent work at
- *   all, streaming or not. Counting it would inflate "N subagents
- *   running" and keep the amber progress bar up for a thread whose only
- *   remaining activity is a CI poll — the exact thing the calm
- *   `monitoring` status exists to replace. The task still keeps its
- *   transcript card, so the user can always see what is being watched.
- * - A provider **background task** (a background shell command) can
- *   legitimately outlive the turn and never report a terminal status, so
- *   once the thread stops streaming it is a job that happens to still be
- *   alive — not the agent working. Counting it would keep the docked
- *   activity bar and its spinner up forever after the run ended,
- *   including across a restart (the snapshots are persisted and
- *   hydrate-replayed).
- *
- * - A **cross-provider delegation** runs in its own chat tab and reports
- *   back between turns. The parent is not waiting on it, so it never
- *   counts as the parent's work ("Waiting on a background task", the
- *   subagent bar); the delegation occupant tracks it instead.
- *
- * The first two classifications are complementary and a row can carry
- * both: `taskKind` is precise but needs the SDK to report `task_type`,
- * while `backgroundTask` is derived from the launch registry and works
- * regardless. Either one alone is enough to drop the row from the bar.
- */
 export function isLiveActivity(
   view: SubagentView,
   streaming: boolean,
@@ -536,9 +427,6 @@ export function isLiveActivity(
   return streaming || !view.backgroundTask;
 }
 
-/** Count of currently-running subagents across the whole thread.
- *  `streaming` is the thread's
- *  live-run flag; see {@link isLiveActivity}. */
 export function countRunningSubagents(
   messages: ChatViewItem[],
   streaming = true,
@@ -595,8 +483,6 @@ export function findSubagentView(messages: readonly ChatViewItem[], id: string):
   return subagentLocations(messages).get(id)?.view ?? null;
 }
 
-/** 1-based ordinal of a subagent within its card (for the breadcrumb
- *  glyph). Returns 0 when not found. */
 export function subagentOrdinal(messages: ChatViewItem[], id: string): number {
   for (const card of subagentRunItems(messages)) {
     const idx = card.subagents.findIndex((s) => s.id === id);
@@ -605,38 +491,17 @@ export function subagentOrdinal(messages: ChatViewItem[], id: string): number {
   return 0;
 }
 
-/** One currently-running subagent, flattened out of its card, with enough
- *  context to render a composer-strip row and jump back to the card it came
- *  from. */
 export interface RunningSubagentEntry {
   subagent: SubagentView;
-  /** The `subagent_run` card id — the jump target (design "from
-   *  <reply>"). */
   cardId: string;
-  /** 1-based position of the card among the thread's `subagent_run`
-   *  cards. */
   cardIndex: number;
-  /** "task N" label for the expand-list row, or null when the thread has
-   *  only one card (the design allows omitting "from" in that case —
-   *  there is nothing to disambiguate). */
   fromLabel: string | null;
 }
 
-/** Whether a row is a background watch loop rather than delegated agent work.
- *  Absent `taskKind` (every provider but Claude, and Claude on an SDK that
- *  does not report task types) reads as agent work. */
 export function isMonitorTask(view: SubagentView): boolean {
   return view.taskKind === "monitor";
 }
 
-/** Every currently-running subagent across every `subagent_run` card in
- *  the thread, no matter which reply spawned it (design "one bar for the
- *  whole thread"). Feeds the composer strip's subagent occupant: its
- *  `.length` is the running count, and each entry carries the "from"
- *  label + jump target for the opened list.
- *
- *  `streaming` is the thread's live-run flag, and watch loops never
- *  qualify at all — see {@link isLiveActivity} for both exclusions. */
 export function runningSubagentEntries(
   messages: ChatViewItem[],
   streaming = true,
@@ -657,10 +522,7 @@ export function runningSubagentEntries(
   return entries;
 }
 
-/** Every cross-provider delegation still in flight, in spawn order. The
- *  backend owns their settle, so nothing here infers one. */
 export function runningDelegations(messages: ChatViewItem[]): SubagentView[] {
-  // Re-derived on every pane render; most threads have nothing running.
   if (!hasRunningSubagents(messages)) return [];
   const out: SubagentView[] = [];
   for (const card of subagentRunItems(messages)) {
@@ -671,48 +533,10 @@ export function runningDelegations(messages: ChatViewItem[]): SubagentView[] {
   return out;
 }
 
-// ── Transcript index ──
-//
-// The reducer treats `messages` as an immutable array: every change is a
-// copy (`replaceItem` / append) and the previous array is dropped. That
-// makes "does ANY row match X?" questions — is this tool_use_id already a
-// tool_call, is any subagent still running, is there a workflow at all —
-// a full scan per event, and a cold hydrate replays thousands of events,
-// so those scans dominated the profile (issue: workspace-switch hiccup on
-// 5k–11k row threads): `settleSubagentsForToolResult` mapped the whole
-// transcript for each of ~2,600 tool_results, `findToolCallByUseId`
-// walked it end-to-end for each NEW tool_use, `findWorkflow` for each
-// tool_result on threads with no workflow.
-//
-// This index answers exactly those "nothing matches" questions in O(1).
-// It is keyed by array IDENTITY in a WeakMap, so no state shape changes
-// and hand-built arrays (tests, fixtures) are simply computed on first
-// query. The index MOVES with the array: `replaceTranscriptItem` /
-// `appendTranscriptItem` transfer the previous array's index to the new
-// one and patch it for the one row that changed (counts, not booleans, so
-// removal is exact). An array whose index was handed on is unindexed
-// again — if it is ever queried again (a test applying two events to the
-// same base state) it is recomputed from scratch, never read stale.
-//
-// Invariant: an indexed array is never mutated in place. Every producer
-// in the reducer, hydrate, and store already copies; keep it that way.
-//
-// Lives here (not in reducer.ts) because `hydrate.ts` and the settle
-// helpers below need it too and this is the shared leaf module.
-
 export interface TranscriptIndex {
-  /** Number of `workflow_run` rows. Zero means every workflow lookup /
-   *  stop pass is a no-op. */
   workflowCount: number;
-  /** Number of `permission_request` rows. Zero means a new tool_use has
-   *  no prior request to link. */
   permissionRequestCount: number;
-  /** `tool_call.tool_use_id` → number of rows carrying it. */
   toolUseIds: Map<string, number>;
-  /** Match keys of every running/pending subagent (in cards AND workflow
-   *  phases): the subagent `id` and, when set, its `parentItemId` — the
-   *  two keys `settleSubagentsForToolResult` matches a tool_result on.
-   *  Value is the number of running subagents contributing the key. */
   runningSubagentKeys: Map<string, number>;
 }
 
@@ -736,7 +560,6 @@ function indexSubagentView(
   }
 }
 
-/** Add (`delta = 1`) or remove (`delta = -1`) one row's contribution. */
 function indexItem(index: TranscriptIndex, item: ChatViewItem, delta: number): void {
   switch (item.kind) {
     case "tool_call":
@@ -770,7 +593,6 @@ function buildTranscriptIndex(messages: ChatViewItem[]): TranscriptIndex {
   return index;
 }
 
-/** The index for `messages`, computing (and caching) it on first use. */
 export function transcriptIndex(messages: ChatViewItem[]): TranscriptIndex {
   let index = transcriptIndexes.get(messages);
   if (!index) {
@@ -780,9 +602,6 @@ export function transcriptIndex(messages: ChatViewItem[]): TranscriptIndex {
   return index;
 }
 
-/** Hand `from`'s index (if any) to `to`, applying the row changes that
- *  distinguish them. No-op when `from` was never indexed: `to` will be
- *  computed lazily if anyone asks. */
 function moveTranscriptIndex(
   from: ChatViewItem[],
   to: ChatViewItem[],
@@ -797,10 +616,6 @@ function moveTranscriptIndex(
   transcriptIndexes.set(to, index);
 }
 
-/** Copy-on-write replace of one row, carrying the index along. The one
- *  array-producing primitive the reducer / hydrate use for in-place row
- *  updates, so the index stays exact through streaming merges, tool
- *  result attachment, and subagent snapshot merges alike. */
 export function replaceTranscriptItem(
   messages: ChatViewItem[],
   index: number,
@@ -812,7 +627,6 @@ export function replaceTranscriptItem(
   return copy;
 }
 
-/** Copy-on-write append of one row, carrying the index along. */
 export function appendTranscriptItem(
   messages: ChatViewItem[],
   item: ChatViewItem,
@@ -822,21 +636,6 @@ export function appendTranscriptItem(
   return copy;
 }
 
-// ── Run-state settlement (issue #153) ──
-//
-// Force a stuck-running subagent to a terminal VIEW state when the only
-// real terminal signal (a terminal `subagent_updated` snapshot) never
-// arrives — a parent-scoped `tool_result` for the spawning tool, a
-// session close/error, a new user turn, or a hydrate that ends mid-run.
-// Every settlement stamps `statusAssumed` so a later real `running`
-// snapshot can revive it (see `mergeSnapshot`) and a later real terminal
-// snapshot wins by rank and clears the flag.
-
-/** Map every `SubagentView` inside a card / workflow-phase container
- *  through `fn`, preserving reference identity for any item (and any
- *  phase) whose agents didn't change — so the transcript array stays
- *  reference-stable where nothing settled. Non-container items pass
- *  through untouched. */
 function mapItemSubagents(
   item: ChatViewItem,
   fn: (sub: SubagentView) => SubagentView,
@@ -888,29 +687,16 @@ function mapAllSubagents(
   return next;
 }
 
-/** True when at least one subagent anywhere in the transcript is still
- *  running/pending — the O(1) precondition for every settle pass. */
 export function hasRunningSubagents(messages: ChatViewItem[]): boolean {
   return transcriptIndex(messages).runningSubagentKeys.size > 0;
 }
 
-/**
- * Settle every running subagent (in `subagent_run` cards AND
- * `workflow_run` phases) whose demux key or spawning tool matches a
- * parent-scoped `tool_result`: `sub.id === toolUseId` (Claude keys on
- * the spawning tool_use_id) or `sub.parentItemId === toolUseId`. Sets
- * `completed` (or `failed` when `isError`) + `statusAssumed`. Returns the
- * SAME array reference when nothing matched.
- */
 export function settleSubagentsForToolResult(
   messages: ChatViewItem[],
   toolUseId: string,
   isError: boolean,
   now?: number,
 ): ChatViewItem[] {
-  // Almost every parent tool_result belongs to an ordinary tool (Read,
-  // Bash, …) with no subagent keyed on it. The index answers that in
-  // O(1); only a genuine match pays for the container walk below.
   if (!transcriptIndex(messages).runningSubagentKeys.has(toolUseId)) {
     return messages;
   }
@@ -924,26 +710,12 @@ export function settleSubagentsForToolResult(
   });
 }
 
-/**
- * Force every running/pending subagent (in `subagent_run` cards AND
- * `workflow_run` phases) to the view-only `interrupted` state +
- * `statusAssumed`. Used on session close/error, a new user turn, and the
- * hydrate reconciliation, so a transcript that ends mid-run never renders
- * a perpetual spinner. Returns the SAME array reference when none were
- * running.
- *
- * Cross-provider delegations are exempt: they outlive the parent's turn and
- * session by design, and the backend persists their terminal snapshot
- * (including "Codemux closed before this task finished" after a restart).
- */
 export function interruptRunningSubagents(
   messages: ChatViewItem[],
   now?: number,
   includeBackground = true,
   includeWorkflows = true,
 ): ChatViewItem[] {
-  // The common case on a long thread — every new user turn, session close
-  // and hydrate settle — is that nothing is running. Skip the map.
   if (!hasRunningSubagents(messages)) return messages;
   return mapAllSubagents(messages, (sub) => {
     if (!isRunning(sub) || isDelegatedRow(sub)) return sub;
@@ -958,40 +730,13 @@ export function interruptRunningSubagents(
   }, (item) => includeWorkflows || item.kind !== "workflow_run");
 }
 
-// ── Spawn waves (the Subagents pane's grouping) ──
-
-/**
- * One spawn wave: a `subagent_run` card together with the turn that
- * spawned it. The pane folds each wave to a single header row so tens of
- * finished agents read as a handful of groups instead of a growing list.
- */
 export interface SubagentWave {
-  /** The card id — stable React key and fold-state key. */
   id: string;
-  /** Id of the user message that spawned the wave, or null when none
-   *  precedes the card (a workflow-only or partially hydrated
-   *  transcript). Consecutive waves sharing it came from one turn. */
   promptId: string | null;
-  /** First line of that prompt, or null. The pane shows it once as a
-   *  divider per turn; the wave's own title is {@link subagentWaveTitle}. */
   prompt: string | null;
   subagents: SubagentView[];
 }
 
-/**
- * Group a transcript's subagents by spawn wave, in transcript order.
- *
- * A wave's prompt is the nearest preceding `user_message` in seq order —
- * user messages carry no `turn_id`, but the transcript is sequenced, so
- * the last prompt before a card is the turn that spawned it. The store's
- * array is not seq-ordered (a queued follow-up parks at the tail with a
- * far-future seq, and the card the current turn spawns lands after it),
- * so this walks a seq-sorted copy with the transcript's comparator and
- * skips bubbles still queued: they have not spawned anything yet. A
- * subagent id reported by more than one card stays in the wave that
- * first saw it and takes the latest view, mirroring the reducer's
- * non-regressing merge. Empty cards are skipped.
- */
 export function subagentWaves(messages: ChatViewItem[]): SubagentWave[] {
   const waves: SubagentWave[] = [];
   const home = new Map<string, SubagentView[]>();
@@ -1002,7 +747,6 @@ export function subagentWaves(messages: ChatViewItem[]): SubagentWave[] {
   for (const item of ordered) {
     if (item.kind === "user_message") {
       if (item.queued || item.inflight) continue;
-      // The results turn reads as the trail and divider name it.
       const line = isDelegationResultsMessage(item)
         ? "Delegated results"
         : firstLine(item.text);
@@ -1051,16 +795,6 @@ export function subagentWaves(messages: ChatViewItem[]): SubagentWave[] {
   });
 }
 
-/**
- * Wave header title: what the agents were asked to do. Each agent
- * contributes its spawn description (the "3-5 word" task label), else
- * its name / type; repeats collapse to a count, so a wave reads
- * "Locate host inventory rows" or "Explore ×3 · Verify". Not the user
- * prompt: one orchestrating turn can spawn a dozen waves, and the prompt
- * would title every one of them identically.
- *
- * "Ran N subagents" only when no agent reported a label at all.
- */
 export function subagentWaveTitle(wave: SubagentWave): string {
   const counts = new Map<string, number>();
   for (const s of wave.subagents) {
@@ -1068,8 +802,6 @@ export function subagentWaveTitle(wave: SubagentWave): string {
     if (label.length === 0) continue;
     counts.set(label, (counts.get(label) ?? 0) + 1);
   }
-  // Never a bare "Ran N subagents": an unlabeled wave still names what it
-  // is, and the ×N suffix carries the count like any repeated label.
   if (counts.size === 0) {
     const n = wave.subagents.length;
     return n > 1 ? `Subagent ×${n}` : "Subagent";
@@ -1078,11 +810,6 @@ export function subagentWaveTitle(wave: SubagentWave): string {
     .join(" · ");
 }
 
-/**
- * Whole-wave status for the header glyph. Precedence: a failure surfaces
- * even when the wave is folded (failed > running > halted > completed),
- * so a red header is never hidden behind a green one.
- */
 export function subagentWaveStatus(
   subagents: readonly SubagentView[],
 ): SubagentViewStatus {
@@ -1105,11 +832,6 @@ export function subagentWaveStatus(
   return status;
 }
 
-/**
- * Ordinals for repeated names inside one wave ("Explore 1", "Explore 2").
- * Unique names get null so a lone "Verify" is not suffixed with a
- * pointless "1".
- */
 export function subagentOrdinals(
   subagents: readonly SubagentView[],
 ): Map<string, number | null> {
@@ -1133,18 +855,11 @@ export function subagentOrdinals(
   return out;
 }
 
-// ── Live-first pane model ──
-
-/** Row title for the pane: what the agent was asked to do, else its
- *  name, else its type. */
 export function subagentRowTitle(view: SubagentView): string {
   const label = firstLine(view.description ?? view.name ?? view.agentType ?? "");
   return label.length > 0 ? label : "Subagent";
 }
 
-/** A settled row that should not fade away: it failed, or something
- *  stopped it before it could report. `interrupted` (the view-only forced
- *  settle) counts as stopped — the user still didn't get a result. */
 export function needsAttention(view: SubagentView): boolean {
   return (
     view.status === "failed" ||
@@ -1153,20 +868,6 @@ export function needsAttention(view: SubagentView): boolean {
   );
 }
 
-/**
- * Everything the live-first pane, its foot line and the tab badge read,
- * derived once from the wave list.
- *
- * - `running` — every running/pending row, newest first (newest wave
- *   first, and within a wave the most recently spawned row first).
- * - `currentWave` — the newest wave with a running row; its title heads
- *   the WORKING section.
- * - `attention` — failed/stopped rows from the turn currently in focus
- *   (the running wave's turn, else the last wave's), newest first, minus
- *   anything the user dismissed. Older turns' failures live in History.
- * - `lastWave` — the newest wave overall, the idle receipt.
- * - `finishedCount` — settled rows across the whole thread.
- */
 export interface SubagentPaneModel {
   running: SubagentView[];
   currentWave: SubagentWave | null;
@@ -1200,8 +901,6 @@ export function subagentPaneModel(
   if (focus) {
     for (let i = waves.length - 1; i >= 0; i--) {
       const wave = waves[i];
-      // Same turn as the focused wave. Waves without a prompt only match
-      // themselves so unrelated prompt-less cards don't chain together.
       const sameTurn =
         wave === focus ||
         (focus.promptId != null && wave.promptId === focus.promptId);
@@ -1215,8 +914,6 @@ export function subagentPaneModel(
   return { running, currentWave, attention, lastWave, finishedCount };
 }
 
-/** When the wave settled: the latest `finishedAt` among its rows, or null
- *  while any row is still running or no row carries a stamp. */
 export function subagentWaveSettledAt(wave: SubagentWave): number | null {
   let latest: number | null = null;
   for (const sub of wave.subagents) {
@@ -1226,7 +923,6 @@ export function subagentWaveSettledAt(wave: SubagentWave): number | null {
   return latest;
 }
 
-/** "settled just now" / "settled 4m ago" / "settled 2h ago" / "settled 3d ago". */
 export function formatSettledAgo(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
   if (s < 60) return "settled just now";
@@ -1236,8 +932,6 @@ export function formatSettledAgo(ms: number): string {
   if (h < 24) return `settled ${h}h ago`;
   return `settled ${Math.floor(h / 24)}d ago`;
 }
-
-// ── History sub-view ──
 
 export type SubagentHistoryFilter = "all" | "done" | "failed" | "stopped";
 
@@ -1257,20 +951,12 @@ export function matchesHistoryFilter(
   }
 }
 
-/** One turn's worth of waves for the History list: the prompt divider
- *  and its waves, newest wave first. */
 export interface SubagentHistoryGroup {
   promptId: string | null;
   prompt: string | null;
   waves: SubagentWave[];
 }
 
-/**
- * The full record, newest first, grouped by the prompt that spawned each
- * run of waves. Consecutive waves sharing a prompt collapse under one
- * divider; prompt-less waves each stand alone so a hydrated gap never
- * borrows a neighbour's prompt.
- */
 export function subagentHistoryGroups(
   waves: readonly SubagentWave[],
 ): SubagentHistoryGroup[] {
@@ -1287,13 +973,9 @@ export function subagentHistoryGroups(
   return groups;
 }
 
-// ── Deck summary (tab badge + status foot) ──
-
 export interface SubagentDeckSummary {
-  /** `subagent_run` cards in the thread — the pane's availability gate. */
   groups: number;
   running: number;
-  /** Undismissed failed/stopped rows in the focused turn. */
   attention: number;
   finished: number;
 }
@@ -1302,8 +984,6 @@ export function subagentDeckSummary(
   messages: ChatViewItem[],
   dismissed: ReadonlySet<string> = new Set(),
 ): SubagentDeckSummary {
-  // Recomputed on every transcript delta by the deck. Most threads never
-  // spawn a subagent, so answer that without paying for the wave sort.
   if (!messages.some((item) => item.kind === "subagent_run")) {
     return { groups: 0, running: 0, attention: 0, finished: 0 };
   }

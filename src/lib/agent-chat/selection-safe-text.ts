@@ -32,8 +32,6 @@ function wrapProseText(node: HastNode): void {
   });
 }
 
-/** Rehype plugin entry point. Whitespace-only scaffolding stays as bare text
- * so inserting wrappers cannot create anonymous inline rows between blocks. */
 export function rehypeSelectionSafeText() {
   return (tree: HastNode) => wrapProseText(tree);
 }

@@ -1,7 +1,6 @@
 import type { ChatMode } from "@/stores/agent-chat-store";
 import type { AgentChatProviderKind } from "@/tauri/types";
 
-/** Whether Codemux can control a composer mode for this provider. */
 export function isChatModeSupported(
   provider: AgentChatProviderKind,
   mode: ChatMode,
@@ -10,7 +9,6 @@ export function isChatModeSupported(
   return provider !== "grok" || mode !== "plan";
 }
 
-/** Heal persisted or externally-supplied modes before rendering/launch. */
 export function normalizeChatModeForProvider(
   provider: AgentChatProviderKind,
   mode: ChatMode,
@@ -18,7 +16,6 @@ export function normalizeChatModeForProvider(
   return isChatModeSupported(provider, mode) ? mode : "default";
 }
 
-/** Capture the composer mode with the message, including queued sends. */
 export function turnPermissionOverride(
   provider: AgentChatProviderKind,
   mode: ChatMode,
@@ -29,7 +26,6 @@ export function turnPermissionOverride(
   return turnPermissionMode(mode, permissionMode);
 }
 
-/** Codex also uses this when an answer starts a new turn. */
 export function turnPermissionMode(
   mode: ChatMode,
   permissionMode: string | null,

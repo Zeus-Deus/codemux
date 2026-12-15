@@ -14,7 +14,6 @@ export interface WorkflowScriptEditorProps {
   draft: WorkflowDraft;
   scripts: WorkflowScript[];
   settings: WorkflowSettings;
-  /** Live routes from Settings → Workflows, or why none can run. */
   live: WorkflowRoutePlan;
   pending: boolean;
   saving: boolean;
@@ -25,11 +24,6 @@ export interface WorkflowScriptEditorProps {
   onOpenSettings: () => void;
 }
 
-/**
- * Power-user path: run a hand-written workflow program. Who runs it, file
- * access and limits come from Settings → Workflows, so this stays a short
- * form. Everyday workflows start from `/workflow <goal>` in a chat instead.
- */
 export function WorkflowScriptEditor({ draft, scripts, settings, live, pending, saving, saved, onChange, onLaunch, onOpenSettings, onSave }: WorkflowScriptEditorProps) {
   const canStart = !!draft.title.trim() && !!draft.goal.trim() && !!draft.source.trim() && !pending;
   const canLive = canStart && !live.problem && live.routes.length > 0;

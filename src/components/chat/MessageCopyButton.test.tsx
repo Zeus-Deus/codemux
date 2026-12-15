@@ -57,7 +57,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  // The suite runs without `globals`, so RTL's auto-cleanup is not registered.
   cleanup();
   vi.useRealTimers();
 });
@@ -72,8 +71,6 @@ describe("message copy action", () => {
       expect(writeText).toHaveBeenCalledWith("  line one\nline two  ");
       expect(screen.getByRole("button", { name: "Copied" })).toBeInTheDocument();
     });
-    // Only the glyph flips: the visible word holds so the chip keeps its width,
-    // and the confirmation is announced from a live region instead.
     expect(screen.getByTestId("message-copy-button")).toHaveTextContent(/^Copy$/);
     expect(screen.getByRole("status")).toHaveTextContent("Copied");
   });
@@ -108,8 +105,6 @@ describe("message copy action", () => {
     const copy = screen.getByTestId("message-copy-button");
     const revert = screen.getByTestId("revert-turn-button");
 
-    // Sharing a parent means they also have to share a trigger: a Revert that
-    // appeared on hover while Copy waited for focus would read as a glitch.
     expect(copy.parentElement).toBe(revert.parentElement);
     for (const reveal of [
       "opacity-0",
@@ -143,9 +138,6 @@ describe("message copy action", () => {
     await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
   });
 
-  // The remote web client can be served from a plain-HTTP origin. Browsers
-  // differ there: some drop `navigator.clipboard` entirely, others keep it and
-  // reject the write. Every shape has to reach the execCommand fallback.
   it.each([
     [
       "the clipboard API is missing",
@@ -181,7 +173,6 @@ describe("message copy action", () => {
       expect(screen.getByRole("button", { name: "Copied" })).toBeInTheDocument();
     });
     expect(toastError).not.toHaveBeenCalled();
-    // The fallback's scratch textarea must not outlive the copy.
     expect(document.querySelector("textarea")).toBeNull();
   });
 
@@ -191,8 +182,6 @@ describe("message copy action", () => {
       configurable: true,
       value: undefined,
     });
-    // A browser that refuses the fallback outright, the way a sandboxed or
-    // permission-denied context does.
     Object.defineProperty(document, "execCommand", {
       configurable: true,
       value: vi.fn(() => {
@@ -206,16 +195,12 @@ describe("message copy action", () => {
     await vi.waitFor(() =>
       expect(toastError).toHaveBeenCalledWith(expect.any(String)),
     );
-    // No false confirmation, and no textarea left behind by the throw.
     expect(screen.queryByRole("button", { name: "Copied" })).toBeNull();
     expect(document.querySelector("textarea")).toBeNull();
   });
 });
 
 describe("message hover scope", () => {
-  // An unnamed `group` here would also fire the unnamed `group-hover:` rules
-  // inside a message's own content — inline images zoom-scale on hover — so
-  // hovering anywhere on a message would animate every image in it.
   it("scopes the reveal to a named group on both message roots", () => {
     const { container: assistant } = render(
       <AssistantMessage item={assistantItem("answer")} />,
@@ -226,8 +211,6 @@ describe("message hover scope", () => {
       expect(root).not.toBeNull();
       expect(root?.classList.contains("group/message")).toBe(true);
     }
-    // The user root keeps its pre-existing unnamed group for the queued-turn
-    // actions; the assistant root, which wraps rendered prose, must not.
     expect(assistant.firstElementChild?.classList.contains("group")).toBe(false);
   });
 });

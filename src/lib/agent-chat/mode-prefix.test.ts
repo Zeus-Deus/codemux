@@ -205,11 +205,6 @@ describe("applyAllPrefixes — staged skill composition", () => {
   });
 
   it("idempotent under repeated application when only the skill is in play", () => {
-    // Cross-layer idempotency (skill + mode + ultrathink stacked) isn't
-    // achievable without each layer reaching into the others; the send
-    // path only ever calls this fn once per turn so it isn't needed.
-    // The per-layer guarantee (applySkillPrefix on its own output) is
-    // covered above and is sufficient for the real call site.
     const once = applyAllPrefixes("do the thing", "default", null, SKILL_BODY);
     const twice = applyAllPrefixes(once, "default", null, SKILL_BODY);
     expect(twice).toBe(once);
@@ -245,7 +240,6 @@ describe("applyAllPrefixes — attachment block ordering (Step 8 Stage 2)", () =
 
   it("places the attachment block between skill body and user text", () => {
     const out = applyAllPrefixes(QUESTION, "default", null, SKILL_BODY, BLOCK);
-    // Skill body precedes attachment block precedes user text.
     const skillIdx = out.indexOf(SKILL_BODY);
     const blockIdx = out.indexOf(BLOCK);
     const userIdx = out.indexOf(QUESTION);

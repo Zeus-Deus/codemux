@@ -37,7 +37,6 @@ import { MultiProviderModelPicker } from "./MultiProviderModelPicker";
 import { useUsageLimitOccupant } from "../use-composer-strip-occupants";
 import { useThreadAccount } from "../use-thread-account";
 
-// The app mounts one TooltipProvider at the root; tests supply it the same way.
 const render = (ui: ReactElement) => rtlRender(ui, { wrapper: TooltipProvider });
 
 const account = (over: Partial<ProviderAccount>): ProviderAccount => ({
@@ -142,7 +141,6 @@ it("one rail entry per account; a draft's choice is its pick, and a signed-out a
   expect(side).toHaveAttribute("aria-disabled", "true");
   fireEvent.click(side);
   expect(useProviderAccounts.getState().picks[pickKey("codex", "t1")]).not.toBe("codex-side");
-  // What picking does is the account header's tooltip, not a footer.
   expect(screen.getByTestId("provider-account-header")).toHaveTextContent("This chat starts on the account you pick.");
   fireEvent.click(personal);
   expect(useProviderAccounts.getState().picks[pickKey("codex", "t1")]).toBe("default");
@@ -154,7 +152,6 @@ it("on a started chat, choosing another account moves it, but not while a turn r
   renderPicker();
   fireEvent.click(screen.getByTestId("multi-provider-model-picker-trigger"));
   await screen.findByText("Picking another account moves this chat there and keeps the conversation.");
-  // No per-workspace default to set from here any more.
   expect(screen.queryByRole("menuitemcheckbox")).toBeNull();
   expect(screen.queryByText(/for new chats in this workspace/)).toBeNull();
   fireEvent.click(screen.getByTestId("provider-rail-codex-default"));
@@ -170,9 +167,14 @@ it("on a started chat, choosing another account moves it, but not while a turn r
   expect(other).toHaveAttribute("aria-disabled", "true");
   fireEvent.click(other);
   expect(switchThread).not.toHaveBeenCalled();
-  // The rail entry itself says why.
-  fireEvent.focus(other);
-  expect((await screen.findAllByText("Accounts can be switched once this turn finishes.")).length).toBeGreaterThan(0);
+  fireEvent.keyDown(document, { key: "Tab" });
+  try {
+    act(() => other.focus());
+    expect(other).toHaveFocus();
+    expect(other).toHaveAccessibleDescription(/Accounts can be switched once this turn finishes/);
+  } finally {
+    fireEvent.pointerDown(document);
+  }
 });
 
 it("the rail's settings button opens Settings → Providers", async () => {
@@ -191,7 +193,6 @@ it("the rail's settings button opens Settings → Providers", async () => {
 });
 
 it("an extra account lists the models its own sign-in offers", async () => {
-  // The CLI login is signed out; Work is signed in.
   const notSignedIn = "codex_not_authenticated: Codex is not signed in";
   const workCaps = { ...useProviderCapabilities.getState().codex!, models: [model("gpt-work", "GPT Work")] };
   vi.mocked(listChatProviderCapabilities).mockImplementation(async (provider, _force, accountId) => {
@@ -223,7 +224,6 @@ it("a single account adds nothing", async () => {
 
 it("the usage-limit notice offers the switch, and Choose account… opens the picker on that provider", async () => {
   thread.current = { ...thread.current, bound: true };
-  // Side project is signed out, so Default is the one account to switch to.
   const limit: UsageLimitState = { provider: "codex", resetsAtMs: Date.now() + 3_600_000, autoResumeAtMs: null, window: "five_hour", at: Date.now() };
   const { result } = renderHook(() =>
     useUsageLimitOccupant({ usageLimit: limit, threadId: "t1", streaming: false, onResume: async () => {}, onCancel: async () => {} }),
@@ -231,7 +231,6 @@ it("the usage-limit notice offers the switch, and Choose account… opens the pi
   await waitFor(() => expect(result.current?.summary.action?.label).toBe("Switch to Default"));
   expect(result.current?.summary.label).toBe("Work hit its limit");
   expect(result.current?.summary.secondaryAction?.label).toBe("Choose account…");
-  // Waiting on this account moves to the second row.
   expect(result.current?.rows[1].label).toBe("Or stay on Work");
   expect(result.current?.rows[1].action?.label).toBe("Try now");
 
@@ -244,7 +243,6 @@ it("the usage-limit notice offers the switch, and Choose account… opens the pi
 
 it("a switch made from one view moves every view of the chat", async () => {
   thread.current = { ...thread.current, bound: true };
-  // The limit notice and the model chip each hold their own view.
   const { result } = renderHook(() => ({
     strip: useThreadAccount("codex", "t1"),
     chip: useThreadAccount("codex", "t1"),
@@ -257,7 +255,6 @@ it("a switch made from one view moves every view of the chat", async () => {
 });
 
 it("the model list's fades follow its scroll, also after the picker reopens", async () => {
-  // jsdom has no layout: 300px of rows in a 100px list, scrolled to the top.
   const overflow = (list: HTMLElement) => {
     Object.defineProperty(list, "scrollHeight", { configurable: true, value: 300 });
     Object.defineProperty(list, "clientHeight", { configurable: true, value: 100 });
@@ -270,7 +267,6 @@ it("the model list's fades follow its scroll, also after the picker reopens", as
   expect(screen.getByTestId("multi-provider-model-list-bottom-fade")).toHaveAttribute("data-visible", "true");
   expect(screen.getByTestId("multi-provider-model-list-top-fade")).toHaveAttribute("data-visible", "false");
 
-  // Closing unmounts the list; the reopened one is a new element.
   fireEvent.click(trigger);
   await waitFor(() => expect(screen.queryByTestId("multi-provider-model-list")).toBeNull());
   fireEvent.click(trigger);

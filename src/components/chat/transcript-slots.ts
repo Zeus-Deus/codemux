@@ -22,8 +22,6 @@ import {
   viewsForCall,
 } from "@/lib/agent-chat/follow-ups";
 
-/** Not a type guard: a refused `suggest_tasks` call is still a tool call,
- *  so the negative branch must not narrow `tool_call` away. */
 function isSuggestToolCall(item: ChatViewItem): boolean {
   return isSuggestToolCallGuard(item);
 }
@@ -38,10 +36,8 @@ import {
   type TurnChangeSummary,
 } from "./turn-changes";
 
-/** A mechanical step rendered through the compact work log. */
 export type ActivityStep = ReasoningItem | ToolCallItem;
 
-/** Anything that shares one work-log line: steps and subagent runs. */
 export type WorkEntry = ActivityStep | SubagentRunItem;
 
 export interface TurnFoldBody {
@@ -49,28 +45,14 @@ export interface TurnFoldBody {
   turnId: string;
   label: string;
   expanded: boolean;
-  /** The work-entry ids holding this fold open: the user opened those work
-   *  logs while the turn ran (see `buildTranscriptSlots`). Collapsing the
-   *  fold has to release every one of them. */
   pinnedBy: readonly string[];
-  /** 0 when the turn has nothing to fold (a plain answer): the row is then
-   *  just its duration, not a toggle. */
   hiddenCount: number;
   failedCount: number;
-  /** Files the turn's edit calls wrote; absent when it wrote none. */
   changes?: TurnChangeSummary;
-  /** Set while the turn still runs: the header ticks "Working for …" from
-   *  this start time (null when the prompt carries none) and folds nothing
-   *  yet. It holds the slot the settled "Worked for …" fold takes, so the
-   *  turn's frame stays put when it ends. */
   liveSince?: number | null;
 }
 
-/** One cross-provider delegation on a transcript card: the `delegate_task`
- *  call that started it, the live row the backend reports for it, or both
- *  once they are linked. */
 export interface DelegationEntry {
-  /** Stable key: the call's id, else the orphan row's id. */
   key: string;
   call: ToolCallItem | null;
   view: SubagentView | null;
@@ -80,27 +62,16 @@ export type SlotBody =
   | {
       kind: "item";
       item: ChatViewItem;
-      /** Running narration renders without the settled answer’s footer. */
       commentary?: boolean;
-      /** Belongs to the turn still running, so a `running` call on it really
-       *  is executing. Absent for a settled turn. */
       turnLive?: boolean;
     }
   | {
       kind: "activity";
       items: WorkEntry[];
-      /** Holds the active turn's newest work entry: the live row. */
       working: boolean;
-      /** Belongs to the turn still running, so the user opening it should
-       *  pin the fold that will settle over it. */
       turnLive: boolean;
     }
-  /** Contiguous delegations, one card. Never folded into the work log or
-   *  a settled turn: the hand-off is the turn's visible outcome. */
   | { kind: "delegation"; entries: DelegationEntry[] }
-  /** A `suggest_tasks` call: the suggested follow-up tasks, with the live
-   *  row of each one the user started (by index, null when not started).
-   *  Never folded: the user acts on it after the turn. */
   | {
       kind: "suggested_tasks";
       call: ToolCallItem;
@@ -111,21 +82,16 @@ export type SlotBody =
 export interface TranscriptSlot {
   key: string;
   messageId: string;
-  /** Turn-boundary anchor used by the send/scroll contract. */
   scrollAnchor: boolean;
   side: "user" | "assistant";
   /** Kept for renderer compatibility; the refined timeline no longer draws
    *  an avatar rail for prose or mechanical work. */
   showAvatar: boolean;
-  /** Begins a new visual turn and receives the larger top rhythm. */
   turnStart: boolean;
   body: SlotBody;
 }
 
 type PresentationEntry =
-  /** `revealed` marks an item the user pulled back out of an expanded turn
-   *  fold — it was explicitly asked for, so the quiet-observation filter
-   *  below leaves it alone. */
   | { kind: "item"; item: ChatViewItem; revealed?: boolean; turnLive?: boolean }
   | { kind: "turn_fold"; body: TurnFoldBody };
 
@@ -134,9 +100,6 @@ interface TurnSegment {
   items: ChatViewItem[];
 }
 
-/** A successful observational call carries no signal on its own. Bursts still
- * roll up into one work-log line; errors, in-flight calls, approvals, and
- * image-bearing reads always remain visible. */
 function isQuietObservationalTool(step: ActivityStep): boolean {
   return (
     step.kind === "tool_call" &&
@@ -149,20 +112,6 @@ function isQuietObservationalTool(step: ActivityStep): boolean {
   );
 }
 
-/**
- * A tool call that folds into the work log. It excludes:
- *  - approval-gated calls (`approval_request_id` set) — the inline
- *    approval footer must render on a standalone `ToolCallCard`.
- *  - TodoWrite / task-summary calls — `TaskSummaryCard` stays a visible
- *    checklist.
- *  - `html_render` pages — the page is part of the reply, not process.
- *  - plugin cards (`plugin_invoke` results carrying one) — likewise.
- *  - `delegate_task` calls — they render as the delegation card.
- *  - `suggest_tasks` calls — they render as the suggested-tasks card.
- *  - `workspace_launch` calls — the hand-off stays visible beside the reply.
- * (`subagent_run` items are not tool calls; the slot builder joins them into
- * the same work-log line separately.)
- */
 function isGroupableTool(item: ChatViewItem): item is ToolCallItem {
   return (
     item.kind === "tool_call" &&
@@ -187,7 +136,6 @@ function isWorkEntry(item: ChatViewItem): item is WorkEntry {
   );
 }
 
-/** A row that belongs on the delegation card rather than anywhere else. */
 function isDelegationItem(item: ChatViewItem): boolean {
   return (
     (item.kind === "subagent_run" && isDelegatedRun(item)) ||
@@ -211,9 +159,6 @@ function splitTurns(messages: ChatViewItem[]): TurnSegment[] {
   return segments;
 }
 
-/** The boundary that actually ends the turn. An `interim` marker is the
- *  provider yielding to wait on background work before resuming the same
- *  turn, so it neither settles the segment nor stamps its duration. */
 function lastTurnEnd(segment: TurnSegment): TurnEndedItem | null {
   for (let i = segment.items.length - 1; i >= 0; i--) {
     const item = segment.items[i];
@@ -222,8 +167,6 @@ function lastTurnEnd(segment: TurnSegment): TurnEndedItem | null {
   return null;
 }
 
-/** Success boundaries render nothing, and neither does the error that
- *  closed a usage-limited run: its `usage_limit` row is the record. */
 function silentTurnEnd(item: TurnEndedItem): boolean {
   return item.status.kind !== "error" || item.usageLimited === true || item.contextRecovered === true;
 }
@@ -257,9 +200,6 @@ function isFoldableSettledItem(
   terminalId: string | null,
   pendingRequestIds: ReadonlySet<string>,
 ): boolean {
-  // A delegation outlives its turn and stays where it was handed off,
-  // suggested tasks wait for the user after it, and a workspace launch
-  // stays beside the reply that announced it.
   if (
     isDelegationItem(item) ||
     isSuggestToolCall(item) ||
@@ -272,7 +212,6 @@ function isFoldableSettledItem(
     case "reasoning":
       return true;
     case "tool_call":
-      // An `html_render` page, or a plugin's card, stays beside the answer it belongs to.
       return !(
         (item.approval_request_id && pendingRequestIds.has(item.approval_request_id)) ||
         isInlineHtmlRender(item) ||
@@ -365,16 +304,6 @@ function activeTurnIndex(segments: TurnSegment[], streaming: boolean): number {
   return -1;
 }
 
-/**
- * Turn-level presentation derivation. Settled turns retain their terminal
- * assistant answer and replace all routine process output with one quiet fold.
- * Expanding that fold restores the original chronological items.
- *
- * `expandedTurnIds` holds turn ids the user expanded, plus the ids of work
- * entries whose log the user opened mid-run. A fold that settles over such
- * an entry starts expanded, so the log being read does not vanish when the
- * turn ends.
- */
 function buildPresentationEntries(
   messages: ChatViewItem[],
   streaming: boolean,
@@ -396,8 +325,6 @@ function buildPresentationEntries(
     const ended = lastTurnEnd(segment);
     const terminalId = terminalAssistantId(segment);
 
-    // Only a finished turn's last answer is the reply; everything else the
-    // assistant said along the way is narration.
     for (const item of segment.items) {
       if (
         item.kind === "assistant_message" &&
@@ -433,9 +360,6 @@ function buildPresentationEntries(
     );
     const hiddenIds = new Set(hidden.map((item) => item.id));
     const turnId = turnIdFor(segment, ended);
-    // Read pins off every entry, not just the foldable ones: a log whose
-    // first entry is still running (a background subagent) stays out of
-    // `hidden`, yet the rest of that log would fold away under the reader.
     const pinnedBy = segment.items
       .filter((item) => (isWorkEntry(item) || item.kind === "workflow_run") && expandedTurnIds.has(item.id))
       .map((item) => item.id);
@@ -456,8 +380,6 @@ function buildPresentationEntries(
       if (item.kind === "turn_ended" && silentTurnEnd(item)) continue;
       if (hiddenIds.has(item.id) && !expanded) continue;
       entries.push({ kind: "item", item, revealed: hiddenIds.has(item.id) });
-      // The fold sits right under the prompt, where the live header stood,
-      // even when nothing precedes the answer and there is nothing to fold.
       if (item === segment.user) entries.push({ kind: "turn_fold", body });
     }
   }
@@ -472,9 +394,6 @@ export function buildTranscriptSlots(
   streaming = false,
   expandedTurnIds: ReadonlySet<string> = new Set(),
 ): TranscriptSlot[] {
-  // Request rows owned by an inline tool/workflow footer do not render twice.
-  // The delegation card has no such footer, so a gated delegate call keeps
-  // its standalone row.
   const mergedRequestIds = new Set<string>();
   for (const item of messages) {
     if (
@@ -498,8 +417,6 @@ export function buildTranscriptSlots(
     if (subagents.length === item.subagents.length) continue;
     if (rootMessages === messages) rootMessages = messages.slice();
     const cached = filteredSubagentRuns.get(item);
-    // A parent can appear in another row as history loads, changing which
-    // children are nested even when this source item stays the same.
     if (cached?.subagents.length === subagents.length &&
         cached.subagents.every((view, i) => view === subagents[i])) {
       rootMessages[index] = cached;
@@ -518,24 +435,16 @@ export function buildTranscriptSlots(
     expandedTurnIds,
   );
   const links = linkDelegations(messages);
-  // Started suggestions render on their suggestions card, not as orphans.
   const suggested = linkSuggestedTasks(messages);
   const bodies: SlotBody[] = [];
-  // Contiguous delegations share one card, whatever mix of calls and
-  // orphan rows they arrive as.
   let delegations: DelegationEntry[] = [];
   const flushDelegations = () => {
     if (delegations.length === 0) return;
     bodies.push({ kind: "delegation", entries: delegations });
     delegations = [];
   };
-  // One uninterrupted stretch of mechanical work. Subagent runs join the
-  // stretch instead of splitting it; prose, approvals, task checklists and
-  // any other visible row end it.
   let run: WorkEntry[] = [];
   let runRevealed = false;
-  // App receipts anchored inside a run remain independent rows just after
-  // that run. They never settle/split provider work or own its disclosure.
   let runReceipts: SlotBody[] = [];
   const flushReceipts = () => {
     bodies.push(...runReceipts);
@@ -546,9 +455,6 @@ export function buildTranscriptSlots(
     if (run.length === 0) return;
     const working =
       workingEntryId != null && run.some((entry) => entry.id === workingEntryId);
-    // A lone settled Read/Grep/Glob carries no signal — drop it rather than
-    // leave a one-line work-log row behind. An in-flight one still surfaces,
-    // and so does one the user pulled out of an expanded turn fold.
     const only = run.length === 1 ? run[0] : null;
     if (
       !working &&
@@ -605,8 +511,6 @@ export function buildTranscriptSlots(
           view: links.viewByCallId.get(item.id) ?? null,
         });
       } else if (item.kind === "subagent_run") {
-        // Rows a call already shows render there; only orphans land here.
-        // A card of claimed rows renders nothing and splits nothing.
         const orphans = item.subagents.filter(
           (view) => !links.claimed.has(view.id) && !suggested.claimed.has(view.id),
         );
@@ -629,8 +533,6 @@ export function buildTranscriptSlots(
       });
       continue;
     }
-    // Non-error turn-ended markers were already dropped above, so they do not
-    // split a stretch either.
     if (isWorkEntry(item)) {
       flushDelegations();
       run.push(item);
@@ -775,8 +677,6 @@ function slotIdentity(body: SlotBody): {
     return { key: id, messageId: id, scrollAnchor: false };
   }
   if (body.kind === "delegation") {
-    // The first entry is the hand-off that opened the card, so the key
-    // holds still as later delegations join it.
     const id = `delegation:${body.entries[0].key}`;
     return { key: id, messageId: id, scrollAnchor: false };
   }

@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render as rtlRender } from "@testing-library/react";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
-// Tooltips need the provider `main.tsx` mounts around the whole app.
 const render = (ui: Parameters<typeof rtlRender>[0]) =>
   rtlRender(ui, { wrapper: TooltipProvider });
 
@@ -11,12 +10,6 @@ import type {
   AgentChatProviderKind,
   PaneNodeSnapshot,
 } from "@/tauri/types";
-
-// ── Module mocks ──
-//
-// We mock every Tauri command the header touches so the component can
-// run under jsdom without a real backend. Each spy is observable from
-// the tests via `vi.mocked(...)`.
 
 vi.mock("@/tauri/commands", () => ({
   agentChatListMessages: vi.fn().mockResolvedValue([]),
@@ -36,8 +29,6 @@ vi.mock("@/lib/toast", () => ({
   },
 }));
 
-// Stub SessionSelector so the test focuses on the resume-flow
-// orchestration in handleSelect, not the dropdown's internals.
 type SessionSelectorStubProps = {
   workspaceId: string;
   cwd: string | null;
@@ -55,8 +46,6 @@ vi.mock("@/components/chat/SessionSelector", () => ({
   },
 }));
 
-// app-store hooks: workspaceId resolution + fallback cwd. Both need to
-// return something stable so the SessionSelector branch renders.
 vi.mock("@/stores/app-store", async () => {
   const actual = await vi.importActual<typeof import("@/stores/app-store")>(
     "@/stores/app-store",
@@ -165,17 +154,11 @@ describe("AgentChatPaneHeader — resume hydration", () => {
     const onSelect = lastSessionSelectorProps.current!.onSelect;
     await onSelect(makeRecord({ thread_id: "thread-source" }));
 
-    // Both calls happened. The resume path reads by cursor (from the
-    // start of the source thread) so the new slice inherits a cursor.
     expect(vi.mocked(agentChatListMessagesAfter)).toHaveBeenCalledWith(
       "thread-source",
       null,
     );
     expect(vi.mocked(agentChatStartSession)).toHaveBeenCalledTimes(1);
-    // Ordering: list_messages was called before start_session. We
-    // can't compare invocation order via mock.calls indexes alone
-    // (different mocks), so use invocation-call-order via the
-    // .mock.invocationCallOrder array Vitest exposes.
     const listOrder =
       vi.mocked(agentChatListMessagesAfter).mock.invocationCallOrder[0];
     const startOrder =
@@ -197,19 +180,16 @@ describe("AgentChatPaneHeader — resume hydration", () => {
     const onSelect = lastSessionSelectorProps.current!.onSelect;
     await onSelect(makeRecord());
 
-    // start_session was invoked with a freshly-minted local thread id.
     const [, , input] = vi.mocked(agentChatStartSession).mock.calls[0];
     const newThreadId = (input as { thread_id: string }).thread_id;
     expect(newThreadId).toMatch(/^chat-pane-1-\d+$/);
 
-    // The slice for that thread id now carries the replayed user msg.
     const slice = useAgentChatStore.getState().threads[newThreadId];
     expect(slice).toBeDefined();
     expect(slice.messages).toHaveLength(1);
     if (slice.messages[0].kind === "user_message") {
       expect(slice.messages[0].text).toBe("hello from history");
     }
-    // …and a resume cursor, so its first remount is a warm tail read.
     expect(slice.lastPersistedEventId).toBe(7);
   });
 
@@ -218,11 +198,6 @@ describe("AgentChatPaneHeader — resume hydration", () => {
     renderHeader();
     await lastSessionSelectorProps.current!.onSelect(makeRecord());
 
-    // With no payloads the transcript hydrate is skipped, but the
-    // post-start config seed still creates the slice (so the footer
-    // pickers render). The mock echoes the returned thread id
-    // ("thread-new"); assert that slice exists but carries NO replayed
-    // messages — the hydrate skip is what we're proving here.
     const threads = useAgentChatStore.getState().threads;
     const seeded = threads["thread-new"];
     expect(seeded).toBeDefined();
@@ -230,16 +205,12 @@ describe("AgentChatPaneHeader — resume hydration", () => {
   });
 
   it("continues with start_session when the transcript read rejects", async () => {
-    // Hydration is best-effort. A failed list call must NOT skip the
-    // resume — the SDK still has server-side context, the user just
-    // won't see the local transcript.
     vi.mocked(agentChatListMessagesAfter).mockRejectedValue(
       new Error("db locked"),
     );
     renderHeader();
     await lastSessionSelectorProps.current!.onSelect(makeRecord());
     expect(vi.mocked(agentChatStartSession)).toHaveBeenCalledTimes(1);
-    // No error toast — the warning is logged to console only.
     expect(vi.mocked(toast.error)).not.toHaveBeenCalled();
   });
 
@@ -253,9 +224,6 @@ describe("AgentChatPaneHeader — resume hydration", () => {
   });
 
   it("warns and bails when the picked record has no sdk_session_id", async () => {
-    // The dropdown filters these out at the SQL layer, but defend
-    // against drift: a row without an sdk_session_id can't be
-    // resumed, so we must NOT call list_messages or start_session.
     renderHeader();
     await lastSessionSelectorProps.current!.onSelect(
       makeRecord({ sdk_session_id: null }),
@@ -272,7 +240,6 @@ describe("AgentChatPaneHeader — resume hydration", () => {
       "claude",
       "thread-old",
     );
-    // Stop before start.
     const stopOrder =
       vi.mocked(agentChatStopSession).mock.invocationCallOrder[0];
     const startOrder =
@@ -281,8 +248,6 @@ describe("AgentChatPaneHeader — resume hydration", () => {
   });
 
   it("succeeds when stop_session rejects (stale dead session)", async () => {
-    // Common case: the user is resuming AFTER the prior session
-    // already crashed. The stop call rejects, we proceed anyway.
     vi.mocked(agentChatStopSession).mockRejectedValueOnce(
       new Error("session_not_found"),
     );

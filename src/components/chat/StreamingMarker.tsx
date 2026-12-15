@@ -9,21 +9,6 @@ import { useUIStore } from "@/stores/ui-store";
 
 import { toolIcon } from "./tool-visuals";
 
-/**
- * Tail "working" marker — the last row inside the scroller while a turn is
- * in flight and no other row shows live work (right after send, after the
- * agent's narration, while it waits on background tasks). Drawn as one
- * quiet Trace line so it reads like the work log it hands over to: an icon
- * and a softly sweeping label. Gating lives in `shouldShowThinkingIndicator`.
- *
- * It carries no clock: the turn's live header ("Working for …") is the
- * thread's one elapsed time.
- *
- * While the agent is waiting on background tasks, the line becomes a
- * button that opens the Subagents panel, which lists those same tasks
- * (subagents and background shell jobs). The line names the work, so it
- * links to it.
- */
 export function StreamingMarker({
   messages,
   workspaceId,
@@ -69,8 +54,6 @@ export function StreamingMarker({
   );
 }
 
-/** The "Waiting on N background tasks…" line as a link to the Subagents
- *  panel, with a quiet `View ›` cue like the agents row in the transcript. */
 function WaitingLine({
   waiting,
   workspaceId,
@@ -104,13 +87,6 @@ function WaitingLine({
   );
 }
 
-/** Status line derived from the transcript tail. Running tool → "Running
- *  <tool>…", streaming prose → "Writing…", anything else the agent is
- *  between steps → "Thinking…". A settled tail while background tasks
- *  (delegated subagents or background shell jobs) are still running is the
- *  agent waiting on them → "Waiting on N background tasks…". `waiting` is
- *  the number of background tasks being waited on, and non-zero only for a
- *  "Waiting on…" label. */
 export function deriveStreamingStatus(messages: ChatViewItem[]): {
   label: string;
   waiting: number;

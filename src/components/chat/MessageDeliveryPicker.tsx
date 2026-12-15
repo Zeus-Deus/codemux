@@ -32,8 +32,6 @@ export function MessageDeliveryPicker({
   supportsSteering: boolean;
   disabled?: boolean;
   onChange: (value: MessageDelivery) => void;
-  /** Narrow composer: keep only the delivery icon (label stays the
-   *  accessible name). */
   iconOnly?: boolean;
 }) {
   const [open, setOpen] = useState(false);

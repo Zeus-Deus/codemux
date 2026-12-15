@@ -28,11 +28,8 @@ const OMITTED_REASON: Record<NonNullable<TurnDiffFile["patch_omitted"]>, string>
   budget: "Not shown: this turn's diff is too large",
 };
 
-/** How often an open dialog asks again while the turn's end is captured. */
 const IN_PROGRESS_POLL_MS = 2000;
 
-/** What a patch with no hunks records: an empty file added or deleted, a
- *  rename, a copy, or a mode or type change. */
 function metadataOnlyReason(file: TurnDiffFile): string {
   switch (file.change) {
     case "added":
@@ -58,8 +55,6 @@ function fileLabel(file: TurnDiffFile): string {
   return file.old_path ? `${file.old_path} → ${file.path}` : file.path;
 }
 
-/** A file that changed but has no patch to show: its path, line counts and
- *  why the patch is missing, in the same frame as a `DiffView`. */
 function OmittedFile({ file, reason }: { file: TurnDiffFile; reason?: string }) {
   reason ??= file.patch_omitted ? OMITTED_REASON[file.patch_omitted] : "No textual changes";
   return (
@@ -126,7 +121,6 @@ export function TurnDiffDialog({
   threadId: string;
   turnId: string;
   workspaceId?: string | null;
-  /** Gets focus back when the dialog closes; it is not a Radix trigger. */
   returnFocusRef?: RefObject<HTMLElement | null>;
 }) {
   const [load, setLoad] = useState<Load>({ state: "loading" });
@@ -141,8 +135,6 @@ export function TurnDiffDialog({
         (diff) => {
           if (cancelled) return;
           setLoad({ state: "loaded", diff });
-          // A turn's end snapshot lands just after it settles, and a running
-          // turn finishes while the dialog is open: ask again until ready.
           if (diff?.status === "in_progress") retry = setTimeout(fetchDiff, IN_PROGRESS_POLL_MS);
         },
         (error: unknown) => {
@@ -184,8 +176,6 @@ export function TurnDiffDialog({
   } else {
     body = (
       <ChatFileLinkContext.Provider value={{ workspaceId, cwd: diff.repo_root }}>
-        {/* Inside the raised dialog a soft block takes the selected fill, which
-            stands off the dialog surface in every palette. */}
         <div className="flex flex-col gap-3 [--soft:var(--sel)]" data-testid="turn-diff-files">
           {diff.files.map((file) =>
             file.patch === null ? (
@@ -223,7 +213,6 @@ export function TurnDiffDialog({
         className="flex max-h-[calc(100dvh-4rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-3xl"
         data-testid="turn-diff-dialog"
         onCloseAutoFocus={(event) => {
-          // The opener may have been recycled out of the transcript since.
           const target = returnFocusRef?.current;
           if (target?.isConnected) {
             event.preventDefault();

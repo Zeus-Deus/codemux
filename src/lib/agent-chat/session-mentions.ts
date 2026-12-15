@@ -1,7 +1,5 @@
 import type { AgentChatSessionMention } from "@/tauri/commands";
 
-/** Human provider label with a graceful fallback for adapters added after the
- *  current frontend was built. */
 export function sessionProviderLabel(provider: string): string {
   switch (provider.toLowerCase()) {
     case "claude":
@@ -28,9 +26,6 @@ export function sessionMentionTitle(session: AgentChatSessionMention): string {
   return title || `Chat ${session.thread_id.slice(-6)}`;
 }
 
-/** Stable, compact and somewhat readable token. The title portion helps the
- *  draft make sense at a glance; the id suffix prevents same-title collisions
- *  and survives a later rename. */
 export function sessionMentionToken(session: AgentChatSessionMention): string {
   const slug = sessionMentionTitle(session)
     .normalize("NFKD")
@@ -50,9 +45,6 @@ export function compactSessionPreview(value: string, maxChars = 120): string {
   return `${compact.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
 }
 
-/** Remove a staged session's inline source token when its strip chip is
- *  dismissed. Prefer consuming one following plain space so prose around the
- *  chip remains naturally separated without normalising intentional layout. */
 export function removeSessionMentionToken(
   draft: string,
   mentionToken: string,

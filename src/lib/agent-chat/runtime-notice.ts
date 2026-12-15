@@ -1,56 +1,29 @@
-/**
- * Classifier that decides which `runtime_warning` events deserve a
- * user-facing inline transcript notice (a `RuntimeNoticeItem`) versus
- * staying console-only SDK debug noise.
- *
- * Kept pure + separately unit-tested: the reducer's `runtime_warning`
- * case calls this and only appends a row when it returns a non-null
- * message. Deliberately conservative — the vast majority of
- * `runtime_warning`s are SDK lifecycle chatter (`stream_event …`) that
- * must never spam the transcript.
- */
-
-/** Prefix the SDK uses for its enumerated assistant errors (rate_limit,
- *  overloaded, …). The remainder is a short human-readable reason. */
 const ASSISTANT_ERROR_PREFIX = "assistant error: ";
 
-/** The assistant error a usage-limit stop reports. */
 const RATE_LIMIT_REASON = "rate_limit";
 
 /** The assistant error a signed-out Claude CLI reports. */
 const SIGNED_OUT_WARNING = ASSISTANT_ERROR_PREFIX + "authentication_failed";
 
-/** The provider whose signed-out CLI a `runtime_warning` reports, if any.
- *  Only Claude's SDK names this error; other providers fail at session
- *  start, where the health banner already covers them. */
 export function signedOutProviderFromWarning(message: string): "claude" | null {
   return message === SIGNED_OUT_WARNING ? "claude" : null;
 }
 
-/** Contract prefix the Claude adapter stamps on the warning it emits when
- *  the sidecar couldn't resume a stale session and transparently rebuilt a
- *  fresh one. The remainder is the ready-to-render notice text. */
 const RESUME_FALLBACK_PREFIX = "resume-fallback: ";
 
-/** Codex could not apply a saved premium tier and selected Standard. */
 export const SERVICE_TIER_FALLBACK_PREFIX = "service-tier-fallback: ";
 
-/** Claude adapter: an idle chat was compacted on a plugin's request.
- *  Informational, not a warning. */
 export const IDLE_COMPACTION_PREFIX = "idle-compaction: ";
 
-/** Whether a notice row reports an idle compaction (rendered muted). */
 export function isIdleCompactionWarning(message: string): boolean {
   return message.startsWith(IDLE_COMPACTION_PREFIX);
 }
 
-/** Explicit restriction emitted by the pinned Hermes adapter on session start. */
 const HERMES_USAGE_LIMIT_RECOVERY_PREFIX = "hermes-usage-limit-recovery: ";
 
 /** A chat started without Codemux's collaboration tools (OpenCode 1). */
 const COLLABORATION_UNAVAILABLE_PREFIX = "collaboration-unavailable: ";
 
-/** Defensive nested access: `originalPayload.rate_limit_info.status`. */
 function readRateLimitStatus(originalPayload: unknown): string | null {
   if (!originalPayload || typeof originalPayload !== "object") return null;
   const info = (originalPayload as { rate_limit_info?: unknown })

@@ -1,14 +1,3 @@
-/**
- * Human-readable rendering of the backend's `SerializableProviderError`.
- *
- * Provider commands (`agent_chat_start_session`, `agent_chat_send_turn`,
- * …) reject with a JSON-encoded `SerializableProviderError` string
- * (`{"kind":"not_installed","provider":"claude","hint":"…"}`). Toasting
- * that raw JSON at the user was the old behavior; this module parses it
- * back into a readable sentence, falling back to the raw string for
- * anything unrecognized (feature-flag errors, plain-string rejections).
- */
-
 import type { AgentChatProviderKind } from "@/tauri/types";
 import { describeError } from "@/lib/describe-error";
 
@@ -37,9 +26,6 @@ interface WireProviderError {
   thread_id?: unknown;
 }
 
-/** A start-session claim the backend refused because another client got
- *  to the pane first. Carries the binding that won, so the losing client
- *  can adopt it instead of starting a rival session. */
 export interface PaneAlreadyBound {
   paneId: string;
   threadId: string;
@@ -57,19 +43,6 @@ function str(value: unknown): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;
 }
 
-/**
- * Recognise the backend's `pane_already_bound` rejection.
- *
- * Every client shares one backend and one app-state snapshot, so two of
- * them can mount the same freshly created pane and both try to start a
- * session on it. The backend claims the pane before spawning anything and
- * rejects the loser with
- * `{"kind":"pane_already_bound","pane_id":…,"thread_id":…,"provider":…}`.
- * That is not a failure the user needs to see: the winning binding is in
- * the error, and the loser simply adopts it. Returns null for anything
- * else (including unparseable input), so callers fall through to their
- * normal error handling.
- */
 export function parsePaneAlreadyBound(raw: unknown): PaneAlreadyBound | null {
   let wire: WireProviderError;
   try {
@@ -82,8 +55,6 @@ export function parsePaneAlreadyBound(raw: unknown): PaneAlreadyBound | null {
   if (wire.kind !== "pane_already_bound") return null;
   const paneId = str(wire.pane_id);
   const threadId = str(wire.thread_id);
-  // A claim rejection without the winning binding tells us nothing to
-  // adopt — let it surface as an ordinary error instead.
   if (!paneId || !threadId) return null;
   const provider = str(wire.provider);
   return {
@@ -96,12 +67,8 @@ export function parsePaneAlreadyBound(raw: unknown): PaneAlreadyBound | null {
   };
 }
 
-/** Prefix the backend uses when a pane claim targets a pane that no longer
- *  exists (`pane_not_found: <pane id>`). */
 const PANE_NOT_FOUND_PREFIX = "pane_not_found:";
 
-/** Whether Grok rejected a live model switch because the selected model uses
- * a different agent family and therefore needs a fresh ACP session. */
 export function grokModelChangeRequiresRestart(raw: unknown): boolean {
   const text = describeError(raw);
   if (text.includes(GROK_MODEL_RESTART_PREFIX)) return true;
@@ -119,16 +86,8 @@ export function grokModelChangeRequiresRestart(raw: unknown): boolean {
   }
 }
 
-/**
- * Best-effort: turn a rejected provider-command error into a sentence.
- * Never throws; unparseable input comes back verbatim (trimmed to a
- * string) so no information is lost.
- */
 export function formatProviderError(raw: unknown): string {
   const text = describeError(raw);
-  // `pane_not_found: <id>` is a bare string, not a wire error: the pane
-  // claim ran against a pane that had been closed. Nothing in the raw form
-  // means anything to the user, so translate it before the JSON parse.
   if (text.startsWith(PANE_NOT_FOUND_PREFIX)) {
     return "This chat pane was closed before the session could start.";
   }

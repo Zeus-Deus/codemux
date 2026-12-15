@@ -36,7 +36,6 @@ describe("provider enablement", () => {
     expect(isLastDefaultProvider("claude")).toBe(true);
     expect(setProviderEnabled("claude", false)).toBe(false);
     expect(isProviderEnabled("claude")).toBe(true);
-    // Hermes and custom agents can still be turned off freely.
     expect(setProviderEnabled("hermes", false)).toBe(true);
     expect(setProviderEnabled("acp", false)).toBe(true);
     expect(isLastDefaultProvider("hermes")).toBe(false);

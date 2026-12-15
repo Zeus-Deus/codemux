@@ -65,8 +65,6 @@ describe("resolveExistingFileTarget", () => {
   });
 
   it("falls back to the workspace root when the tool ran in a subdirectory", async () => {
-    // A command ran with workdir `<repo>/src-tauri`, so the chip resolved
-    // there, but the answer meant the repo-root file.
     const target = await resolveExistingFileTarget(
       meta("/repo/src-tauri/package.json", "/repo/package.json"),
       [],

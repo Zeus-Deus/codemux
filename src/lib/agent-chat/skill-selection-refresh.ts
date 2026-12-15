@@ -7,8 +7,6 @@ import { useSkillsStore } from "@/stores/skills-store";
 import { listSkills, type Skill } from "@/tauri/commands";
 import type { AgentChatProviderKind } from "@/tauri/types";
 
-/** Refresh a selected draft inventory after deferred worktree creation and
- * translate path-derived ids to the new checkout without name-first lookup. */
 export async function refreshSkillSelectionForCwd(
   selection: ResolvedSkillSelection,
   sourceSkills: Skill[],

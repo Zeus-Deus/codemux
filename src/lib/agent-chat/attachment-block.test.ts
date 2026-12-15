@@ -188,7 +188,6 @@ describe("buildFileResolvedContent", () => {
     const out = buildFileResolvedContent(info);
     expect(out).toContain("Preview (up to 50 lines) of 1800 total lines:");
     expect(out).toContain("```tsx");
-    // Only the first 50 preview lines should appear in the body.
     expect(out).toContain("// line 1\n");
     expect(out).toContain("// line 50");
     expect(out).not.toContain("// line 51");
@@ -310,11 +309,6 @@ describe("buildAttachmentBlock with folder kind (Step 8 Stage 3)", () => {
 });
 
 describe("Stage 2 sample — full applyAllPrefixes pipeline with file attachment", () => {
-  // Smoke-test the full pipeline shape so Stage 2 deliverable can
-  // quote what the agent actually receives without hand-rolling the
-  // composition. Run with `--nocapture` style: this test prints to
-  // stderr when DEBUG_STAGE2_SAMPLE=1 is set, otherwise it just
-  // asserts the structure invariants.
   it("renders a recognizable wrapped prompt for a small file pick", () => {
     const info: FileAttachmentInfo = {
       absolutePath: "/repo/src/components/chat/Composer.tsx",
@@ -345,8 +339,6 @@ describe("Stage 2 sample — full applyAllPrefixes pipeline with file attachment
       null,
       block,
     );
-    // Hard-asserted structural invariants — these are the contract
-    // every Stage 2 send must satisfy.
     expect(wrapped).toContain("Ultrathink");
     expect(wrapped).toContain("=== Attached context ===");
     expect(wrapped).toContain("## File: Composer.tsx");
@@ -393,7 +385,6 @@ describe("buildIssueResolvedContent", () => {
     expect(out).toContain("### Comments (1 total, showing first 1)");
     expect(out).toContain("**alice** (2026-01-02T00:00:00Z):");
     expect(out).toContain("agreed!");
-    // Only one comment shown total — no truncation footer.
     expect(out).not.toContain("more comment");
   });
 
@@ -483,7 +474,6 @@ describe("buildPrResolvedContent", () => {
     expect(out).toContain("### Diff (full)");
     expect(out).toContain("```diff");
     expect(out).toContain("diff --git a/x b/x");
-    // Name-only files-changed list must NOT appear when fullDiff=true.
     expect(out).not.toContain("### Files changed");
   });
 
@@ -583,10 +573,6 @@ describe("buildAttachmentBlock with session handoffs", () => {
 });
 
 describe("buildImageRefs (staged-image references)", () => {
-  // The wire shape `agent_chat_send_turn` expects post-fix: each entry is
-  // `{ path, media_type }` — a reference to the backend staging file the
-  // bytes were written to at attach time. The raw `number[]` payload path
-  // was deleted (it was the multi-minute first-send stall).
   function makeStagedImage(overrides: Partial<Attachment> = {}): Attachment {
     return {
       id: "img-1",
@@ -619,11 +605,7 @@ describe("buildImageRefs (staged-image references)", () => {
       resolvedImage: { mime: "image/jpeg", bytes: new Uint8Array([2]) },
       stagedImage: { path: "/staging/b.jpg", mediaType: "image/jpeg" },
     });
-    // No `stagedImage` → excluded from the refs. Send-gating is the
-    // caller's job (see unstagedImageAttachments) so a dropped image is
-    // never silently sent.
     const unstaged = makeStagedImage({ id: "u", stagedImage: undefined });
-    // Still loading: no resolvedImage yet.
     const loading: Attachment = {
       id: "loading",
       kind: "image",
@@ -664,10 +646,6 @@ describe("buildImageRefs (staged-image references)", () => {
 });
 
 describe("buildImageDisplaySources", () => {
-  // The display shape the user-message bubble renders:
-  // `{ src: data-URL, mediaType }`. Same resolved-image filter as
-  // `buildImageRefs`, but base64-encodes into a self-contained
-  // `data:` URL so the optimistic bubble shows thumbnails immediately.
   function makeImageAttachment(
     overrides: Partial<Attachment> = {},
   ): Attachment {
@@ -686,7 +664,6 @@ describe("buildImageDisplaySources", () => {
 
   it("builds a base64 data URL from the resolved bytes", () => {
     const out = buildImageDisplaySources([makeImageAttachment()]);
-    // btoa of bytes [1,2,3,4] is "AQIDBA==".
     expect(out).toEqual([
       { src: "data:image/png;base64,AQIDBA==", mediaType: "image/png" },
     ]);
@@ -725,16 +702,12 @@ describe("buildImageDisplaySources", () => {
   });
 
   it("encodes a large image without a call-stack overflow", () => {
-    // 256 KB — well past the ~64K single-call argument ceiling that a
-    // naive `String.fromCharCode(...bytes)` spread would blow. The
-    // chunked encoder must handle it.
     const big = new Uint8Array(256 * 1024);
     for (let i = 0; i < big.length; i++) big[i] = i % 256;
     const out = buildImageDisplaySources([
       makeImageAttachment({ resolvedImage: { mime: "image/png", bytes: big } }),
     ]);
     expect(out).toHaveLength(1);
-    // Round-trip a prefix to confirm the base64 is valid, not garbage.
     const b64 = out[0]!.src.split(",")[1]!;
     const decoded = atob(b64);
     expect(decoded.charCodeAt(0)).toBe(0);

@@ -103,12 +103,6 @@ function resetSkillsStore() {
   });
 }
 
-/**
- * A draft that opens with `/goal` runs something the moment it is sent,
- * and before this the composer painted it as ordinary prose. These
- * cover the two affordances that say otherwise: the chip above the
- * textarea and the accented token inside it.
- */
 describe("Composer · command execution affordance", () => {
   beforeEach(() => {
     resetSkillsStore();
@@ -128,9 +122,6 @@ describe("Composer · command execution affordance", () => {
   afterEach(() => cleanup());
 
   it("discovers commands for a slash-leading draft without the popup ever opening", async () => {
-    // The user's own report came from a pasted `/goal <url>` — no popup
-    // was opened, so the old popup-gated discovery never ran and the
-    // command stayed invisible right up to send.
     const { findByTestId } = renderComposer({
       draft: "/goal https://example.com/issues/370",
     });
@@ -148,8 +139,6 @@ describe("Composer · command execution affordance", () => {
 
     const token = await findByTestId("composer-command-token-goal");
     expect(token).toHaveTextContent("/goal");
-    // The mirror still renders every original character — it is the
-    // layer the transparent textarea's caret is positioned against.
     expect(getByTestId("composer-highlight-mirror")).toHaveTextContent(
       "/goal https://example.com/issues/370",
     );
@@ -185,10 +174,6 @@ describe("Composer · command execution affordance", () => {
   it.each(["claude", "codex", "cursor", "grok", "opencode"] as const)(
     "announces a skill run on the %s provider, not just Claude",
     async (provider) => {
-      // Skills are projected to every chat provider, so the affordance
-      // has to be provider-agnostic. Provider-native commands are a
-      // narrower story — only adapters with a discovery surface report
-      // any — but nothing here may be gated on the adapter.
       listSkillsMock.mockResolvedValue([
         makeSkill({ id: "rel", name: "codemux-release" }),
       ]);
@@ -207,10 +192,6 @@ describe("Composer · command execution affordance", () => {
   );
 
   it("keeps a provider command whose name only collides with qualified skill tokens", async () => {
-    // Two same-named skills are addressed by qualified tokens, so the
-    // bare name is offered by nobody. Reserving it for the skills would
-    // strand the provider's own command: no chip, no highlight, and a
-    // command that still runs on send.
     listSkillsMock.mockResolvedValue([
       makeSkill({ id: "a", name: "goal", provider: "claude", scope: "project" }),
       makeSkill({ id: "b", name: "goal", provider: "claude", scope: "user" }),
@@ -244,9 +225,6 @@ describe("Composer · command execution affordance", () => {
   });
 
   it("picks up a session-fed catalogue that was empty on the first read", async () => {
-    // A session-fed provider answers with nothing until its session has
-    // published. That first empty answer must not stick, or the real
-    // catalogue stays hidden for the rest of the app's lifetime.
     listChatSlashCommandsMock
       .mockResolvedValueOnce([])
       .mockResolvedValue([
@@ -262,7 +240,6 @@ describe("Composer · command execution affordance", () => {
     );
     expect(view.queryByTestId("composer-command-chip")).toBeNull();
 
-    // Leaving command context and coming back is what re-reads it.
     view.rerender(
       <TooltipProvider>
         <Composer {...baseProps()} provider="cursor" draft="" />
@@ -299,14 +276,10 @@ describe("Composer · command execution affordance", () => {
     );
     await view.findByTestId("composer-command-chip");
 
-    // Claude's catalogue comes from a probe that spawns a child process,
-    // so re-entering command context must not repeat it.
     expect(listChatSlashCommandsMock).toHaveBeenCalledTimes(1);
   });
 
   it("stays quiet for prose, an unknown token, and a pasted absolute path", async () => {
-    // Prime discovery first so these assertions can't pass merely
-    // because the registry hadn't arrived yet.
     const primed = renderComposer({ draft: "/goal ship it" });
     await primed.findByTestId("composer-command-chip");
     cleanup();

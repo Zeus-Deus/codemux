@@ -1,7 +1,5 @@
 import { useRef } from "react";
 
-/** A choice returns to writing. Escape still returns to the trigger, and
- * touch screens never raise the keyboard just for choosing a setting. */
 export function useDraftPickerFocus() {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const target = useRef<HTMLElement | null>(null);

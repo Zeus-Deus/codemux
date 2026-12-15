@@ -1,9 +1,3 @@
-// End-to-end test for the parse-then-prefix pipeline that AgentChatPane
-// and DraftChatSurface stitch together at send time. Each layer
-// (resolveSkillBodies + applyAllPrefixes) has its own focused unit
-// tests; this file pins the *combined* contract so a refactor in one
-// layer can't silently break the wire to the SDK.
-
 import { describe, expect, it } from "vitest";
 
 import type { Skill } from "@/tauri/commands";
@@ -36,9 +30,6 @@ const REGISTRY = [
   makeSkill("codemux-release", "RELEASE BODY"),
 ];
 
-/** Convenience: mirrors what AgentChatPane.handleSubmit and
- *  materializeAndSend do — parse text against the registry, then layer
- *  the bodies in via applyAllPrefixes. */
 function pipeline(text: string, mode: Parameters<typeof applyAllPrefixes>[1], effort: string | null) {
   const bodies = resolveSkillBodies(text, REGISTRY);
   return applyAllPrefixes(text, mode, effort, bodies);

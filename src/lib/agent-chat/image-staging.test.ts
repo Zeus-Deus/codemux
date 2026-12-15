@@ -72,7 +72,6 @@ describe("image-staging", () => {
     await awaitImageStaging(["b"]);
     expect(chip("b")?.stagedImage).toBeUndefined();
     expect(chip("b")?.metadata.error).toContain("disk full");
-    // Existing metadata (label) is preserved through the error patch.
     expect(chip("b")?.metadata.label).toBe("shot.png");
   });
 

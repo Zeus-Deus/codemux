@@ -158,7 +158,6 @@ describe("suggested tasks", () => {
     expect(conflict.text).toContain("Merged 1 branch into main.");
     expect(conflict.text).toContain("conflicts in src/a.ts");
     expect(conflict.text).toContain("aborted");
-    // Stopped by someone else's merge: what merged before stays reported.
     const stopped = mergeSummary({
       target_branch: "main",
       merged: [{ title: "A" }],
@@ -198,9 +197,7 @@ describe("suggested tasks", () => {
       model: "gpt-6",
       effort: null,
     });
-    // A provider the backend can't run is ignored.
     expect(defaultFollowUpRun({ ...base, task: task("cursor") }).provider).toBe("claude");
-    // A chat on a provider follow-ups can't use falls back to the first allowed one.
     expect(
       defaultFollowUpRun({ ...base, chatProvider: "cursor" as never, task: task(null) }),
     ).toEqual({ provider: "claude", model: "claude-default", effort: null });

@@ -5,12 +5,9 @@ import type {
 } from "@/lib/agent-chat/types";
 import { readChatImage } from "@/tauri/commands";
 
-/** The prompt a turn revert removes, captured so it can go back into the
- *  composer for editing. */
 export interface RevertedPrompt {
   text: string;
   images: File[];
-  /** Attached images that could not be read back. */
   missingImages: number;
 }
 
@@ -58,10 +55,6 @@ async function imageFile(image: UserMessageImage, index: number): Promise<File> 
   return new File([bytes], name, { type });
 }
 
-/**
- * Read the message's text and image bytes. Runs before the revert, because
- * the revert deletes the image files only the removed turns referenced.
- */
 export async function captureRevertedPrompt(
   message: UserMessageItem,
 ): Promise<RevertedPrompt> {
@@ -78,7 +71,6 @@ export async function captureRevertedPrompt(
   };
 }
 
-/** Put the reverted prompt ahead of anything already typed. */
 export function mergeRevertedDraft(prompt: string, current: string): string {
   if (!prompt) return current;
   return current.trim().length > 0 ? `${prompt}\n${current}` : prompt;

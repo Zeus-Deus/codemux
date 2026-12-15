@@ -162,7 +162,6 @@ describe("bootstrap link handling", () => {
   it("scrolls #fragment links in place and forwards only http(s) links", async () => {
     const page = buildHtmlRenderDocument("<p>x</p>", htmlRenderTheme(BUILT_IN_THEMES[0]!, FONTS));
     const script = /<script>([\s\S]*?)<\/script>/.exec(page)![1]!;
-    // jsdom is the top window here, so the page's posts land on this window.
     new Function(script)();
     const posted: unknown[] = [];
     const onMessage = (event: MessageEvent) => {
@@ -183,7 +182,6 @@ describe("bootstrap link handling", () => {
 
     expect(click("frag")).toBe(true);
     expect(target.scrollIntoView).toHaveBeenCalledOnce();
-    // A fragment that is not valid percent-encoding is matched as written.
     const percent = document.getElementById("100%")!;
     percent.scrollIntoView = vi.fn();
     expect(click("bad")).toBe(true);

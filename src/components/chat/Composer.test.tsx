@@ -34,8 +34,6 @@ const listSessionMentionsMock =
   agentChatListSessionMentions as unknown as ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
-  // Reset the shared provider-commands cache + IPC mock so each test
-  // starts from a clean, empty-resolving COMMANDS group.
   useProviderCommandsStore.getState().invalidate();
   listChatSlashCommandsMock.mockReset();
   listChatSlashCommandsMock.mockResolvedValue([]);
@@ -254,8 +252,6 @@ describe("Composer", () => {
         showStopButton: false,
       });
       expect(container.querySelector('button[aria-label="Stop"]')).toBeNull();
-      // The Send button remains visible but disabled, so the draft
-      // composer still reads as 'working…' to the user.
       const send = container.querySelector(
         'button[aria-label="Send"]',
       ) as HTMLButtonElement | null;
@@ -265,7 +261,6 @@ describe("Composer", () => {
 
     it("renders the Stop button while streaming by default, naming the stop key in its tooltip", () => {
       const { container } = renderComposer({ streaming: true });
-      // Focus opens the app tooltip at once; hover would wait out its delay.
       fireEvent.focus(container.querySelector('button[aria-label="Stop"]')!);
       expect(screen.getByRole("tooltip")).toHaveTextContent("Stop (Esc)");
     });
@@ -303,7 +298,6 @@ describe("Composer", () => {
     it("yields Escape to anything that claimed it first", () => {
       vi.useFakeTimers();
       const onStop = vi.fn();
-      // Stands in for the composer strip or the subagent drill-in closing.
       const claim = (e: KeyboardEvent) => e.preventDefault();
       window.addEventListener("keydown", claim);
       try {
@@ -335,9 +329,7 @@ describe("Composer", () => {
         zone1Override: <button aria-label="custom-picker">Pick a project</button>,
         cwd: "/home/user/projects/foo",
       });
-      // Default cwd label hidden.
       expect(queryByText("/home/user/projects/foo")).toBeNull();
-      // Override rendered in the Zone 1 slot.
       expect(
         container.querySelector('button[aria-label="custom-picker"]'),
       ).not.toBeNull();
@@ -357,8 +349,6 @@ describe("Composer", () => {
         zone1Override: null,
         cwd: "/home/user/projects/foo",
       });
-      // `null` suppresses the default cwd label — a running chat keeps
-      // its scope in the Context Row below the composer instead.
       expect(queryByText("/home/user/projects/foo")).toBeNull();
     });
   });
@@ -369,7 +359,6 @@ describe("Composer", () => {
         belowComposerSlot: <div>scope row here</div>,
       });
       expect(getByText("scope row here")).toBeInTheDocument();
-      // Below the composer-wrapper card in DOM order, not above it.
       const wrapper = container.querySelector(
         '[data-testid="composer-wrapper"]',
       )!;
@@ -390,11 +379,6 @@ describe("Composer", () => {
   });
 
   describe("staged attachment chip strip (Step 8 Stage 1 — image-only post-2.1)", () => {
-    // Stage 2.1 moved file/folder chips inside the textarea (rendered
-    // by the mirror overlay). The above-textarea strip is now
-    // reserved for image attachments, which can't live inline as
-    // text. These tests use image kind so the strip mechanism stays
-    // covered for Stage 6.
     function makeImageAttachment(overrides: Partial<Attachment> = {}): Attachment {
       return {
         id: "img-1",
@@ -432,9 +416,6 @@ describe("Composer", () => {
       expect(getByTestId("composer-attachment-strip")).toBeInTheDocument();
       expect(getByText("a.png")).toBeInTheDocument();
       expect(getByText("b.png")).toBeInTheDocument();
-      // The mirror shows a file inline only when the matching
-      // `@<basename>` token is in the textarea — empty draft means no
-      // chip anywhere.
       expect(queryByText("Composer.tsx")).toBeNull();
     });
 
@@ -451,8 +432,6 @@ describe("Composer", () => {
   });
 
   describe("mode tab on the card's top edge", () => {
-    // The active mode is a tab attached to the top edge of the composer
-    // frame, not a chip in the attachment strip.
     it("renders a Plan tab above the card, outside the attachment strip", () => {
       const { getByTestId, getByRole, queryByTestId } = renderComposer({
         mode: "plan",
@@ -523,14 +502,8 @@ describe("Composer", () => {
   });
 
   describe("inline attachment chip in the mirror (Step 8 Stage 2.1)", () => {
-    // The mirror overlay paints a chip-style background on
-    // `@<basename>` tokens whose basename matches a staged
-    // file/folder attachment. Verifies the token is recognised and
-    // the chip's loading/error state classes apply.
     it("does not paint a chip when the token has no matching attachment", () => {
       const { container } = renderComposer({ draft: "@unknown.ts" });
-      // A bare `@unknown.ts` with no slice match falls through as
-      // plain prose — no chip span.
       expect(
         container.querySelector('[data-testid^="composer-attachment-token-"]'),
       ).toBeNull();
@@ -571,9 +544,6 @@ describe("Composer", () => {
   });
 
   describe("post-materialize picker visibility (Stage C Effort-lock fix)", () => {
-    // A capability payload mimicking what `provider-capabilities-store`
-    // returns for Claude Opus 4.7 after Rust hydration — the draft
-    // materialize flow seeds this onto the slice.
     const fullActiveModel: ChatModelInfo = {
       id: "claude-opus-4-7",
       label: "Claude Opus 4.7",
@@ -581,10 +551,6 @@ describe("Composer", () => {
       effort_levels: ["low", "medium", "high", "xhigh", "max"],
       default_effort: "xhigh",
       prompt_injected_effort_levels: ["ultrathink"],
-      // Highest-is-default rule: 1M is flagged default in
-      // production. With always-render the picker shows up either
-      // way, so the test below deliberately exercises a non-default
-      // selection to keep assertions discriminating.
       context_window_options: [
         { value: "200k", label: "200k", is_default: false },
         { value: "1m", label: "1M", is_default: true },
@@ -614,10 +580,6 @@ describe("Composer", () => {
       const buttons = Array.from(
         container.querySelectorAll<HTMLButtonElement>("button"),
       );
-      // ReasoningPicker's trigger shows the combined "Effort · Context"
-      // label ("Extra High · 1M" here — contextWindow falls back to
-      // the model's is_default via Option C). Presence of that text is
-      // proof the picker rendered rather than returning null.
       const reasoningTrigger = buttons.find((b) =>
         b.textContent?.includes("Extra High"),
       );
@@ -626,9 +588,6 @@ describe("Composer", () => {
     });
 
     it("renders the context-window label in the ReasoningPicker pill, even on the default", () => {
-      // Always-render rule (Stage C follow-up): the pill shows up
-      // whether the user is on the default (1M) or on a non-default
-      // option. Verify both.
       const onDefault = renderComposer({
         model: "claude-opus-4-7",
         contextWindow: "1m",
@@ -649,7 +608,6 @@ describe("Composer", () => {
         model: null,
         activeModel: null,
       });
-      // Neither "Extra High" nor "200k" should appear anywhere.
       expect(container.textContent).not.toContain("Extra High");
       expect(container.textContent).not.toContain("200k");
     });
@@ -676,8 +634,6 @@ describe("Composer", () => {
       ).toBeInTheDocument();
       starting.unmount();
 
-      // Parked on the runtime-intent gate: nothing is starting, and the
-      // first keystroke is what starts it, so invite input instead.
       const gated = renderComposer({
         mode: "default",
         sessionReady: false,
@@ -689,17 +645,9 @@ describe("Composer", () => {
       ).toBeInTheDocument();
     });
 
-    // Stage 8 replaces the auto-activate-on-typing flow with a popup.
-    // See the "Stage 8 — slash command popup" describe block below.
   });
 
   describe("Stage 8 — slash command popup", () => {
-    /**
-     * Helper: simulate the user typing into the textarea. Sets the
-     * native value and fires an `input` event so React's controlled-
-     * input handlers run, plus updates `selectionStart` so the
-     * cursor-aware slash detection can find the slash.
-     */
     function type(textarea: HTMLTextAreaElement, value: string, cursor?: number) {
       const setter = Object.getOwnPropertyDescriptor(
         window.HTMLTextAreaElement.prototype,
@@ -802,8 +750,6 @@ describe("Composer", () => {
       expect(queryByTestId("slash-command-popup")).toBeNull();
     });
 
-    // The composer asks the parent to drop the typed `/pl`; text before the
-    // slash is preserved verbatim.
     it.each(["", "hello "])("Enter on a highlighted item activates the mode and strips only the slash text (prefix=%j)", (prefix) => {
       const onDraftChange = vi.fn();
       const onModeActivate = vi.fn();
@@ -815,7 +761,6 @@ describe("Composer", () => {
       });
       const textarea = getTextarea(container);
       type(textarea, `${prefix}/pl`);
-      // After filter, only Plan is visible — auto-highlighted.
       fireEvent.keyDown(textarea, { key: "Enter" });
       expect(onModeActivate).toHaveBeenCalledWith("plan");
       expect(onDraftChange).toHaveBeenLastCalledWith(prefix);
@@ -832,14 +777,10 @@ describe("Composer", () => {
       const textarea = getTextarea(container);
       type(textarea, "/");
       expect(queryByTestId("slash-command-popup")).not.toBeNull();
-      // The slash made it through to the parent — typing always reports
-      // the literal value; the popup is purely a UI layer.
       expect(onDraftChange).toHaveBeenCalledWith("/");
 
       fireEvent.keyDown(textarea, { key: "Escape" });
       expect(queryByTestId("slash-command-popup")).toBeNull();
-      // No mode activation happened, so the user's `/` survives in
-      // whatever state the parent decides to render.
       expect(onModeActivate).not.toHaveBeenCalled();
     });
 
@@ -900,11 +841,6 @@ describe("Composer", () => {
       expect(queryByTestId("slash-item-mode:debug")).not.toBeNull();
     });
 
-    /**
-     * Regression for the user-reported bug where the popup auto-closed
-     * once the user typed past the slash. Mirrors a real-world typing
-     * pattern: each character arrives in its own input event.
-     */
     it("popup stays open through incremental typing of '/', '/p', '/pl'", () => {
       const { container, queryByTestId } = renderComposer({ mode: "default" });
       const textarea = getTextarea(container);
@@ -912,7 +848,6 @@ describe("Composer", () => {
       expect(queryByTestId("slash-command-popup")).not.toBeNull();
       type(textarea, "/p");
       expect(queryByTestId("slash-command-popup")).not.toBeNull();
-      // After "/p" the filter narrows to Plan only.
       expect(queryByTestId("slash-item-mode:plan")).not.toBeNull();
       expect(queryByTestId("slash-item-mode:ask")).toBeNull();
       type(textarea, "/pl");
@@ -928,8 +863,6 @@ describe("Composer", () => {
       });
       const textarea = getTextarea(container);
       type(textarea, "/zzz");
-      // Popup stays mounted to surface "No commands match" instead of
-      // silently disappearing.
       expect(queryByTestId("slash-command-popup")).not.toBeNull();
       expect(getByText(/No commands match/i)).toBeInTheDocument();
       expect(queryByTestId("slash-item-mode:plan")).toBeNull();
@@ -945,9 +878,6 @@ describe("Composer", () => {
         onModeActivate,
       });
       const textarea = getTextarea(container);
-      // Simulate the user being parked at "/zzz" with the empty-state
-      // popup visible. Pressing Enter should *send* the message —
-      // there's no item to activate.
       type(textarea, "/zzz");
       await waitFor(() => expect(listChatSlashCommandsMock).toHaveBeenCalled());
       await waitFor(() => expect(useProviderCommandsStore.getState().entries["claude\n/home/user"]?.loading).toBe(false));
@@ -963,8 +893,6 @@ describe("Composer", () => {
         argumentHint: "<condition>",
       };
 
-      /** Keeps the draft in state so accepted rows feed back into the
-       *  textarea the way the real parent does. */
       function renderWithDraft(props: Partial<ComposerProps> = {}) {
         const onDraftChange = vi.fn();
         function Harness() {
@@ -1093,7 +1021,6 @@ describe("Composer", () => {
         });
         const textarea = await openGoal(container);
 
-        // Accepting /goal inserts the command but opens nothing.
         fireEvent.keyDown(textarea, { key: "Enter" });
         expect(onDraftChange).toHaveBeenLastCalledWith("/goal ");
         expect(onSubmit).not.toHaveBeenCalled();
@@ -1346,7 +1273,6 @@ describe("Composer", () => {
     });
 
     it.each([
-      // A live turn owns the composer.
       ["streaming", { interrupted: true, streaming: true, onContinueRun: vi.fn() }],
       ["the send RPC is in flight", { interrupted: true, sending: true, onContinueRun: vi.fn() }],
       ["no onContinueRun handler is wired", { interrupted: true }],
@@ -1357,9 +1283,6 @@ describe("Composer", () => {
     });
 
     it("mounts the attachment strip when the chip is its only occupant", () => {
-      // Default mode + no staged attachments would normally hide the whole
-      // strip — the chip alone must be enough to mount it, and nothing
-      // else (no attachment chips) should render inside.
       const { getByTestId } = renderComposer({
         interrupted: true,
         onContinueRun: vi.fn(),
@@ -1369,7 +1292,6 @@ describe("Composer", () => {
       const strip = getByTestId("composer-attachment-strip");
       const chip = getByTestId(CHIP);
       expect(strip).toContainElement(chip);
-      // The chip is the strip's sole child.
       expect(strip.children).toHaveLength(1);
       expect(strip.firstElementChild).toBe(chip);
     });

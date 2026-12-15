@@ -5,8 +5,6 @@ import userEvent from "@testing-library/user-event";
 
 import type { WorkspaceSnapshot } from "@/tauri/types";
 
-// ── App-store mock — keep the real grouping helper, stub the store hooks
-// against a test-controlled workspace list. ──
 let currentWorkspaces: WorkspaceSnapshot[] = [];
 
 function makeWs(overrides: Partial<WorkspaceSnapshot>): WorkspaceSnapshot {
@@ -81,8 +79,6 @@ import {
 } from "@/stores/sidebar-inbox-store";
 import { SETTLED_COLLAPSED_COUNT } from "./project-scope-list";
 
-/** Seed the persisted sidebar-inbox blob the picker loads on mount. Keyed so
- *  the per-project avatar reads (same command, different keys) still get null. */
 function seedInbox(opts: {
   settled?: SettledEntry[];
   snoozed?: SnoozeEntry[];
@@ -99,10 +95,6 @@ function seedInbox(opts: {
   );
 }
 
-/** Project roots listed in the open project picker, in DOM order. Reads the
- *  row's `data-project-path` rather than its text, which is prefixed by the
- *  avatar's initial glyph. Excludes the pinned Home row and the "Show N more"
- *  affordance, neither of which carries the attribute. */
 function listedProjects(): string[] {
   return Array.from(
     document.querySelectorAll<HTMLElement>("[data-project-path]"),
@@ -111,8 +103,6 @@ function listedProjects(): string[] {
 
 afterEach(() => cleanup());
 
-/** Renders the picker the way the draft toolbar does: the trigger is
- *  the targeted project's name ("foo"). */
 function renderPopover(overrides: Partial<ProjectScopePopoverProps> = {}) {
   const onChangeTarget = vi.fn();
   const props: ProjectScopePopoverProps = {
@@ -206,7 +196,6 @@ describe("ProjectScopePopover", () => {
   });
 
   describe("focus", () => {
-    /** The picker inside a landing that also holds the composer. */
     function renderInLanding() {
       const onChangeTarget = vi.fn();
       render(
@@ -253,7 +242,6 @@ describe("ProjectScopePopover", () => {
   });
 
   describe("type-to-filter", () => {
-    /** Three sibling projects, so a query has something to narrow. */
     function seedProjects() {
       currentWorkspaces = [
         makeWs({
@@ -286,10 +274,6 @@ describe("ProjectScopePopover", () => {
       seedProjects();
       const { user, input } = await openPicker();
       await waitFor(() => expect(input).toHaveFocus());
-      // Deliberately NO click: keystrokes go wherever focus already is.
-      // The popover's open-autofocus must land on the input itself — cmdk's
-      // root only handles navigation keys, so if focus sat anywhere else
-      // these printable keystrokes would go nowhere.
       await user.keyboard("codemux");
       expect(input).toHaveValue("codemux");
       await waitFor(() => expect(screen.queryByText("bar")).toBeNull());
@@ -334,17 +318,12 @@ describe("ProjectScopePopover", () => {
         }),
       ];
       const { user } = await openPicker();
-      // "ve" is a subsequence of `/home/user/dev/…` — name-only
-      // matching is what keeps that row out.
       await user.keyboard("ve");
       await waitFor(() => expect(screen.getByText("vexis")).toBeInTheDocument());
       expect(screen.queryByText("bar")).toBeNull();
     });
 
     it("does not let a query grazing the shared path prefix match every row", async () => {
-      // Every row's path starts with "/projects/" — because a slash-less
-      // query matches display names only, typing the shared prefix must
-      // match NOTHING rather than everything at the same score.
       seedProjects();
       const { user } = await openPicker();
       await user.keyboard("projects");
@@ -402,10 +381,6 @@ describe("ProjectScopePopover", () => {
     });
   });
 
-  // The picker lists every project that has a live workspace, which on a
-  // long-lived install is a lot of projects — settling a workspace parks its
-  // sidebar card but closes nothing, so it stays a valid "Run in" target
-  // forever. These cover the sectioning that keeps that list legible.
   describe("Active / Settled sections", () => {
     function projectWs(name: string, id?: string) {
       return makeWs({
@@ -435,8 +410,6 @@ describe("ProjectScopePopover", () => {
       seedInbox({ settled: [{ id: "ws-bar", at: 1_000 }] });
       await openPicker();
       await waitFor(() => expect(screen.getByText("Active")).toBeInTheDocument());
-      // The heading says the part a bare "Settled" label would leave the user
-      // guessing about — these projects are parked, not closed.
       expect(screen.getByText(/still open/)).toBeInTheDocument();
       expect(screen.getByText("bar")).toBeInTheDocument();
     });
@@ -459,8 +432,6 @@ describe("ProjectScopePopover", () => {
         snoozed: [{ id: "ws-napping", at: 1_000, until: 999_999_999 }],
       });
       await openPicker();
-      // The fully-snoozed project must not read as Active: it lands in the
-      // parked section alongside settled projects.
       await waitFor(() => expect(screen.getByText("Active")).toBeInTheDocument());
       expect(screen.getByText(/still open/)).toBeInTheDocument();
       expect(screen.getByText("napping")).toBeInTheDocument();
@@ -505,7 +476,6 @@ describe("ProjectScopePopover", () => {
       const showMore = await screen.findByText(
         `Show ${settledCount - SETTLED_COLLAPSED_COUNT} more`,
       );
-      // foo (active) + the collapsed settled head.
       expect(listedProjects()).toHaveLength(1 + SETTLED_COLLAPSED_COUNT);
       await user.click(showMore);
       await waitFor(() =>
@@ -515,7 +485,6 @@ describe("ProjectScopePopover", () => {
 
     it("never hides the targeted project in the collapsed settled tail", async () => {
       const settledCount = SETTLED_COLLAPSED_COUNT + 3;
-      // Newest-settled first, so "foo" (settled longest ago) lands last.
       currentWorkspaces = [
         projectWs("foo"),
         ...Array.from({ length: settledCount }, (_, i) => projectWs(`old${i}`)),
@@ -547,8 +516,6 @@ describe("ProjectScopePopover", () => {
         })),
       });
       const user = await openPicker();
-      // Settled sorts newest-settled first, so the EARLIEST-settled project
-      // (old0) is the one that falls into the hidden tail.
       const buried = "old0";
       await waitFor(() =>
         expect(listedProjects()).not.toContain(`/projects/${buried}`),
@@ -557,8 +524,6 @@ describe("ProjectScopePopover", () => {
       await waitFor(() =>
         expect(listedProjects()).toEqual([`/projects/${buried}`]),
       );
-      // The "Show N more" affordance must not leak into search results —
-      // a non-empty query reveals the whole section instead.
       expect(screen.queryByText(/Show \d+ more/)).toBeNull();
     });
 
@@ -595,8 +560,6 @@ describe("ProjectScopePopover", () => {
             .mock.calls.map(([key]) => key)
             .filter((key) => key.startsWith("project.color:")),
         );
-      // Only the active row + the collapsed settled head — the buried tail
-      // costs nothing until it is revealed.
       expect(avatarKeys().size).toBe(1 + SETTLED_COLLAPSED_COUNT);
       expect(avatarKeys()).not.toContain(
         `project.color:/projects/old${settledCount - 1 - SETTLED_COLLAPSED_COUNT}`,

@@ -86,55 +86,28 @@ import {
  * `proseClasses` — no CSS file edit needed.
  */
 
-// Per-element override utilities. Each tunes one concern; the chain
-// is flat on purpose so future tweaks touch exactly one group.
 const proseClasses = [
-  // Base prose stack, scaled down for chat density. `dark:prose-invert`
-  // now tracks the *palette's* scheme, not a pinned root class: `applyTheme`
-  // toggles `.dark` from the theme's canvas, so a light theme drops the
-  // inversion and gets the plugin's light neutral ramp. Everything the chat
-  // actually renders is pinned to a token below regardless, so the ramp only
-  // shows through as the inherited body colour.
   "prose prose-sm dark:prose-invert max-w-none",
-  // Color tokens — map prose's neutral slots to shadcn tokens so
-  // dark/light themes track the rest of the app.
   "prose-headings:text-foreground",
   "prose-p:text-foreground",
   "prose-li:text-foreground",
   "prose-strong:text-foreground",
   "prose-blockquote:text-muted-foreground prose-blockquote:border-line-strong",
   "prose-hr:border-line",
-  // Links — neutral underline, not the default "prose-invert red"
-  // accent. Matches codemux-chat-ui skill.
   "prose-a:text-foreground prose-a:underline prose-a:underline-offset-2 prose-a:decoration-muted-foreground/60 hover:prose-a:decoration-foreground",
-  // Rhythm — tighter margins than article defaults so plan bullets
-  // don't feel like a doc page.
   "prose-p:my-2 prose-p:leading-relaxed",
   "prose-headings:mt-4 prose-headings:mb-2 prose-headings:leading-snug",
   "prose-h1:text-[1.05em] prose-h2:text-[1.05em] prose-h3:text-body-lg prose-h4:text-body-lg",
   "prose-ul:my-2 prose-ol:my-2",
   "prose-li:my-0.5 prose-li:leading-relaxed",
-  // List markers — padding-left keeps markers inside the list box
-  // (inside any parent card border even for `10.` / `100.` widths)
-  // and muted-foreground tones them down.
   "prose-ul:pl-6 prose-ol:pl-6",
   "marker:text-muted-foreground",
-  // Inline code — the typography plugin wraps inline code in literal
-  // backticks and bolds it; strip both. The pill itself (muted fill,
-  // border, padding) is streamdown's `inline-code` element, styled in
-  // `globals.css` — don't restate it here or the two stack.
   "prose-code:before:content-none prose-code:after:content-none prose-code:font-normal",
-  // Fenced code blocks — neutralize the typography plugin's `pre`
-  // defaults (dark slab, padding, radius). ChatCodeBlock provides the real
-  // surface; see `.chat-markdown` in `globals.css`.
   "prose-pre:m-0 prose-pre:p-0 prose-pre:bg-transparent prose-pre:text-inherit prose-pre:rounded-none prose-pre:border-0 prose-pre:leading-snug",
-  // Tables — plugin-default spacing is loose; pull in for chat.
   "prose-table:my-3 prose-table:text-[0.9em]",
   "prose-th:px-3 prose-th:py-1.5 prose-th:bg-soft prose-th:font-semibold prose-th:text-foreground prose-th:border prose-th:border-line",
   "prose-td:px-3 prose-td:py-1.5 prose-td:align-top prose-td:text-foreground prose-td:border prose-td:border-line",
-  // Blockquote — neutral left rule, no italic accent.
   "prose-blockquote:not-italic prose-blockquote:font-normal prose-blockquote:border-l-2 prose-blockquote:pl-3 prose-blockquote:my-2",
-  // Break long tokens (URLs, identifiers) rather than overflowing.
   "[&_*]:break-words",
 ].join(" ");
 
@@ -155,8 +128,6 @@ const controls = {
 // GFM is likewise upstream's; math/KaTeX stays out.
 const remarkPlugins = [defaultRemarkPlugins.gfm, defaultRemarkPlugins.codeMeta];
 
-// An image used as a link label must not create a second interactive target
-// inside the outer link. The parent link owns the click destination.
 const InsideMarkdownLink = createContext(false);
 
 function MarkdownAnchor(props: ComponentProps<typeof ChatMarkdownLink>) {
@@ -175,25 +146,11 @@ function LocalImageElement(props: Record<string, unknown> & { children?: ReactNo
   return <MarkdownLocalImage {...props} />;
 }
 
-// The fenced/inline code shells plus the custom element `rehypeRichExternalLinks`
-// emits for decorated links. Code blocks never grow favicons (a fence's contents
-// are never parsed as links), so the two override sets are disjoint — they just
-// have to travel in one module-level object, because Streamdown keys its
-// processor cache on the identity of this map.
 function FileLinkElement({ sourceHref, ...props }: Record<string, unknown>) {
   const { cwd, workspaceCwd } = useChatFileLinkContext();
   const href = String(sourceHref ?? "");
   const meta = resolveChatFileLink(href, cwd, { workspaceCwd });
-  // A common agent pattern is [`path/to/file.ts:42`](path/to/file.ts:42).
-  // Streamdown has already rendered that label through our inline-code
-  // override by the time the transformed link reaches this component. Keep
-  // only its text so the explicit source link owns the single interactive
-  // element instead of producing an invalid button-inside-button tree.
   const label = plainText(props.children as ReactNode) || meta?.displayPath;
-  // Nothing to open (no workspace root, or the path escapes it): hand the
-  // anchor back to `ChatMarkdownLink`, which renders every non-web
-  // destination inert while still surfacing it on hover. A chip that cannot
-  // resolve must not look clickable, but the reader still deserves the path.
   if (!meta) return (
     <InsideMarkdownLink.Provider value={true}>
       <ChatMarkdownLink {...props} href={href} />
@@ -211,9 +168,6 @@ function InlineSourceReference({
   void _node;
   const { cwd, workspaceCwd } = useChatFileLinkContext();
   const text = plainText(children);
-  // Inline code is prose, not markup: only a whitespace-free token can be a
-  // source reference, so `cat src/foo.ts` stays a code span instead of
-  // becoming a chip that resolves to `<root>/cat src/foo.ts`.
   const meta = resolveChatFileLink(text, cwd, {
     allowSpaces: false,
     workspaceCwd,
@@ -239,9 +193,6 @@ const markdownComponents: Components = {
   ...CHAT_MARKDOWN_COMPONENTS,
   inlineCode: InlineSourceReference,
   a: MarkdownAnchor,
-  // Local filesystem images have already become `chat-local-image` nodes.
-  // Leave every other image as a confirmed link so message text cannot
-  // trigger a request to an arbitrary remote host just by being displayed.
   img: ImageReference,
   [CHAT_LINK_FAVICON_TAG]: MarkdownLinkFavicon,
   [CHAT_LOCAL_IMAGE_TAG]: LocalImageElement,
@@ -256,8 +207,6 @@ function ImageReference(props: ComponentProps<"img"> | (Record<string, unknown> 
   return <ChatMarkdownLink href={href}>{label}</ChatMarkdownLink>;
 }
 
-// Keep links explicit and images textual; skip both favicon decoration and
-// local-image/file upgrades so snapshot prose never consults current resources.
 const passiveMarkdownComponents: Components = {
   ...CHAT_MARKDOWN_COMPONENTS,
   a: MarkdownAnchor,
@@ -285,13 +234,6 @@ const rehypePlugins = [
   rehypeSelectionSafeText,
 ];
 
-/**
- * `streaming` marks markdown that is still arriving token by token. Newly
- * arrived words fade in while it is set (see `streamFade`). Link favicons care
- * too: a bare URL is autolinked on every frame as it types out, so decorating
- * an in-flight message would request icons for hostname prefixes that never
- * resolve (see `MarkdownLinkFavicon`).
- */
 export function ChatMarkdown({
   children,
   streaming = false,
@@ -307,7 +249,6 @@ export function ChatMarkdown({
   cwd?: string | null;
   workspaceCwd?: string | null;
   referencePaths?: readonly string[];
-  /** Kept copies of the local images this text links to. */
   retainedImages?: readonly RetainedReplyImage[];
 }) {
   const passive = useChatMarkdownPassive();
@@ -316,10 +257,6 @@ export function ChatMarkdown({
   const wrap = useSettingsStore(selectChatCodeWrap);
   const reduceMotion = useReducedMotionConfig();
   const inheritedFileContext = useChatFileLinkContext();
-  // Absolute paths the message itself names are fallback candidates too:
-  // "`/tmp/shots/a.png`, plus `b.gif` in the same folder" must open b.gif.
-  // Only read once the text settles, so a streaming delta does not rebuild
-  // the list (and re-render every chip) on each frame.
   const messagePaths = useMemo(
     () => (streaming ? null : textReferencePaths(children)),
     [children, streaming],
@@ -330,8 +267,6 @@ export function ChatMarkdown({
       workspaceId: workspaceId ?? inheritedFileContext.workspaceId,
       cwd: cwd ?? inheritedFileContext.cwd,
       workspaceCwd: workspaceCwd ?? inheritedFileContext.workspaceCwd,
-      // Message paths last: resolution walks newest-first, and the prose
-      // is the most direct statement of where its files live.
       referencePaths: messagePaths?.length
         ? [...(baseReferencePaths ?? []), ...messagePaths]
         : baseReferencePaths,

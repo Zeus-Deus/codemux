@@ -75,7 +75,6 @@ describe("delegation occupant", () => {
     expect(row).toHaveTextContent("2m 14s");
     expect(within(row).getByRole("button", {name: "Open subagent Add slugify helper"})).toHaveTextContent("Add slugify helper");
     expect(within(row).getByTestId("composer-strip-delegation-stop")).toHaveTextContent("Stop");
-    // The subagent is at work; nothing waits on the person.
     expect(row.querySelector('[data-status-kind="working"]')).not.toBeNull();
     expect(row.querySelector('[data-status-kind="needs-you"]')).toBeNull();
   });
@@ -183,7 +182,6 @@ describe("delegation occupant", () => {
     const { rerender } = render(
       <Harness messages={[card("c1", [delegated("child-1")]), card("c2", [claude()])]} />,
     );
-    // Two tasks: the lead stands for one, so one more.
     expect(screen.getByTestId("composer-strip-toggle")).toHaveTextContent("+1");
     rerender(
       <Harness
@@ -202,7 +200,6 @@ describe("delegation occupant", () => {
       toneIndex: 0,
     };
     render(<Harness streaming messages={[card("c1", [delegated("child-1")]), card("c2", [native])]} />);
-    // Delegation leads; the subagent count names only the native one.
     expect(rows()[0]).toHaveAttribute("data-kind", "delegation");
     fireEvent.click(screen.getByTestId("composer-strip-toggle"));
     const kinds = rows().map((row) => row.getAttribute("data-kind"));

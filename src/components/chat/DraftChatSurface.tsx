@@ -114,32 +114,17 @@ import { randomUUID } from "@/lib/uuid";
 import { PanelHeader } from "@/components/ui/panel-header";
 import { StatusSymbol } from "@/components/ui/status-indicator";
 
-/** Grace period between `markPromoted` and `clearDraft`. Gives any
- *  in-flight selector a chance to observe the promotion before the
- *  draft is swept. Matches the window called out in §9 of the plan. */
 const CLEAR_AFTER_PROMOTION_MS = 5000;
 
-/** Stable empty array so the attachment-slice selector doesn't return
- *  a fresh reference every render and retrigger the chip-strip render
- *  effect in an infinite loop. */
 const EMPTY_ATTACHMENTS: Attachment[] = [];
 
-/**
- * Top-level draft surface. Reads the active draft, wires a Composer
- * against it, and promotes the draft via `materializeAndSend` on the
- * first message send.
- */
 export function DraftChatSurface() {
   const draft = useChatDraftStore(selectActiveDraft);
   const [focusDraftId, setFocusDraftId] = useState<string | null>(null);
   useEffect(() => {
-    // The child composer consumes the request on mount. Do not carry it
-    // into later visits to the same draft after the user moves focus away.
     if (focusDraftId === draft?.draftId) setFocusDraftId(null);
   }, [draft?.draftId, focusDraftId]);
   if (!draft) return null;
-  // Key on the draft id so a slot swap (home → project) remounts with a
-  // fresh resolved-cwd effect instead of carrying stale state.
   return (
     <DraftChatSurfaceInner
       key={draft.draftId}
@@ -150,12 +135,6 @@ export function DraftChatSurface() {
   );
 }
 
-/**
- * A single 300ms ring around the composer card, for a "New agent" press that
- * lands on the draft already on screen. Run through the Web Animations API so
- * it never fights the classes the Composer owns, and skipped under reduced
- * motion (the caret moving into the composer is feedback enough there).
- */
 function pulseComposerCard(card: HTMLElement): void {
   if (typeof card.animate !== "function") return;
   if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
@@ -202,21 +181,12 @@ function DraftChatSurfaceInner({
     draft.mode,
   );
 
-  // Persisted drafts can predate a provider switch or a capability change.
-  // Heal unsupported pills immediately so they neither render nor survive to
-  // the first-send materialization path.
   useEffect(() => {
     if (normalizedMode !== draft.mode) {
       updateDraftConfig(draft.draftId, { mode: normalizedMode }, { automatic: true });
     }
   }, [draft.draftId, draft.mode, normalizedMode, updateDraftConfig]);
 
-  // Step 8 Stage 2 — staged attachments live on the agent-chat slice
-  // keyed by `draft.threadId` (pre-minted; survives materialize). The
-  // chip strip + popup pick → onAttachFile flow is identical to
-  // AgentChatPane's; the only divergence is that the attachment block
-  // is forwarded to `materializeAndSend` rather than read from a
-  // mounted slice's `handleSubmit`.
   const stagedAttachments = useAgentChatStore(
     (s) => s.threads[draft.threadId]?.stagedAttachments ?? EMPTY_ATTACHMENTS,
   );
@@ -241,8 +211,6 @@ function DraftChatSurfaceInner({
   // instead of reusing the active sidebar workspace.
   const appHomeDir = useAppStore((s) => s.homeDir);
 
-  // Device of the workspace an `existing_workspace` draft targets; null when
-  // it's local (or not hydrated yet).
   const existingWorkspaceHostId = useAppStore((s) => {
     if (draft.target.kind !== "existing_workspace") return null;
     const wsId = draft.target.workspaceId;
@@ -251,18 +219,11 @@ function DraftChatSurfaceInner({
       null
     );
   });
-  // Where the thread will run: an existing workspace stays on its own
-  // device; anything the first send creates goes to the picked device.
   const threadHostId =
     draft.target.kind === "existing_workspace"
       ? existingWorkspaceHostId
       : (draft.hostId ?? null);
 
-  // A draft can outlive its device (removed here or on another machine).
-  // Fall back to this device once the list has loaded cleanly, rather than
-  // sending to a device that no longer exists. A retry in flight after a
-  // failed load clears the error but still holds the failed load's empty
-  // list, so wait for it to settle before reading the list as complete.
   const hosts = useHostsStore((s) => s.hosts);
   const hostsUsable = useHostsStore(
     (s) => s.loaded && !s.loading && s.error === null,
@@ -310,20 +271,6 @@ function DraftChatSurfaceInner({
     return ws ? (ws.project_root ?? ws.cwd ?? null) : null;
   });
 
-  // Seed the home draft's target with the active sidebar workspace on
-  // mount. Gated on appHomeDir so a home-rooted workspace (where
-  // `project_root === $HOME`) stays on the general Home landing rather
-  // than being mistaken for a real project. Runs once per draft: as
-  // soon as the target flips away from "home" the guard short-circuits
-  // every subsequent render, so the user's later picker changes stick.
-  //
-  // Skipped entirely when `draft.lockedToHome` is set — that flag is
-  // raised by the sidebar's explicit "New agent" button, whose tooltip
-  // promises "New chat in home directory". Honouring that beats
-  // mirroring the sidebar context when the user has explicitly asked
-  // for the home landing. Also skipped once a device is picked:
-  // re-targeting to the active sidebar workspace would silently run the
-  // thread wherever that workspace lives instead of on the device.
   useEffect(() => {
     if (draft.lockedToHome) return;
     if (draft.hostId != null) return;
@@ -346,9 +293,6 @@ function DraftChatSurfaceInner({
     updateDraftTarget,
   ]);
 
-  // Project root of the workspace targeted by an `existing_workspace`
-  // draft. Scopes the ThreadScopeRow's checkout/branch controls to the
-  // targeted workspace's project (not unrelated ones).
   const existingWorkspaceProjectRoot = useAppStore((s) => {
     if (draft.target.kind !== "existing_workspace") return null;
     const wsId = draft.target.workspaceId;
@@ -356,10 +300,6 @@ function DraftChatSurfaceInner({
     return ws?.project_root ?? ws?.cwd ?? null;
   });
 
-  // Hosting product of the targeted workspace, so the composer's attach
-  // rows name the right product and CLI. Null for a home draft, which
-  // has no checkout yet — the composer then falls back to GitHub
-  // wording, matching every other unclassified surface.
   const existingWorkspaceProviderKind = useAppStore((s) => {
     if (draft.target.kind !== "existing_workspace") return null;
     const wsId = draft.target.workspaceId;
@@ -369,10 +309,6 @@ function DraftChatSurfaceInner({
     );
   });
 
-  // Thread Scope redesign — resolved project root fed to `ThreadScopeRow`
-  // for the checkout + branch controls. `null` for home drafts (no
-  // project) and for an `existing_workspace` target whose workspace
-  // hasn't hydrated into app-state yet.
   const scopeProjectPath = useMemo(() => {
     switch (draft.target.kind) {
       case "home":
@@ -395,16 +331,10 @@ function DraftChatSurfaceInner({
     }
   }, [draft.target, existingWorkspaceCwd, appHomeDir]);
 
-  // Session history is workspace-scoped. A brand-new Home/project draft has
-  // no workspace identity yet, so `@session:` stays unavailable until the
-  // user targets an existing workspace; once materialised, the live pane
-  // automatically exposes it.
   const sessionWorkspaceId =
     draft.target.kind === "existing_workspace"
       ? draft.target.workspaceId
       : null;
-  // `/workflow` runs against this machine's checkouts: a draft that will run
-  // on another device, an attach-only workspace, or a remote client can't.
   const agentChatEnabled = useFeatureFlags((state) => state.enableAgentChat);
   const targetAttachOnly = useAppStore((state) =>
     draft.target.kind === "existing_workspace"
@@ -413,15 +343,8 @@ function DraftChatSurfaceInner({
   );
   const draftWorkflowsAvailable = agentChatEnabled && threadHostId === null && !targetAttachOnly && !isRemoteClient();
 
-  // Synchronous guard against duplicate submissions while a single
-  // materialise is in flight. Mirrors AgentChatPane's send-in-flight
-  // ref pattern.
   const sendInFlightRef = useRef(false);
 
-  // The composer error a readiness block left behind. It describes the
-  // provider, not the message, so it clears itself once the provider
-  // recovers (Sign in, Re-check, or the focus re-probe) instead of
-  // lingering until the next send.
   const readinessErrorRef = useRef<string | null>(null);
   const providerBlocksSend = useProviderHealth((s) =>
     healthBlocksSend(s.slots[draft.provider].report),
@@ -435,65 +358,36 @@ function DraftChatSurfaceInner({
     }
   }, [providerBlocksSend, draft.draftId, draft.lastSendError]);
 
-  // Instant-feedback state (Bug 2 fix): once the user submits, we render
-  // the just-sent conversation (their bubble + a phase status line) in
-  // place of the landing, so the composer never sits dead for the
-  // multi-second workspace/session bring-up. Cleared on failure (restore
-  // composer); on success the surface unmounts as the live pane flips in.
   const [pending, setPending] = useState<DraftPendingState | null>(null);
-  // The landing's "Connect an agent" card already says what each agent
-  // needs, so the selected one's status banner would only repeat it. The
-  // landing runs the probes; this only reads their answers.
   const firstRun = useFirstRun();
   const firstRunAgents = useFirstRunAgents(false);
   const connectAgentShown = !pending && threadHostId === null && firstRun &&
     !isRemoteClient() && firstRunAgents.needsAgent;
-  // Once this surface has accepted a first send, every composer replacement
-  // in the handoff (centered -> docked, or docked -> retry after failure)
-  // should reclaim the caret. This state dies with the draft surface, so it
-  // cannot make an unrelated chat steal focus later.
   const [focusComposerAfterSubmit, setFocusComposerAfterSubmit] =
     useState(false);
 
-  // Warm the MCP servers as soon as the draft mounts so the up-front
-  // prime cost overlaps the user composing, instead of blocking the
-  // first `agent_chat_start_session`. Fire-and-forget; the backend
-  // returns immediately and warms in the background.
   useEffect(() => {
-    void primeChatMcp().catch(() => {
-      /* best-effort */
-    });
+    void primeChatMcp().catch(() => {});
   }, []);
 
-  // Pane readiness for interaction traces: a draft has no transcript to
-  // hydrate, so its composer is usable as soon as the surface mounts. Without
-  // this mark, a workspace switch that lands on the draft view settles its
-  // trace only via the post-paint grace timer. Scoped to the targeted
-  // workspace when the draft has one, mirroring the live pane's marks.
   useEffect(() => {
     markPaneReady("agent-chat", { target: sessionWorkspaceId ?? undefined });
   }, [sessionWorkspaceId]);
 
   const handleSubmit = useCallback((background = false) => {
     if (sendInFlightRef.current) return;
-    // Re-read fresh state so a same-tick keystroke then Enter sees the
-    // just-written text.
     const state = useChatDraftStore.getState();
     let currentDraft = state.draftsById[draft.draftId];
     if (!currentDraft) return;
     if (currentDraft.promoting) return;
     const text = parseMessageDelivery(currentDraft.inputDraft).text;
     if (!text) return;
-    // `/btw` forks an existing session; a new chat has none to fork yet.
-    // Say so and keep the draft rather than sending it as a first message.
     if (parseBtwCommand(text)) {
       toast.info("Start the chat first", {
         description: "Side questions fork the chat's session, so send a message before asking one.",
       });
       return;
     }
-    // `/workflow <goal>` creates the chat, then starts a CodeMux workflow in
-    // it instead of sending a first provider turn.
     const workflowCommand = parseWorkflowCommand(text);
     if (currentDraft.importedHistoryThreadId && workflowCommand) {
       toast.error("Send a chat message to continue with the imported history.");
@@ -504,18 +398,6 @@ function DraftChatSurfaceInner({
       return;
     }
 
-    // Submit-time salvage: if we're about to send a "home" draft while
-    // a project-rooted sidebar workspace is active, silently re-route
-    // the target to `existing_workspace` before handing off to
-    // materialize. The mount-time seed effect normally catches this,
-    // but if the user types-and-sends fast enough that the effect
-    // hasn't run yet (React `useEffect` runs post-paint, and the
-    // appHomeDir selector might still be null on the very first tick)
-    // we'd otherwise hit `createHomeRootedWorkspace` and mint a
-    // duplicate workspace.
-    //
-    // Skipped when `lockedToHome` or a device is set — same rationale
-    // as the mount-time effect.
     if (
       !currentDraft.lockedToHome &&
       currentDraft.hostId == null &&
@@ -529,19 +411,11 @@ function DraftChatSurfaceInner({
         kind: "existing_workspace",
         workspaceId: activeSidebarWorkspaceId,
       });
-      // Re-read after the mutation so the snapshot handed to
-      // materializeAndSend carries the corrected target.
       const refreshed =
         useChatDraftStore.getState().draftsById[currentDraft.draftId];
       if (refreshed) currentDraft = refreshed;
     }
 
-    // "New worktree" from a workspace on a device belongs on that device.
-    // Its project root is the local one, so forking it here would run the
-    // thread on this machine while the picker shows the device. Send it as
-    // a new thread for that project on the device instead. Only the copy
-    // handed to materialize changes: the stored draft keeps its target, so
-    // a failed send retries the same way.
     let sendDraft = currentDraft;
     if (
       currentDraft.target.kind === "existing_workspace" &&
@@ -559,12 +433,10 @@ function DraftChatSurfaceInner({
                 target: { kind: "project", projectPath: ws.project_root },
                 hostId: ws.host_id,
               }
-            : // A device Home thread has no project to branch from.
-              { ...currentDraft, checkoutMode: "current" };
+            : { ...currentDraft, checkoutMode: "current" };
       }
     }
 
-    // Resolve the cwd the backend should launch under.
     const cwdForSession = (() => {
       switch (currentDraft.target.kind) {
         case "home":
@@ -584,35 +456,16 @@ function DraftChatSurfaceInner({
     sendInFlightRef.current = true;
     if (!background) setFocusComposerAfterSubmit(true);
     const chat = useAgentChatStore.getState();
-    // Resolve any `/skill-name` tokens in the draft text against the
-    // skills registry. Same parser the live pane uses; bodies are
-    // injected as a per-turn prefix by `materializeAndSend`.
     const sourceSkills = skillsForProvider(
       selectActiveSkills(useSkillsStore.getState(), cwdForSession),
       currentDraft.provider,
     );
     const skillSelection = resolveSkillSelection(text, sourceSkills, selectProviderCommands(currentDraft.provider, cwdForSession, currentDraft.threadId)(useProviderCommandsStore.getState()).commands);
-    // Step 8 Stage 2 — snapshot staged attachments at submit time
-    // (live store read avoids stale closure if a chip resolved
-    // between the last render and Enter). Stage 2.1: filter to
-    // attachments whose `@<basename>` token is still in the textarea
-    // text, so deleting a token excludes the file from the first
-    // turn injection.
     const liveSlice =
       useAgentChatStore.getState().threads[currentDraft.threadId];
     const liveAttachments = liveSlice?.stagedAttachments ?? [];
-    // The staged images as `data:` URLs so both the pending conversation
-    // below AND the optimistic user bubble in the new pane render their
-    // thumbnails immediately (built from the in-memory bytes).
     const imageDisplaySources = buildImageDisplaySources(liveAttachments);
 
-    // Thread Scope redesign — when the checkout popover is set to
-    // "worktree", pass along the project root to fork from so
-    // `materializeAndSend` defers worktree creation to this submit
-    // (auto-naming from `text` when the name field was left empty).
-    // `null` for "current" checkout or a home target (nothing to
-    // fork), which keeps every pre-existing target-resolution path
-    // byte-identical.
     const worktreeProjectPath =
       sendDraft.checkoutMode === "worktree"
         ? sendDraft.target.kind === "project"
@@ -622,10 +475,6 @@ function DraftChatSurfaceInner({
             : null
         : null;
 
-    // Instant feedback (Bug 2 fix): render the just-sent conversation and
-    // clear the composer NOW, before the multi-second workspace/session
-    // work begins. The status line advances through the real phases via
-    // `materializeAndSend`'s `onPhase` hook.
     const finalDraft = currentDraft;
     const sendTarget = sendDraft.target;
     const executionHostId =
@@ -653,8 +502,6 @@ function DraftChatSurfaceInner({
       }
     }
     if (background) {
-      // Claim before clearing: the home slot must not reuse or discard the
-      // sending draft while attachment preflight is still in flight.
       state.markPromoting(finalDraft.draftId);
     } else {
       setPending({
@@ -695,15 +542,9 @@ function DraftChatSurfaceInner({
     };
 
     void (async () => {
-      // Readiness first: a signed-out or missing CLI can never answer, so
-      // creating a worktree and workspace for it only leaves debris behind.
-      // The draft keeps its text and attachments; the banner carries the fix.
-      // Local health cannot establish readiness on another device.
       let blocked = executionHostId === null
         ? await useProviderHealth.getState().ensureReady(finalDraft.provider)
         : null;
-      // Signed out of the CLI's own login is no block for a draft that
-      // starts on a signed-in extra provider account.
       if (
         blocked?.installed && blocked.login_command
         && await startsOnSignedInAccount(finalDraft.provider, finalDraft.threadId)
@@ -736,9 +577,6 @@ function DraftChatSurfaceInner({
             }
           : p,
       );
-      // A conversation in another tab can advance while this draft is open.
-      // Refresh every staged handoff at the last responsible moment so the
-      // first provider turn receives the newest visible progress.
       const sourceWorkspaceId =
         finalDraft.target.kind === "existing_workspace"
           ? finalDraft.target.workspaceId
@@ -788,8 +626,6 @@ function DraftChatSurfaceInner({
           }),
         );
       }
-      // Images stage at attach time; await only stragglers, then read
-      // fresh so staging patches (new attachment objects) are visible.
       const imageIds = imageAttachmentIds(liveAttachments);
       if (imageIds.length > 0) await awaitImageStaging(imageIds);
       const freshAttachments =
@@ -797,8 +633,6 @@ function DraftChatSurfaceInner({
           ?.stagedAttachments ?? [];
       const unstaged = unstagedImageAttachments(freshAttachments);
       if (unstaged.length > 0) {
-        // A staged image never landed — block the send (the raw-bytes
-        // fallback is gone) and restore the composer.
         reportFailure(
           "An attached image failed to upload — remove it and try again.",
         );
@@ -879,32 +713,19 @@ function DraftChatSurfaceInner({
         },
       );
       if (result.success) {
-        // The provider started a session and took the turn — retire any
-        // stale failure banner (no-op when nothing is bannered).
         void useProviderHealth
           .getState()
           .noteProviderSuccess(finalDraft.provider);
-        // Flip to the real pane. The pending view stays mounted until
-        // this surface unmounts, and the live pane renders the same
-        // optimistically-appended bubble — flicker-free.
         if (
           !background &&
           useChatDraftStore.getState().activeDraftId === finalDraft.draftId
         ) {
           setActiveDraft(null);
         }
-        // Clear the chips per-turn so the fresh AgentChatPane mount
-        // doesn't render leftover chips from the draft surface.
         clearStagedAttachments(finalDraft.threadId);
-        // §9: keep the draft entry for a grace period so any in-flight
-        // UI can still observe the promotion before cleanup.
         const draftIdToClear = finalDraft.draftId;
         setTimeout(() => clearDraft(draftIdToClear), CLEAR_AFTER_PROMOTION_MS);
       } else {
-        // `materializeAndSend` already rolled back its optimistic slice
-        // bubble; drop the pending view and restore the composer text so
-        // the user can retry. The error also surfaces via
-        // `draft.lastSendError` on the composer.
         reportFailure(`Send failed: ${formatProviderError(result.error)}`);
         // A materialize failure often means the provider runtime itself
         // is broken — re-probe (bypassing the TTL) so the status banner
@@ -930,13 +751,6 @@ function DraftChatSurfaceInner({
     onBackgroundStarted,
   ]);
 
-  // Step 8 Stage 2 — chip lifecycle for the `@` mention popup.
-  // Mirrors AgentChatPane's `handleAttachFile`: stage with
-  // isLoading=true, fire `read_file_for_attachment`, patch the chip
-  // with the resolved body (or an error indicator on failure). The
-  // slice key is `draft.threadId` (pre-minted; reused by materialize)
-  // so chips survive the draft → real-thread transition without
-  // a separate transfer step.
   const handleAttachFile = useCallback(
     (match: FileMatch) => {
       const id = randomUUID();
@@ -949,10 +763,6 @@ function DraftChatSurfaceInner({
       });
       void (async () => {
         try {
-          // `displayCwd` is the resolved cwd for the draft; null when
-          // Home is selected. Passing null means relative_path comes
-          // back null, which is fine — the chip falls back to the
-          // filename and the agent reads via absolute path anyway.
           const info = await readFileForAttachment(
             match.absolute_path,
             displayCwd ?? null,
@@ -983,12 +793,6 @@ function DraftChatSurfaceInner({
     [draft.threadId, displayCwd, addStagedAttachment, updateStagedAttachment],
   );
 
-  /** Step 8 Stage 6 — image counterpart for the draft surface.
-   *  Mirrors AgentChatPane's `handleAttachImage`: validates the MIME,
-   *  stages a chip with isLoading=true, resolves with the decoded
-   *  bytes. Uses `draft.threadId` so chips survive the materialize
-   *  transition. Resolved bytes live in-memory only — a session
-   *  restart re-prompts the user to re-paste. */
   const handleAttachImage = useCallback(
     async (file: File) => {
       const allowed = ["image/png", "image/jpeg", "image/webp", "image/gif"];
@@ -1022,9 +826,6 @@ function DraftChatSurfaceInner({
             fetchedAt: Date.now(),
           },
         });
-        // Stage the bytes to disk NOW (off the send path); patches the
-        // chip with `stagedImage` when it lands, or a chip error on
-        // failure.
         beginImageStaging(draft.threadId, id, bytes, file.type);
       } catch (err) {
         updateStagedAttachment(draft.threadId, id, {
@@ -1040,9 +841,6 @@ function DraftChatSurfaceInner({
     [draft.threadId, addStagedAttachment, updateStagedAttachment],
   );
 
-  /** Step 8 Stage 3 — folder counterpart for the draft surface.
-   *  Uses `draft.threadId` so chips survive the materialize → real
-   *  thread transition without a transfer step. */
   const handleAttachFolder = useCallback(
     (match: FolderMatch) => {
       const id = randomUUID();
@@ -1082,9 +880,6 @@ function DraftChatSurfaceInner({
     [draft.threadId, displayCwd, addStagedAttachment, updateStagedAttachment],
   );
 
-  /** Step 8 Stage 4 — issue counterpart for the draft surface. Same
-   *  loading-then-resolved chip lifecycle as AgentChatPane; targets
-   *  `draft.threadId` so chips survive the materialize handoff. */
   const handleAttachIssue = useCallback(
     (summary: GitHubIssue) => {
       if (!displayCwd) return;
@@ -1131,7 +926,6 @@ function DraftChatSurfaceInner({
     [draft.threadId, displayCwd, addStagedAttachment, updateStagedAttachment],
   );
 
-  /** Step 8 Stage 5 — PR counterpart for the draft surface. */
   const handleAttachPr = useCallback(
     (summary: PullRequestInfo) => {
       if (!displayCwd) return;
@@ -1199,12 +993,6 @@ function DraftChatSurfaceInner({
     sessionWorkspaceId,
   );
 
-  // Session handoffs are workspace-scoped: a conversation staged while the
-  // draft targeted workspace A is not readable from workspace B, and the
-  // backend would reject the pre-send refresh with
-  // `conversation_outside_workspace`. Drop those chips as soon as the target
-  // moves so the composer never carries a transcript the new target can't
-  // legitimately see.
   const stagedSessionWorkspaceRef = useRef(sessionWorkspaceId);
   useEffect(() => {
     const previous = stagedSessionWorkspaceRef.current;
@@ -1226,9 +1014,6 @@ function DraftChatSurfaceInner({
     });
   }, [sessionWorkspaceId, draft.threadId, removeStagedAttachment]);
 
-  // Step 8 Stage 4 — preflight GitHub status. Mirrors AgentChatPane.
-  // `null` means "not yet known"; the popup keeps GitHub entries
-  // disabled while the preflight is in flight to avoid a flicker.
   const [repoSupported, setRepoSupported] = useState<boolean | null>(null);
   const [providerCliInstalled, setProviderCliInstalled] = useState<
     boolean | null
@@ -1245,16 +1030,10 @@ function DraftChatSurfaceInner({
     }
     let cancelled = false;
     void (async () => {
-      // One host-scoped probe answers all three halves. Asking `gh`
-      // whether it is signed in — as this used to — said nothing about a
-      // GitLab checkout, so the menu offered entries the CLI could not
-      // serve while the copy beside them named a different tool.
       const status = await fetchProviderAuth(displayCwd);
       if (cancelled) return;
       setRepoSupported(status.supported);
       setProviderCliInstalled(status.installed);
-      // A missing CLI cannot be signed in — see AgentChatPane for why
-      // this is `false` rather than "doesn't apply".
       setProviderAuthenticated(status.installed && status.authenticated);
     })();
     return () => {
@@ -1262,19 +1041,8 @@ function DraftChatSurfaceInner({
     };
   }, [displayCwd]);
 
-  // The textarea onStop is a no-op during a draft — there's no session
-  // to interrupt. The button only shows when streaming=true, which we
-  // set only during the in-flight materialise window. Stopping
-  // mid-materialise would leave orphan state on the backend; we
-  // intentionally don't wire it.
-  const handleStop = useCallback(() => {
-    // No-op — see comment above.
-  }, []);
+  const handleStop = useCallback(() => {}, []);
 
-  // Provider change during a draft is cheap because nothing is live —
-  // just update the draft's recorded provider. A side effect: the
-  // permission-mode default differs between providers, so we seed a
-  // sensible default whenever the provider flips.
   const handleProviderModelChange = useCallback(
     (nextProvider: ChatDraft["provider"], nextModel: string | null) => {
       if (nextProvider === draft.provider) {
@@ -1286,16 +1054,9 @@ function DraftChatSurfaceInner({
         provider: nextProvider,
         model: nextModel,
         mode: normalizeChatModeForProvider(nextProvider, draft.mode),
-        // Commit the next provider's native permission default (via
-        // capabilityDefaults → defaultPermissionModeForProvider). The
-        // picker can *display* a fallback for null/unknown values without
-        // mutating the draft, so leaving this null would make first-send
-        // launch state diverge from the visible "Full access" label.
         permissionMode: defaults.permissionMode,
         effort: defaults.effort,
         contextWindow: defaults.contextWindow,
-        // Speed tiers are provider/model-scoped: never carry a Fast
-        // selection across a provider switch.
         serviceTier: "default",
       });
     },
@@ -1330,14 +1091,6 @@ function DraftChatSurfaceInner({
     [draft.draftId, updateDraftConfig],
   );
 
-  // Drafts have no live session yet, so mode activation / removal
-  // is state-only: we just stamp the new mode on the draft. On
-  // materialize, `effectivePermissionMode` reads `draft.mode` and
-  // overrides `permission_mode` for the `start_session` call (Plan
-  // boots the SDK straight into plan mode — no restart needed
-  // because there's no session to restart). Ask / Debug are
-  // tracked at the slice level only; their prompt-wrappers land in
-  // Stages 4 & 6.
   const handleModeActivate = useCallback(
     (newMode: ActivePillMode) => {
       updateDraftConfig(draft.draftId, {
@@ -1352,21 +1105,11 @@ function DraftChatSurfaceInner({
     updateDraftConfig(draft.draftId, { mode: "default" });
   }, [draft.draftId, updateDraftConfig]);
 
-  // Worktree creation is no longer immediate: `checkoutMode` +
-  // `worktreeName` + `baseBranch` are just draft config now, and
-  // `handleSubmit` passes the resolved project path through to
-  // `materializeAndSend`, which creates the worktree (auto-named from
-  // the first message when the name is empty) as part of the same
-  // submit that sends it.
   const handleChangeTarget = useCallback(
     (target: ChatDraft["target"]) => {
-      // Picking Home is explicit: lock it first so the seed effect can't
-      // bounce the target back to the active sidebar workspace.
       if (target.kind === "home") {
         updateDraftConfig(draft.draftId, { lockedToHome: true });
       }
-      // Leaving an existing workspace keeps the device the picker showed
-      // for it, rather than silently falling back to this one.
       if (
         draft.target.kind === "existing_workspace" &&
         target.kind !== "existing_workspace"
@@ -1385,8 +1128,6 @@ function DraftChatSurfaceInner({
   );
   const handleChangeHostId = useCallback(
     (hostId: number | null) => {
-      // An existing workspace runs where it already lives. Picking another
-      // device means "start a new workspace there" for the same project.
       if (
         draft.target.kind === "existing_workspace" &&
         hostId !== existingWorkspaceHostId
@@ -1486,17 +1227,9 @@ function DraftChatSurfaceInner({
       effortLabelMap={effortLabelMap}
       permissionModes={permissionModes}
       ultrathinkInBodyText={hasUltrathinkInBodyText(draft.inputDraft)}
-      // While promoting, treat the composer like a streaming chat so
-      // the submit button disables and a spinner could be added later.
       streaming={draft.promoting}
-      // Drafts do not need a backend session to be considered ready —
-      // Enter-to-send is always available as long as text is present.
       sessionReady={true}
       workflowsAvailable={draftWorkflowsAvailable}
-      // No live session yet — drives the draft-variant placeholder copy and
-      // the taller prompt box. Once the first prompt is sent, the docked
-      // composer rests like the live pane's, so the hand-off to
-      // AgentChatPane shows no resize at all.
       isDraft={!pending}
       focusOnMount={focusOnMount || focusComposerAfterSubmit}
       showProviderPicker={true}
@@ -1525,8 +1258,6 @@ function DraftChatSurfaceInner({
       mode={normalizedMode}
       stagedAttachments={stagedAttachments}
       onRemoveAttachment={(id) => {
-        // Best-effort delete of the backend staging file if this chip
-        // was an image that already staged.
         const staged = useAgentChatStore
           .getState()
           .threads[draft.threadId]?.stagedAttachments.find(
@@ -1568,10 +1299,6 @@ function DraftChatSurfaceInner({
   // h-7 band so the draft doesn't look "naked" next to a real pane.
   const enableAgentChat = useFeatureFlags((s) => s.enableAgentChat);
 
-  // "New agent" asked for this draft's composer. Consumed once, after the
-  // composer has mounted (child effects run first), so a repeat press on the
-  // draft already on screen still moves the caret into it, and the card
-  // pulses once so the press is visible even though the page is unchanged.
   const surfaceRef = useRef<HTMLDivElement>(null);
   const composerFocusRequest = useDraftComposerFocusStore((s) => s.request);
   useEffect(() => {
@@ -1580,8 +1307,6 @@ function DraftChatSurfaceInner({
     const card = surfaceRef.current?.querySelector<HTMLElement>(
       '[data-testid="composer-wrapper"]',
     );
-    // On touch screens focusing would raise the keyboard over a chat the
-    // user has only opened; the pulse still answers the press.
     if (!isTouchScreen()) {
       card
         ?.querySelector<HTMLTextAreaElement>("textarea")
@@ -1590,15 +1315,6 @@ function DraftChatSurfaceInner({
     if (card) pulseComposerCard(card);
   }, [composerFocusRequest, draft.draftId]);
 
-  // Opening a project from the empty home points this draft at it, the same
-  // as picking it in the draft toolbar.
-  // A draft that starts without a model (an automatic pick made before the
-  // provider's catalog was known) waits for that catalog to choose one.
-  // So does a landing with no catalog at all (a first run): the access chip
-  // and model label would otherwise appear on the first picker open and
-  // shift the landing under the pointer. Nothing else asks for it until a
-  // picker opens, so fetch it here; it shares the picker's single flight.
-  // A persisted catalog skips this, keeping discovery intent-driven.
   const waitingForCatalog =
     (draft.bootstrapModel === true && !draft.model) ||
     (draft.provider !== "acp" && !nativeCapabilities);
@@ -1619,10 +1335,6 @@ function DraftChatSurfaceInner({
       className="relative flex h-full w-full flex-col bg-background"
     >
       {!enableAgentChat && <DraftSurfaceHeader />}
-      {/* Provider runtime health (probe-backed, TTL-cached): tell the
-          user the selected provider can't run BEFORE they compose and
-          send a first message into a session that will never start.
-          Renders as a floating top overlay; needs `relative` above. */}
       {!connectAgentShown && (
         <ProviderStatusNotice
           provider={draft.provider}
@@ -1646,12 +1358,10 @@ function DraftChatSurfaceInner({
   );
 }
 
-/** Local instant-feedback state for a submit that's mid-materialise. */
 interface DraftPendingState {
   text: string;
   images: UserMessageImage[];
   phase: MaterializePhase | "checking-provider";
-  /** Device the thread is being set up on, for the status line. */
   deviceName?: string | null;
 }
 
@@ -1664,15 +1374,6 @@ const PHASE_LABEL: Record<DraftPendingState["phase"], string> = {
   sending: "Sending…",
 };
 
-/**
- * The just-sent conversation, rendered the instant the user submits so
- * the composer never sits dead through the multi-second workspace +
- * session bring-up. Shows the sent user bubble (with `data:` URL
- * thumbnails) above a shimmering status line that advances through the
- * real materialize phases, with the (cleared) composer pinned below —
- * the same column geometry as the live pane, so the hand-off to the real
- * `AgentChatPane` is flicker-free.
- */
 function DraftPendingConversation({
   pending,
   composer,
@@ -1687,18 +1388,10 @@ function DraftPendingConversation({
     text: pending.text,
     images: pending.images.length > 0 ? pending.images : undefined,
   };
-  // The live pane sits inside a frame — the pane container's 1px padding
-  // plus the pane's 1px border on desktop, the border alone on a phone.
-  // Inset by the same amount, the docked composer and the sent bubble
-  // land where the pane will draw them, so the hand-off moves nothing.
   const mobile = useMobileLayout();
   return (
     <div className={cn("flex h-full w-full flex-col", mobile ? "p-px" : "p-0.5")}>
-      {/* Both-edges gutter so the column stays concentric with the pane
-          (and with the composer below) once this view can scroll. */}
       <div className="flex-1 min-h-0 overflow-y-auto [scrollbar-gutter:stable_both-edges]">
-        {/* Fades in (opacity only) as the landing gives way, so the swap
-            reads as the composer settling rather than a cut. */}
         <div className={cn(CHAT_COLUMN, "row-in flex flex-col gap-4 py-6")}>
           <UserMessage item={item} />
           <div
@@ -1715,10 +1408,6 @@ function DraftPendingConversation({
           </div>
         </div>
       </div>
-      {/* The composer owns its own column rails (see chat-column.ts) and
-          its bottom gap, and AgentChatPane docks it flush the same way. Sent,
-          it rests as the pane's does (no scope row), so the box sits at the
-          same height before and after the hand-off. */}
       {composer}
     </div>
   );

@@ -1,6 +1,5 @@
 import type { MessageProvenance } from "@/tauri/events";
 
-/** Only structured metadata identifies a sender; prompt text is never evidence. */
 export function messageProvenance(value: MessageProvenance): MessageProvenance {
   const string = (field: unknown) => typeof field === "string" && field ? field : undefined;
   const notification = value.notification;
@@ -27,20 +26,15 @@ export type MessageAttribution = "agent" | "outside" | "codemux" | "automation";
 export function messageAttribution(item: MessageProvenance): MessageAttribution | null {
   if (item.automation_id) return "automation";
   if (item.created_by === "system" || (item.created_by === "agent" && item.creation_source === "codemux")) return "codemux";
-  // An outside assistant (a named local MCP client or a network grant)
-  // drives Codemux over MCP and has no chat here to link back to.
   if (item.created_by === "agent" && item.creation_source === "mcp" && !item.sender_thread_id) return "outside";
   if (item.created_by === "agent") return "agent";
   return null;
 }
 
-/** "Sent by hermes · outside assistant". The name is the client's own label,
- *  so it is shown as given, never as a verified identity. */
 export function outsideAttribution(senderTitle: string | undefined): string {
   return senderTitle ? `Sent by ${senderTitle} · outside assistant` : "Sent by an outside assistant";
 }
 
-/** The attribution line as plain text, for compact places like the queue. */
 export function attributionText(item: MessageProvenance): string | null {
   const attribution = messageAttribution(item);
   if (attribution === null) return null;
@@ -49,7 +43,6 @@ export function attributionText(item: MessageProvenance): string | null {
   return `Sent by ${sender}${item.sender_title ? ` · ${item.sender_title}` : ""}`;
 }
 
-/** Legacy text changes presentation only; attribution still requires metadata. */
 export function isDelegationResultsMessage(item: MessageProvenance & {text: string}): boolean {
   return item.notification?.source.kind === "delegated_task" || (
     !item.message_id && (!item.creation_source || item.creation_source === "unknown")

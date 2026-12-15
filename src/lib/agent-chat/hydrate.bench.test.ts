@@ -31,14 +31,9 @@ export interface BenchFixtureShape {
   textPerTurn: number;
   subagentsPerTurn: number;
   ticksPerSubagent: number;
-  /** Subagents of the LAST turn never receive a terminal snapshot, so the
-   *  transcript ends with this many still `running` (the shape that makes
-   *  every settle pass do real work). */
   leaveLastTurnRunning: boolean;
 }
 
-/** ≈ the real profile's distribution: 15 turns × (173 tool pairs + 63
- *  thinking + 37 text + 8 subagents × 30 ticks) ≈ 7.7k events. */
 export const REAL_SHAPE: BenchFixtureShape = {
   userTurns: 15,
   toolPairsPerTurn: 173,
@@ -59,9 +54,6 @@ const SMALL_SHAPE: BenchFixtureShape = {
   leaveLastTurnRunning: true,
 };
 
-/** Build the synthetic persisted event stream. Deterministic: same shape
- *  → byte-identical events, so the fold's output can be compared across
- *  runs / code changes. */
 export function buildBenchTranscript(
   shape: BenchFixtureShape,
 ): TimedReplayPayload[] {
@@ -94,9 +86,6 @@ export function buildBenchTranscript(
       status: { status: "running", active_turn: turnId },
     });
 
-    // Spawn this turn's subagents up front (Claude keys the subagent id on
-    // the spawning Agent tool_use_id, and settles it from that tool's
-    // parent-scoped tool_result when the terminal snapshot goes missing).
     const spawnIds: string[] = [];
     for (let s = 0; s < shape.subagentsPerTurn; s++) {
       const useId = `agent-${t}-${s}`;
@@ -117,9 +106,6 @@ export function buildBenchTranscript(
       });
     }
 
-    // Interleave tool pairs, thinking, text, and subagent ticks so the
-    // subagent cards are NOT at the tail when most events land (the
-    // realistic case: ticks arrive while the parent keeps calling tools).
     const cycles = Math.max(
       shape.toolPairsPerTurn,
       shape.thinkingPerTurn,
@@ -183,7 +169,6 @@ export function buildBenchTranscript(
           result_text: "done",
           duration_ms: 12_000,
         });
-        // The suppressed spawn tool_result leaks through on some resumes.
         item(turnId, {
           kind: "tool_result",
           tool_use_id: useId,
@@ -225,11 +210,6 @@ const BENCH = process.env.CODEMUX_BENCH === "1";
 
 describe("cold hydrate replay (bench)", () => {
   it("keeps the incrementally-maintained transcript index exact through a full replay", () => {
-    // Every append/replace in the reducer must route through the
-    // index-carrying primitives. If one is missed the index is silently
-    // stale (a settle pass would skip a running subagent, or a repeated
-    // tool_use_id would mint a duplicate row). Compare the index the
-    // replay carried along with one rebuilt from the final rows.
     const rows = buildBenchTranscript(SMALL_SHAPE);
     __resetReducerIdCounterForTests();
     const state = replayTimed(rows);
@@ -242,7 +222,6 @@ describe("cold hydrate replay (bench)", () => {
     expect([...carried.runningSubagentKeys]).toEqual([
       ...rebuilt.runningSubagentKeys,
     ]);
-    // The fixture's tool_use_ids all landed as rows.
     expect(carried.toolUseIds.size).toBe(
       rows.filter(
         (r) => r.event.type === "item_completed" && r.event.item.kind === "tool_use",
@@ -260,8 +239,6 @@ describe("cold hydrate replay (bench)", () => {
     expect(a).toEqual(b);
     expect(a.messages.length).toBeGreaterThan(0);
     expect(a.streaming).toBe(false);
-    // The last turn's subagents were left running → hydrate must settle
-    // them so no spinner survives a cold load.
     const lastCard = [...a.messages]
       .reverse()
       .find((m) => m.kind === "subagent_run");
@@ -278,7 +255,6 @@ describe("cold hydrate replay (bench)", () => {
     const rows = buildBenchTranscript(REAL_SHAPE);
     const iterations = 5;
     const samples: number[] = [];
-    // Warm-up (JIT) — not counted.
     __resetReducerIdCounterForTests();
     replayTimed(rows);
     let state = replayTimed(rows);

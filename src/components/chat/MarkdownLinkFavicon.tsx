@@ -5,12 +5,9 @@ import { trustedFaviconHost } from "@/lib/agent-chat/rich-links";
 import { faviconUrlForDomain } from "@/lib/project-image";
 import { useChatMarkdownStreaming } from "./chat-markdown-streaming";
 
-/** How long a host stays blacklisted after a failed favicon request. */
 const FAILURE_TTL_MS = 5 * 60 * 1000;
-/** Upper bound on remembered failures so a long session can't grow unbounded. */
 const FAILURE_CACHE_LIMIT = 200;
 
-/** host -> timestamp of the failed request. */
 const failedFaviconHosts = new Map<string, number>();
 
 function hasRecentlyFailed(host: string): boolean {
@@ -24,7 +21,6 @@ function hasRecentlyFailed(host: string): boolean {
 function rememberFailure(host: string) {
   failedFaviconHosts.delete(host);
   failedFaviconHosts.set(host, Date.now());
-  // Map iterates in insertion order, so the oldest entries drop out first.
   while (failedFaviconHosts.size > FAILURE_CACHE_LIMIT) {
     const oldest = failedFaviconHosts.keys().next().value;
     if (oldest === undefined) break;
@@ -32,27 +28,10 @@ function rememberFailure(host: string) {
   }
 }
 
-/** Test seam — clears the module-level failure cache between cases. */
 export function resetFaviconFailureCache() {
   failedFaviconHosts.clear();
 }
 
-/**
- * Inline favicon inserted into external chat links by
- * `rehypeRichExternalLinks`.
- *
- * Three cases render a neutral globe with no network request at all:
- *
- * - **Still streaming.** A bare URL is autolinked on every frame while it
- *   arrives, so `docs.p`, `docs.pyt`, … would each fire a request for a
- *   hostname that never existed — flicker plus junk in the failure cache.
- *   Real icons load once the message settles.
- * - **Unlisted hosts.** The app cannot tell whether an arbitrary hostname
- *   resolves only inside a private network, so it never sends one to the
- *   third-party favicon service.
- * - **Recent failures.** A short TTL stops a dead host being retried on every
- *   render without permanently downgrading it after one offline moment.
- */
 export const MarkdownLinkFavicon = memo(function MarkdownLinkFavicon({
   host,
   href,

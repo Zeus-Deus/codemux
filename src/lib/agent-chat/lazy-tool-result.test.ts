@@ -31,8 +31,6 @@ describe("isLazyToolResultStub", () => {
   });
 
   it("rejects real bodies — a stub must never be inferred from content", () => {
-    // A false positive here would hide a genuine tool result behind a
-    // fetch affordance pointing at a row that does not exist.
     for (const content of [
       null,
       "plain text",

@@ -108,8 +108,6 @@ export const DelegationCard = memo(function DelegationCard({
   if (!rows.length) return null;
   const live = rows.some(({ row }) => isLivePhase(row.phase));
   return (
-    // The hover fill reaches past the column so the rows' content lines up
-    // with the prose around them.
     <div data-testid="delegation-card" className="-mx-2">
       {rows.length > 1 && (
         <button

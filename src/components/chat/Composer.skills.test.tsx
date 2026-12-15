@@ -139,9 +139,6 @@ describe("Composer · skills slash integration (Step 7 Stage 2)", () => {
     resetSkillsStore();
     listSkillsMock.mockReset();
     vi.mocked(startSkillsWatcher).mockClear();
-    // Provider command discovery rides the same popup-open trigger as
-    // skills; resolve it empty so skills-focused assertions (footer
-    // tone, group contents) aren't perturbed by the COMMANDS group.
     useProviderCommandsStore.getState().invalidate();
     listChatSlashCommandsMock.mockReset();
     listChatSlashCommandsMock.mockResolvedValue([]);
@@ -232,9 +229,7 @@ describe("Composer · skills slash integration (Step 7 Stage 2)", () => {
 
     type(getTextarea(container), "/");
 
-    // Popup opens immediately (modes are synchronous).
     expect(queryByTestId("slash-command-popup")).not.toBeNull();
-    // Skill load was kicked off with the workspace cwd.
     expect(listSkillsMock).toHaveBeenCalledWith(
       "/home/user/project",
       true,
@@ -321,7 +316,6 @@ describe("Composer · skills slash integration (Step 7 Stage 2)", () => {
     await waitFor(() => {
       expect(onDraftChange).toHaveBeenCalled();
     });
-    // Last onDraftChange should be the expansion: "/" → "/demo-skill ".
     const calls = onDraftChange.mock.calls;
     const finalText = calls[calls.length - 1]?.[0];
     expect(finalText).toBe("/demo-skill ");
@@ -364,7 +358,6 @@ describe("Composer · skills slash integration (Step 7 Stage 2)", () => {
     });
     expect(getByTestId("slash-popup-footer")).toHaveTextContent(/permission denied/);
 
-    // Modes still work — popup didn't break for other commands.
     expect(queryByTestId("slash-item-mode:plan")).not.toBeNull();
   });
 
@@ -381,7 +374,6 @@ describe("Composer · skills slash integration (Step 7 Stage 2)", () => {
     });
     expect(listSkillsMock).toHaveBeenCalledTimes(1);
 
-    // Close popup, re-open. Force a textarea event by typing then closing.
     type(textarea, "");
     rerender(
       <TooltipProvider>
@@ -392,7 +384,6 @@ describe("Composer · skills slash integration (Step 7 Stage 2)", () => {
     await waitFor(() => {
       expect(queryByTestId("slash-item-skill:demo")).not.toBeNull();
     });
-    // Cache hit — no extra call.
     expect(listSkillsMock).toHaveBeenCalledTimes(1);
   });
 
@@ -424,9 +415,6 @@ describe("Composer · skills slash integration (Step 7 Stage 2)", () => {
     const mirror = getByTestId("composer-highlight-mirror");
     expect(mirror).toHaveTextContent("hi test /omarchy");
 
-    // The matched skill must be wrapped in a brand-accented span so the
-    // user sees it as an invocation, not prose. Plain text around it
-    // stays in the default foreground color.
     const highlightSpans = mirror.querySelectorAll(
       "[data-testid='composer-skill-token-omarchy']",
     );
@@ -458,8 +446,6 @@ describe("Composer · skills slash integration (Step 7 Stage 2)", () => {
       makeSkill({ id: "demo", name: "omarchy" }),
     ]);
 
-    // Use a mock to prove `onDraftChange` is called with the expansion;
-    // also verify the textarea's caret lands at the expected offset.
     let currentDraft = "";
     const onDraftChange = vi.fn((next: string) => {
       currentDraft = next;
@@ -477,9 +463,6 @@ describe("Composer · skills slash integration (Step 7 Stage 2)", () => {
 
     fireEvent.click(getByTestId("slash-item-skill:demo"));
 
-    // The expansion fires onDraftChange before the cursor-positioning
-    // RAF fires. Re-render with the new draft so the textarea reflects
-    // it (mirrors what the real parent does via state propagation).
     await waitFor(() => {
       expect(currentDraft).toBe("/omarchy ");
     });
@@ -489,8 +472,6 @@ describe("Composer · skills slash integration (Step 7 Stage 2)", () => {
       </TooltipProvider>,
     );
 
-    // Wait for the requestAnimationFrame inside handleSlashSelect to
-    // run and place the caret. Trailing space length is "/omarchy ".length === 9.
     await waitFor(() => {
       expect(getTextarea(container).selectionStart).toBe("/omarchy ".length);
     });
@@ -516,9 +497,6 @@ describe("Composer · /workflow slash entry", () => {
       expect(queryByTestId("slash-item-workflow")).not.toBeNull();
     });
     const row = queryByTestId("slash-item-workflow")!;
-    // cmdk emits `data-disabled="false"` for enabled items; either a
-    // missing attribute or "false" both mean "enabled" (see the same
-    // precedent in Composer.attach.test.tsx).
     const attr = row.getAttribute("data-disabled");
     expect(attr === null || attr === "false").toBe(true);
     expect(getByText("Run a task on parallel agents")).toBeInTheDocument();
@@ -563,12 +541,9 @@ describe("Composer · /workflow slash entry", () => {
     expect(row.getAttribute("data-disabled")).toBe("true");
     expect(getByText("Needs a local workspace on this device")).toBeInTheDocument();
 
-    // Typing "/" itself already reports the draft once; only assert
-    // no *additional* calls come from clicking the disabled row.
     const callsBeforeClick = onDraftChange.mock.calls.length;
     fireEvent.click(row);
     expect(onDraftChange.mock.calls.length).toBe(callsBeforeClick);
-    // Popup stays open — a disabled row click is a no-op, not a select.
     expect(queryByTestId("slash-command-popup")).not.toBeNull();
   });
 });

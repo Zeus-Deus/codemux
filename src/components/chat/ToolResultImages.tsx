@@ -27,15 +27,6 @@ function needsRemoteConfirmation(image: ToolResultImage): boolean {
   return !image.trustedLocal && /^https?:\/\//i.test(image.src.trim());
 }
 
-/**
- * Renders images returned inside a tool result (e.g. a screenshot from
- * `Read` on a PNG, or a browser/screenshot tool). Mirrors the attached-
- * image thumbnail row on the user bubble (`UserMessage.tsx`): a wrapping
- * row of bounded thumbnails, each opening a near-fullscreen lightbox on
- * click. Lazy local sources use the protected asset transport, with the same
- * image-only data-URL fallback when hosted clients cannot reach that asset
- * URL. Its binary Blob cache is bounded by bytes, entries and idle time.
- */
 interface LazyImageIdentity {
   stub: LazyToolResultStub;
   pointer: string;
@@ -113,8 +104,6 @@ export function ToolResultImages({ images, onImageError, lazyImageIdentity, onRe
   );
 }
 
-/** A single clickable thumbnail with its own broken-image fallback so
- *  one bad source can't blank the rest of the row. */
 function ToolResultThumbnail({
   image,
   approved,
@@ -142,7 +131,6 @@ function ToolResultThumbnail({
   }, [image?.src]);
 
   useEffect(() => {
-    // Approval removes the dialog trigger; focus its replacement after React mounts it.
     if (!approved || !focusApprovedRef.current) return;
     focusApprovedRef.current = false;
     approvedButtonRef.current?.focus({ preventScroll: true });
@@ -239,9 +227,6 @@ function ToolResultThumbnail({
   );
 }
 
-/** The blown-up image inside the lightbox. Keeps its own error state so
- *  a source that fails at full size degrades to a placeholder rather than
- *  a browser broken-image icon. */
 function LightboxImage({ image, onImageError }: {
   image: ToolResultImage;
   onImageError?: () => void;
@@ -268,8 +253,6 @@ function LightboxImage({ image, onImageError }: {
   );
 }
 
-/** Only mounted (visible) tool bodies request image assets. No full-result
- *  hydration is needed for either the thumbnail or its lightbox. */
 export function LazyToolResultImages({ stub }: { stub: LazyToolResultStub }) {
   return (
     <div className="flex flex-wrap gap-2">
@@ -291,8 +274,6 @@ interface ImageRequest {
   inlinePromise?: Promise<ImageSource>;
   idleTimer?: ReturnType<typeof setTimeout>;
 }
-// Keys live with the actual replay stub: different devices/DBs cannot collide
-// on a row id. Raw base64 is never retained after creating a binary Blob.
 const imageRequests = new WeakMap<LazyToolResultStub, Map<string, ImageRequest>>();
 const idleBlobs = new Map<ImageRequest, true>();
 const MAX_BLOB_BYTES = 32 * 1024 * 1024;
@@ -336,8 +317,6 @@ function inlineImage(stub: LazyToolResultStub, pointer: string, request: ImageRe
         request.blob = { src, bytes: blob.size };
         blobBytes += blob.size;
         idleBlobs.set(request, true);
-        // A request can finish after its body unmounted. Release its unused
-        // URL on the same idle lifetime rather than leaking it indefinitely.
         if (request.users === 0) {
           request.idleTimer = setTimeout(() => evictBlob(request), BLOB_IDLE_MS);
         }

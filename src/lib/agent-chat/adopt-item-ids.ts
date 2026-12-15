@@ -1,23 +1,5 @@
 import type { ChatViewItem, SubagentView } from "./types";
 
-/**
- * Carry the item ids of a transcript the user is looking at over to a
- * fresh replay of the same rows, matched from the tail backwards.
- *
- * The reducer mints ids from a module counter, so replaying the same
- * rows twice yields the same items under DIFFERENT ids. Ids are the
- * virtualised list's row keys: a full-history replay that lands under a
- * content-ready tail preview would otherwise hand the list an entirely
- * new key set, remounting every visible row and giving
- * `maintainVisibleContentPosition` nothing to anchor on. Matching the
- * suffix keeps every row that was already on screen keyed as it was, so
- * the prepended history slides in above without the viewport moving.
- *
- * Matching stops at the first pair that is not the same item by kind
- * and correlation identity; everything above it is genuinely new.
- * Only the id is adopted — content, `seq` and timestamps come from the
- * new replay, which is the authority.
- */
 export function adoptItemIds(
   previous: readonly ChatViewItem[],
   next: readonly ChatViewItem[],

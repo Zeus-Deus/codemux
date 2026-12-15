@@ -36,7 +36,6 @@ describe("ConnectAgentCard", () => {
     expect(screen.getByTestId("connect-agent-claude")).toHaveTextContent(
       "Ready · Custom endpoint · gateway.example.com",
     );
-    // No label from an older backend: just "Ready".
     expect(screen.getByTestId("connect-agent-codex")).toHaveTextContent(/Ready$/);
   });
 });

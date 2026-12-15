@@ -17,16 +17,10 @@
  * never subscribed has no window to protect.
  */
 
-/** Ceiling on how long a hydrate waits for its attach. A wedged IPC call
- *  must not pin the transcript behind a hold forever; past this we read
- *  anyway and accept the (pre-existing) drop window. */
 export const ATTACH_WAIT_TIMEOUT_MS = 2_000;
 
 const attaching = new Map<string, Promise<unknown>>();
 
-/** Publish a thread's in-flight attach. A newer attach replaces the
- *  previous one (remount): the hydrate should wait on the current pane's
- *  subscription, not a dead one's. */
 export function registerAgentChatAttach(
   threadId: string,
   attached: Promise<unknown>,
@@ -34,8 +28,6 @@ export function registerAgentChatAttach(
   attaching.set(threadId, attached);
 }
 
-/** Retract an attach on teardown — identity-checked so a stale pane's
- *  cleanup cannot unregister the newer pane's promise. */
 export function clearAgentChatAttach(
   threadId: string,
   attached: Promise<unknown>,
@@ -43,9 +35,6 @@ export function clearAgentChatAttach(
   if (attaching.get(threadId) === attached) attaching.delete(threadId);
 }
 
-/** Resolve once this thread's channel is attached (or the wait times out,
- *  or nothing is attaching). Never rejects: a failed attach means no live
- *  stream at all, which the read handles on its own. */
 export async function waitForAgentChatAttach(
   threadId: string,
   timeoutMs: number = ATTACH_WAIT_TIMEOUT_MS,

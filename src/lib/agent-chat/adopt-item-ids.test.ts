@@ -11,15 +11,6 @@ import type {
   UserMessageItem,
 } from "./types";
 
-/**
- * `adoptItemIds` is what lets the full-history replay of a tail-first
- * open land UNDER the preview the user is reading without remounting
- * it: the reducer mints fresh ids per replay, and ids are the
- * virtualised list's row keys. These tests pin the matching contract —
- * suffix-wise, identity by kind + correlation key, nested through
- * subagent cards — and that only the id is carried over.
- */
-
 let seq = 0;
 function user(id: string, text: string): UserMessageItem {
   return { kind: "user_message", id, seq: seq++, text };
@@ -89,18 +80,12 @@ describe("adoptItemIds", () => {
     ];
     const out = adoptItemIds(previous, next);
     expect(ids(out)).toEqual(["n0", "n1", "p1", "p2", "p3"]);
-    // Only the id moved: content, seq and everything else are the new
-    // replay's, which is the authority.
     expect(out[4]).toEqual({ ...next[4], id: "p3" });
     expect(out[2].seq).toBe(next[2].seq);
-    // Input arrays are not mutated.
     expect(ids(next)).toEqual(["n0", "n1", "n2", "n3", "n4"]);
   });
 
   it("stops at the first pair that is not the same item, from the tail backwards", () => {
-    // The previous transcript's older half diverges (a different tool
-    // call): everything above the divergence is treated as new even
-    // where a later coincidence would match again.
     const previous = [
       tool("p0", "tu-same"),
       tool("p1", "tu-OLD"),
@@ -115,8 +100,6 @@ describe("adoptItemIds", () => {
   });
 
   it("uses each kind's correlation identity, not the id", () => {
-    // Same kinds, same slots, but a different tool_use_id / text — none
-    // of these are the same item, so none adopt.
     const previous = [tool("p0", "tu-a"), assistant("p1", "x")];
     const next = [tool("n0", "tu-b"), assistant("n1", "x")];
     expect(ids(adoptItemIds(previous, next))).toEqual(["n0", "p1"]);
@@ -145,8 +128,6 @@ describe("adoptItemIds", () => {
     const next = [
       user("n0", "older"),
       run("nRun", [
-        // sa-1 gained an earlier item in the full replay; its suffix
-        // still matches.
         subagent("sa-1", [
           tool("na0", "tu-a0"),
           tool("na1", "tu-a1"),
@@ -161,7 +142,6 @@ describe("adoptItemIds", () => {
     expect(card.subagents.map((view) => view.id)).toEqual(["sa-1", "sa-2"]);
     expect(ids(card.subagents[0].items)).toEqual(["na0", "pa1", "pa2"]);
     expect(ids(card.subagents[1].items)).toEqual(["pb1"]);
-    // The card's own content comes from the new replay.
     expect(card.seq).toBe(next[1].seq);
   });
 

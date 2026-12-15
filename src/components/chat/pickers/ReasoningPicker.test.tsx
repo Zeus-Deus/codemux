@@ -13,9 +13,6 @@ afterEach(() => {
   cleanup();
 });
 
-// Opus 4.7 — full capability payload. Effort axis populated, context
-// axis has two options with `1M` as the production default (highest-
-// is-default rule).
 const OPUS_4_7: ChatModelInfo = {
   id: "claude-opus-4-7",
   label: "Claude Opus 4.7",
@@ -35,7 +32,6 @@ const OPUS_4_7: ChatModelInfo = {
   is_free: false,
 };
 
-// Haiku — neither axis. Picker should hide entirely.
 const HAIKU: ChatModelInfo = {
   ...OPUS_4_7,
   id: "claude-haiku-4-5",
@@ -45,7 +41,6 @@ const HAIKU: ChatModelInfo = {
   context_window_options: [],
 };
 
-// Effort-only: multiple levels, no context-window choice.
 const OPUS_4_5: ChatModelInfo = {
   ...OPUS_4_7,
   id: "claude-opus-4-5",
@@ -68,9 +63,6 @@ const SERVICE_TIER_ONLY: ChatModelInfo = {
   supports_fast_mode: true,
 };
 
-// Context-only edge case: a hypothetical future model that offers
-// context-window choice without effort. No current Claude model looks
-// like this, but the picker's branches support it — test it.
 const CONTEXT_ONLY: ChatModelInfo = {
   ...OPUS_4_7,
   id: "context-only-model",
@@ -153,8 +145,6 @@ describe("ReasoningPicker — render", () => {
     expect(screen.queryByTestId("fast-mode-indicator")).not.toBeInTheDocument();
   });
 
-  // Option C fallback: a null or unsupported slice value resolves to the
-  // model's default (OPUS_4_7: `xhigh` → "Extra High", `1m` → "1M").
   it.each([
     ["'Effort · Context' when both axes are populated", OPUS_4_7, "xhigh", "1m", ["Extra High", "1M", "·"], []],
     ["just the effort label when the model has no context axis", OPUS_4_5, "high", null, ["High"], ["·"]],
@@ -184,7 +174,6 @@ describe("ReasoningPicker — dropdown structure", () => {
     const user = userEvent.setup();
     const { trigger } = renderPicker({ model });
     await user.click(trigger!);
-    // The chooser is named by what it sets.
     expect(await screen.findByRole("dialog", { name: "Reasoning options" })).toBeInTheDocument();
     for (const heading of shown) expect(screen.getByText(heading)).toBeInTheDocument();
     for (const heading of hidden) expect(screen.queryByText(heading)).toBeNull();
@@ -226,7 +215,6 @@ describe("ReasoningPicker — dropdown structure", () => {
     ]) {
       expect(options.some((t) => t.includes(label))).toBe(true);
     }
-    // One marker for Extra High (effort default), one for 1M (context default).
     const defaults = screen.getAllByText(/\(default\)/).map((el) => el.parentElement?.textContent ?? "");
     expect(defaults.some((t) => t.includes("Extra High"))).toBe(true);
     expect(defaults.some((t) => t.includes("1M"))).toBe(true);
@@ -245,8 +233,6 @@ describe("ReasoningPicker — interaction", () => {
     expect(onEffortChange).toHaveBeenCalledWith(id);
   });
 
-  // Ultrathink is an effort-axis concept, so the context-window rows stay
-  // clickable even when the body contains the token.
   it.each([false, true])("clicking a context-window row fires onContextWindowChange (ultrathink in body=%s)", async (ultrathinkInBodyText) => {
     const user = userEvent.setup();
     const { trigger, onContextWindowChange } = renderPicker({
@@ -293,8 +279,6 @@ describe("ReasoningPicker — interaction", () => {
 });
 
 describe("ReasoningPicker — effort descriptions", () => {
-  // Codex ships a blurb per effort level over `model/list`; Claude and
-  // OpenCode report none. Both shapes have to read correctly.
   const CODEX_MODEL: ChatModelInfo = {
     ...OPUS_4_7,
     id: "gpt-5.4",
@@ -315,10 +299,7 @@ describe("ReasoningPicker — effort descriptions", () => {
     expect(
       await screen.findByText("Provider-authored wording"),
     ).toBeInTheDocument();
-    // The built-in text for `high` must not also render.
     expect(screen.queryByText("Thorough reasoning")).toBeNull();
-    // `ultra` has no provider blurb in this payload, so the picker's own
-    // fallback line has to fill the row's second line.
     expect(
       screen.getByText("Deepest reasoning with automatic task delegation"),
     ).toBeInTheDocument();
@@ -326,7 +307,6 @@ describe("ReasoningPicker — effort descriptions", () => {
 
   it("uses the built-in map throughout when effort_descriptions is absent", async () => {
     const user = userEvent.setup();
-    // OPUS_4_7 omits the field entirely — the pre-existing payload shape.
     const { trigger } = renderPicker();
     await user.click(trigger!);
     expect(await screen.findByText("Thorough reasoning")).toBeInTheDocument();
@@ -344,7 +324,6 @@ describe("advertised service tiers", () => {
     ],
   };
 
-  // The catalog's own IDs win over the legacy fast-mode boolean.
   it.each([
     ["Ultrafast", "ultrafast"],
     ["Fast", "priority"],

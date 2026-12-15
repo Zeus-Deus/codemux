@@ -61,7 +61,6 @@ describe("parseSqliteTimestamp", () => {
 });
 
 describe("groupSessionsByDate", () => {
-  // Pin "now" to 2026-04-24 15:00 UTC so the buckets are deterministic.
   const now = new Date("2026-04-24T15:00:00Z").getTime();
 
   it("puts today's sessions in the Today bucket", () => {
@@ -112,8 +111,6 @@ describe("groupSessionsByDate", () => {
   });
 
   it("preserves input order within each bucket", () => {
-    // The SQL caller already orders `last_active_at DESC`; the grouper
-    // must not reorder.
     const sessions = [
       makeSession({ thread_id: "first", last_active_at: "2026-04-24 14:00:00" }),
       makeSession({ thread_id: "second", last_active_at: "2026-04-24 13:00:00" }),
@@ -157,7 +154,6 @@ describe("sessionDisplayTitle", () => {
       thread_id: "abc-def-ghij",
       title: "   ",
     });
-    // slice(-6) of "abc-def-ghij" = "f-ghij"
     expect(sessionDisplayTitle(s)).toBe("Chat f-ghij");
   });
 });

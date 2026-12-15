@@ -1,8 +1,3 @@
-/**
- * Turn a `/btw <question>` draft into a side chat. Kept apart from the
- * store so the chat pane's submit path can call it without pulling the
- * pane's UI into the store module.
- */
 import { toast } from "@/lib/toast";
 import { useUIStore } from "@/stores/ui-store";
 import type { AgentChatProviderKind } from "@/tauri/types";
@@ -14,14 +9,6 @@ import {
   startSideChat,
 } from "./side-chat";
 
-/**
- * What a send did with a `/btw` draft:
- * - `null`: not a side question, send normally.
- * - `"started"`: a side chat opened; clear the draft.
- * - `"refused"`: told the user why; keep the draft so they can edit it.
- *
- * Never sends anything to the main session either way.
- */
 export function askSideQuestion(args: {
   text: string;
   threadId: string | null;
@@ -56,7 +43,6 @@ export function askSideQuestion(args: {
   return "started";
 }
 
-/** The draft with a leading `/btw ` added (Ctrl+;), unchanged if present. */
 export function withBtwPrefix(draft: string): string {
   if (/^\s*\/btw(\s|$)/i.test(draft)) return draft;
   return `/btw ${draft.replace(/^\s+/, "")}`;

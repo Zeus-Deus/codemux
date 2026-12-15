@@ -14,7 +14,6 @@ interface HooksManagerProps {
   threadId: string | null;
 }
 
-/** /hooks is a native management action, not a prompt or a skill. */
 export function HooksManager({ open, onOpenChange, cwd, threadId }: HooksManagerProps) {
   const [catalogue, setCatalogue] = useState<NativeHooksList | null>(null);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);

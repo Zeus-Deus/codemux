@@ -3,12 +3,6 @@ import { cn } from "@/lib/utils";
 
 import { CHAT_COLUMN } from "./chat-column";
 
-/**
- * Stand-in transcript while an existing thread's history loads. Without it
- * the empty slice reads as a brand-new chat ("What should we do today?") for
- * the length of the hydrate round-trip, as if the conversation were gone.
- * The shapes echo a prompt bubble and an answer on the same column rails.
- */
 export function TranscriptSkeleton() {
   return (
     <div

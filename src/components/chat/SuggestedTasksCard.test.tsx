@@ -30,8 +30,6 @@ const commands = vi.hoisted(() => ({
   agentChatSendTurn: vi.fn(),
   agentChatOpenSearchResult: vi.fn(),
   agentChatInterruptTurn: vi.fn(),
-  // Opening a picker asks for fresh catalogs; keep them pending so the
-  // seeded store below is what the card reads.
   listChatProviderCapabilities: vi.fn(() => new Promise(() => {})),
   agentChatProviderHealth: vi.fn(() => new Promise(() => {})),
 }));
@@ -130,7 +128,6 @@ function renderCard(views: Array<SubagentView | null> = [null, null], thread: st
         <SuggestedTasksCard call={call()} views={views} />
       </ChatProviderContext.Provider>
     </AsyncQuestionThreadContext.Provider>,
-    // The app mounts one TooltipProvider at the root.
     { wrapper: TooltipProvider },
   );
 }
@@ -139,7 +136,6 @@ beforeEach(() => {
   remote.value=false;
   useFollowUpStore.setState({ rows: {}, providers: null });
   useProviderCapabilities.setState({ claude: CLAUDE, codex: CODEX });
-  // The parent chat runs Opus 5.5 on High.
   useAgentChatStore.getState().ensureThread("parent");
   useAgentChatStore.setState((state) => ({
     threads: {
@@ -176,14 +172,12 @@ describe("SuggestedTasksCard", () => {
   it("defaults to the parent chat's model and effort, or the suggested provider's defaults", async () => {
     renderCard();
     const rows = screen.getAllByTestId("suggested-task-row");
-    // Same provider as the chat: the chat's own model and effort.
     expect(within(rows[0]).getByTestId("multi-provider-model-picker-trigger")).toHaveTextContent("Opus 5.5");
     expect(within(rows[0]).getByRole("button", { name: /^Reasoning: High/ })).toBeInTheDocument();
     expect(within(rows[0]).getByTestId("suggested-task-start")).toHaveAttribute(
       "title",
       "Start in its own worktree with Opus 5.5 · High",
     );
-    // The agent named Codex: Codex's default model at its default effort.
     expect(within(rows[1]).getByTestId("multi-provider-model-picker-trigger")).toHaveTextContent("GPT-6");
     expect(within(rows[1]).getByRole("button", { name: /^Reasoning: Low/ })).toBeInTheDocument();
   });
@@ -219,8 +213,6 @@ describe("SuggestedTasksCard", () => {
     const user = userEvent.setup();
     renderCard();
     const row = () => screen.getAllByTestId("suggested-task-row")[0];
-    // Pick Medium in the effort picker: GPT-6 accepts it too, so only the
-    // reset (not the "model doesn't accept it" fallback) can turn it to Low.
     await user.click(within(row()).getByRole("button", { name: /^Reasoning: High/ }));
     await user.click(await screen.findByRole("option", { name: /Medium/ }));
     expect(within(row()).getByRole("button", { name: /^Reasoning: Medium/ })).toBeInTheDocument();
@@ -231,7 +223,6 @@ describe("SuggestedTasksCard", () => {
       expect.objectContaining({ index: 0, provider: "claude", model: "claude-opus-5-5", effort: "medium" }),
     );
     commands.followUpStart.mockClear();
-    // Switch the row to Codex: GPT-6 at its default, Low.
     await user.click(within(row()).getByTestId("multi-provider-model-picker-trigger"));
     await user.click(await screen.findByTestId("provider-rail-codex"));
     const gpt = (await screen.findAllByTestId("multi-provider-model-row")).find((r) =>
@@ -282,10 +273,8 @@ describe("SuggestedTasksCard", () => {
     expect(rows[1]).toHaveAttribute("data-state", "working");
     expect(within(rows[1]).getByText("Running")).toBeInTheDocument();
     expect(within(rows[1]).getByTestId("suggested-task-open")).toBeInTheDocument();
-    // Which model ran it.
     expect(within(rows[1]).getByTestId("suggested-task-model")).toHaveTextContent("GPT-6 · High");
     expect(within(rows[1]).queryByTestId("suggested-task-start")).toBeNull();
-    // Only one task left to start: no Start all.
     expect(screen.queryByTestId("suggested-tasks-start-all")).toBeNull();
     expect(screen.queryByTestId("suggested-tasks-merge-all")).toBeNull();
 

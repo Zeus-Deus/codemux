@@ -48,11 +48,6 @@ function Endpoint({
   );
 }
 
-/**
- * Where a chat moved to another provider in place: a quiet hairline
- * divider, "Claude · Opus 4.8 → Codex · GPT-5.5 · context carried over".
- * Everything above it reached the new provider as a handoff.
- */
 export function ProviderSwitchDivider({ item }: { item: ProviderSwitchItem }) {
   const from = endpointLabel(item.fromProvider, useModelLabel(item.fromProvider, item.fromModel));
   const to = endpointLabel(item.toProvider, useModelLabel(item.toProvider, item.toModel));

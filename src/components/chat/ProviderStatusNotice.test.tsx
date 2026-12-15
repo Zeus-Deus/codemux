@@ -11,8 +11,6 @@ import {
 
 import { ProviderStatusNotice } from "./ProviderStatusNotice";
 
-// The store's refresh() invokes the Tauri command; stub it so tests
-// control the report content directly through store state.
 const mockProbe = vi.fn(
   (_provider: string) => new Promise<ProviderHealthReport>(() => {}),
 );
@@ -27,8 +25,6 @@ vi.mock("@/tauri/commands", () => ({
   activateWorkspace: () => Promise.resolve(),
 }));
 
-// Mirrors the store's own refresh() semantics: a ready report clears
-// the dismissal, a failure preserves whatever the user dismissed.
 function seedReport(report: ProviderHealthReport) {
   act(() => {
     useProviderHealth.setState((state) => ({
@@ -153,7 +149,6 @@ describe("ProviderStatusNotice", () => {
       screen.queryByTestId("provider-status-notice"),
     ).not.toBeInTheDocument();
 
-    // Same failure again → stays dismissed.
     seedReport({
       provider: "codex",
       status: "error",
@@ -165,7 +160,6 @@ describe("ProviderStatusNotice", () => {
       screen.queryByTestId("provider-status-notice"),
     ).not.toBeInTheDocument();
 
-    // A DIFFERENT failure re-banners.
     seedReport({
       provider: "codex",
       status: "error",
@@ -185,15 +179,11 @@ describe("ProviderStatusNotice", () => {
       const afterMount = mockProbe.mock.calls.length;
       expect(afterMount).toBe(0);
 
-      // Healthy/unprobed: nothing to recover from, so the poll must not
-      // spawn a CLI check every few minutes for every mounted pane.
       act(() => {
         vi.advanceTimersByTime(HEALTH_REPROBE_MS * 2);
       });
       expect(mockProbe.mock.calls.length).toBe(afterMount);
 
-      // Unhealthy: the user may have fixed it in a terminal, and nothing
-      // else in the app would notice — poll so the banner clears itself.
       seedReport({
         provider: "claude",
         status: "error",
@@ -249,8 +239,6 @@ describe("ProviderStatusNotice", () => {
   });
 
   it("re-checks a known failure when a surface mounts", () => {
-    // Coming back from the sign-in terminal remounts the chat; the old
-    // failure is re-checked instead of shown until the next poll.
     act(() => {
       useProviderHealth.setState((state) => ({
         slots: {

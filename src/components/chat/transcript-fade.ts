@@ -29,35 +29,21 @@
  */
 export const TRANSCRIPT_FADE_STORAGE_KEY = "codemux:transcript-fade";
 
-/** Read the manual override, tolerating unavailable storage (private mode,
- *  sandbox) — no override then. */
 export function readTranscriptFadeOverride(): "on" | "off" | null {
   try {
     const value = globalThis.localStorage?.getItem(TRANSCRIPT_FADE_STORAGE_KEY);
     return value === "on" || value === "off" ? value : null;
   } catch {
-    return null; // storage unavailable — no override
+    return null;
   }
 }
 
-/**
- * Which renderer the backend picked for this process. `"accelerated"` until
- * `get_renderer_mode` says otherwise — the accelerated path is both the
- * default and the only mode that exists off Linux, so an unanswered probe
- * (dev mock, missing command) leaves the design intent intact.
- */
 export type RendererMode = "accelerated" | "compatibility";
 
 let rendererMode: RendererMode = "accelerated";
 
-/** Consumers re-reading the decision when the renderer mode lands. */
 const fadeListeners = new Set<() => void>();
 
-/**
- * Record the renderer the backend actually ended up on. Invalidates the
- * cached decision and notifies subscribers, so a mode that arrives after the
- * transcript has mounted still turns the mask off.
- */
 export function setRendererMode(mode: RendererMode): void {
   if (mode === rendererMode) return;
   rendererMode = mode;
@@ -65,15 +51,10 @@ export function setRendererMode(mode: RendererMode): void {
   for (const listener of fadeListeners) listener();
 }
 
-/** Current renderer mode as last reported by the backend. */
 export function getRendererMode(): RendererMode {
   return rendererMode;
 }
 
-/**
- * `useSyncExternalStore` subscribe half; `transcriptFadeEnabled` is the
- * matching snapshot getter (cached, so it is referentially stable).
- */
 export function subscribeTranscriptFade(listener: () => void): () => void {
   fadeListeners.add(listener);
   return () => {
@@ -101,13 +82,6 @@ export function decideTranscriptFade(
 
 let cachedFade: boolean | null = null;
 
-/**
- * Cached production entry point: decide once per app session (the webview
- * engine doesn't change at runtime; the renderer mode is settled once, at
- * boot, and invalidates this cache when it lands). Logs the verdict once —
- * but only when an override is in play, so the default path stays quiet.
- * Mirrors `shouldLoadWebglAddon`'s one-time logging style.
- */
 export function transcriptFadeEnabled(): boolean {
   if (cachedFade !== null) return cachedFade;
   const override = readTranscriptFadeOverride();
@@ -122,7 +96,6 @@ export function transcriptFadeEnabled(): boolean {
   return cachedFade;
 }
 
-/** Test hook: clear the module-level fade cache and renderer mode. */
 export function resetTranscriptFadeCacheForTests(): void {
   cachedFade = null;
   rendererMode = "accelerated";

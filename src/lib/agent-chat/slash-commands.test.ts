@@ -35,9 +35,9 @@ describe("findSlashAtCursor", () => {
     ["a/b", 3, null],
     ["hello world\n/pl", 15, { start: 12, query: "pl" }],
     ["/pl world", 9, null],
-    ["/", 0, null], // cursor at 0 — slash not yet typed-into
+    ["/", 0, null],
     ["abc /xy", 7, { start: 4, query: "xy" }],
-    [" /", 2, { start: 1, query: "" }], // leading space then slash
+    [" /", 2, { start: 1, query: "" }],
   ])("findSlashAtCursor(%j, %i)", (value, cursor, expected) => {
     expect(findSlashAtCursor(value, cursor)).toEqual(expected);
   });
@@ -59,11 +59,11 @@ describe("findMentionAtCursor (Step 8 Stage 2)", () => {
     ["@composer", 9, { start: 0, query: "composer" }],
     ["hi @", 4, { start: 3, query: "" }],
     ["hi @comp", 8, { start: 3, query: "comp" }],
-    ["a@b", 3, null], // `@` inside a word — must not open
-    ["hi@", 3, null], // `@` glued to a word
-    ["@a @b", 5, { start: 3, query: "b" }], // cursor on second mention wins
+    ["a@b", 3, null],
+    ["hi@", 3, null],
+    ["@a @b", 5, { start: 3, query: "b" }],
     ["hello world\n@file", 17, { start: 12, query: "file" }],
-    ["@a b", 4, null], // cursor past the space
+    ["@a b", 4, null],
     [" @", 2, { start: 1, query: "" }],
     ["abc @xy", 7, { start: 4, query: "xy" }],
     ["abc\t@xy", 7, { start: 4, query: "xy" }],
@@ -92,7 +92,6 @@ describe("findTriggerAtCursor (shared primitive)", () => {
       start: 0,
       query: "foo",
     });
-    // Crossed triggers: `/foo` queried with `@` returns null.
     expect(findTriggerAtCursor("/foo", 4, "@")).toBeNull();
     expect(findTriggerAtCursor("@foo", 4, "/")).toBeNull();
   });
@@ -109,15 +108,11 @@ describe("findSlashArgAtCursor", () => {
     ["/goal re", 8, { start: 0, command: "goal", query: "re" }],
     ["  /GOAL st", 10, { start: 2, command: "GOAL", query: "st" }],
     ["/goal resume more", 12, { start: 0, command: "goal", query: "resume" }],
-    // A second space ends the argument slot.
     ["/goal resume ", 13, null],
     ["/goal  ", 7, null],
-    // Free text that can't be a subcommand never opens the list.
     ["/goal https://example.com", 25, null],
     ["/goal @file", 11, null],
-    // Commands without registered subcommands close on space as before.
     ["/compact ", 9, null],
-    // The slash has to lead the draft.
     ["hi /goal re", 11, null],
     ["/goal", 5, null],
   ])("findSlashArgAtCursor(%j, %i)", (value, cursor, expected) => {
@@ -233,7 +228,6 @@ describe("filterSlashItems", () => {
   });
 
   it("filters by label substring (case-insensitive)", () => {
-    // "ebu" only appears inside "Debug".
     expect(filterSlashItems(items, "ebu").map((i) => i.id)).toEqual([
       "mode:debug",
     ]);
@@ -266,11 +260,9 @@ describe("filterSlashItems", () => {
       "skill:hermes-notes",
       "skill:update-personal-desktop",
     ]);
-    // Short queries stay name-only so `/he` doesn't match prose.
     expect(filterSlashItems(withSkills, "he").map((i) => i.id)).toEqual([
       "skill:hermes-notes",
     ]);
-    // The display-only scope suffix is not searchable.
     expect(filterSlashItems(withSkills, "codex")).toEqual([]);
   });
 
@@ -294,7 +286,6 @@ describe("filterSlashItems", () => {
       item("deploy", "COMMANDS", "Ship Hermes builds"),
     ];
     const filtered = filterSlashItems(mixed, "herme");
-    // Arrow keys walk the flat list; the popup draws grouped rows.
     expect(filtered.map((i) => i.id)).toEqual(
       groupSlashItems(filtered).flatMap((g) => g.items.map((i) => i.id)),
     );
@@ -321,10 +312,8 @@ describe("buildModeCommands", () => {
   });
 
   it.each([
-    // The active mode is hidden from the list.
     { activeMode: "plan", deactivate: false, ids: ["mode:ask", "mode:debug"] },
     { activeMode: "ask", deactivate: false, ids: ["mode:plan", "mode:debug"] },
-    // /default only appears while a non-default mode is active.
     { activeMode: "default", deactivate: true, ids: ["mode:plan", "mode:ask", "mode:debug"] },
   ] as const)("lists $ids for active mode $activeMode", ({ activeMode, deactivate, ids }) => {
     const items = buildModeCommands({
@@ -552,7 +541,6 @@ describe("parseMentionQuery", () => {
   });
 
   it("treats unknown prefixes as plain filter text", () => {
-    // No special routing — caller falls back to file search.
     expect(parseMentionQuery("user:zeus")).toEqual({
       category: "file",
       filter: "user:zeus",
