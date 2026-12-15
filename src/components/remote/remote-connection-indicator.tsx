@@ -12,9 +12,8 @@
  *     (and inline at wide widths). Truncates rather than colliding.
  *
  *   - `RemoteConnectionBanner` — the degraded `reconnecting` / `offline`
- *     states. A loud, centered banner overlay so a dropped/severed session
- *     stays impossible to miss (a working symbol while backing off, the failed tone once revoked;
- *     the bootstrap reloads to the pairing screen shortly after offline).
+ *     states. A centered overlay in desktop browsers and an inline status
+ *     below the app bar on phones, where space for an overlay is scarce.
  *
  * Desktop never runs the bootstrap, so the store stays `null` and both
  * return `null` — byte-identical to the pre-remote desktop chrome. This
@@ -27,6 +26,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { StatusSymbol } from "@/components/ui/status-indicator";
 import { useRemoteConnectionStore } from "@/remote/remote-connection-store";
 import { isRemoteClient } from "./is-remote-client";
@@ -77,26 +77,21 @@ export function RemoteConnectionChip({ compact = false }: { compact?: boolean })
   );
 }
 
-/**
- * Loud, centered banner for the degraded states. Mounted once near the app
- * root so it survives every view (main shell, settings, empty state) — it
- * is app-wide, not tied to the title bar. Sits just under the title bar so
- * it never covers the window-control edge, and never touches the
- * bottom-left zone the old floating pill collided with.
- */
-export function RemoteConnectionBanner() {
+/** Only the current layout announces status changes to screen readers. */
+export function RemoteConnectionBanner({ inline = false }: { inline?: boolean }) {
+  const mobile = useMobileLayout();
   const status = useRemoteConnectionStore((s) => s.status);
   const host = useRemoteConnectionStore((s) => s.host);
   const offlineMessage = useRemoteConnectionStore((s) => s.offlineMessage);
 
-  if (!isRemoteClient() || (status !== "reconnecting" && status !== "offline")) {
+  if (!isRemoteClient() || mobile !== inline || (status !== "reconnecting" && status !== "offline")) {
     return null;
   }
 
   const offline = status === "offline";
   const text = offline
     ? offlineMessage ?? "Remote access revoked"
-    : host
+    : host && !inline
       ? `Reconnecting to ${host}…`
       : "Reconnecting…";
 
@@ -107,12 +102,15 @@ export function RemoteConnectionBanner() {
       role="status"
       aria-live="polite"
       className={cn(
-        "pointer-events-none fixed left-1/2 top-12 z-[2147483000] flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-2 rounded-lg bg-popover px-3.5 py-2 text-body-sm font-medium shadow-float",
+        "flex items-center gap-2 text-body-sm font-medium",
+        inline
+          ? "mobile-connection-status shrink-0 justify-center border-b bg-muted/50"
+          : "pointer-events-none fixed left-1/2 top-12 z-[2147483000] max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-lg bg-popover px-3.5 py-2 shadow-float",
         offline ? "text-bad" : "text-foreground",
       )}
     >
       <StatusSymbol status={offline ? "failed" : "working"} labelled={false} />
-      <span className="truncate">{text}</span>
+      <span className={inline ? undefined : "truncate"}>{text}</span>
     </div>
   );
 }

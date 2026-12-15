@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { renderHook, waitFor, cleanup, act } from "@testing-library/react";
+import { mockMobileLayout } from "@/components/mobile/test-layout";
 import type { WebRemoteStatus } from "@/tauri/types";
 
 // The hook module imports Tauri plugins + web-remote helpers at the top level.
@@ -149,7 +150,21 @@ describe("useUpdateChecker → update status store mirror", () => {
   afterEach(() => {
     cleanup();
     delete (window as { __CODEMUX_REMOTE__?: boolean }).__CODEMUX_REMOTE__;
+    vi.unstubAllGlobals();
     vi.clearAllMocks();
+  });
+
+  it("uses live update announcements without desktop administration on a phone", () => {
+    mockMobileLayout();
+    vi.stubGlobal("__CODEMUX_REMOTE__", true);
+    const { result } = renderHook(() => useUpdateChecker());
+    expect(webRemoteStatus).not.toHaveBeenCalled();
+    const [announce] = vi.mocked(onWebRemoteStateChanged).mock.calls[0];
+    act(() => announce(status({ update_available: true, update_version: "9.9.9" })));
+    expect(result.current.state).toBe("update-available");
+    expect(result.current.requestDesktopUpdate).toBeNull();
+    expect(useUpdateStatusStore.getState().requestDesktopUpdate).toBeNull();
+    expect(webRemoteRequestUpdate).not.toHaveBeenCalled();
   });
 
   it("publishes the remote branch so a reader can act on a web client", async () => {

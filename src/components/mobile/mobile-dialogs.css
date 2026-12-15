@@ -1,0 +1,416 @@
+/* Keep notifications above the keyboard and inside the phone's cutouts.
+   The global toast styles otherwise use layout viewport corners. */
+html[data-mobile] [data-sonner-toaster][data-x-position="center"] {
+  top: calc(var(--mobile-top, 0px) + var(--mobile-safe-top) + 8px);
+  inset-inline: calc(var(--mobile-safe-left) + 10px) calc(var(--mobile-safe-right) + 10px);
+  width: auto;
+  max-width: 440px;
+  margin-inline: auto;
+  transform: none;
+}
+html[data-mobile] [data-sonner-toaster] [data-sonner-toast] {
+  width: 100%;
+}
+html[data-mobile] [data-sonner-toaster] .cn-toast[data-styled="true"] {
+  padding: 8px 10px 8px 14px;
+  min-height: 48px;
+  border-radius: 16px;
+  gap: 8px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+html[data-mobile] .cn-toast [data-content] {
+  min-width: 0;
+  flex: 1;
+}
+html[data-mobile] .cn-toast [data-description] {
+  overflow-wrap: anywhere;
+}
+html[data-mobile] [data-sonner-toast][data-styled="true"] [data-button] {
+  min-height: 44px;
+  min-width: 44px;
+  height: auto;
+  max-width: 45%;
+  margin: 0;
+  justify-content: center;
+  border-radius: 10px;
+  font-size: 14px;
+}
+html[data-mobile] [data-sonner-toaster] .cn-toast[data-sonner-toast][data-styled="true"] [data-close-button] {
+  position: relative;
+  inset: auto;
+  transform: none;
+  order: 1;
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+  background: transparent;
+  border: 0;
+}
+html[data-mobile] .cn-toast [data-close-button] svg {
+  width: 17px;
+  height: 17px;
+}
+html[data-short-viewport] .cn-toast :is([data-title], [data-description]) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  overflow: hidden;
+}
+@media (max-width: 460px) {
+  html[data-mobile] [data-sonner-toaster] .cn-toast[data-styled="true"]:has([data-description], [data-close-button]):has([data-action]) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: start;
+  }
+  html[data-mobile] .cn-toast:has([data-action]) [data-icon] {
+    margin-top: 3px;
+  }
+  html[data-mobile] .cn-toast [data-content] {
+    grid-column: 2;
+  }
+  html[data-mobile] .cn-toast[data-styled="true"] [data-action] {
+    grid-area: 2 / 2 / auto / -1;
+    justify-self: start;
+    max-width: 100%;
+  }
+}
+
+html[data-mobile]
+  :is([data-slot="dialog-content"], [data-slot="sheet-content"], [data-slot="alert-dialog-content"]) {
+  max-width: calc(100vw - 2 * max(var(--mobile-safe-left), var(--mobile-safe-right)) - 16px);
+  max-height: calc(var(--mobile-height, 100dvh) - var(--mobile-safe-top) - var(--mobile-safe-bottom) - 24px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+html[data-mobile] :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"]) {
+  top: calc(var(--mobile-top, 0px) + (var(--mobile-height, 100dvh) + var(--mobile-safe-top) - var(--mobile-safe-bottom)) / 2);
+  min-width: 0;
+  padding: 16px;
+  grid-template-columns: minmax(0, 1fr);
+}
+html[data-mobile] [data-slot="alert-dialog-content"] {
+  max-width: min(420px, calc(100vw - 2 * max(var(--mobile-safe-left), var(--mobile-safe-right)) - 16px));
+  overflow-wrap: anywhere;
+}
+html[data-mobile] [data-slot="alert-dialog-header"] {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+html[data-mobile] :is([data-slot="dialog-footer"], [data-slot="alert-dialog-footer"]) > button {
+  min-height: 44px;
+}
+/* A duration without a property animates the dialog's height and position
+   through the keyboard resize, after the browser has revealed the input. */
+html[data-mobile] :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"]) {
+  transition-property: opacity, transform;
+}
+html[data-mobile]
+  :is([data-slot="popover-content"], [data-slot="dropdown-menu-content"]) {
+  /* Popovers start at the trigger's 16px inset; match it on the far side. */
+  max-width: calc(100vw - 32px);
+  max-height: min(var(--radix-popper-available-height, 70dvh), 70dvh);
+  overflow: auto;
+}
+
+html[data-mobile] [data-slot="dialog-content"] :is(.grid-cols-2, .grid-cols-3) {
+  grid-template-columns: minmax(0, 1fr);
+}
+html[data-mobile] :is(input, textarea, select):focus {
+  scroll-margin-block: 12px;
+}
+
+html[data-mobile] [data-slot="dialog-content"] > * {
+  min-width: 0;
+}
+
+/* Under 640px, dialogs are bottom sheets: full
+   width, top-rounded, sliding up from the bottom of the visible viewport
+   and clearing the home indicator. Dialogs that pin themselves near the top
+   for the keyboard (command palette, search, new workspace, add project)
+   keep their own placement. */
+@media (max-width: 639px) {
+  html[data-mobile]
+    :is(
+      [data-slot="dialog-content"],
+      [data-slot="alert-dialog-content"]
+    ):not(
+      [data-mobile-workspace-dialog],
+      [data-mobile-add-project],
+      [data-mobile-path-picker],
+      [data-image-lightbox],
+      [class~="top-24"],
+      [class*="data-mobile]]:top-"]
+    ) {
+    top: auto;
+    bottom: var(--mobile-bottom);
+    left: 0;
+    right: 0;
+    translate: none;
+    width: 100%;
+    max-width: none;
+    max-height: min(94dvh, calc(var(--mobile-height, 100dvh) - var(--mobile-safe-top) - 12px));
+    margin: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border-radius: 24px 24px 0 0;
+    border-top: 1px solid var(--border);
+    padding: 20px calc(16px + var(--mobile-safe-right)) calc(16px + var(--mobile-safe-bottom)) calc(16px + var(--mobile-safe-left));
+    --tw-enter-scale: 1;
+    --tw-exit-scale: 1;
+    --tw-enter-opacity: 1;
+    --tw-exit-opacity: 1;
+    --tw-enter-translate-y: 100%;
+    --tw-exit-translate-y: 100%;
+  }
+}
+
+/* Confirmation can open before the keyboard has finished disappearing.
+   Keep its actions in the visible area throughout that transition. */
+html[data-mobile][data-short-viewport] [data-slot="alert-dialog-content"] {
+  max-width: min(560px, calc(100vw - 2 * max(var(--mobile-safe-left), var(--mobile-safe-right)) - 12px));
+  max-height: calc(var(--mobile-height) - var(--mobile-safe-top) - var(--mobile-safe-bottom) - 8px);
+  padding: 8px 14px;
+  gap: 4px;
+  margin-inline: auto;
+}
+html[data-short-viewport] [data-slot="alert-dialog-footer"] {
+  flex-direction: row;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  padding-top: 0;
+}
+
+/* A preview stays centered. Leave the image unobscured, with its dismiss
+   button just above the top edge and the rest of the scrim tappable. */
+html[data-mobile] [data-slot="dialog-content"][data-image-lightbox] {
+  --image-width: calc(100vw - 2 * max(var(--mobile-safe-left), var(--mobile-safe-right)) - 16px);
+  --image-height: calc(var(--mobile-height, 100dvh) - var(--mobile-safe-top) - var(--mobile-safe-bottom) - 72px);
+  width: max-content;
+  padding: 48px 0 0;
+  overflow: visible;
+  grid-template-columns: auto;
+}
+html[data-mobile] [data-image-lightbox] [data-slot="dialog-close"] > :is(img, div, span) {
+  max-width: var(--image-width);
+  max-height: var(--image-height);
+}
+html[data-mobile] [data-image-lightbox] [data-slot="dialog-close"].absolute {
+  top: -50px;
+  right: 0;
+}
+html[data-mobile] [data-markdown-lightbox] {
+  top: var(--mobile-top, 0px);
+  height: var(--mobile-height, 100dvh);
+  /* Transparent pixels must not show a second copy of the thumbnail. */
+  background: #090909;
+  padding: calc(var(--mobile-safe-top) + 56px) calc(var(--mobile-safe-right) + 8px)
+    calc(var(--mobile-safe-bottom) + 8px) calc(var(--mobile-safe-left) + 8px);
+}
+html[data-mobile] [data-markdown-lightbox] > img {
+  min-width: 0;
+  max-width: 100%;
+  max-height: 100%;
+  touch-action: manipulation;
+}
+html[data-mobile] [data-markdown-lightbox] > div {
+  top: calc(var(--mobile-safe-top) + 6px);
+  right: calc(var(--mobile-safe-right) + 8px);
+}
+html[data-mobile] [data-markdown-lightbox] button {
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 12px;
+}
+
+html[data-mobile] [data-slot="dialog-content"][data-rename-workspace] {
+  padding: 0 var(--mobile-safe-right) var(--mobile-safe-bottom) var(--mobile-safe-left);
+  font-size: 15px;
+}
+html[data-mobile] [data-rename-workspace] :is(input, button, div:has(> input)),
+html[data-mobile] [data-testid="shortcuts-sheet"] :is(button, label) {
+  min-height: 44px;
+  min-width: 44px;
+}
+html[data-mobile] [data-rename-workspace] form > div:last-child > span,
+html[data-mobile] [data-rename-workspace] kbd,
+html[data-mobile] [data-testid="shortcuts-sheet"] > div:last-child > span {
+  display: none;
+}
+html[data-mobile] [data-rename-workspace] form > div:last-child button {
+  flex: 1;
+}
+html[data-mobile] [data-rename-workspace] #rename-workspace-hint {
+  overflow-wrap: anywhere;
+}
+html[data-mobile] [data-testid="shortcuts-sheet"][role="dialog"] {
+  top: calc(var(--mobile-top, 0px) + var(--mobile-safe-top) + 10px) !important;
+  overflow: hidden;
+  font-size: 14px;
+}
+html[data-mobile] [data-testid="shortcuts-sheet"] > div:last-child {
+  justify-content: flex-end;
+}
+html[data-keyboard="true"] [data-testid="shortcuts-sheet"] > div:last-child {
+  display: none;
+}
+
+/* The editor and the sample shell each get a full page on a phone. Keep
+   the live preview mounted while editing so switching views loses no work. */
+html[data-mobile] [data-slot="dialog-content"][data-theme-studio] {
+  height: min(780px, var(--mobile-height, 100dvh));
+  max-width: min(640px, calc(100vw - 2 * max(var(--mobile-safe-left), var(--mobile-safe-right))));
+  padding: 4px 0 max(8px, var(--mobile-safe-bottom));
+  overflow: hidden;
+  --text-caption: 0.8rem;
+  --text-label: 0.8rem;
+  --text-body-sm: 0.9rem;
+}
+html[data-mobile] [data-studio-header] {
+  padding: 0 10px 4px 16px;
+  flex-wrap: wrap;
+  gap: 0 6px;
+}
+html[data-mobile] [data-studio-header] h2 {
+  font-size: 17px;
+}
+html[data-mobile] [data-studio-header] h2 + span,
+html[data-mobile] [data-theme-studio][data-preview="true"] :is([data-studio-editor], [data-studio-header] [role="radiogroup"]),
+html[data-mobile] [data-theme-studio][data-preview="false"] [data-studio-preview],
+html[data-mobile] [data-studio-preview] > div:first-child > span:last-child,
+html[data-mobile] [data-studio-actions] > span {
+  display: none;
+}
+html[data-mobile] [data-studio-header] [role="radiogroup"] {
+  order: 1;
+  flex-basis: 100%;
+  margin: 4px 4px 0 0;
+  background: var(--secondary);
+  border-radius: 12px;
+  padding: 3px;
+}
+html[data-mobile] [data-studio-header] [role="radio"] {
+  flex: 1;
+  justify-content: center;
+  border-radius: 10px;
+}
+html[data-mobile] [data-studio-header] [aria-checked="true"] {
+  background: var(--background);
+}
+html[data-mobile] [data-theme-studio] button {
+  min-height: 44px;
+  min-width: 44px;
+  font-size: 14px;
+}
+html[data-mobile] [data-studio-editor] {
+  min-width: 0;
+  width: 100%;
+  padding: 12px 16px;
+  border: none;
+  overscroll-behavior: contain;
+}
+html[data-mobile] [data-studio-editor] > button {
+  margin-top: 0;
+}
+html[data-mobile] [data-studio-editor] label:has(input[type="color"]) > span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+html[data-mobile] [data-studio-editor] :is(input, label:has(input[type="color"])) {
+  min-height: 44px;
+}
+html[data-mobile] [data-studio-editor] label:has(input[type="color"]) {
+  height: auto;
+  padding-block: 0;
+  padding-left: 4px;
+  gap: 6px;
+}
+html[data-mobile] [data-studio-editor] input[type="color"] {
+  width: 44px;
+  padding: 6px;
+}
+html[data-mobile] [data-studio-editor] input[type="color"] ~ input {
+  width: 9ch;
+  text-align: right;
+}
+html[data-mobile] [data-studio-preview] {
+  overflow-y: auto;
+  padding: 12px;
+}
+html[data-mobile] [data-studio-preview] > div:last-child {
+  flex: 1 0 auto;
+}
+html[data-mobile] [data-studio-preview] [data-theme-scheme] {
+  height: auto;
+  min-height: 100%;
+  overflow-wrap: anywhere;
+}
+html[data-mobile] [data-studio-preview] [data-theme-scheme] > div:last-child > div:last-child {
+  height: auto;
+}
+@media (max-width: 540px) {
+  html[data-mobile] [data-studio-preview] [data-theme-scheme] > div:first-child {
+    display: none;
+  }
+  html[data-mobile] [data-studio-preview] [data-theme-scheme] > div:last-child > div:nth-child(2) > span {
+    max-width: 100%;
+  }
+}
+html[data-mobile] [data-studio-actions] {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  padding: 8px 16px 0;
+  border-top: 1px solid var(--border);
+}
+html[data-keyboard="true"] [data-theme-studio] :is([data-studio-actions], [data-studio-header] [role="radiogroup"]),
+html[data-short-viewport] [data-testid="shortcuts-sheet"] > div:first-child {
+  display: none;
+}
+
+html[data-mobile] :is([data-model-usage], [data-model-prices]) [data-slot="dialog-title"] {
+  padding-inline-end: 32px;
+  overflow-wrap: anywhere;
+}
+html[data-mobile] :is([data-model-usage], [data-model-prices]) :is(button, input) {
+  min-height: 44px;
+  min-width: 44px;
+}
+html[data-mobile] :is([data-model-usage], [data-model-prices]) .grid-cols-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+html[data-mobile] [data-model-prices] form [data-slot="dialog-footer"] button {
+  flex: 1;
+}
+html[data-mobile] [data-model-price-list] > div:first-child {
+  display: none;
+}
+html[data-mobile] [data-model-price-list] > div {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  border-top: 1px solid var(--border);
+  gap: 8px 16px;
+}
+html[data-mobile] [data-model-price-list] > div > span:first-child {
+  grid-column: 1 / 3;
+  grid-row: 1;
+  padding-right: 96px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+html[data-mobile] [data-model-price-list] > div > span:last-child {
+  grid-area: 1 / 2;
+}
+html[data-mobile] [data-model-price-list] [data-rate-label] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  justify-content: space-between;
+  align-items: baseline;
+  color: var(--foreground);
+  font-size: 14px;
+}
+html[data-mobile] [data-model-price-list] [data-rate-label]::before {
+  content: attr(data-rate-label);
+  color: var(--muted-foreground);
+  font-size: 13px;
+}

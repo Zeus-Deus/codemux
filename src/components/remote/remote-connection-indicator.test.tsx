@@ -1,9 +1,10 @@
 /// <reference types="@testing-library/jest-dom/vitest" />
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { mockMobileLayout } from "@/components/mobile/test-layout";
 import { useRemoteConnectionStore } from "@/remote/remote-connection-store";
 import {
   RemoteConnectionBanner,
@@ -35,6 +36,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   setRemote(false);
 });
 
@@ -77,6 +79,21 @@ describe("RemoteConnectionChip", () => {
 });
 
 describe("RemoteConnectionBanner", () => {
+  it("announces interruptions once below the mobile header and keeps recovery instructions intact", () => {
+    mockMobileLayout();
+    const connection = useRemoteConnectionStore.getState();
+    connection.setReconnecting("an-unusually-long-host.local:4379");
+    render(<><RemoteConnectionBanner /><RemoteConnectionBanner inline /></>);
+    const banner = screen.getByRole("status");
+    expect(banner).toHaveTextContent(/^Reconnecting…$/);
+    expect(banner).not.toHaveClass("fixed");
+    const message = "This desktop is offline. Reopen Codemux on the paired computer to continue.";
+    act(() => connection.setOffline(message));
+    expect(screen.getByText(message)).not.toHaveClass("truncate");
+    act(() => connection.setConnected("host"));
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
   it("shows a centred reconnecting banner with the working symbol while backing off", () => {
     useRemoteConnectionStore.getState().setReconnecting("127.0.0.1:4379");
     render(<RemoteConnectionBanner />);

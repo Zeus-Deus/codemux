@@ -65,6 +65,25 @@ beforeEach(() => {
 });
 
 describe("ThemeStudio", () => {
+  it("keeps the mobile edit when going to preview and back without applying it", () => {
+    vi.stubGlobal("matchMedia", () => ({
+      matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    }));
+    try {
+      openStudio({ mode: "generate" });
+      const name = screen.getByLabelText<HTMLInputElement>("Theme name");
+      fireEvent.change(name, { target: { value: "Dusk" } });
+      fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+      expect(screen.getByRole("dialog").dataset.preview).toBe("true");
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(screen.getByRole("dialog").dataset.preview).toBe("false");
+      expect(name.value).toBe("Dusk");
+      expect(mocks.updateSettings).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("saves the custom payload and selected id in one atomic settings write", async () => {
     openStudio({ mode: "generate" });
 

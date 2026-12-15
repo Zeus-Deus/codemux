@@ -14,7 +14,7 @@ export const defaultCategories: PushCategories = {
 };
 export function isStandalone(): boolean {
   return (
-    matchMedia("(display-mode: standalone)").matches ||
+    window.matchMedia?.("(display-mode: standalone)").matches ||
     (navigator as Navigator & { standalone?: boolean }).standalone === true
   );
 }
@@ -38,6 +38,10 @@ export function pushUnavailableReason(): string | null {
     return isAppleMobile()
       ? "Background notifications need iOS 16.4 or later. Update iOS, then open Codemux from its Home Screen icon."
       : "This browser does not support background notifications. Try an up-to-date Safari or Chrome.";
+  if (Notification.permission === "denied")
+    return isAppleMobile()
+      ? "Notifications are blocked. In Settings, open Notifications, choose Codemux and turn on Allow Notifications."
+      : "Notifications are blocked. Allow notifications for Codemux in your browser or device settings, then return here.";
   if (!isRemoteClient())
     return "Connect to your desktop to enable notifications.";
   return null;
@@ -62,11 +66,12 @@ export async function pushRegistration(): Promise<ServiceWorkerRegistration> {
 }
 export async function currentSubscription(): Promise<PushSubscription | null> {
   if (!("serviceWorker" in navigator)) return null;
-  return (
-    (
-      await navigator.serviceWorker.getRegistration(scope())
-    )?.pushManager.getSubscription() ?? null
-  );
+  const path = scope();
+  const registration = await navigator.serviceWorker.getRegistration(path);
+  // getRegistration matches the longest prefix, including the root offline
+  // worker if this desktop has never had a subscription.
+  if (registration?.scope !== new URL(path, location.origin).href) return null;
+  return registration.pushManager.getSubscription();
 }
 export function decodeApplicationKey(value: string): Uint8Array<ArrayBuffer> {
   const raw = atob(value.replace(/-/g, "+").replace(/_/g, "/"));
@@ -97,10 +102,11 @@ export async function enablePush(categories: PushCategories): Promise<void> {
         reject(new Error("Notification worker timed out. Try again."));
       }, 15000);
       const changed = () => {
-        if (worker.state === "activated") {
+        if (worker.state === "activated" || worker.state === "redundant") {
           clearTimeout(timeout);
           worker.removeEventListener("statechange", changed);
-          resolve();
+          if (worker.state === "activated") resolve();
+          else reject(new Error("Notification worker could not start. Try again."));
         }
       };
       worker.addEventListener("statechange", changed);

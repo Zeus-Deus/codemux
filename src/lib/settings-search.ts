@@ -1,4 +1,5 @@
 import { isRemoteClient } from "@/components/remote/is-remote-client";
+import { isMobileLayout } from "@/hooks/use-mobile-layout";
 import { settingsSectionsFor, type Section } from "./settings-sections";
 
 /**
@@ -15,6 +16,8 @@ export interface SettingsSearchEntry {
   section: Section;
   /** The row's visible label; also the scroll anchor. */
   label: string;
+  /** Alternate heading on phones, where the navigation differs. */
+  mobileLabel?: string;
   /** Words people search with that the label does not contain. */
   keywords?: string;
   /** The page hides this row on the web remote client. */
@@ -29,7 +32,7 @@ export interface SettingsSearchEntry {
 const SECTION_KEYWORDS: Partial<Record<Section, string>> = {
   account: "profile sign in login user",
   appearance: "theme look style colors",
-  notifications: "alerts sounds",
+  notifications: "alerts sounds phone push install home screen",
   shortcuts: "keyboard keybinds keybindings hotkeys bindings",
   workflows: "orchestration parallel agents subagents /workflow planner",
   providers: "agents claude codex cursor grok antigravity gemini opencode hermes acp accounts chatgpt sign in install",
@@ -60,8 +63,8 @@ const SECTION_KEYWORDS: Partial<Record<Section, string>> = {
 export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   // Account
   { section: "account", label: "Email", signedInOnly: true },
-  { section: "account", label: "Skills sync", keywords: "devices sync", agentChatOnly: true, signedInOnly: true },
-  { section: "account", label: "Sign out of Codemux", keywords: "session log out logout", signedInOnly: true },
+  { section: "account", label: "Skills sync", keywords: "devices sync", agentChatOnly: true, signedInOnly: true, desktopOnly: true },
+  { section: "account", label: "Sign out of Codemux", keywords: "session log out logout", signedInOnly: true, desktopOnly: true },
 
   // Appearance
   { section: "appearance", label: "Typography", keywords: "font size interface zoom text" },
@@ -69,36 +72,38 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { section: "appearance", label: "Resource monitor", keywords: "cpu memory title bar" },
   { section: "appearance", label: "Theme", keywords: "colors palette dark light custom studio" },
   { section: "appearance", label: "Density", keywords: "compact comfortable spacing padding" },
+  { section: "appearance", label: "Reduce motion", keywords: "reduce animations movement" },
+  { section: "appearance", label: "Time format", keywords: "clock system 12-hour 24-hour" },
   { section: "appearance", label: "Wrap code in chat", keywords: "soft wrap code blocks lines" },
-  { section: "appearance", label: "Sidebar", keywords: "workspace cards inbox" },
+  { section: "appearance", label: "Sidebar", mobileLabel: "Workspace list", keywords: "sidebar workspace cards inbox" },
   { section: "appearance", label: "Show git stats", keywords: "ahead diff numbers branch" },
   { section: "appearance", label: "Auto-settle idle work", keywords: "settled sweep idle inbox" },
 
   // Notifications
-  { section: "notifications", label: "Notification sounds", keywords: "sound audio chime" },
-  { section: "notifications", label: "Desktop notifications", keywords: "alert popup" },
+  { section: "notifications", label: "Notification sounds", keywords: "sound audio chime", desktopOnly: true },
+  { section: "notifications", label: "Desktop notifications", keywords: "alert popup", desktopOnly: true },
 
   // Providers
   { section: "providers", label: "Codex", keywords: "chatgpt plan accounts sign in subscription openai" },
   { section: "providers", label: "Claude", keywords: "anthropic sign in" },
   { section: "providers", label: "Hermes", keywords: "hermes acp profiles default profile" },
-  { section: "providers", label: "Add custom agent", keywords: "custom acp harness executable kimi gemini" },
+  { section: "providers", label: "Add custom agent", keywords: "custom acp harness executable kimi gemini", desktopOnly: true },
 
   // Agent
   { section: "agent", label: "Default model", keywords: "new chat provider effort", agentChatOnly: true },
-  { section: "agent", label: "Utility agent", keywords: "handoff model haiku luna cheap" },
-  { section: "agent", label: "Let agents work with other chats", keywords: "delegation handoff tasks collaboration messages permissions", agentChatOnly: true },
-  { section: "agent", label: "Per-turn revert checkpoints", keywords: "checkpoints undo rewind snapshot", agentChatOnly: true },
-  { section: "agent", label: "Resume automatically after usage limits reset", keywords: "auto resume rate limit", agentChatOnly: true },
-  { section: "agent", label: "Background compaction", keywords: "context summary summaries tokens async compact codex claude opencode hermes", agentChatOnly: true },
-  { section: "agent", label: "Auto-resume agents after restart", keywords: "auto resume restart quit crash continue", agentChatOnly: true },
+  { section: "agent", label: "Utility agent", keywords: "handoff model haiku luna cheap", desktopOnly: true },
+  { section: "agent", label: "Let agents work with other chats", keywords: "delegation handoff tasks collaboration messages permissions", agentChatOnly: true, desktopOnly: true },
+  { section: "agent", label: "Per-turn revert checkpoints", keywords: "checkpoints undo rewind snapshot", agentChatOnly: true, desktopOnly: true },
+  { section: "agent", label: "Resume automatically after usage limits reset", keywords: "auto resume rate limit", agentChatOnly: true, desktopOnly: true },
+  { section: "agent", label: "Background compaction", keywords: "context summary summaries tokens async compact codex claude opencode hermes", agentChatOnly: true, desktopOnly: true },
+  { section: "agent", label: "Auto-resume agents after restart", keywords: "auto resume restart quit crash continue", agentChatOnly: true, desktopOnly: true },
   { section: "agent", label: "Desktop-size background browser", keywords: "viewport peek screenshot", agentChatOnly: true },
   // Workflows
-  { section: "workflows", label: "Which agents can be used", keywords: "providers same mix models planner", agentChatOnly: true },
-  { section: "workflows", label: "File changes", keywords: "edits writes read-only review apply", agentChatOnly: true },
-  { section: "workflows", label: "Run size", keywords: "parallel agents limits time concurrency", agentChatOnly: true },
-  { section: "workflows", label: "Token budget", keywords: "cost limit cap", agentChatOnly: true },
-  { section: "workflows", label: "Workflow button in the composer", keywords: "shortcut icon message box", agentChatOnly: true },
+  { section: "workflows", label: "Which agents can be used", keywords: "providers same mix models planner", agentChatOnly: true, desktopOnly: true },
+  { section: "workflows", label: "File changes", keywords: "edits writes read-only review apply", agentChatOnly: true, desktopOnly: true },
+  { section: "workflows", label: "Run size", keywords: "parallel agents limits time concurrency", agentChatOnly: true, desktopOnly: true },
+  { section: "workflows", label: "Token budget", keywords: "cost limit cap", agentChatOnly: true, desktopOnly: true },
+  { section: "workflows", label: "Workflow button in the composer", keywords: "shortcut icon message box", agentChatOnly: true, desktopOnly: true },
 
   // Interface
   { section: "interface", label: "Agent Chat GUI", keywords: "classic cli terminal mode" },
@@ -111,7 +116,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { section: "projects", label: "Environment variables", keywords: "env" },
 
   // Presets
-  { section: "presets", label: "Show preset bar", keywords: "quick launch bar" },
+  { section: "presets", label: "Show preset bar", keywords: "quick launch bar", desktopOnly: true },
   { section: "presets", label: "Your presets", keywords: "launcher agent command" },
 
   // Session Restore
@@ -130,13 +135,13 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   // Browser
   { section: "browser", label: "Default viewport", keywords: "size resolution screen" },
   { section: "browser", label: "Profile storage", keywords: "cache size disk" },
-  { section: "browser", label: "Clear cookies & site data", keywords: "cookies session storage" },
-  { section: "browser", label: "Clear all browser data", keywords: "reset cache profile" },
+  { section: "browser", label: "Clear cookies & site data", keywords: "cookies session storage", desktopOnly: true },
+  { section: "browser", label: "Clear all browser data", keywords: "reset cache profile", desktopOnly: true },
 
   // Git
   { section: "git", label: "Default base branch", keywords: "main master branch" },
-  { section: "git", label: "AI tools" },
-  { section: "git", label: "AI commit messages", keywords: "generate commit" },
+  { section: "git", label: "AI tools", desktopOnly: true },
+  { section: "git", label: "AI commit messages", keywords: "generate commit", desktopOnly: true },
 
   // Outside assistants (the remote client shows only a pointer to the desktop)
   { section: "outside_assistants", label: "On this computer", keywords: "local stdio command", desktopOnly: true },
@@ -217,6 +222,7 @@ export function searchSettings(
   if (needles.length === 0) return [];
   const score = (result: SettingsSearchResult) => rank(result.label, needles);
   const remote = isRemoteClient();
+  const mobile = isMobileLayout();
 
   const groups: SettingsSearchGroup[] = [];
   for (const item of settingsSectionsFor(agentChatEnabled)) {
@@ -240,7 +246,8 @@ export function searchSettings(
       if (remote && entry.desktopOnly) continue;
       if (!agentChatEnabled && entry.agentChatOnly) continue;
       if (!signedIn && entry.signedInOnly) continue;
-      const rowText = `${entry.label} ${entry.keywords ?? ""}`.toLowerCase();
+      const label = mobile && entry.mobileLabel ? entry.mobileLabel : entry.label;
+      const rowText = `${label} ${entry.keywords ?? ""}`.toLowerCase();
       if (!needles.every((n) => rowText.includes(n) || sectionText.includes(n))) continue;
       // When the query names the page, list only the rows it also says
       // something about, not every row on the page.
@@ -248,9 +255,9 @@ export function searchSettings(
       results.push({
         section: item.id,
         sectionLabel: item.label,
-        anchor: entry.label,
-        label: entry.label,
-        matchedKeyword: keywordHint(entry.label, `${entry.keywords ?? ""} ${sectionKeywords}`, needles),
+        anchor: label,
+        label,
+        matchedKeyword: keywordHint(label, `${entry.keywords ?? ""} ${sectionKeywords}`, needles),
       });
     }
 

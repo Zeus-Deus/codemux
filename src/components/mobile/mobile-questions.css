@@ -1,0 +1,190 @@
+.mobile-queue li {
+  padding: 4px 8px 8px;
+  font-size: 15px;
+  line-height: 1.45;
+}
+.mobile-queue li + li {
+  border-top: 1px solid var(--border);
+}
+.mobile-queue button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  font-size: 14px;
+  border-radius: 12px;
+}
+.mobile-queue li > div:last-child button:last-child {
+  margin-left: auto;
+}
+.mobile-queue button:disabled {
+  opacity: 0.35;
+}
+.mobile-queue button:not(:disabled):active {
+  background: var(--accent);
+}
+.mobile-queue button svg {
+  width: 17px;
+  height: 17px;
+}
+
+/* A question stays discoverable without taking the entire conversation
+   away from a phone. Opening it does not focus a text input. */
+.mobile-question-trigger {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  width: calc(100% - 24px);
+  margin: 0 12px 8px;
+  padding: 10px 12px;
+  border-radius: 16px;
+  background: var(--surface-2);
+  color: var(--foreground);
+  font-size: 14px;
+  line-height: 1.4;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.mobile-question-trigger > svg {
+  flex-shrink: 0;
+}
+html[data-mobile] [data-question-status] button,
+html[data-mobile] [data-slot="ask-actions"] button,
+html[data-mobile] [data-slot="questionnaire"] :is(button, [data-slot="questionnaire-input"]) {
+  min-height: 44px;
+  min-width: 44px;
+}
+html[data-mobile] [data-question-status] {
+  gap: 4px;
+  padding-bottom: 4px;
+}
+html[data-mobile] [data-question-status] > div:first-child {
+  flex-wrap: wrap;
+  gap: 2px 6px;
+}
+html[data-mobile] [data-question-status] > div:first-child > span:last-child {
+  flex-basis: 100%;
+}
+html[data-mobile] [data-question-status] button {
+  display: grid;
+  place-items: center;
+}
+html[data-mobile] [data-question-status][data-multiple] > div:first-child > :not(:last-child),
+html[data-mobile] [data-async-questions] .mobile-question-trigger > span > span:first-child {
+  display: none;
+}
+html[data-mobile] [data-async-questions] .mobile-question-trigger {
+  margin-bottom: 0;
+}
+html[data-mobile] [data-async-questions] .mobile-question-trigger > span > span:last-child {
+  color: var(--foreground);
+}
+html[data-mobile] [data-slot="code-block-header"] button {
+  min-height: 44px;
+  min-width: 44px;
+  margin-block: -6px;
+}
+html[data-mobile] [data-slot="ask-actions"] button {
+  flex: 1 0 auto;
+  max-width: 100%;
+  white-space: normal;
+}
+html[data-mobile] [data-slot="ask"] {
+  overflow-wrap: anywhere;
+}
+html[data-mobile] [data-testid="aq-hints"] {
+  display: none;
+}
+html[data-mobile] [data-slot="questionnaire"] {
+  font-size: 15px;
+  overflow-wrap: anywhere;
+  --text-body: 15px;
+  --text-lead: 17px;
+  --text-label: 14px;
+  --text-caption: 13px;
+}
+html[data-mobile] [data-slot="questionnaire-choice-indicator"] {
+  width: 20px;
+  height: 20px;
+}
+html[data-mobile] [data-slot="questionnaire-actions"] > button {
+  font-size: 15px;
+  padding-inline: 16px;
+  border-radius: 12px;
+}
+html[data-mobile] [data-testid="aq-skip"] {
+  padding-inline: 6px;
+}
+html[data-mobile] .mobile-question-sheet [data-slot="sheet-header"] {
+  padding-bottom: 10px;
+}
+.mobile-question-sheet > section {
+  display: flex;
+  min-height: 0;
+  padding: 0;
+}
+.mobile-question-sheet form {
+  gap: 8px;
+  overscroll-behavior: contain;
+  overflow-y: auto;
+  padding: 2px 6px 0;
+}
+.mobile-question-sheet form > * {
+  flex-shrink: 0;
+}
+.mobile-question-sheet form > div:first-child {
+  margin-bottom: 0;
+}
+.mobile-question-sheet [data-slot="questionnaire-actions"] {
+  position: sticky;
+  bottom: 0;
+  z-index: 20;
+  padding: 8px 0 0;
+  background: var(--background);
+  border-top: 1px solid var(--border);
+}
+html[data-short-viewport] .mobile-question-sheet [data-slot="questionnaire-actions"] {
+  position: static;
+}
+
+html[data-mobile] [data-testid="approval-key-hints"] {
+  display: none;
+}
+html[data-mobile] [data-approval-menu] :is([data-slot="dropdown-menu-label"], [role="menuitem"]) {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+html[data-mobile] [data-approval-menu] span {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+/* While giving an inline response, the regular chat input would cover
+   the reason and the decision buttons as the keyboard slides up. */
+html[data-keyboard="true"] [data-agent-chat-pane]:has(
+  [data-slot="transcript-list"] [data-slot="ask"]:is(:focus-within, :active) textarea
+) [data-composer-region] {
+  display: none;
+}
+html[data-mobile] [data-testid="composer-strip-row"][data-kind="approval"] > div:first-child {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  row-gap: 0;
+  padding-block: 4px;
+}
+html[data-mobile] [data-kind="approval"] > div:first-child > span:nth-child(2) {
+  max-width: none;
+}
+html[data-mobile] [data-kind="approval"] > div:first-child > span:nth-child(3) {
+  grid-column: 2;
+}
+html[data-mobile] [data-kind="approval"] > div:first-child > button {
+  grid-row: 1 / 3;
+  grid-column: 3;
+  min-height: 44px;
+}
+html[data-mobile] [data-kind="approval"] > div:first-child > [data-testid="composer-strip-toggle"] {
+  grid-column: 4;
+}

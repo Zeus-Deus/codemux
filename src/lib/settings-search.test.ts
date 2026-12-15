@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { mockMobileLayout } from "@/components/mobile/test-layout";
 
 let remoteClient = false;
 vi.mock("@/components/remote/is-remote-client", () => ({
@@ -19,6 +20,19 @@ const labels = (query: string, agentChat = true, signedIn = true) =>
 describe("searchSettings", () => {
   afterEach(() => {
     remoteClient = false;
+    vi.unstubAllGlobals();
+  });
+
+  it("finds the visible phone heading by its new or desktop name and skips desktop actions", () => {
+    mockMobileLayout();
+    remoteClient = true;
+    expect(searchSettings("sidebar", true, true)[0].results[0].anchor).toBe("Workspace list");
+    expect(labels("workspace list")).toContain("Appearance › Workspace list");
+    expect(labels("animations")).toContain("Appearance › Reduce motion");
+    expect(labels("24-hour")).toContain("Appearance › Time format");
+    expect(labels("install home screen")).toContain("Notifications › Notifications");
+    expect(labels("custom acp harness")).toHaveLength(0);
+    expect(labels("clear cookies")).toHaveLength(0);
   });
 
   it("leaves out rows the web remote does not render", () => {

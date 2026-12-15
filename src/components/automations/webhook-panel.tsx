@@ -1,3 +1,4 @@
+import { isRemoteClient } from "@/components/remote/is-remote-client";
 import { useCallback, useEffect, useState } from "react";
 
 import { Check, Copy, Eye, EyeOff, RefreshCw, ShieldCheck } from "lucide-react";
@@ -122,6 +123,23 @@ export function WebhookPanel({
   automation,
   onChanged,
 }: {
+  automation: AutomationView;
+  onChanged: (updated: AutomationView) => void;
+}) {
+  if (isRemoteClient()) {
+    return (
+      <section data-testid="webhook-panel" aria-label="Webhook" className="space-y-2">
+        <Eyebrow asChild><h3>Webhook</h3></Eyebrow>
+        <p className="text-body-sm text-muted-foreground">
+          Open this automation on the desktop to copy its webhook URL or manage the signing secret.
+        </p>
+      </section>
+    );
+  }
+  return <DesktopWebhookPanel automation={automation} onChanged={onChanged} />;
+}
+
+function DesktopWebhookPanel({ automation, onChanged }: {
   automation: AutomationView;
   onChanged: (updated: AutomationView) => void;
 }) {

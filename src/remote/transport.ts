@@ -758,11 +758,18 @@ export class RemoteTransport {
     if (on) {
       document.addEventListener("visibilitychange", this.handleWake);
       window.addEventListener("online", this.handleWake);
+      window.addEventListener("pageshow", this.handleRestore);
     } else {
       document.removeEventListener("visibilitychange", this.handleWake);
       window.removeEventListener("online", this.handleWake);
+      window.removeEventListener("pageshow", this.handleRestore);
     }
   }
+
+  private readonly handleRestore = (event: PageTransitionEvent): void => {
+    // A cached page can resume with its old socket but no visibility change.
+    if (event.persisted) this.handleWake();
+  };
 
   private scheduleReconnect(): void {
     this.attemptStartedAt = null;

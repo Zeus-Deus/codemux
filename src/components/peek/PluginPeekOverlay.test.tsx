@@ -1,4 +1,5 @@
 /// <reference types="@testing-library/jest-dom/vitest" />
+import { mockMobileLayout } from "@/components/mobile/test-layout";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
@@ -192,9 +193,22 @@ it.each(["reopen", "workspace switch", "plugin reload"])("ignores a retained clo
   expect(useBrowserPeekStore.getState().pluginPeek).toBeNull();
 });
 
+it("presents a phone plugin in a sheet with its own heading and a single close action", async () => {
+  mockMobileLayout();
+  register();
+  show();
+  const sheet = screen.getByRole("dialog", { name: "Unity preview" });
+  expect(sheet).toHaveAttribute("data-slot", "sheet-content");
+  expect(screen.getByTestId("plugin-body")).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Close" }));
+  expect(useBrowserPeekStore.getState().pluginPeek).toBeNull();
+});
+
 it.each(["app", "OS"])("skips exit motion with %s reduced motion", (kind) => {
   if (kind === "app") useSettingsStore.setState({ settings: { "appearance.reduce_motion": "true" } });
-  else vi.stubGlobal("matchMedia", () => ({ matches: true }));
+  else vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query === "(prefers-reduced-motion: reduce)", addEventListener: vi.fn(), removeEventListener: vi.fn(),
+  }));
   register();
   show();
   fireEvent.click(screen.getByRole("button", { name: "Close preview" }));

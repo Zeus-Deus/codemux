@@ -62,11 +62,12 @@ export const overlayStyle: React.CSSProperties = {
   top: "var(--mobile-top, 0px)",
   justifyContent: "center",
   overflowY: "auto",
-  // Clear the notch and home indicator (viewport-fit=cover), keeping 24px
-  // where the device has no inset.
   padding:
-    "max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right)) " +
-    "max(24px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left))",
+    "max(var(--connect-gutter, 24px), var(--mobile-safe-top, env(safe-area-inset-top))) " +
+    "max(var(--connect-gutter, 24px), var(--mobile-safe-right, env(safe-area-inset-right))) " +
+    "max(var(--connect-gutter, 24px), var(--mobile-safe-bottom, env(safe-area-inset-bottom))) " +
+    "max(var(--connect-gutter, 24px), var(--mobile-safe-left, env(safe-area-inset-left)))",
+  overflowWrap: "anywhere",
   background: BOOT_BG,
   color: BOOT_FG,
   fontFamily: "var(--font-sans, system-ui, -apple-system, sans-serif)",
@@ -78,7 +79,8 @@ export const cardStyle: React.CSSProperties = {
   background: BOOT_SURFACE,
   border: `1px solid ${BOOT_HAIRLINE}`,
   borderRadius: 14,
-  padding: 28,
+  minWidth: 0,
+  padding: "var(--connect-card-padding, 28px)",
   // Depth, not a smudge. The stored palette may be light, where a 45%-black
   // drop shadow reads as a grey haze around a white card on a white canvas;
   // this is soft enough to disappear there and still lift the card off a dark

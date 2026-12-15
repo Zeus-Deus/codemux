@@ -58,6 +58,29 @@ export function clearReviewDraft(key: DraftKey): void {
   reviewDrafts.delete(key);
 }
 
+// Summary and Code can show the same thread. Keep its reply (including
+// an in-flight send) through a tab switch or a trip back to the phone list.
+interface ThreadReply {
+  body: string;
+  sending: boolean;
+  error: string | null;
+}
+const emptyReply: ThreadReply = { body: "", sending: false, error: null };
+const threadReplies = new Map<string, ThreadReply>();
+
+export function useThreadReplyDraft(key: DraftKey, threadId: string) {
+  const id = JSON.stringify([key, threadId]);
+  const read = () => threadReplies.get(id) ?? emptyReply;
+  const reply = useSyncExternalStore(subscribe, read, () => emptyReply);
+  const update = (edit: (current: ThreadReply) => ThreadReply) => {
+    const next = edit(read());
+    if (next.body || next.sending || next.error) threadReplies.set(id, next);
+    else threadReplies.delete(id);
+    notify();
+  };
+  return [reply, update] as const;
+}
+
 /** `undefined` means "not being edited"; `""` is a deliberately emptied
  *  description and must not collapse back to the server's copy. */
 export function getDescriptionDraft(key: DraftKey): string | undefined {
@@ -138,6 +161,15 @@ const lineDrafts = new Map<DraftKey, LineDraft[]>();
  *  being fetchable. It usually isn't. */
 const diffSnapshots = new Map<DraftKey, Map<string, string>>();
 const viewedFiles = new Map<DraftKey, Set<string>>();
+
+/** Switching desktops reloads the document and drops these in-memory edits. */
+export function hasUnsavedReviewDrafts(): boolean {
+  if (reviewDrafts.size || descriptionDrafts.size || lineDrafts.size) return true;
+  for (const reply of threadReplies.values()) {
+    if (reply.body || reply.sending) return true;
+  }
+  return false;
+}
 
 const EMPTY: LineDraft[] = [];
 const EMPTY_SET: ReadonlySet<string> = new Set();
@@ -412,6 +444,7 @@ export function submitBlockedReason(
 /** Reset every scratch map — for tests only. */
 export function _resetPrDrafts(): void {
   reviewDrafts.clear();
+  threadReplies.clear();
   descriptionDrafts.clear();
   descriptionFolds.clear();
   lastVerdicts.clear();

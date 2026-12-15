@@ -81,7 +81,25 @@ beforeEach(() => {
   mockDiscard.mockReset().mockResolvedValue(undefined);
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+it("keeps stage and manual commit available on paired clients without offering destructive desktop commands", async () => {
+  vi.stubGlobal("__CODEMUX_REMOTE__", true);
+  renderPanel();
+  await waitFor(() => expect(rows()).toHaveLength(3));
+  expect(screen.queryByLabelText("Discard changes")).toBeNull();
+  fireEvent.keyDown(rows()[1], { key: "Delete" });
+  fireEvent.keyDown(rows()[1], { key: "Delete" });
+  expect(mockDiscard).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+  expect(screen.getByRole("menuitem", { name: "Commit" })).toBeVisible();
+  expect(screen.queryByText(/Stash changes|Amend last commit|Undo last commit/)).toBeNull();
+  await userEvent.click(screen.getByRole("menuitem", { name: "Commit" }));
+  expect(await screen.findByRole("textbox")).toBeVisible();
+});
 
 describe("before the first status read", () => {
   it("shows it is loading instead of claiming a clean tree", async () => {

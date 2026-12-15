@@ -32,6 +32,7 @@ import {
 import type { FlatModelUsage, PlanUsageWindow, UsageSummary } from "@/tauri/commands";
 
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { mockMobileLayout } from "@/components/mobile/test-layout";
 import {
   UsageSection,
   formatMoney,
@@ -44,7 +45,10 @@ import {
 import { formatPercent } from "./usage-format";
 import { filterUsageSummary } from "./usage-filter";
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 beforeEach(() => {
   // Period/metric/view choices persist per device; tests start clean.
@@ -442,6 +446,32 @@ describe("UsageSection", () => {
     });
   });
 
+  it("keeps a tapped point visible on a phone and steps between nearby points", async () => {
+    mockMobileLayout();
+    render(<UsageSection />, { wrapper: TooltipProvider });
+    const chart = await screen.findByRole("group", { name: COST_CHART });
+    const legend = screen.getByRole("list", { name: "Providers in the chart" });
+    const provider = within(legend).getByRole("button", { name: "Claude Code" });
+    await userEvent.click(provider);
+    expect(provider).toHaveAttribute("aria-pressed", "true");
+    expect(chart.querySelector('[data-series="codex"]')).toHaveStyle({ opacity: "0.2" });
+    await userEvent.click(provider);
+    expect(provider).toHaveAttribute("aria-pressed", "false");
+    fireEvent.pointerMove(chart, { pointerType: "touch", clientX: 0 });
+    expect(within(chart).queryByRole("region")).toBeNull();
+    fireEvent.click(chart.querySelector("svg")!, { clientX: 0 });
+    fireEvent.pointerLeave(chart);
+    const details = within(chart).getByRole("region", { name: "Usage breakdown" });
+    expect(details).toHaveTextContent("Aug 1");
+    expect(within(details).getByRole("button", { name: "Previous point" })).toBeDisabled();
+    await userEvent.click(within(details).getByRole("button", { name: "Next point" }));
+    expect(details).toHaveTextContent("Aug 2");
+    await userEvent.click(within(details).getByRole("button", { name: "Close breakdown" }));
+    expect(within(chart).queryByRole("region")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "public API prices" }));
+    expect(await screen.findByRole("dialog", { name: "Explanation" })).toHaveTextContent("ChatGPT Pro");
+  });
+
   it("shows a readout with per-provider figures for the hovered day", async () => {
     render(<UsageSection />, { wrapper: TooltipProvider });
     const chart = await screen.findByRole("group", { name: COST_CHART });
@@ -773,6 +803,30 @@ describe("token types, over time and pricing", () => {
     expect(within(output).getByText("incl. 220K reasoning")).toBeInTheDocument();
   });
 
+  it("shows both totals and expands the selected day's provider breakdown on a phone", async () => {
+    vi.stubGlobal("matchMedia", () => ({
+      matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    }));
+    try {
+      render(<UsageSection />, { wrapper: TooltipProvider });
+      await screen.findByRole("group", { name: COST_CHART });
+      await userEvent.click(screen.getByRole("radio", { name: "Table" }));
+      const days = sectionOf("Over time").querySelectorAll("details");
+      expect(days).toHaveLength(7);
+      const day = days[0];
+      const summary = day.querySelector("summary")!;
+      expect(summary).toHaveTextContent("Aug 7");
+      expect(summary).toHaveTextContent("$29.56");
+      expect(day.open).toBe(false);
+      await userEvent.click(summary);
+      expect(day.open).toBe(true);
+      expect(day).toHaveTextContent("$19.24");
+      expect(days[1].open).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("switches Over time between the chart and a day table", async () => {
     render(<UsageSection />, { wrapper: TooltipProvider });
     await screen.findByRole("group", { name: COST_CHART });
@@ -838,6 +892,17 @@ describe("token types, over time and pricing", () => {
 });
 
 describe("provider history", () => {
+  it("refreshes paired desktop totals and limits without offering desktop-only scans or exports", async () => {
+    vi.stubGlobal("__CODEMUX_REMOTE__", true);
+    render(<UsageSection />, { wrapper: TooltipProvider });
+    await waitFor(() => expect(usageSummary).toHaveBeenCalledTimes(1));
+    expect(usageRefreshQuota).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: "Export CSV" })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Refresh usage" }));
+    await waitFor(() => expect(usageSummary).toHaveBeenCalledTimes(2));
+    expect(usageScanProviderHistory).not.toHaveBeenCalled();
+  });
+
   it("renders the footer note with the period's sessions and all provider histories", async () => {
     render(<UsageSection />, { wrapper: TooltipProvider });
     await waitFor(() => {

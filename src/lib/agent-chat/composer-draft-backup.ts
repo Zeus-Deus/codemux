@@ -12,7 +12,10 @@
  * Text only: staged attachments and picker choices are not kept.
  */
 
+import { hostedDraftKey } from "@/remote/client-view";
+
 const STORAGE_KEY = "codemux:composer-drafts";
+let storageKey = STORAGE_KEY;
 const WRITE_DEBOUNCE_MS = 250;
 
 type Drafts = Record<string, string>;
@@ -27,9 +30,9 @@ function storage(): Storage | null {
 }
 
 function readAll(): Drafts {
-  const raw = storage()?.getItem(STORAGE_KEY);
-  if (!raw) return {};
   try {
+    const raw = storage()?.getItem(storageKey);
+    if (!raw) return {};
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
     const drafts: Drafts = {};
@@ -70,12 +73,21 @@ function flush() {
   const store = storage();
   if (!store || current === null) return;
   try {
-    if (Object.keys(current).length === 0) store.removeItem(STORAGE_KEY);
-    else store.setItem(STORAGE_KEY, JSON.stringify(current));
+    if (Object.keys(current).length === 0) store.removeItem(storageKey);
+    else store.setItem(storageKey, JSON.stringify(current));
   } catch (err) {
     // Quota or disabled storage: the draft stays in memory as before.
     console.warn("[composer-draft-backup] could not save drafts:", err);
   }
+}
+
+/** A push can take this very tab to a desktop with the same thread ids.
+ * Bind the backup after pairing and before the first thread is opened. */
+export function scopeHostedComposerDrafts(host: string) {
+  if (timer !== null) flush();
+  storageKey = hostedDraftKey("sessionStorage", STORAGE_KEY, host);
+  restored = null;
+  current = null;
 }
 
 /** Record `text` as the unsent draft for `threadId`. Writes are debounced. */
@@ -114,20 +126,28 @@ export function installComposerDraftBackup(store: DraftSource): () => void {
       saveComposerDraft(threadId, slice.inputDraft);
     }
   });
-  const onHide = () => flush();
+  const onHide = () => {
+    if (timer !== null) flush();
+  };
+  const onVisibilityChange = () => {
+    if (document.visibilityState === "hidden") onHide();
+  };
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
     window.addEventListener("pagehide", onHide);
+    document.addEventListener("visibilitychange", onVisibilityChange);
   }
   return () => {
     unsubscribe();
     if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
       window.removeEventListener("pagehide", onHide);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     }
   };
 }
 
 /** Test-only: forget cached state so the next read goes to storage. */
 export function resetComposerDraftBackupForTests() {
+  storageKey = STORAGE_KEY;
   if (timer !== null) clearTimeout(timer);
   timer = null;
   restored = null;

@@ -337,6 +337,7 @@ const CommandRows = memo(function CommandRows({ items, onSelect }: Pick<Props, "
                         onSelect(item);
                       }}
                       data-testid={`slash-item-${item.id}`}
+                      data-slash-command={isSlashCommand && !item.rightAdornment || undefined}
                       data-disabled={disabled || undefined}
                       className={cn(
                         COMMAND_MENU_ROW,
@@ -380,6 +381,7 @@ const CommandRows = memo(function CommandRows({ items, onSelect }: Pick<Props, "
                         // descriptions line up, the label as the fallback.
                         <>
                       <span
+                        data-command-name
                         className={cn(
                           "w-24 shrink-0 truncate font-mono text-label",
                           disabled ? "text-subtle-foreground" : "text-foreground",
@@ -391,11 +393,12 @@ const CommandRows = memo(function CommandRows({ items, onSelect }: Pick<Props, "
                       {item.argumentHint &&
                         item.description !==
                           `${item.command} ${item.argumentHint}` && (
-                          <span className="shrink-0 truncate font-mono text-label text-subtle-foreground">
+                          <span data-command-arguments className="shrink-0 truncate font-mono text-label text-subtle-foreground">
                             {item.argumentHint}
                           </span>
                         )}
                       <span
+                        data-command-description
                         className="min-w-0 flex-1 truncate text-subtle-foreground group-data-[selected=true]/row:text-muted-foreground"
                         title={item.label}
                       >

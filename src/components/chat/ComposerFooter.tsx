@@ -263,10 +263,12 @@ export function ComposerFooter({
         />
       </div>
 
+      {/* The flexible hint pushes the meter to the end. justify-end on the
+          gap itself would spill to the left, invisible to scrollWidth. */}
       <div
         ref={gapRef}
         data-testid="composer-gap"
-        className="flex h-6.5 min-w-0 flex-1 items-center justify-end gap-2 pl-2"
+        className="flex h-6.5 min-w-0 flex-1 items-center gap-2 pl-2"
       >
         <div className="flex min-w-0 flex-1 items-center justify-end">{gap}</div>
         <ContextUsageMeter

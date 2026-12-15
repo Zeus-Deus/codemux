@@ -18,6 +18,7 @@ import type { DiffLayout } from "./pr-drafts";
 interface Props {
   file: PrDiffFile;
   layout: DiffLayout;
+  wrap?: boolean;
   hideWhitespace: boolean;
   viewed: boolean;
   onToggleViewed: () => void;
@@ -42,6 +43,7 @@ interface Props {
 export function ReviewCodeFile({
   file,
   layout,
+  wrap,
   hideWhitespace,
   viewed,
   onToggleViewed,
@@ -200,7 +202,7 @@ export function ReviewCodeFile({
         ) : layout === "split" ? (
           <DiffSplitView lines={lines} selection={selection} flow />
         ) : (
-          <DiffUnifiedView lines={lines} selection={selection} flow />
+          <DiffUnifiedView lines={lines} selection={selection} wrap={wrap} flow />
         ))}
     </section>
   );

@@ -13,6 +13,7 @@ import {
   awaitImageStaging,
   beginImageStaging,
   discardStagedImage,
+  retryImageStaging,
 } from "./image-staging";
 
 const THREAD = "t-stage";
@@ -73,6 +74,40 @@ describe("image-staging", () => {
     expect(chip("b")?.metadata.error).toContain("disk full");
     // Existing metadata (label) is preserved through the error patch.
     expect(chip("b")?.metadata.label).toBe("shot.png");
+  });
+
+  it("retries a failed photo once from its retained bytes and clears the error", async () => {
+    stageChatImageMock.mockRejectedValueOnce("connection lost").mockResolvedValueOnce({
+      path: "/staging/retried.png",
+      media_type: "image/png",
+    });
+    seedImageChip("retry");
+    const bytes = chip("retry")!.resolvedImage!.bytes;
+    beginImageStaging(THREAD, "retry", bytes, "image/png");
+    await awaitImageStaging(["retry"]);
+    expect(chip("retry")?.metadata.error).toContain("connection lost");
+    retryImageStaging(THREAD, "retry");
+    retryImageStaging(THREAD, "retry");
+    expect(chip("retry")?.metadata.isLoading).toBe(true);
+    await awaitImageStaging(["retry"]);
+    retryImageStaging(THREAD, "retry");
+    expect(stageChatImageMock).toHaveBeenCalledTimes(2);
+    expect(stageChatImageMock.mock.calls[1][0]).toBe(bytes);
+    expect(chip("retry")?.metadata).toMatchObject({ label: "shot.png", isLoading: false });
+    expect(chip("retry")?.metadata.error).toBeUndefined();
+    expect(chip("retry")?.stagedImage?.path).toBe("/staging/retried.png");
+  });
+
+  it("does not restore or retry a photo removed during an upload", async () => {
+    stageChatImageMock.mockResolvedValue({ path: "/staging/removed.png", media_type: "image/png" });
+    seedImageChip("removed");
+    beginImageStaging(THREAD, "removed", new Uint8Array([1]), "image/png");
+    useAgentChatStore.getState().removeStagedAttachment(THREAD, "removed");
+    await awaitImageStaging(["removed"]);
+    retryImageStaging(THREAD, "removed");
+    expect(chip("removed")).toBeUndefined();
+    expect(stageChatImageMock).toHaveBeenCalledOnce();
+    expect(discardStagedChatImageMock).toHaveBeenCalledExactlyOnceWith("/staging/removed.png");
   });
 
   it("awaitImageStaging is a no-op for ids with no in-flight staging", async () => {

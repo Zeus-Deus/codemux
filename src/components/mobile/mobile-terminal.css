@@ -1,0 +1,61 @@
+html[data-mobile] [data-terminal-pane-actions] {
+  opacity: 1;
+}
+
+.mobile-terminal-keys {
+  display: flex;
+  min-width: 0;
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--border);
+}
+/* The session picker already closes a sole terminal. Keep its extra
+   header only for live context, a background browser or a split leaf. */
+[data-mobile-sole-pane] [data-terminal-pane-chrome]:not(:has(
+  [data-terminal-pane-context],
+  [data-terminal-pane-actions] > button:not([aria-label^="Split "], [aria-label="Close pane"])
+)) {
+  display: none;
+}
+html[data-mobile] [data-terminal-pane-chrome] {
+  height: 44px;
+  cursor: default;
+}
+html[data-mobile] [data-terminal-pane-actions] button {
+  width: 44px;
+  height: 44px;
+}
+html[data-mobile] [data-terminal-pane-context] > span {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mobile-terminal-keys button {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-width: 44px;
+  padding: 0 8px;
+  font-size: 13px;
+}
+.mobile-terminal-keys button[aria-pressed="true"] {
+  background: var(--secondary);
+}
+.mobile-terminal-shortcuts {
+  display: flex;
+  min-width: 0;
+  border-left: 1px solid var(--border);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  font-family: var(--font-mono);
+  scrollbar-width: none;
+}
+
+/* The phone shows one pane and never rewrites the desktop's split tree, so a
+   split made here would only hide the pane the reader was looking at. */
+html[data-mobile] [data-terminal-pane-actions] :is([aria-label="Split right"], [aria-label="Split down"]) {
+  display: none;
+}

@@ -1,6 +1,7 @@
 import { activateWorkspace } from "@/tauri/commands";
 import { useAppStore, selectActiveWorkspaceId } from "@/stores/app-store";
 import { useChatDraftStore } from "@/stores/chat-draft-store";
+import { useMobileNavigationStore } from "@/stores/mobile-navigation-store";
 import {
   abandonInteraction,
   beginInteraction,
@@ -60,6 +61,8 @@ export function activateWorkspaceInteraction(workspaceId: string): Promise<void>
   // restore it along with the workspace selection. Only the active pointer is
   // cleared here — the draft body stays in `draftsById` either way.
   const dismissedDraftId = draftStore.activeDraftId;
+  const phone = typeof document !== "undefined" && document.documentElement.dataset.mobile
+    ? useMobileNavigationStore.getState() : null;
   draftStore.setActiveDraft(null);
   // Re-selecting the workspace already on screen mounts no new pane tree, so
   // `PaneContainer`'s keyed layout effect never re-runs and the trace would
@@ -68,6 +71,9 @@ export function activateWorkspaceInteraction(workspaceId: string): Promise<void>
   const repaints = selectActiveWorkspaceId(useAppStore.getState()) !== workspaceId;
   const seq = ++activationSeq;
   useAppStore.getState().beginPendingActivation(workspaceId);
+  // The phone's workspace list covers the selected pane. Reveal it on
+  // the same optimistic turn, including selections made in the palette.
+  phone?.setHome(false);
   armPendingTimeout(workspaceId);
   const interaction = repaints
     ? beginInteraction("workspace-switch", { target: workspaceId })
@@ -101,6 +107,9 @@ export function activateWorkspaceInteraction(workspaceId: string): Promise<void>
           drafts.draftsById[dismissedDraftId] !== undefined
         ) {
           drafts.setActiveDraft(dismissedDraftId);
+        }
+        if (phone?.home && (drafts.activeDraftId === null || drafts.activeDraftId === dismissedDraftId)) {
+          phone.setHome(true);
         }
       }
       // A rejected activate never produces a snapshot, so the trace would
