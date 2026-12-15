@@ -100,12 +100,16 @@ export const useFooterPinsStore = create<FooterPinsState>()(
         setItem: (key, value) => {
           try {
             localStorage.setItem(key, value);
-          } catch {}
+          } catch {
+            /* Keep working when browser storage is unavailable. */
+          }
         },
         removeItem: (key) => {
           try {
             localStorage.removeItem(key);
-          } catch {}
+          } catch {
+            /* No storage. */
+          }
         },
       })),
       partialize: (state) => ({ pins: state.pins }),

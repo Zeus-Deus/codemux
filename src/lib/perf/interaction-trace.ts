@@ -257,7 +257,10 @@ function startObservers(): void {
       });
       observer.observe({ type, buffered: false });
       observers.push(observer);
-    } catch {}
+    } catch {
+      // Advertised in `supportedEntryTypes` but not observable in this
+      // context — treat as unavailable rather than failing the interaction.
+    }
   }
 }
 
@@ -266,7 +269,9 @@ function stopObservers(): void {
   for (const observer of observers) {
     try {
       observer.disconnect();
-    } catch {}
+    } catch {
+      /* already torn down */
+    }
   }
   observers = null;
 }
@@ -306,7 +311,9 @@ function emitUserTimingMark(trace: OpenTrace, phase: string): void {
   if (typeof performance === "undefined" || typeof performance.mark !== "function") return;
   try {
     performance.mark(userTimingName(trace, phase));
-  } catch {}
+  } catch {
+    /* User Timing unavailable or buffer full */
+  }
 }
 
 function emitUserTimingMeasures(trace: OpenTrace, spans: Record<string, number>): void {
@@ -319,7 +326,9 @@ function emitUserTimingMeasures(trace: OpenTrace, spans: Record<string, number>)
         userTimingName(trace, def.from),
         userTimingName(trace, def.to),
       );
-    } catch {}
+    } catch {
+      /* one of the marks was never stamped */
+    }
   }
 }
 

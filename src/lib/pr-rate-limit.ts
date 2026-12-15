@@ -181,7 +181,9 @@ export async function noteRateLimited(
         ? settled + MIN_PAUSE_MS
         : pauseUntil(limit.graphql_reset, settled),
     );
-  } catch {}
+  } catch {
+    // External: When GitHub cannot report the reset time, the existing pause still applies.
+  }
 }
 
 export function useRateLimitPause(): number {

@@ -49,7 +49,9 @@ export function rememberRemotePane(
       `codemux.remote.panes:${remoteViewHost()}`,
       JSON.stringify(selections),
     );
-  } catch {}
+  } catch {
+    // External: Browser storage restrictions can prevent remembering the selected pane across reloads.
+  }
 }
 export function projectWorkspace(
   workspace: WorkspaceSnapshot,

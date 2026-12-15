@@ -423,7 +423,9 @@ export class RemoteTransport {
     };
     ws.onactivity = () => this.noteActivity();
     ws.onclose = () => this.handleClose();
-    ws.onerror = () => {};
+    ws.onerror = () => {
+      /* an `onclose` always follows — reconnect is driven from there */
+    };
     this.ws = ws;
     this.openTimer = setTimeout(() => {
       this.openTimer = null;
@@ -496,7 +498,9 @@ export class RemoteTransport {
         if (allowed === true && this.ws === ws && this.socketOpen) {
           this.setSecretSubmissionAllowed(true);
         }
-      }).catch(() => {});
+      }).catch(() => {
+        // Hosts without this capability stay locked, including during upgrades.
+      });
     }
     this.hooks.onStatusChange("connected");
     if (this.firstConnectResolve) {
@@ -531,7 +535,9 @@ export class RemoteTransport {
   private dropPoisonedSocket(): void {
     try {
       this.ws?.close();
-    } catch {}
+    } catch {
+      /* already gone — `handleClose` still runs, or already ran */
+    }
   }
 
   private startLiveness(): void {
@@ -567,7 +573,9 @@ export class RemoteTransport {
     this.pending.set(id, { resolve: () => {}, reject: () => {}, probe: true });
     try {
       this.ws.send(JSON.stringify({ t: "invoke", id, cmd: LIVENESS_PROBE_CMD, args: {} }));
-    } catch {}
+    } catch {
+      /* the deadline check replaces the socket */
+    }
   }
 
   private replaceDeadSocket(): void {
@@ -587,7 +595,9 @@ export class RemoteTransport {
     ws.onopen = ws.onclose = ws.onerror = ws.onmessage = ws.onactivity = null;
     try {
       ws.close();
-    } catch {}
+    } catch {
+      // External: WebSocket.close() is asynchronous. Cleanup cannot wait for an event on a detached socket.
+    }
     return true;
   }
 

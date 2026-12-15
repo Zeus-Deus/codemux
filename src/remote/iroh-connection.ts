@@ -127,7 +127,9 @@ function browserKeyForNode(nodeId: string): string {
   try {
     const stored = window.localStorage.getItem(storageKey);
     if (stored && /^[0-9a-f]{64}$/.test(stored)) return stored;
-  } catch {}
+  } catch {
+    // Browser policy can deny storage access.
+  }
 
   const existing = memoryBrowserKeys.get(nodeId);
   if (existing) return existing;

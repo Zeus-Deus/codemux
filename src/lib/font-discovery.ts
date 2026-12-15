@@ -137,7 +137,10 @@ async function enumerateOrProbe(): Promise<{
         ),
         enumerated: true,
       };
-    } catch {}
+    } catch {
+      // Permission denied is a normal outcome, and a later grant should still
+      // reach the picker without a restart.
+    }
   }
   return {
     families: normalizeDiscoveredFamilies(

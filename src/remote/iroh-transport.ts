@@ -118,7 +118,9 @@ export class IrohWebSocket implements WebSocketLike {
     if (this.closedByCaller) {
       try {
         stream.close();
-      } catch {}
+      } catch {
+        // External: A late Iroh dial may finish after the caller has already closed the socket.
+      }
       return;
     }
     this.stream = stream;
@@ -230,7 +232,9 @@ export class IrohWebSocket implements WebSocketLike {
     if (stream) {
       try {
         stream.close();
-      } catch {}
+      } catch {
+        // External: A failed Iroh close must still deliver the WebSocket close event.
+      }
     }
     this.onclose?.(ev ?? {});
   }

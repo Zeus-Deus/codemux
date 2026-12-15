@@ -109,7 +109,9 @@ export function installShim(options: InstallShimOptions): ShimHandle {
           dispatchEvent(APP_STATE_EVENT, seed);
         }
       },
-      () => {},
+      () => {
+        /* refetch failed — the resumed WS events self-heal the view */
+      },
     );
   }
 

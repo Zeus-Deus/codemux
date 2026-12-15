@@ -493,7 +493,9 @@ function storeFlag(key: string, on: boolean): void {
   try {
     if (on) localStorage.setItem(`codemux:dev:${key}`, "1");
     else localStorage.removeItem(`codemux:dev:${key}`);
-  } catch {}
+  } catch {
+    // Dev-only convenience; the session value still applies.
+  }
 }
 let mockNoRemote = storedFlag("no-remote");
 let mockSignedOut = storedFlag("signed-out");
@@ -4819,8 +4821,7 @@ const handlers: Record<string, Handler> = {
                   argumentHint: "<query>",
                 },
               ]
-            :
-              [],
+            : [],
   list_skills: (a) => {
     const cwd = String(a.projectRoot ?? "");
     const inCodemux = cwd === `${MOCK_HOME_DIR}/projects/codemux`
@@ -8212,7 +8213,9 @@ async function showOpenerToast(url: unknown): Promise<void> {
   try {
     const { toast } = await import("sonner");
     toast.message(msg);
-  } catch {}
+  } catch {
+    /* toast unavailable (pre-mount) — the console.log above suffices */
+  }
 }
 
 const updateMockScenario = new URLSearchParams(location.search).get("updateMock");

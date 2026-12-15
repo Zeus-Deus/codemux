@@ -36,14 +36,18 @@ export function loadSession(): RemoteSession | null {
 export function storeSession(session: RemoteSession): void {
   try {
     localStorage.setItem(SESSION_KEY, JSON.stringify(session));
-  } catch {}
+  } catch {
+    /* storage unavailable (private mode / quota) — non-fatal */
+  }
 }
 
 /** Drop the session (revocation / unauthorized). */
 export function clearSession(): void {
   try {
     localStorage.removeItem(SESSION_KEY);
-  } catch {}
+  } catch {
+    // External: A browser may deny storage access even after the host has revoked the session.
+  }
 }
 
 export function deriveDeviceName(): string {

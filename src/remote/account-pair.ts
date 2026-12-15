@@ -125,7 +125,9 @@ export async function pairAccount(
     try {
       const body = (await res.json()) as { error?: unknown };
       if (typeof body.error === "string") code = body.error;
-    } catch {}
+    } catch {
+      /* non-JSON error body — fall back to the status-derived message */
+    }
     throw new Error(mapAccountPairError(res.status, code));
   }
   const body = (await res.json()) as {

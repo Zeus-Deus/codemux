@@ -60,7 +60,10 @@ function attachListener(): void {
       if (subscribers === 0) fn();
       else unlisten = fn;
     })
-    .catch(() => {})
+    .catch(() => {
+      // Without the event the store still holds the initial fetch; a
+      // later consumer will retry the subscription.
+    })
     .finally(() => {
       attaching = null;
     });

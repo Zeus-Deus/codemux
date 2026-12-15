@@ -223,7 +223,9 @@ export const useSyncedSettingsStore = create<SyncedSettingsStore>()((set, get) =
         if (result.synced) clearQueuedIssues(result.settings, set);
         set({ settings: settingsWithIntents(result.settings) });
       }
-    } catch {} finally {
+    } catch {
+      // Keep the last local snapshot when the backend cannot be reached.
+    } finally {
       if (sameSession(token)) set({ isLoading: false });
     }
   },

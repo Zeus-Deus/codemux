@@ -28,7 +28,9 @@ export const useOmarchyStore = create<OmarchyState>()((set) => ({
         });
         const palette = await getOmarchyTheme();
         if (!received && palette) set({ theme: omarchyToTheme(palette) });
-      } catch {} finally {
+      } catch {
+        // Older backends and desktops without Omarchy keep their manual theme.
+      } finally {
         set({ loaded: true });
       }
     })();

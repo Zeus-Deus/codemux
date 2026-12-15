@@ -151,7 +151,9 @@ export function writePrOverviewSnapshot(
 
   try {
     store.setItem(prSnapshotKey(roots), JSON.stringify(snapshot));
-  } catch {}
+  } catch {
+    // External: Storage quotas can prevent caching the snapshot for the next launch.
+  }
 }
 
 export function clearPrOverviewSnapshot(roots?: readonly string[]): void {
@@ -168,5 +170,7 @@ export function clearPrOverviewSnapshot(roots?: readonly string[]): void {
       if (key?.startsWith(KEY_PREFIX)) keys.push(key);
     }
     for (const key of keys) store.removeItem(key);
-  } catch {}
+  } catch {
+    // Nothing to clear if the store won't talk to us.
+  }
 }

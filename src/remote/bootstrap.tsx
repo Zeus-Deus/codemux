@@ -78,7 +78,9 @@ async function pairDevice(baseUrl: string, token: string): Promise<PairResult> {
         if (typeof body.error === "string" && /\s/.test(body.error)) {
           message = body.error;
         }
-      } catch {}
+      } catch {
+        /* non-JSON error body — keep the status-derived message */
+      }
     }
     throw new Error(message);
   }
@@ -465,7 +467,9 @@ export async function bootstrapRemote(): Promise<void> {
     try {
       const res = await pairDevice(baseUrl, fragToken);
       waiting = !res.approved;
-    } catch {}
+    } catch {
+      // Fall through to the manual pairing screen.
+    }
   }
 
   let notice: string | null = null;

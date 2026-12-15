@@ -35,7 +35,9 @@ function readRawSpec(): string | null {
   try {
     const param = new URLSearchParams(location.search).get("fixture");
     if (param) return param;
-  } catch {}
+  } catch {
+    /* no location (non-browser host) */
+  }
   try {
     return localStorage.getItem(STORAGE_KEY);
   } catch {

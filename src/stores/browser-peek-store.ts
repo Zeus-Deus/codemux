@@ -100,12 +100,16 @@ export const useBrowserPeekStore = create<BrowserPeekState>()(
         setItem: (key, value) => {
           try {
             localStorage.setItem(key, value);
-          } catch {}
+          } catch {
+            /* Keep working when browser storage is unavailable. */
+          }
         },
         removeItem: (key) => {
           try {
             localStorage.removeItem(key);
-          } catch {}
+          } catch {
+            /* No storage. */
+          }
         },
       })),
       partialize: (state) => ({ size: state.size }),

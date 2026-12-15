@@ -54,12 +54,16 @@ export function sessionOAuthStore(): OAuthReturnStore {
     set(key, value) {
       try {
         window.sessionStorage.setItem(key, value);
-      } catch {}
+      } catch {
+        // External: Browsers can block sessionStorage. The callback rejects a missing state.
+      }
     },
     remove(key) {
       try {
         window.sessionStorage.removeItem(key);
-      } catch {}
+      } catch {
+        // External: A browser can deny storage access even during callback cleanup.
+      }
     },
   };
 }

@@ -40,7 +40,9 @@ function resetStore() {
   if (typeof window !== "undefined") {
     try {
       window.localStorage.removeItem("codemux:skills:v1");
-    } catch {}
+    } catch {
+      // jsdom should always expose localStorage; ignore otherwise.
+    }
   }
 }
 

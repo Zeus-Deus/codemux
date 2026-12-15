@@ -242,7 +242,9 @@ export function isHostedOrigin(
   }
   try {
     if (new URLSearchParams(loc.search).has("hosted")) return true;
-  } catch {}
+  } catch {
+    /* ignore malformed search */
+  }
   return loc.hostname === "app.codemux.org";
 }
 

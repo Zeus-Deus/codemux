@@ -29,7 +29,10 @@ export function useFolderDrop(onDrop: (path: string) => void): boolean {
           else unlisten = fn;
         })
         .catch(() => {});
-    } catch {}
+    } catch {
+      // Outside a Tauri webview (tests, plain browser) there is nothing to
+      // listen to; the page still works through its buttons.
+    }
     return () => {
       disposed = true;
       unlisten?.();

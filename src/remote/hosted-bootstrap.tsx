@@ -44,7 +44,9 @@ export async function bootstrapHosted(): Promise<void> {
   const overlay = new BootstrapOverlay();
   const connection = useRemoteConnectionStore.getState();
 
-  void loadIrohDialer().catch(() => {});
+  void loadIrohDialer().catch(() => {
+    /* handled at connect time */
+  });
 
   let phase: "connecting" | "live" = "connecting";
 

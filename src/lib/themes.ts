@@ -1140,7 +1140,9 @@ function persistBootTheme(theme: ThemeDefinition) {
       ansi: theme.ansi,
       radius: theme.radius ?? null,
     }));
-  } catch {}
+  } catch {
+    // Storage is best-effort. The inline boot script falls back to Graphite.
+  }
 }
 
 export function applyTheme(theme: ThemeDefinition, options: { animate?: boolean; persist?: boolean } = {}) {

@@ -30,7 +30,9 @@ export function useSecretRequests(threadId: string | null): SecretRequest[] {
           if (live && !evented) setRequests(list);
         });
       })
-      .catch(() => {});
+      .catch(() => {
+        /* No backend (tests, storybook): there are no cards to show. */
+      });
     return () => {
       live = false;
       unlisten?.();

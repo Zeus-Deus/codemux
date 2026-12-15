@@ -6,7 +6,9 @@ export async function copyToClipboard(text: string): Promise<boolean> {
       await navigator.clipboard.writeText(text);
       return true;
     }
-  } catch {}
+  } catch {
+    /* fall through to the execCommand path */
+  }
 
   const previous = document.activeElement;
   const ta = document.createElement("textarea");
