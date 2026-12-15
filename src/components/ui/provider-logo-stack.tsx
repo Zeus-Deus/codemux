@@ -8,21 +8,11 @@ const SIZE = {
 } as const;
 
 interface ProviderLogoStackProps {
-  /** Providers in the order they were used; the last is the current one and
-   *  is drawn on top. Repeats are dropped, keeping the latest position. */
   providers: readonly AgentChatProviderKind[];
   size?: keyof typeof SIZE;
   className?: string;
 }
 
-/**
- * The official provider logos for a workspace or chat, overlapping slightly
- * when there is more than one. Each logo after the first sits in a small
- * cut-out disc of the surface behind it, so the overlap stays legible; set
- * `--logo-stack-surface` when the stack sits on something other than the
- * panel (rows in the sidebar get the sidebar automatically). White-only
- * marks flip on light themes through `ProviderLogo`.
- */
 export function ProviderLogoStack({ providers, size = "default", className }: ProviderLogoStackProps) {
   const ordered = providers.filter((provider, index) => providers.lastIndexOf(provider) === index);
   if (ordered.length === 0) return null;

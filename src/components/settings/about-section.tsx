@@ -27,7 +27,6 @@ import { getPackageFormat } from "@/tauri/commands";
 import { SectionHeader, SettingRow } from "./settings-primitives";
 
 const RELEASES_URL = "https://github.com/Zeus-Deus/codemux/releases";
-/** tauri-plugin-log's file in the app log dir; see `app_logs.rs`. */
 const LOG_FILE_NAME = "codemux.log";
 
 const PACKAGE_LABELS: Record<string, string> = {
@@ -35,19 +34,12 @@ const PACKAGE_LABELS: Record<string, string> = {
   nsis: "Windows installer",
 };
 
-/** How this build was installed, in words. Anything the updater cannot
- *  replace in place (deb, rpm, AUR) reports as "other". */
 function packageLabel(format: string | null): string | null {
   if (import.meta.env.DEV) return "Development build";
   if (format === null) return null;
   return PACKAGE_LABELS[format.toLowerCase()] ?? "System package";
 }
 
-/**
- * Settings → About. The one place to find which build is running, whether it
- * is current, and what to attach to a bug report — plus the reset that the
- * synced-settings store has always offered but nothing exposed.
- */
 export function AboutSection() {
   const remote = isRemoteClient();
   const [version, setVersion] = useState<string | null>(null);
@@ -85,8 +77,6 @@ export function AboutSection() {
         </SettingRow>
         <UpdatesRow canAutoUpdate={canAutoUpdateFormat((format ?? "").toLowerCase())} />
         <DiagnosticsRow />
-        {/* The web remote can neither open the host's files nor reset its
-            settings: the remote policy does not allow `reset_synced_settings`. */}
         {!remote && (
           <>
             <SettingRow
@@ -113,9 +103,6 @@ async function revealLogFile() {
   }
 }
 
-/** Update status and the one action that moves it forward. Reads the mirror
- *  the app's single update checker publishes, so a click here drives the same
- *  flow as the update toast. */
 function UpdatesRow({ canAutoUpdate }: { canAutoUpdate: boolean }) {
   const state = useUpdateStatusStore((s) => s.state);
   const updateVersion = useUpdateStatusStore((s) => s.updateVersion);
@@ -141,8 +128,6 @@ function UpdatesRow({ canAutoUpdate }: { canAutoUpdate: boolean }) {
       } else if (canAutoUpdate) {
         action = { label: "Download update", run: startDownload };
       } else {
-        // deb/rpm/AUR installs are replaced by their package manager, so the
-        // only honest action is the release page.
         action = {
           label: "Open release page",
           run: () =>
@@ -237,8 +222,6 @@ function DiagnosticsRow() {
       label="Performance diagnostics"
       description="Copy bounded startup, workspace-switch, renderer, payload-size and native timing summaries. Paths, titles, messages and IDs are excluded."
     >
-      {/* Only the glyph reports progress, so the button never changes width;
-          the toast announces the result. */}
       <Button variant="outline" size="sm" disabled={copying} onClick={() => void copy()}>
         {copying ? (
           <Spinner className="size-3.5" aria-hidden />
@@ -283,7 +266,6 @@ function ResetSettingsRow() {
         </Button>
       </SettingRow>
       <AlertDialog open={confirming} onOpenChange={setConfirming}>
-        {/* Escape closes this dialog only, not Settings behind it. */}
         <AlertDialogContent onEscapeKeyDown={(event) => event.stopPropagation()}>
           <AlertDialogHeader>
             <AlertDialogTitle>Reset all synced settings?</AlertDialogTitle>

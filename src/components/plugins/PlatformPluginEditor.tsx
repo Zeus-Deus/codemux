@@ -62,7 +62,6 @@ export type PluginDialog =
   | { kind: "review"; installationId: string; installed?: PluginInstallation }
   | { kind: "remove" | "details" | "use-previous"; installationId: string };
 
-/** The status vocabulary word each plugin status tone reads as. */
 export const TONE_STATUS: Record<PluginStatusTone, StatusKind> = {
   success: "done",
   warning: "needs-you",
@@ -83,19 +82,12 @@ const PLACEMENT_LABELS: Record<string, string> = {
   "message-selection": "Reply menu",
 };
 
-/**
- * Repair with agent: the host copies the exact running files into a repair
- * folder; this opens an ordinary chat draft there holding the redacted
- * diagnostics. Nothing is sent, enabled or installed.
- */
 async function openRepairDraft(installation: PluginInstallation): Promise<void> {
   const workspace = await platformPrepareRepair(installation.installationId);
   const flags = useFeatureFlags.getState();
   if (flags.enableAgentChat && flags.enableLazyWorkspaceCreation) {
     const store = useChatDraftStore.getState();
     const draft = store.getOrCreateProjectDraft(workspace.directory);
-    // The agent must edit the folder itself, on this computer: staging reads
-    // the folder, so a worktree or another device would hide the fix.
     store.updateDraftConfig(draft.draftId, { checkoutMode: "current", hostId: null });
     store.updateDraftInput(draft.draftId, workspace.draft);
     store.setActiveDraft(draft.draftId);
@@ -108,7 +100,6 @@ async function openRepairDraft(installation: PluginInstallation): Promise<void> 
   });
 }
 
-/** Restart, refresh and repair for one plugin, with the outcome toasts. */
 function usePluginLifecycle(installation: PluginInstallation, recoverySupported: boolean, onReview: () => void) {
   const { manifest, installationId: id } = installation;
   const { resolveBacklog, backlogDialog } = usePluginEventBacklog(recoverySupported);
@@ -156,7 +147,6 @@ function usePluginLifecycle(installation: PluginInstallation, recoverySupported:
   };
 }
 
-/** The selected plugin: what needs doing first, then its settings, then everything else. */
 export function PlatformPluginEditor({
   installation,
   status,
@@ -174,10 +164,8 @@ export function PlatformPluginEditor({
   status: PluginStatusPresentation;
   executionDisabled: boolean;
   recoverySupported: boolean;
-  /** This installation's page this device starts on, if any. */
   startViewId: string | null;
   headingRef: Ref<HTMLHeadingElement>;
-  /** On a narrow screen the list and its switches are hidden, so the editor carries one. */
   showSwitch: boolean;
   toggleBusy: boolean;
   onToggle: (installation: PluginInstallation, enabled: boolean) => void;
@@ -246,7 +234,6 @@ export function PlatformPluginEditor({
       {readOnly ? null : (
         <>
           {manifest.settings.length > 0 ? (
-            // Other files may declare other settings, so field errors never carry across a digest.
             <PlatformPluginSettingsForm key={installation.digest} installation={installation} />
           ) : null}
           <PluginViews
@@ -359,7 +346,6 @@ export function PlatformPluginEditor({
   );
 }
 
-/** A labelled control inside a section; the control wraps under the words when space runs out. */
 function ManageRow({ title, description, children }: { title: string; description?: string; children?: ReactNode }) {
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -372,7 +358,6 @@ function ManageRow({ title, description, children }: { title: string; descriptio
   );
 }
 
-/** A section that starts closed; its heading is the toggle. */
 function FoldedSection({ title, children }: { title: string; children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const id = useId();
@@ -435,7 +420,6 @@ function Notice({
   );
 }
 
-/** The next thing to do, with the problem in full so it is never only in a menu. */
 function PluginNotices({
   installation,
   status,
@@ -464,7 +448,6 @@ function PluginNotices({
       {label}
     </Button>
   );
-  // Reading what happened never waits on an action.
   const details = button("View details", <Info />, onDetails, false);
   const notices: ReactNode[] = [];
 
@@ -503,7 +486,6 @@ function PluginNotices({
         </Notice>,
       );
     }
-    // An off plugin that can't run here still says why, as information rather than a problem.
     if (attention !== null && attention.kind !== "read-only") {
       const primary =
         status.primary === "resume" && !executionDisabled
@@ -555,7 +537,6 @@ function PluginViews({
       : !installation.grants.capabilities.includes("ui")
         ? "Showing views isn't allowed. Change this in Permissions."
         : null;
-  // From Settings there is no chat beside it, so a side panel opens as a page.
   const open = (viewId: string) =>
     applyPluginIntents(capturePluginTarget({ installation, workspaceId: null, threadId: null, composer: false }), [
       { type: "view.open", viewId },

@@ -16,13 +16,8 @@ import { resizeKeyAction } from "@/lib/resize-keys"
 
 const SIDEBAR_WIDTH_MIN = 180
 const SIDEBAR_WIDTH_MAX = 400
-// 288px default (was 256): the inbox card's mono meta line (branch ·
-// ↑ahead · +/− · PR chip · remote/notifs) needs the extra room.
 const SIDEBAR_WIDTH_DEFAULT = 288
 const SIDEBAR_WIDTH_MOBILE = "18rem"
-// 52px icon rail — enough for a centered avatar/icon button (size-8) plus a
-// little breathing room for the status dot / notification badge that overlays
-// its top-right corner. Matches the reference rail width.
 const SIDEBAR_WIDTH_ICON = "3.25rem"
 
 type SidebarContextProps = {
@@ -67,8 +62,6 @@ function SidebarProvider({
   defaultOpen?: boolean
   open?: boolean
   onOpenChange?: (open: boolean) => void
-  /** Controlled width in px. Pass with `onWidthChange` so the width
-   *  survives the provider unmounting (e.g. full-screen Settings). */
   width?: number
   onWidthChange?: (width: number) => void
 }) {
@@ -77,8 +70,6 @@ function SidebarProvider({
   const [_widthPx, _setWidthPx] = React.useState(SIDEBAR_WIDTH_DEFAULT)
   const widthPx = clampSidebarWidth(widthProp ?? _widthPx)
 
-  // This is the internal state of the sidebar.
-  // We use openProp and setOpenProp for control from outside the component.
   const [_open, _setOpen] = React.useState(defaultOpen)
   const open = openProp ?? _open
   const setOpen = React.useCallback(
@@ -93,7 +84,6 @@ function SidebarProvider({
     [setOpenProp, open]
   )
 
-  // Helper to toggle the sidebar.
   const toggleSidebar = React.useCallback(() => {
     return isMobile ? setOpenMobile((open) => !open) : setOpen((open) => !open)
   }, [isMobile, setOpen, setOpenMobile])
@@ -112,11 +102,6 @@ function SidebarProvider({
 
   const sidebarWidth = `${widthPx}px`
 
-  // Keyboard shortcut for sidebar toggle is handled by the central
-  // keyboard handler in use-keyboard-shortcuts.ts via the UIStore callback ref.
-
-  // We add a state so that we can do data-state="expanded" or "collapsed".
-  // This makes it easier to style the sidebar with Tailwind classes.
   const state = open ? "expanded" : "collapsed"
 
   const contextValue = React.useMemo<SidebarContextProps>(
@@ -171,8 +156,6 @@ function Sidebar({
   collapsible?: "offcanvas" | "icon" | "none"
 }) {
   const { isMobile, state, openMobile, setOpenMobile } = useSidebar()
-  // Marks the panel once the user has toggled it, so the toggle motion in
-  // globals.css never plays on first paint or when the shell remounts.
   const initialState = React.useRef(state)
   const [toggled, setToggled] = React.useState(false)
   if (!toggled && state !== initialState.current) setToggled(true)
@@ -227,7 +210,6 @@ function Sidebar({
       data-side={side}
       data-slot="sidebar"
     >
-      {/* This is what handles the sidebar gap on desktop */}
       <div
         data-slot="sidebar-gap"
         className={cn(
@@ -244,7 +226,6 @@ function Sidebar({
         data-side={side}
         className={cn(
           "absolute inset-y-0 z-10 hidden h-full w-(--sidebar-width) transition-none group-data-[resizing]/sidebar-wrapper:!transition-none data-[side=left]:left-0 data-[side=left]:group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width)*-1)] data-[side=right]:right-0 data-[side=right]:group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width)*-1)] md:flex",
-          // Adjust the padding for floating and inset variants.
           variant === "floating" || variant === "inset"
             ? "p-2 group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+(--spacing(4))+2px)]"
             : "group-data-[collapsible=icon]:w-(--sidebar-width-icon) group-data-[side=left]:border-r group-data-[side=right]:border-l",
@@ -305,11 +286,6 @@ function SidebarRail({ className, ...props }: React.ComponentProps<"div">) {
       handle.dataset.dragging = "true"
 
       const wrapper = handle.closest("[data-slot='sidebar-wrapper']") as HTMLElement | null
-      // Size only the two boxes that read `--sidebar-width` while dragging.
-      // Changing the variable on the wrapper restyles every element in the
-      // sidebar and the main column (tens of ms a frame); an inline width on
-      // these two is a layout-only change.
-      // `collapsible="none"` renders the sidebar as a single box.
       const sidebar = handle.closest<HTMLElement>("[data-slot='sidebar']")
       const gap = sidebar?.querySelector<HTMLElement>("[data-slot='sidebar-gap']")
       const boxes = gap
@@ -320,17 +296,13 @@ function SidebarRail({ className, ...props }: React.ComponentProps<"div">) {
           : []
       let lastWidth = 0
 
-      // Disable width transitions during drag so the sidebar tracks the cursor 1:1
       if (wrapper) wrapper.dataset.resizing = "true"
 
       const onMove = (ev: PointerEvent) => {
         const clamped = Math.max(SIDEBAR_WIDTH_MIN, Math.min(SIDEBAR_WIDTH_MAX, ev.clientX))
         lastWidth = clamped
-        // Write the DOM directly — no React re-render during drag
         cancelAnimationFrame(rafId.current)
         rafId.current = requestAnimationFrame(() => {
-          // A collapsed sidebar keeps its rail (or offcanvas) width; an
-          // inline width would override those classes and stretch it.
           const width = sidebar?.dataset.state === "collapsed" ? "" : `${clamped}px`
           for (const box of boxes) box.style.width = width
         })
@@ -345,13 +317,10 @@ function SidebarRail({ className, ...props }: React.ComponentProps<"div">) {
         window.removeEventListener("pointerup", onUp)
         window.removeEventListener("pointercancel", onUp)
         window.removeEventListener("blur", onUp)
-        // Hand the width back to the variable in the same task as the
-        // inline widths are cleared, so no frame paints the old width.
         if (lastWidth > 0 && wrapper) {
           wrapper.style.setProperty("--sidebar-width", `${lastWidth}px`)
         }
         for (const box of boxes) box.style.width = ""
-        // Commit the final width to React state (single re-render)
         if (lastWidth > 0) {
           setSidebarWidth(lastWidth)
         }
@@ -359,7 +328,6 @@ function SidebarRail({ className, ...props }: React.ComponentProps<"div">) {
 
       window.addEventListener("pointermove", onMove)
       window.addEventListener("pointerup", onUp)
-      // A lost pointerup would otherwise leave the inline widths pinned.
       window.addEventListener("pointercancel", onUp)
       window.addEventListener("blur", onUp)
     },
@@ -379,7 +347,6 @@ function SidebarRail({ className, ...props }: React.ComponentProps<"div">) {
     )
   }
 
-  // The collapsed rail has no width to resize, so it leaves the tab order.
   const expanded = state === "expanded"
 
   return (
@@ -400,8 +367,6 @@ function SidebarRail({ className, ...props }: React.ComponentProps<"div">) {
         "absolute inset-y-0 z-20 hidden w-1 cursor-col-resize sm:flex",
         "group-data-[side=left]:right-0 group-data-[side=right]:left-0",
         "bg-transparent hover:bg-foreground/20 data-[dragging=true]:bg-foreground/30 transition-colors duration-100",
-        // The 4px strip is too thin for the base outline; the fill is the
-        // focus cue.
         "outline-none focus-visible:bg-ring/60",
         className
       )}
@@ -451,14 +416,6 @@ function SidebarContent({ className, ...props }: React.ComponentProps<"div">) {
       data-slot="sidebar-content"
       data-sidebar="content"
       className={cn(
-        // `scrollbar-gutter: stable` reserves the scrollbar's track whether or
-        // not it is currently showing. Without it, parking or un-parking a
-        // workspace across the scroll threshold makes the whole list jog
-        // sideways as the scrollbar appears and disappears. Platforms with
-        // overlay scrollbars never showed the jog; ones with classic scrollbars
-        // do, which is why it is easy to miss in development.
-        // Only applies while this element actually scrolls, so the collapsed
-        // icon rail (overflow-hidden below) keeps its full 52px.
         "no-scrollbar flex min-h-0 flex-1 flex-col gap-0 overflow-auto [scrollbar-gutter:stable] group-data-[collapsible=icon]:overflow-hidden",
         className
       )}

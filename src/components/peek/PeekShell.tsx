@@ -19,24 +19,14 @@ export interface PeekContent {
   close: () => void;
   dock?: () => void;
   render: (props: { size: PeekSize; visible: boolean }) => ReactNode;
-  /** An unloaded contribution must disappear without retaining its renderer. */
   available?: () => boolean;
 }
 
 const EXIT_MS = 250;
 
-/** The peek's inset from its container's edges (`right-3.5` / `bottom-3.5`). */
 const PEEK_INSET_PX = 14;
-/** Air the peek keeps above a composer it would otherwise cover. */
 const COMPOSER_GAP_PX = 12;
 
-/**
- * Bottom offset that keeps a bottom-right peek of `width` × `height` off
- * every composer (`[data-composer-dock]`) it would overlap horizontally,
- * so the send button and the queue stay usable while the peek is up. When
- * there is not enough height to clear one, the peek stays at its corner
- * and overlaps rather than leaving its container.
- */
 export function peekBottomOffset(
   container: { right: number; top: number; bottom: number },
   docks: ReadonlyArray<{ left: number; right: number; top: number }>,
@@ -58,7 +48,6 @@ function reducedMotion() {
   return typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
-/** One chrome implementation for browser and plugin bodies. */
 export function PeekShell({ content, workspaceId, allowExit = true }: {
   content: PeekContent | null;
   workspaceId: string | null;
@@ -115,9 +104,6 @@ export function PeekShell({ content, workspaceId, allowExit = true }: {
     document.addEventListener("pointerdown", onPointerDown);
     return () => document.removeEventListener("pointerdown", onPointerDown);
   }, [close]);
-  // Lift the peek over any composer under its corner, following the
-  // composer as it grows with a draft or a queue, and picking up composers
-  // that mount while the peek is open (a keyboard tab switch, a new split).
   const liveSize = clampPeekSize(dragSize ?? storedSize, winSize);
   const { width: liveWidth, height: liveHeight } = liveSize;
   useLayoutEffect(() => {
@@ -139,7 +125,6 @@ export function PeekShell({ content, workspaceId, allowExit = true }: {
         ),
       );
     };
-    // Coalesce bursts (a streaming transcript mutates every frame).
     let frame = 0;
     const schedule = () => {
       if (frame) return;

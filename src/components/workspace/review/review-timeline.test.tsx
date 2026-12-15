@@ -4,8 +4,6 @@ import { render, screen, cleanup, waitFor, within } from "@testing-library/react
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
-// ── Mock Tauri commands ──
-
 const mockGetPrTimeline = vi.fn();
 const mockActivateTab = vi.fn().mockResolvedValue(undefined);
 
@@ -112,7 +110,6 @@ const HOST_EVENTS: PrTimelineEvent[] = [
     kind: "head_ref_force_pushed",
     sha: "bb31d70e9c2f",
   },
-  // An event type this build has never seen.
   {
     id: "e4",
     actor: "mock-dev",
@@ -153,7 +150,6 @@ function seedRun() {
     workspaceId: "ws-agent",
     workspaceTitle: "this workspace",
     threadTabId: "tab-9",
-    // Between the review and the push.
     createdAt: T0 + 60 * 60_000,
     files: 1,
     additions: 3,
@@ -216,19 +212,15 @@ describe("the Timeline tab", () => {
     renderDetail();
     await openTimeline(user);
 
-    // A review comment is quoted with its file:line anchor.
     const reviewed = screen.getByTestId("timeline-entry-reviewed");
     expect(reviewed).toHaveTextContent("juliusm");
     expect(reviewed).toHaveTextContent("requested changes");
     expect(reviewed).toHaveTextContent("AGENTS.md:12");
 
-    // The force-push the Code tab's re-anchoring keys on.
     const pushed = screen.getByTestId("timeline-entry-head_ref_force_pushed");
     expect(pushed).toHaveTextContent("force-pushed");
     expect(pushed).toHaveTextContent("bb31d70");
 
-    // An unknown event is a plain one-liner rather than dropped: no
-    // quoted card, no buttons — just who and what.
     const other = screen.getByTestId("timeline-entry-other");
     expect(other).toHaveTextContent("automatic base change succeeded");
     expect(within(other).queryByRole("button")).toBeNull();
@@ -237,9 +229,7 @@ describe("the Timeline tab", () => {
     const checks = screen.getByTestId("timeline-entry-checks");
     expect(checks).toHaveTextContent("4 checks passed, 1 running");
     expect(checks).toHaveTextContent("now");
-    // A running check spins.
     expect(within(checks).getByTestId("timeline-dot-spinner")).toBeInTheDocument();
-    // And it is the last thing on the rail.
     expect(rail.lastElementChild).toBe(checks);
   });
 
@@ -310,7 +300,6 @@ describe("agent runs on the rail", () => {
     expect(run).toHaveTextContent("1 file · +3 · −0");
     expect(run).toHaveTextContent("in this workspace");
 
-    // Open thread activates the workspace and the tab the run landed in.
     await user.click(screen.getByTestId("timeline-open-thread"));
     await waitFor(() => expect(mockActivateWorkspace).toHaveBeenCalledWith("ws-agent"));
     expect(mockActivateTab).toHaveBeenCalledWith("ws-agent", "tab-9");
@@ -332,7 +321,6 @@ describe("agent runs on the rail", () => {
     await user.click(await screen.findByText("Host only"));
 
     await waitFor(() => expect(screen.queryByTestId("timeline-entry-agent")).toBeNull());
-    // Everything a teammate would see, in the order it was already in.
     expect(railOrder()).toEqual(before.filter((id) => id !== "timeline-entry-agent"));
   });
 
@@ -355,18 +343,14 @@ describe("agent runs on the rail", () => {
 
     const run = screen.getByTestId("timeline-entry-agent");
     expect(run).toHaveTextContent("fixed a failing check");
-    // Never an invented "0 files".
     expect(run).not.toHaveTextContent("file ·");
   });
 });
-
-// ── 4d: controls render from the declaration ──
 
 describe("per-operation capabilities", () => {
   it("draws no Timeline tab for a host that does not declare it", () => {
     renderDetail({ operations: { ...ALL_OPERATIONS, timeline: false } });
     expect(screen.queryByTestId("review-tab-timeline")).toBeNull();
-    // The tabs that remain are unaffected.
     expect(screen.getByTestId("review-tab-summary")).toBeInTheDocument();
     expect(screen.getByTestId("review-tab-code")).toBeInTheDocument();
   });
@@ -399,13 +383,11 @@ describe("per-operation capabilities", () => {
       }),
     });
 
-    // 4b's sentence, plus the browser.
     const state = screen.getByTestId("empty-unsupported");
     expect(state).toHaveTextContent("Bitbucket, read-only");
     expect(state).toHaveTextContent("can't review or merge it here yet");
     expect(within(state).getByText("Open in browser")).toBeInTheDocument();
 
-    // Not one write control is drawn — not disabled, not present.
     for (const id of [
       "review-action-bar",
       "verdict-approve",

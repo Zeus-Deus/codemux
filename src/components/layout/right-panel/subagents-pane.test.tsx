@@ -37,7 +37,6 @@ function run(id: string, seq: number, subagents: SubagentView[]): ChatViewItem {
   return { kind: "subagent_run", id, seq, turn_id: `turn-${id}`, subagents };
 }
 
-/** One wave: the shape every single-wave test uses. */
 function messages(subagents: SubagentView[]): ChatViewItem[] {
   return [
     prompt("u-1", 0, "Implement clipboard-paste fallback"),
@@ -45,8 +44,6 @@ function messages(subagents: SubagentView[]): ChatViewItem[] {
   ];
 }
 
-/** Two waves — the design fixture: an older implement wave, then a newer
- *  analysis wave with one failure. */
 function twoWaves(): ChatViewItem[] {
   return [
     prompt("u-1", 0, "Implement + verify\nsecond line is not the title"),
@@ -137,7 +134,6 @@ describe("SubagentsPane — live list", () => {
     expect(screen.getByTestId("live-wave-title")).toHaveTextContent(
       "Verification pass · Audit pricing · Trace the regression",
     );
-    // Newest spawn first, and the settled row is not in the live list.
     expect(
       screen
         .getAllByTestId("live-row")
@@ -146,7 +142,6 @@ describe("SubagentsPane — live list", () => {
     expect(screen.queryByText("Verification pass")).toBeNull();
     expect(screen.queryByText("All checks pass")).toBeNull();
 
-    // Each live row: title, activity line and the model capsule.
     expect(screen.getByText("Audit pricing")).toBeInTheDocument();
     expect(screen.getByText("reading pricing.ts…")).toBeInTheDocument();
     expect(screen.getByText("grep applyRuntimeInfo")).toBeInTheDocument();
@@ -154,8 +149,6 @@ describe("SubagentsPane — live list", () => {
       screen.getAllByTitle("Model: anthropic/claude-opus-4-8"),
     ).toHaveLength(2);
 
-    // The lifetime counter and its progress bar are gone: this pane is
-    // about now, not about the thread's whole history.
     expect(screen.queryByRole("progressbar")).toBeNull();
     expect(screen.queryByText("1 / 3")).toBeNull();
   });
@@ -173,7 +166,6 @@ describe("SubagentsPane — live list", () => {
     expect(
       screen.getByRole("button", { name: "Open Explore 2 thread" }),
     ).toBeInTheDocument();
-    // No capsule when the provider has not reported a model.
     expect(container.querySelector("[data-subagent-model]")).toBeNull();
   });
 
@@ -239,7 +231,6 @@ describe("SubagentsPane — completion linger", () => {
       );
     });
 
-    // Still in place — with a settled glyph and its report's first line.
     const row = screen.getByTestId("live-row");
     expect(row).toHaveAttribute("data-linger", "hold");
     expect(
@@ -255,7 +246,6 @@ describe("SubagentsPane — completion linger", () => {
       "hold",
     );
 
-    // Hovering the row is exactly when it must not disappear.
     fireEvent.mouseEnter(screen.getByTestId("live-row"));
     act(() => {
       vi.advanceTimersByTime(10_000);
@@ -265,7 +255,6 @@ describe("SubagentsPane — completion linger", () => {
       "hold",
     );
 
-    // Leaving restarts a fresh hold rather than resuming the old one.
     fireEvent.mouseLeave(screen.getByTestId("live-row"));
     act(() => {
       vi.advanceTimersByTime(COMPLETION_LINGER_MS - 1);
@@ -337,7 +326,6 @@ describe("SubagentsPane — needs attention", () => {
     expect(within(card).getByTitle("Model: opus")).toBeInTheDocument();
     expect(within(card).getByText("3m 05s")).toBeInTheDocument();
 
-    // A failure never times itself out.
     act(() => {
       vi.advanceTimersByTime(30_000);
     });
@@ -382,7 +370,6 @@ describe("SubagentsPane — idle receipt", () => {
     expect(
       screen.getByText("Patched session.ts, all 14 tests green"),
     ).toBeInTheDocument();
-    // 1_000_000 - 760_000 = 240s → 4m.
     expect(screen.getByText("settled 4m ago")).toBeInTheDocument();
   });
 
@@ -473,7 +460,6 @@ describe("SubagentsPane — history", () => {
     expect(
       screen.getByText("Failed — sandbox denied network access during fetch"),
     ).toBeInTheDocument();
-    // The turn with nothing matching drops its divider too.
     expect(
       screen.getAllByTestId("wave-prompt").map((n) => n.textContent),
     ).toEqual(["›Issue analysis"]);
@@ -534,7 +520,6 @@ describe("SubagentsPane — delegated tasks", () => {
       "gpt-6.1-codex · high",
     );
 
-    // The child's own chat, not the read-only drill-in.
     fireEvent.click(screen.getByRole("button", { name: "Open Add slugify helper thread" }));
     expect(openDelegatedChat).toHaveBeenCalledWith("child-1");
     expect(useUIStore.getState().subagentEnterRequest).toBeNull();

@@ -42,49 +42,23 @@ import {
   type LineDraft,
 } from "./pr-drafts";
 
-/**
- * A nudge from the detail surface, which owns the drift notice: bump
- * the nonce to enter a mode. A nonce rather than a boolean so the same
- * action can be taken twice in a row.
- */
 export type CodeTabIntent =
   | { kind: "repin" | "old-diff"; nonce: number }
-  /** Scroll to one line and mark it — a thread's anchor was clicked. */
   | { kind: "focus"; nonce: number; path: string; side: DiffRowSide; line: number };
 
 interface Props {
   draftKey: DraftKey;
   cwd: string;
   prNumber: number;
-  /** Head the rendered diff belongs to; every note records it. */
   headOid: string | null;
   diffText: string;
   loading: boolean;
   error: string | null;
-  /**
-   * Whether line notes can be written against this host at all.
-   *
-   * False leaves the diff readable and inert: no gutter selection, no
-   * composer, no pending notes. Drafting a note that can never be
-   * submitted is worse than not offering one — the work is lost at the
-   * last step, which is the step that matters.
-   */
   canDraftLineNotes: boolean;
-  /** "Comment now" additionally needs a host that takes one comment
-   *  outside a review. */
   canCommentNow: boolean;
   onPosted: () => void;
   intent: CodeTabIntent | null;
-  /**
-   * Called with an intent's nonce once it has been acted on, so the
-   * owner can drop it. This tab unmounts whenever another tab is shown,
-   * and a pending intent would otherwise replay on every return here.
-   */
   onIntentHandled?: (nonce: number) => void;
-  /**
-   * The conversation already on this diff, drawn under the lines it is
-   * about so nobody repeats a point a reviewer or a bot already made.
-   */
   threads?: PrReviewThread[];
   onSendToAgent?: (task: ReviewThreadTask) => Promise<unknown>;
   onReply?: (thread: PrReviewThread, body: string) => Promise<unknown>;
@@ -98,16 +72,6 @@ function threadKey(path: string, side: DiffRowSide, line: number): string {
   return `${path}\u0000${side}\u0000${line}`;
 }
 
-/**
- * A brief ember wash on a row someone was sent to, so the eye lands on
- * it after the scroll. Skipped under reduced motion, where the scroll
- * alone is the signal.
- *
- * Painted as a full-size inset shadow, which sits over the row's own
- * background instead of replacing it: animating `backgroundColor` wiped
- * the green or red diff tint for the length of the flash. The wash holds
- * for the first part so it is still there when a smooth scroll lands.
- */
 const FLASH_WASH = "inset 0 0 0 100vmax color-mix(in oklch, var(--accent-ember) 25%, transparent)";
 const FLASH_CLEAR = "inset 0 0 0 100vmax transparent";
 
@@ -124,11 +88,6 @@ function flashRow(el: HTMLElement) {
   );
 }
 
-/**
- * The row a focus lands on. Unified layout draws an unchanged line once,
- * addressed by its new number, so a thread written on the old side of it
- * has no `LEFT:<old>` row; it is found through the parsed file instead.
- */
 function findFocusRow(
   fileEl: HTMLElement,
   lines: DiffLine[] | undefined,
@@ -152,7 +111,6 @@ function scrollBehavior(): ScrollBehavior {
 interface Selection {
   path: string;
   side: DiffRowSide;
-  /** Where the click landed; shift-click extends away from it. */
   anchor: number;
   start: number;
   end: number;
@@ -184,11 +142,8 @@ export function ReviewCodeTab({
   const [selection, setSelection] = useState<Selection | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [posting, setPosting] = useState(false);
-  /** Non-null while the user is picking a new line for a lost note. */
   const [repinId, setRepinId] = useState<string | null>(null);
-  /** Non-null while showing the diff a note was written against. */
   const [oldDiffOid, setOldDiffOid] = useState<string | null>(null);
-  /** The line a thread's anchor sent us to; its file stays open. */
   const [focus, setFocus] = useState<{
     path: string;
     side: DiffRowSide;
@@ -198,23 +153,6 @@ export function ReviewCodeTab({
   const { resolvedOf, toggleResolved } = useOptimisticResolve(threads, onSetResolved);
   const rootRef = useRef<HTMLDivElement>(null);
 
-  /**
-   * What has been typed into the new-note composer, kept out here.
-   *
-   * The composer mounts beneath the *end* of the selection, so
-   * shift-clicking to extend a range relocates it — and React remounts a
-   * relocated component, which used to take everything typed into it
-   * along. This surface's whole rule is that anything typed survives
-   * everything, and widening a range while writing about it is the most
-   * ordinary way there is to lose a paragraph.
-   *
-   * A ref, not state: this component is the parent of every file's diff
-   * view, and re-rendering that tree on each keystroke would repaint
-   * thousands of rows to update one textarea. The composer keeps its own
-   * local state and reports changes here; this copy exists only to seed
-   * the next mount. It is emptied whenever the note being written
-   * changes — a different anchor, a submit, a cancel.
-   */
   const composerDraft = useRef("");
 
   const unanchored = useMemo(
@@ -223,10 +161,6 @@ export function ReviewCodeTab({
   );
   const repinPath = repinId ? (drafts.find((d) => d.id === repinId)?.path ?? null) : null;
 
-  // ── Intents from the drift notice ──
-  // The ref only guards against handling one intent twice in this mount
-  // (the effect reruns as drafts change); the owner clearing it is what
-  // stops a remount from treating it as new.
   const handledNonce = useRef(0);
   useEffect(() => {
     if (!intent || intent.nonce === handledNonce.current) return;
@@ -259,8 +193,6 @@ export function ReviewCodeTab({
   }, [intent, drafts, draftKey, onIntentHandled]);
 
   const scrollToFile = (path: string) => {
-    // Deferred a frame: the file may only expand as a result of the
-    // state change that asked for the scroll.
     requestAnimationFrame(() => {
       rootRef.current
         ?.querySelector(`[data-file-path="${CSS.escape(path)}"]`)
@@ -276,8 +208,6 @@ export function ReviewCodeTab({
   const files = useMemo(() => splitDiffFiles(renderedDiff), [renderedDiff]);
   const anchorIndex = useMemo(() => indexDiffRows(diffText), [diffText]);
 
-  // Scroll once the target can exist: the diff may still be loading when
-  // the tab opens, and the file only expands on the render after `focus`.
   const scrolledNonce = useRef(0);
   useEffect(() => {
     if (!focus || focus.nonce === scrolledNonce.current || files.length === 0) return;
@@ -288,15 +218,11 @@ export function ReviewCodeTab({
       );
       const lines = files.find((f) => f.path === focus.path)?.lines;
       const row = file ? findFocusRow(file, lines, focus.side, focus.line) : null;
-      // A file too large to render by default has no rows yet; its
-      // header is the nearest honest place to land.
       (row ?? file)?.scrollIntoView({ behavior: scrollBehavior(), block: "center" });
       if (row) flashRow(row);
     });
   }, [focus, files]);
 
-  /** Threads by the coordinate they hang under. Outdated threads have no
-   *  line in this diff and stay on Summary. */
   const threadsByRow = useMemo(() => {
     const map = new Map<string, PrReviewThread[]>();
     for (const thread of threads) {
@@ -318,8 +244,6 @@ export function ReviewCodeTab({
     }
     return map;
   }, [drafts]);
-
-  // ── Selection ──
 
   const pickLayout = (next: DiffLayout) => {
     setLayoutState(next);
@@ -362,8 +286,6 @@ export function ReviewCodeTab({
     (path: string, line: DiffLine, side: DiffRowSide, shiftKey: boolean) => {
       const no = side === "LEFT" ? line.oldLine : line.newLine;
       if (no == null) return;
-      // Re-pinning an existing note stays available: those notes were
-      // written when the host could still take them.
       if (!canDraftLineNotes && !repinId) return;
 
       if (repinId) {
@@ -372,9 +294,6 @@ export function ReviewCodeTab({
       }
 
       setEditingId(null);
-      // A range has to stay on one side and one file — the host has no
-      // way to express a note that spans both. Extending one keeps the
-      // anchor, and with it whatever has been typed about it.
       if (shiftKey && selection && selection.path === path && selection.side === side) {
         setSelection({
           ...selection,
@@ -384,7 +303,6 @@ export function ReviewCodeTab({
         return;
       }
 
-      // Anything else starts a different note, or none at all.
       composerDraft.current = "";
       if (
         selection &&
@@ -393,7 +311,7 @@ export function ReviewCodeTab({
         selection.start === no &&
         selection.end === no
       ) {
-        setSelection(null); // clicking the same single line again clears it
+        setSelection(null);
         return;
       }
       setSelection({ path, side, anchor: no, start: no, end: no });
@@ -401,8 +319,6 @@ export function ReviewCodeTab({
     [repinId, repin, selection, canDraftLineNotes],
   );
 
-  // Escape clears a selection from anywhere in the tab, not just the
-  // textarea — the highlight is the thing that looks stuck.
   useEffect(() => {
     if (!selection && !repinId) return;
     const onKey = (e: KeyboardEvent) => {
@@ -473,22 +389,6 @@ export function ReviewCodeTab({
     [selection, headOid, cwd, prNumber, onPosted],
   );
 
-  /**
-   * Every coordinate a rendered row can be addressed by.
-   *
-   * Split view draws a context line in *both* columns and asks about
-   * each side separately, so the side it passes is the whole answer
-   * there — anything else would draw the same note twice, once per
-   * column. Unified draws that line once and asks about RIGHT only
-   * (`sideOf`), but a note written from the split view's LEFT column is
-   * stored as (LEFT, oldLine). Matching on the passed side alone meant
-   * such a note — and any open composer or live selection on it —
-   * rendered nowhere at all after a layout switch, while still
-   * submitting perfectly well against the host.
-   *
-   * So in unified, and only there, a context row answers to both of its
-   * coordinates.
-   */
   const rowCoords = useCallback(
     (line: DiffLine, side: DiffRowSide): Array<{ side: DiffRowSide; line: number }> => {
       const coords: Array<{ side: DiffRowSide; line: number }> = [];
@@ -507,7 +407,6 @@ export function ReviewCodeTab({
     [layout],
   );
 
-  /** The selection/notes behaviour handed to one file's diff view. */
   const selectionFor = useCallback(
     (file: PrDiffFile): DiffSelection => ({
       isSelected: (line, side) => {
@@ -526,9 +425,6 @@ export function ReviewCodeTab({
         const at = (s: DiffRowSide, n: number) =>
           coords.some((c) => c.side === s && c.line === n);
 
-        // An unanchored note's line number points at whatever happens to
-        // sit there now, which is not what it was written about. Those
-        // live in the panel at the top of the tab instead.
         const notes = (draftsByFile.get(file.path) ?? []).filter(
           (d) => d.status !== "unanchored" && at(d.side, d.line),
         );
@@ -544,8 +440,6 @@ export function ReviewCodeTab({
 
         return (
           <>
-            {/* What others already said comes before what you are
-                writing, the order you would read it on the host. */}
             {rowThreads.map((thread) => (
               <CodeThread
                 key={thread.id}
@@ -625,8 +519,6 @@ export function ReviewCodeTab({
     ],
   );
 
-  // ── Render ──
-
   const viewedCount = files.filter((f) => viewed.has(f.path)).length;
 
   if (loading && !diffText) {
@@ -646,14 +538,8 @@ export function ReviewCodeTab({
   }
 
   return (
-    // No scroll container of its own: the detail surface is one scroll
-    // from the header to the action bar, and a diff with its own
-    // scrollbar inside it turns "keep reading" into "find the right
-    // scrollbar first".
     <div ref={rootRef} className="@container flex flex-1 flex-col">
       <div className="relative flex items-center gap-1.5 px-3 py-1.5">
-        {/* Review progress, drawn over the header's bottom edge so it
-            appears without moving the files below. */}
         {viewedCount > 0 && (
           <div
             role="progressbar"
@@ -745,10 +631,6 @@ export function ReviewCodeTab({
         </div>
       )}
 
-      {/* A note whose line is gone has nowhere in the diff to sit, and
-          a note you can't see is a note you'll submit by accident. They
-          come to the top and stay there until they're re-pinned or
-          deleted. */}
       {unanchored.length > 0 && !showingOld && (
         <div
           data-testid="unanchored-notes"
@@ -807,17 +689,12 @@ export function ReviewCodeTab({
               hideWhitespace={hideWhitespace}
               viewed={viewed.has(file.path)}
               onToggleViewed={() => {
-                // Marking the file you were sent to as viewed is asking
-                // for it to fold, so the reveal stops holding it open.
                 if (focus?.path === file.path) setFocus(null);
                 toggleFileViewed(draftKey, file.path);
               }}
-              // So is folding it by hand.
               onCollapse={() => {
                 if (focus?.path === file.path) setFocus(null);
               }}
-              // Reading a stale snapshot is reading, not reviewing:
-              // notes written there would anchor to lines that are gone.
               selection={showingOld ? undefined : selectionFor(file)}
               pendingNotes={(draftsByFile.get(file.path) ?? []).length}
               forceOpen={
@@ -835,13 +712,6 @@ export function rangeLabel(startLine: number | null, line: number): string {
   return startLine == null ? `line ${line}` : `lines ${startLine}–${line}`;
 }
 
-/**
- * A note you've written but nobody else can see.
- *
- * It sits in the diff at its anchor rather than in a list somewhere,
- * because the question you ask about a pending note is always "what did
- * I say about *this*".
- */
 function PendingNote({
   note,
   onEdit,

@@ -1,9 +1,7 @@
 import type { UsagePeriod } from "@/tauri/commands";
 
-/** Which page the Usage section shows: spend history or plan limits. */
 export type UsageView = "activity" | "limits";
 export type UsageMetric = "cost" | "tokens";
-/** How "Over time" shows the period: stacked columns or a day table. */
 export type UsageTimeView = "chart" | "table";
 
 export interface UsagePreferences {
@@ -11,8 +9,6 @@ export interface UsagePreferences {
   period: UsagePeriod;
   metric: UsageMetric;
   timeView: UsageTimeView;
-  /** Provider ids filtered out of the page. Stored as hidden rather than
-   *  shown, so a provider that starts reporting later appears by default. */
   hiddenProviders: string[];
 }
 
@@ -35,8 +31,6 @@ function pick<T extends string>(value: unknown, allowed: readonly T[], fallback:
   return allowed.includes(value as T) ? (value as T) : fallback;
 }
 
-/** The last choices made on this device, field by field, so one stale or
- *  unknown value cannot reset the rest. */
 export function readUsagePreferences(): UsagePreferences {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -60,7 +54,5 @@ export function readUsagePreferences(): UsagePreferences {
 export function saveUsagePreferences(preferences: UsagePreferences): void {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(preferences));
-  } catch {
-    // Storage full or disabled: the choice still holds for this visit.
-  }
+  } catch {}
 }

@@ -48,7 +48,6 @@ describe("ImageViewer", () => {
     });
 
     expect(queryByText(/Failed to load image/i)).toBeInTheDocument();
-    // Image is removed after the error transitions to the fallback.
     expect(container.querySelector("img")).toBeNull();
   });
 });

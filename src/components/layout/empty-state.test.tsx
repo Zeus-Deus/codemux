@@ -43,7 +43,6 @@ vi.mock("@/tauri/commands", async (importOriginal) => ({
   dbGetRecentProjects: recentProjectsMock,
   listDirectory: listDirectoryMock,
   dbGetUiState: vi.fn().mockResolvedValue(null),
-  // A dropped folder goes through the real open flow down to these.
   dbAddRecentProject: vi.fn().mockResolvedValue(undefined),
   createEmptyWorkspace: createEmptyWorkspaceMock,
   activateWorkspace: vi.fn().mockResolvedValue(undefined),

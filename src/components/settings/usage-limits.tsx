@@ -19,10 +19,8 @@ const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
 
-/** A reading older than this is shown, but labelled as possibly out of date. */
 const STALE_AFTER_MS = 15 * MINUTE_MS;
 
-/** Claude and Codex lead; anything else follows alphabetically. */
 const PROVIDER_ORDER = ["claude", "codex"];
 
 const KIND_ORDER: PlanWindowKind[] = [
@@ -41,7 +39,6 @@ const KIND_MINUTES: Partial<Record<PlanWindowKind, number>> = {
   seven_day_sonnet: 7 * 24 * 60,
 };
 
-/** Human name for a window: "5-hour", "Weekly · Opus", or the provider's own. */
 export function limitWindowLabel(window: PlanUsageWindow): string {
   switch (window.kind) {
     case "five_hour":
@@ -57,7 +54,6 @@ export function limitWindowLabel(window: PlanUsageWindow): string {
     case "other": {
       const label = window.label?.trim();
       if (!label) return "Limit";
-      // Codex names unrecognized windows by their length ("1d", "12h").
       return /^\d+[mhd]$/.test(label) ? `${label} window` : label;
     }
   }
@@ -71,7 +67,6 @@ function windowMinutes(window: PlanUsageWindow): number | null {
   return window.window_mins ?? KIND_MINUTES[window.kind] ?? null;
 }
 
-/** Elapsed share of the window, 0..1, or null when its length or reset is unknown. */
 export function elapsedShare(window: PlanUsageWindow, now: number): number | null {
   const minutes = windowMinutes(window);
   if (window.resets_at_ms == null || minutes == null || minutes <= 0) return null;
@@ -81,11 +76,6 @@ export function elapsedShare(window: PlanUsageWindow, now: number): number | nul
 
 export type LimitPace = "ahead" | "on" | "under";
 
-/**
- * Usage against the clock. Spending evenly leaves the same share of quota as
- * there is time left; within five points of that counts as on pace, further
- * ahead means the window may run dry before it resets.
- */
 export function paceOf(window: PlanUsageWindow, now: number): LimitPace | null {
   const elapsed = elapsedShare(window, now);
   if (elapsed === null) return null;
@@ -95,7 +85,6 @@ export function paceOf(window: PlanUsageWindow, now: number): LimitPace | null {
   return "on";
 }
 
-/** `2h 13m`, `3d 4h`, `12m`. */
 export function formatDuration(ms: number): string {
   const remaining = Math.max(0, ms);
   const days = Math.floor(remaining / DAY_MS);
@@ -106,7 +95,6 @@ export function formatDuration(ms: number): string {
   return `${minutes}m`;
 }
 
-/** `resets in 2h 13m`, or null when the window has no reset. */
 export function formatResetsIn(window: PlanUsageWindow, now: number): string | null {
   if (window.resets_at_ms == null) return null;
   return window.resets_at_ms <= now
@@ -114,14 +102,12 @@ export function formatResetsIn(window: PlanUsageWindow, now: number): string | n
     : `resets in ${formatDuration(window.resets_at_ms - now)}`;
 }
 
-/** "just now", "4m ago", "2h ago". */
 export function formatCheckedAgo(at: number, now: number): string {
   const ms = now - at;
   if (ms < MINUTE_MS) return "just now";
   return `${formatDuration(ms)} ago`;
 }
 
-/** Fill tone by quota LEFT, the inverse of the lane meters' used-share tone. */
 function remainingTone(remaining: number): string {
   if (remaining <= 15) return "bg-needs-you";
   return "bg-muted-foreground";
@@ -141,8 +127,6 @@ const PACE: Record<LimitPace, { word: string; label: string; icon: typeof Gauge 
   },
 };
 
-/** Pace in words, with the reasoning on hover, so the row reads without
- *  decoding an arrow. */
 function PaceLabel({ pace }: { pace: LimitPace }) {
   const Icon = PACE[pace].icon;
   return (
@@ -165,11 +149,6 @@ function PaceLabel({ pace }: { pace: LimitPace }) {
   );
 }
 
-/**
- * One window as a full-width bar. The fill is the share of quota still
- * open; the hairline is the share of the window's time still to run, which
- * is where even spending would have left the fill.
- */
 function WindowBar({ window, now }: { window: PlanUsageWindow; now: number }) {
   const remaining = remainingPercent(window);
   const elapsed = elapsedShare(window, now);
@@ -243,12 +222,10 @@ function ProviderLimits({
   now,
   showAccount,
 }: {
-  /** `provider`, or `provider@account` for an extra provider account. */
   quotaKey: string;
   quota: ProviderQuota | undefined;
   status: QuotaProbeStatus | undefined;
   now: number;
-  /** The provider has several accounts, so name the one this is. */
   showAccount: boolean;
 }) {
   const { provider, accountId } = parseQuotaKey(quotaKey);
@@ -257,7 +234,6 @@ function ProviderLimits({
   );
   const windows = sortWindows(quota?.windows ?? []);
   const stale = quota != null && now - quota.received_at_ms > STALE_AFTER_MS;
-  // A failed read beside an older reading still shows the reading.
   const notice =
     status && (status.outcome === "failed" || status.outcome === "unavailable")
       ? status
@@ -352,11 +328,6 @@ function ProviderLimits({
   );
 }
 
-/**
- * Settings → Usage → Limits: every plan window each provider reports, with
- * how much is left, whether spending is ahead of the clock, and when it
- * resets. Answers "can I keep going" at a glance.
- */
 export function UsageLimitsView({
   quota,
   statuses,
@@ -366,17 +337,13 @@ export function UsageLimitsView({
 }: {
   quota: Record<string, ProviderQuota>;
   statuses: QuotaProbeStatus[];
-  /** The read failed as a whole, before any provider answered. */
   error?: string | null;
   now: number;
-  /** True until the first direct read settles. */
   loading: boolean;
 }) {
   const statusFor = new Map(statuses.map((status) => [status.provider, status]));
   const accounts = useProviderAccounts((s) => s.accounts);
   const accountOrder = ["default", ...(accounts ?? []).map((a) => a.id)];
-  // A provider with an extra account names its accounts even before every
-  // one has reported limits.
   const accountProviders = (accounts ?? []).filter((a) => a.id !== "default").map((a) => `${a.provider}@${a.id}`);
   const providers = [
     ...new Set([
@@ -392,7 +359,6 @@ export function UsageLimitsView({
     const rb = PROVIDER_ORDER.indexOf(pb.provider);
     if (ra !== rb) return (ra === -1 ? 99 : ra) - (rb === -1 ? 99 : rb);
     if (pa.provider !== pb.provider) return pa.provider.localeCompare(pb.provider);
-    // The CLI's own sign-in first, then accounts in the order they were added.
     const ia = accountOrder.indexOf(pa.accountId);
     const ib = accountOrder.indexOf(pb.accountId);
     return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib) || a.localeCompare(b);

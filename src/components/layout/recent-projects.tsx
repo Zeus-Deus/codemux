@@ -17,24 +17,17 @@ export interface RecentProject {
 
 const RECENT_PROJECT_LIMIT = 5;
 
-/**
- * Folders Codemux has opened before, newest first. Only fetched while
- * `enabled`, so the landings that render it ask once per visit instead of
- * on every workspace tick.
- */
 export function useRecentProjects(enabled: boolean): RecentProject[] {
   const homeDir = useHomeDir();
   const [projects, setProjects] = useState<RecentProject[]>([]);
   useEffect(() => {
     if (!enabled) return;
     let cancelled = false;
-    // One extra row so dropping Home below still leaves a full list.
     dbGetRecentProjects(RECENT_PROJECT_LIMIT + 1)
       .then((rows) => {
         if (cancelled) return;
         setProjects(
           (rows ?? [])
-            // Home is a chat location, not a project to reopen.
             .filter((row) => row.path !== homeDir)
             .slice(0, RECENT_PROJECT_LIMIT)
             .map(({ path, name }) => ({ path, name })),
@@ -50,22 +43,16 @@ export function useRecentProjects(enabled: boolean): RecentProject[] {
   return projects;
 }
 
-/**
- * One-click reopen for recent projects on the zero-workspace landings, so a
- * returning user does not have to find the folder in the OS picker again.
- */
 export function RecentProjectList({
   projects,
   onOpened,
   className,
 }: {
   projects: RecentProject[];
-  /** Called with the project path once its workspace exists. */
   onOpened?: (path: string) => void;
   className?: string;
 }) {
   const [openingPath, setOpeningPath] = useState<string | null>(null);
-  // Rows whose folder turned out to be gone or unreadable; hidden for this visit.
   const [missingPaths, setMissingPaths] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -76,12 +63,9 @@ export function RecentProjectList({
     if (openingPath) return;
     setOpeningPath(project.path);
     try {
-      // Recents are never re-validated and the backend accepts any cwd, so a
-      // folder moved or deleted since would become a dead workspace.
       try {
         await listDirectory(project.path);
       } catch (err) {
-        // Gone, unreadable or no longer a folder: the reason tells them which.
         toast.error(
           `Couldn't open ${project.name} at ${project.path}: ${describeError(err)}`,
         );

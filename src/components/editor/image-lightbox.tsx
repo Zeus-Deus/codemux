@@ -5,11 +5,8 @@ import { ExternalLink, X } from "lucide-react";
 import { openExternalUrl } from "@/lib/open-url";
 
 export interface ImageLightboxProps {
-  /** Already resolved — the overlay does no URL work of its own. */
   src: string;
   alt: string;
-  /** The URL as written in the source, for the browser affordance. When
-   *  the image is a local asset there is nothing useful to open. */
   href?: string | null;
   onClose: () => void;
 }
@@ -31,9 +28,6 @@ export function ImageLightbox({ src, alt, href, onClose }: ImageLightboxProps) {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
-      // Captured and stopped here: the Pull Requests page closes itself
-      // on Escape too, and closing the image should not also close the
-      // page you were reading it on.
       event.stopPropagation();
       event.preventDefault();
       onClose();
@@ -42,10 +36,6 @@ export function ImageLightbox({ src, alt, href, onClose }: ImageLightboxProps) {
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [onClose]);
 
-  // A dark stage in BOTH schemes, deliberately: the scrim below covers the
-  // whole viewport, so the white chips and hairlines in here are read against
-  // *it*, never against the app surface. A light theme changes nothing about
-  // what the viewer is judged on.
   return createPortal(
     <div
       data-testid="image-lightbox"
@@ -59,8 +49,6 @@ export function ImageLightbox({ src, alt, href, onClose }: ImageLightboxProps) {
         src={src}
         alt={alt}
         data-testid="image-lightbox-image"
-        // The image itself is not a dismiss target — you click it to
-        // look closer, not to leave.
         onClick={(event) => event.stopPropagation()}
         className="max-h-[92vh] max-w-[95vw] object-contain"
       />

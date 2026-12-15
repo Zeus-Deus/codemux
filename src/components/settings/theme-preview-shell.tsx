@@ -35,7 +35,6 @@ export function ThemePreviewShell({ theme }: { theme: ThemeDefinition }) {
       data-theme-scheme={theme.scheme}
       aria-hidden="true"
     >
-      {/* Sidebar */}
       <div
         className="flex w-[118px] flex-none flex-col gap-1.5 border-r p-2"
         style={{ background: c.sidebar, borderColor: c.border }}
@@ -65,7 +64,6 @@ export function ThemePreviewShell({ theme }: { theme: ThemeDefinition }) {
       </div>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Workspace header */}
         <div
           className="flex h-[30px] flex-none items-center gap-2.5 border-b px-3"
           style={{ background: c.bg2, borderColor: c.border }}
@@ -78,7 +76,6 @@ export function ThemePreviewShell({ theme }: { theme: ThemeDefinition }) {
           </span>
         </div>
 
-        {/* Chat */}
         <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden p-4">
           <span
             className="max-w-[56%] self-end rounded-lg px-[11px] py-2 text-label leading-[1.55]"
@@ -98,7 +95,6 @@ export function ThemePreviewShell({ theme }: { theme: ThemeDefinition }) {
             needed the update.
           </span>
 
-          {/* Diff card — the tints are the reason a palette gets judged */}
           <span
             className="max-w-[76%] overflow-hidden rounded-md border"
             style={{ borderColor: c.border }}
@@ -144,7 +140,6 @@ export function ThemePreviewShell({ theme }: { theme: ThemeDefinition }) {
           </span>
         </div>
 
-        {/* Terminal — proves the ANSI slots, not just the chrome */}
         <div
           className="flex h-[110px] flex-none flex-col gap-[3px] border-t px-3.5 py-2.5 font-mono text-label leading-[1.65]"
           style={{ background: c.terminal, borderColor: c.border }}
@@ -168,14 +163,6 @@ export function ThemePreviewShell({ theme }: { theme: ThemeDefinition }) {
   );
 }
 
-/**
- * Flatten a theme to the concrete colors this preview paints with.
- *
- * Roles may be authored as `oklch(… / 10%)` (the built-ins' borders are), and
- * an alpha color composited over the *studio's* background rather than the
- * candidate's would show the wrong edge — so every role is normalized against
- * the candidate's own canvas first.
- */
 function paletteOf(theme: ThemeDefinition) {
   const bg = normalizeColor(theme.roles.background) ?? "#000000";
   const on = (value: string, fallback: string) =>
@@ -203,8 +190,6 @@ function paletteOf(theme: ThemeDefinition) {
     blue: theme.ansi.blue,
     magenta: theme.ansi.magenta,
     cyan: theme.ansi.cyan,
-    // The diff tints the real viewer uses: the ANSI hue at low alpha over the
-    // canvas, flattened here because the runtime stores opaque colors.
     addBg: mixOver(theme.ansi.green, bg, 0.12),
     delBg: mixOver(theme.ansi.red, bg, 0.13),
   };

@@ -34,8 +34,6 @@ function DropdownMenuContent({
   className,
   align = "start",
   sideOffset = 4,
-  // Keeps a menu off the screen edge when collision handling has to flip or
-  // shift it: flush against the edge reads as clipped even when it isn't.
   collisionPadding = 8,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.Content>) {
@@ -202,7 +200,6 @@ function DropdownMenuShortcut({
     <span
       data-slot="dropdown-menu-shortcut"
       className={cn(
-        // Same face as `MenuKeycap`, so every menu's shortcut column matches.
         "ml-auto pl-4 font-mono text-caption tabular-nums text-subtle-foreground",
         className
       )}

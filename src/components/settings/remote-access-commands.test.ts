@@ -1,9 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-// Exercise the web_remote_* wrappers against a mocked Tauri `invoke` to
-// pin the exact command names and (camelCase) argument shapes the backend
-// deserializes. These live in `src/tauri/commands.ts`; the test sits in the
-// settings lane that owns the surface.
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(() => Promise.resolve()),
   Channel: class {},
@@ -44,8 +40,6 @@ describe("web_remote_* command wrappers", () => {
     expect(invokeMock).toHaveBeenNthCalledWith(6, "web_remote_list_sessions");
   });
 
-  // Account-mode, relay (from-anywhere) and LAN toggles all ride the same
-  // command; each call sends every field, with the omitted ones as null.
   it.each([
     ["port", 5000],
     ["requireApproval", true],

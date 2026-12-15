@@ -15,7 +15,6 @@ import type {
 } from "@/tauri/commands";
 import type { PaneNodeSnapshot, WorkspaceSnapshot } from "@/tauri/types";
 
-// ── Mocks ──
 const mocks = vi.hoisted(() => ({
   listSessions: vi.fn(),
   deleteSession: vi.fn().mockResolvedValue(undefined),
@@ -34,8 +33,6 @@ vi.mock("@/tauri/commands", () => ({
   reorderTabs: (...a: unknown[]) => mocks.reorderTabs(...a),
   renameTab: (...a: unknown[]) => mocks.renameTab(...a),
   splitPane: (...a: unknown[]) => mocks.splitPane(...a),
-  // Resume/new-chat SDK calls — unused in these tests but imported by the
-  // shared session-actions hook.
   agentChatStartSession: vi.fn().mockResolvedValue("thread-new"),
   agentChatStopSession: vi.fn().mockResolvedValue(undefined),
   agentChatListMessages: vi.fn().mockResolvedValue([]),
@@ -132,10 +129,6 @@ beforeEach(() => {
   mocks.splitPane.mockClear();
 });
 
-// Stubs a tab pill's on-screen box so `useTabReorder`'s midpoint math
-// (which reads `getBoundingClientRect` on every `[data-tab-id]` element)
-// resolves deterministically under jsdom, which otherwise reports 0 for
-// every box — same technique as `use-sidebar-gap-width.test.ts`.
 function stubRect(el: Element, left: number, width: number) {
   Object.defineProperty(el, "getBoundingClientRect", {
     value: () =>
@@ -154,9 +147,6 @@ function stubRect(el: Element, left: number, width: number) {
   });
 }
 
-// Three plain terminal tabs (no chat pane involved) laid out left-to-right
-// in 100px-wide slots, for exercising drag-to-reorder independent of the
-// active-chat-tab dropdown affordance.
 function makeThreeTabWorkspace(): WorkspaceSnapshot {
   return {
     workspace_id: "ws-1",
@@ -214,8 +204,6 @@ describe("TitleBarTabs drag-to-reorder", () => {
     const pill = pillFor("term-b");
     fireEvent.pointerDown(pill, { pointerId: 1, button: 0, clientX: 150, clientY: 14 });
     fireEvent.pointerUp(document, { pointerId: 1, button: 0, clientX: 150, clientY: 14 });
-    // Click lands on the inner activate button/label, same as a real
-    // browser click — not the outer pill wrapper.
     fireEvent.click(screen.getByText("term-b"));
     expect(mocks.activateTab).toHaveBeenCalledWith("ws-1", "tab-b");
     expect(mocks.reorderTabs).not.toHaveBeenCalled();
@@ -225,8 +213,6 @@ describe("TitleBarTabs drag-to-reorder", () => {
     const { pillFor } = renderThreeTabs();
     const pill = pillFor("term-a");
     fireEvent.pointerDown(pill, { pointerId: 1, button: 0, clientX: 50, clientY: 14 });
-    // Past the 5px threshold, and past term-c's midpoint (250) so the tab
-    // drops at the end of the strip.
     fireEvent.pointerMove(document, { pointerId: 1, clientX: 260, clientY: 14 });
     fireEvent.pointerUp(document, { pointerId: 1, clientX: 260, clientY: 14 });
 
@@ -239,9 +225,6 @@ describe("TitleBarTabs drag-to-reorder", () => {
     fireEvent.pointerDown(pill, { pointerId: 1, button: 0, clientX: 150, clientY: 14 });
     fireEvent.pointerMove(document, { pointerId: 1, clientX: 260, clientY: 14 });
     fireEvent.pointerUp(document, { pointerId: 1, clientX: 260, clientY: 14 });
-    // Browsers can still synthesize a trailing click after a released
-    // drag, landing on the inner activate button; the component must
-    // swallow it via onClickCapture on the pill wrapper.
     fireEvent.click(screen.getByText("term-b"));
 
     expect(mocks.activateTab).not.toHaveBeenCalled();
@@ -257,10 +240,7 @@ describe("TitleBarTabs drag-to-reorder", () => {
     fireEvent.pointerUp(document, { pointerId: 1, clientX: 260, clientY: 14 });
     fireEvent.click(closeBtn);
 
-    // pointerdown on a `data-no-drag` control never starts a session, so
-    // the move past threshold + drop is inert...
     expect(mocks.reorderTabs).not.toHaveBeenCalled();
-    // ...and the close click still goes through untouched.
     expect(mocks.closeTab).toHaveBeenCalledWith("ws-1", "tab-a");
   });
 });
@@ -329,9 +309,6 @@ describe("TitleBarTabs", () => {
 
   it("scales a line-mode wheel delta and consumes the gesture", () => {
     const scroller = overflowingScroller(0);
-    // A notched mouse reports deltas in LINES, not pixels — applied raw, one
-    // notch would move the bar 3px. The event is also consumed so the
-    // gesture doesn't scroll an ancestor at the same time.
     const lineWheel = new WheelEvent("wheel", {
       deltaY: 3,
       deltaMode: 1 /* DOM_DELTA_LINE */,
@@ -375,12 +352,8 @@ describe("TitleBarTabs", () => {
     });
     render(<TitleBarTabs workspace={ws} />);
     const label = (title: string) => screen.getByText(title).closest("button") as HTMLElement;
-    // The chat tab reserves its chevron's slot, unseen; the terminal tab never
-    // grows one, so it reserves nothing.
     expect(label("Agent Chat").querySelector("svg.invisible")).not.toBeNull();
     expect(label("zsh").querySelector("svg")).toBeNull();
-    // The selected tab is heavier, but every label reserves the heavy width
-    // through its pseudo-element copy, so switching never changes a width.
     for (const title of ["zsh", "Agent Chat"]) {
       const reserve = screen.getByText(title).parentElement as HTMLElement;
       expect(reserve).toHaveAttribute("data-label", title);
@@ -402,7 +375,6 @@ describe("TitleBarTabs tab actions", () => {
       cancelable: true,
     });
     pill.dispatchEvent(down);
-    // Cancelled so the webview's middle-button autoscroll never engages.
     expect(down.defaultPrevented).toBe(true);
     fireEvent(pill, new MouseEvent("auxclick", { button: 1, bubbles: true }));
     expect(mocks.closeTab).toHaveBeenCalledWith("ws-1", "tab-b");
@@ -528,8 +500,6 @@ describe("TitleBarTabs tab actions", () => {
   });
 });
 
-// Overflowing tabs used to vanish past the island's edge with nothing to
-// say they exist, and a tab activated by shortcut could stay clipped.
 describe("TitleBarTabs overflow", () => {
   afterEach(() => {
     cleanup();
@@ -577,8 +547,6 @@ describe("TitleBarTabs overflow", () => {
     expect(scrolled[0]).toHaveAttribute("data-tab-id", "tab-c");
   });
 
-  // A panel or sidebar growing narrows the strip after activation, which
-  // used to leave the selected pill clipped or pushed out of view.
   it("re-reveals the active tab when the strip changes width", () => {
     const scrolled: Element[] = [];
     Object.defineProperty(Element.prototype, "scrollIntoView", {
@@ -613,9 +581,6 @@ describe("TitleBarTabs overflow", () => {
     }
   });
 
-  // At the island's width cap the scroller's box stops changing, so a pill
-  // that widens (rename, chat chevron) must be observed on its own or the
-  // end fade goes stale.
   it("re-measures the edge fade when a tab pill changes width", () => {
     const observed: Element[] = [];
     const callbacks: ResizeObserverCallback[] = [];
@@ -652,11 +617,8 @@ describe("TitleBarTabs overflow", () => {
     render(<TitleBarTabs workspace={makeThreeTabWorkspace()} />);
     const pill = screen.getByText("term-b").closest("[data-tab-id]") as HTMLElement;
     const close = within(pill).getByRole("button", { name: /^Close / });
-    // Drawn leading, but the label stays the pill's first button.
     expect(pill.querySelector("button")).toHaveAttribute("title", "term-b");
     expect(close).toHaveClass("order-first");
-    // Icon and × share one footprint: hover or keyboard focus swaps them,
-    // and touch (no hover) always shows the ×.
     const [icon, x] = Array.from(close.children);
     expect(icon).toHaveClass("group-hover/tab:hidden", "group-focus-visible/close:hidden", "pointer-coarse:hidden");
     expect(x).toHaveClass("hidden", "group-hover/tab:block", "group-focus-visible/close:block", "pointer-coarse:block");

@@ -4,8 +4,6 @@ import { render, screen, cleanup, waitFor, within } from "@testing-library/react
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
-// ── Mock Tauri commands ──
-
 const mockGetPrReviewDiff = vi.fn();
 const mockSubmitWithComments = vi.fn().mockResolvedValue(undefined);
 const mockAddInlineComment = vi.fn().mockResolvedValue(undefined);
@@ -32,7 +30,6 @@ vi.mock("@/tauri/commands", () => ({
   checkoutDefaultBranchInWorkspace: vi.fn().mockResolvedValue("main"),
   gitPullChanges: vi.fn().mockResolvedValue(undefined),
   gitStashPush: vi.fn().mockResolvedValue(undefined),
-  // The layout and whitespace toggles persist through the settings store.
   dbSetSetting: vi.fn().mockResolvedValue(undefined),
 }));
 
@@ -56,16 +53,10 @@ import { useSettingsStore } from "@/stores/settings-store";
 import { resolveProvider } from "@/lib/source-control";
 import { ALL_OPERATIONS } from "@/lib/provider-auth";
 
-/** GitLab's declaration: everything but the verdict it does not have. */
 const GITLAB_OPERATIONS = { ...ALL_OPERATIONS, request_changes: false };
-/** GitLab has no line-comment route this build can use yet. */
 const GITLAB_NO_LINE_COMMENTS = { ...GITLAB_OPERATIONS, line_comments: false };
 import type { PrReviewThread, PullRequestInfo } from "@/tauri/types";
 
-// ── Fixture diff ──
-//
-// RIGHT: 10 `const a = 1;`, 11 `const b = 3;`, 12 `const c = 4;`, 13 `const d = 5;`
-// LEFT:  10 `const a = 1;`, 11 `const b = 2;`, 12 `const d = 5;`
 const SMALL_FILE = [
   "diff --git a/src/a.ts b/src/a.ts",
   "index 111..222 100644",
@@ -100,7 +91,6 @@ function bigFile(): string {
 
 const DIFF = [SMALL_FILE, bigFile(), BINARY_FILE].join("\n");
 
-/** The same PR force-pushed: two lines inserted, `const c` rewritten. */
 const DIFF_AFTER = [
   [
     "diff --git a/src/a.ts b/src/a.ts",
@@ -207,7 +197,6 @@ const gutter = (id: string) =>
 const codeFile = (path: string) =>
   screen.getAllByTestId("code-file").find((el) => el.getAttribute("data-file-path") === path)!;
 
-/** Selects a line, writes a note and adds it to the pending review. */
 async function addNote(user: ReturnType<typeof userEvent.setup>, line: string, text: string) {
   await user.click(gutter(line));
   await user.type(screen.getByTestId("line-composer-body"), text);
@@ -320,10 +309,6 @@ describe("selecting lines", () => {
   });
 
   it("keeps what you typed when shift-click widens the range under it", async () => {
-    // The composer is mounted beneath the *end* of the selection, so
-    // extending the range relocates it — and React remounts a relocated
-    // component. Everything typed used to go with it, which is the one
-    // thing this surface promises never happens.
     const user = userEvent.setup();
     renderDetail();
     await openCodeTab(user);
@@ -345,7 +330,6 @@ describe("selecting lines", () => {
     await user.click(gutter("RIGHT:11"));
     await user.type(screen.getByTestId("line-composer-body"), "About eleven");
 
-    // A plain click somewhere else is a different note.
     await user.click(gutter("RIGHT:13"));
     expect(screen.getByTestId("line-composer-body")).toHaveValue("");
   });
@@ -365,17 +349,11 @@ describe("selecting lines", () => {
   });
 
   it("still shows a LEFT context-line note after switching to unified", async () => {
-    // Split draws a context line in both columns and anchors the left
-    // one as (LEFT, oldLine); unified draws it once and calls it
-    // (RIGHT, newLine). Matching a note on the passed side alone made a
-    // note written in split disappear entirely in unified — while still
-    // submitting against the host perfectly well.
     const user = userEvent.setup();
     renderDetail();
     await openCodeTab(user);
     await user.click(screen.getByTestId("diff-layout-split"));
 
-    // `const a = 1;` is context: old 10 on the left, new 10 on the right.
     await addNote(user, "LEFT:10", "Context note.");
     expect(screen.getByTestId("pending-note")).toHaveTextContent("Context note.");
 
@@ -398,16 +376,10 @@ describe("selecting lines", () => {
       { file: "src/a.ts", body: "Ship it.", side: "RIGHT", line: 11, start_line: null },
       "head-one",
     );
-    // Nothing pending: it was published, not drafted.
     expect(screen.queryByTestId("draft-footer")).toBeNull();
   });
 
   it("offers no line composer at all where line comments are undeclared", async () => {
-    // GitLab has line comments; this build cannot post them (it needs a
-    // version triple it doesn't build). So the adapter declares the
-    // operation false, and the diff stays readable but inert — drafting
-    // a note that can only fail at submit is worse than not offering
-    // one, because the work is lost at the last step.
     const user = userEvent.setup();
     renderDetail({
       provider: resolveProvider("gitlab"),
@@ -417,7 +389,6 @@ describe("selecting lines", () => {
     await user.click(gutter("RIGHT:11"));
     expect(screen.queryByTestId("add-to-review")).toBeNull();
     expect(screen.queryByTestId("comment-now")).toBeNull();
-    // The diff itself is still fully readable.
     expect(gutter("RIGHT:11")).toBeInTheDocument();
   });
 });
@@ -436,25 +407,16 @@ describe("the pending review", () => {
     expect(screen.getByTestId("draft-footer")).toHaveTextContent("3 pending");
     expect(screen.getByTestId("draft-footer")).toHaveTextContent("on 2 files");
 
-    // Binding rule 4: a tab switch discards nothing.
     await user.click(screen.getByTestId("review-tab-summary"));
     expect(screen.getByTestId("draft-footer")).toHaveTextContent("3 pending");
     await user.click(screen.getByTestId("review-tab-code"));
     expect(screen.getByTestId("draft-footer")).toHaveTextContent("3 pending");
 
-    // The two on the small file are back in place. The third is on the
-    // big file, which comes back held behind Load anyway — so its header
-    // carries the count instead of hiding the note entirely.
     expect(await screen.findAllByTestId("pending-note")).toHaveLength(2);
     const bigAgain = codeFile("src/big.ts");
     expect(within(bigAgain).getByTestId("file-pending-count")).toHaveTextContent("1 pending");
     await user.click(within(bigAgain).getByTestId("load-anyway"));
     expect(screen.getAllByTestId("pending-note")).toHaveLength(3);
-    // Renders the 2,400-row file twice and types into it, which is the
-    // point — this is the case where a draft would be lost. It runs in
-    // well under two seconds alone but has gone over the 5s default on a
-    // loaded CI worker, so it gets a timeout that reflects the work
-    // rather than a flake that reflects the machine.
   }, 20_000);
 
   it("shows the note inline, counts it, and asks before discarding it", async () => {
@@ -491,11 +453,6 @@ describe("the pending review", () => {
   });
 
   it("does not carry an unfinished composer over to another PR", async () => {
-    // The draft that survives relocation must not survive the pull
-    // request. The tab holds it in a ref and the detail is not keyed by
-    // PR, so without a fresh mount per draft key the paragraph typed
-    // about #172 would seed the composer on #285 the moment a row at the
-    // same coordinates existed — which, on the same fixture diff, it does.
     const user = userEvent.setup();
     const { rerenderWith } = renderDetail();
     await openCodeTab(user);
@@ -504,7 +461,6 @@ describe("the pending review", () => {
 
     rerenderWith({ pr: makePr({ number: 285, head_ref_oid: "other-head" }) });
     await openCodeTab(user);
-    // The selection is #172's too, so #285 opens with no composer at all.
     expect(screen.queryByTestId("line-composer")).toBeNull();
 
     await user.click(gutter("RIGHT:11"));
@@ -550,10 +506,6 @@ describe("submitting", () => {
   });
 
   it("sends the pending notes when the verdict comes from the action bar", async () => {
-    // The bar and the sheet are two doors onto the same act. The bar
-    // used to take the plain review route, so approving from it
-    // published the verdict and stranded every line note in the draft
-    // store — invisible to the author, still pending here.
     const user = userEvent.setup();
     renderDetail();
     await withOneNote(user);
@@ -569,9 +521,6 @@ describe("submitting", () => {
   });
 
   it("keeps the sheet's body in the draft pool across a reopen", async () => {
-    // The sheet seeded itself from the draft store and never wrote back,
-    // so its text lived only in component state and a Cancel — or a
-    // Re-anchor, or a failure — took it with it.
     const user = userEvent.setup();
     renderDetail();
     await withOneNote(user);
@@ -586,17 +535,12 @@ describe("submitting", () => {
   });
 
   it("won't send a wordless comment, and says why", async () => {
-    // The host rejects a COMMENT or REQUEST_CHANGES review with no body,
-    // and the command layer refuses it before it gets there. Both doors
-    // say so before the click rather than after it. Line notes do not
-    // count as the body — they hang off the review, they are not it.
     const user = userEvent.setup();
     renderDetail();
     await withOneNote(user);
 
     expect(screen.getByTestId("review-primary-action")).toBeDisabled();
     expect(screen.getByTestId("verdict-request-changes")).toBeDisabled();
-    // Approving is allowed to be wordless: the approval is the statement.
     expect(screen.getByTestId("verdict-approve")).toBeEnabled();
 
     await user.click(screen.getByTestId("open-submit-sheet"));
@@ -670,7 +614,6 @@ describe("after a force-push", () => {
     const user = userEvent.setup();
     const { rerenderWith } = renderDetail();
     await openCodeTab(user);
-    // 11 survives and slides to 13; 12 is rewritten and is lost.
     await addNote(user, "RIGHT:11", "This one survives.");
     await addNote(user, "RIGHT:12", "This one does not.");
     mockGetPrReviewDiff.mockResolvedValue(DIFF_AFTER);
@@ -711,9 +654,6 @@ describe("after a force-push", () => {
 
     await user.click(gutter("RIGHT:14"));
     await waitFor(() => expect(screen.queryByTestId("unanchored-notes")).toBeNull());
-    // The notice exists to get lost notes re-anchored. Its `changedAt`
-    // used to be cleared only by a merge, so it sat on the panel — and
-    // on the one notice slot — for the rest of the session.
     await waitFor(() => expect(screen.queryByTestId("drift-notice")).toBeNull());
 
     await user.click(screen.getByTestId("open-submit-sheet"));
@@ -727,21 +667,12 @@ describe("after a force-push", () => {
   });
 
   it("does not dismiss another PR's force-push notice on the way past", async () => {
-    // The auto-acknowledge asks "were there unanchored notes a moment
-    // ago, and are there none now?". `ReviewDetail` is not keyed by pull
-    // request, so arriving at a PR with no notes — from one that had
-    // unanchored ones — read as "they were all just re-anchored", and
-    // dismissed a force-push notice the user had never seen. The flag
-    // now remembers which pull request raised it.
     const user = userEvent.setup();
 
-    // #285 is seen first, so a later head change on it reads as a
-    // force-push rather than a first sighting.
     const { rerenderWith } = renderDetail({
       pr: makePr({ number: 285, head_ref_oid: "285-head-one" }),
     });
 
-    // Over to #172: two notes, then a force-push that loses one.
     rerenderWith({ pr: makePr() });
     await openCodeTab(user);
     await addNote(user, "RIGHT:11", "This one survives.");
@@ -750,7 +681,6 @@ describe("after a force-push", () => {
     rerenderWith({ pr: makePr({ head_ref_oid: "head-two" }) });
     await screen.findByTestId("unanchored-notes");
 
-    // Back to #285, which has force-pushed too and has no notes at all.
     rerenderWith({ pr: makePr({ number: 285, head_ref_oid: "285-head-two" }) });
 
     const notice = await screen.findByTestId("drift-notice");
@@ -758,9 +688,6 @@ describe("after a force-push", () => {
   });
 
   it("lets a failed submit through instead of hiding it behind the force-push", async () => {
-    // Ranked below `force-pushed`, the submit failure was unreachable
-    // after any force-push — and Retry with it, while the review sat
-    // written and unsent.
     const user = await forcePushWithNotes();
     await screen.findByTestId("unanchored-notes");
 
@@ -785,7 +712,6 @@ describe("after a force-push", () => {
 
     const banner = await screen.findByTestId("old-diff-banner");
     expect(banner).toHaveTextContent("as it was when you wrote these notes");
-    // Selecting on a superseded diff would anchor to lines that are gone.
     expect(document.querySelector("[data-diff-line]")).toBeNull();
   });
 });
@@ -821,7 +747,6 @@ describe("existing threads in the diff", () => {
         is_resolved: true,
         body: "Settled.",
       }),
-      // Outdated: no line in this diff, so it stays on Summary.
       codeThread({ id: "T-gone", line: null, is_outdated: true }),
     ]);
     renderDetail();
@@ -900,7 +825,6 @@ describe("existing threads in the diff", () => {
 
     await user.click(screen.getByTestId("review-tab-summary"));
     await openCodeTab(user);
-    // Give a replayed jump the frame it would scroll on.
     await new Promise((r) => requestAnimationFrame(() => r(null)));
     expect(jumpedTo()).toBe(1);
     scroll.mockRestore();
@@ -928,7 +852,6 @@ describe("existing threads in the diff", () => {
     const hadAnimate = "animate" in proto;
     const originalAnimate = proto.animate;
     proto.animate = animate;
-    // Old line 12 is `const d = 5;`, which unified draws once as new 13.
     mockGetPrReviewThreads.mockResolvedValue([codeThread({ side: "LEFT", line: 12 })]);
     try {
       renderDetail();
@@ -945,7 +868,6 @@ describe("existing threads in the diff", () => {
       expect(
         (animate.mock.contexts[0] as HTMLElement).getAttribute("data-diff-row"),
       ).toBe("RIGHT:13");
-      // Laid over the row, never replacing its diff background.
       const keyframes = animate.mock.calls[0][0] as Keyframe[];
       expect(keyframes.every((k) => k.boxShadow && !("backgroundColor" in k))).toBe(true);
     } finally {
@@ -979,8 +901,6 @@ describe("existing threads in the diff", () => {
     await waitFor(() =>
       expect(screen.getByTestId("apply-suggestion")).toHaveTextContent("Applied"),
     );
-    // Unfolding swaps the collapsed comment for the full thread, which
-    // mounts the suggestion afresh.
     await user.click(screen.getByTestId("code-thread-toggle-T-right"));
     const again = screen.getByTestId("apply-suggestion");
     expect(again).toHaveTextContent("Applied");
@@ -1009,7 +929,6 @@ describe("a viewed file", () => {
     expect(file.querySelectorAll("[data-diff-line]").length).toBeGreaterThan(0);
     expect(file).toHaveAttribute("data-viewed", "true");
 
-    // Unmarking and marking again folds it away like the first time.
     await user.click(within(file).getByTestId("viewed-toggle"));
     await user.click(within(file).getByTestId("viewed-toggle"));
     await waitFor(() =>

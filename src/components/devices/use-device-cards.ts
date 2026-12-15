@@ -17,66 +17,37 @@ import type {
   WorkspaceSyncView,
 } from "@/tauri/commands";
 
-/**
- * Composition for the Devices page: one card per configured device, each
- * carrying that device's synced workspace rows grouped by project, with
- * every label the view needs already resolved. Everything below
- * `useDeviceCards` is pure so the grouping and labelling rules stay
- * unit-testable without React.
- */
-
-/** How a card header reads: colour and default expansion follow this. */
 export type DeviceTone = "online" | "updating" | "attention" | "offline" | "checking";
 
-/** A synced row plus the facts the row view needs beyond the row itself. */
 export interface DeviceRow {
   sync: WorkspaceSyncView;
-  /** Where else this branch lives at a different commit — "zeus",
-   *  "this device", "zeus + 1 more" — or null when it hasn't diverged. */
   divergedLabel: string | null;
 }
 
-/** A project cluster inside a device card. */
 export interface DeviceProject {
-  /** Stable key for React and for the per-project collapse state. */
   key: string;
   name: string;
-  /** Present when every row was stamped with the same deterministic
-   *  project id — required for the one-click "Pull project" action. */
   projectUid: string | null;
   rows: DeviceRow[];
 }
 
 export interface DeviceCard {
-  /** React key. Configured hosts key by their local id so a host that has
-   *  not synced yet (no server id) still gets a stable card. */
   key: string;
-  /** Null for an orphan card — rows whose host is not configured here. */
   host: HostView | null;
   name: string;
   serverId: string | null;
   tone: DeviceTone;
-  /** "online", "needs attention", "unreachable · last seen 2d ago", … */
   statusLabel: string;
-  /** The poller's note behind a degraded or unreachable label. */
   statusDetail: string | null;
   remoteControlServing: boolean;
   diskBytes: number | null;
   projects: DeviceProject[];
 }
 
-/** Rows across every project of a card. */
 export function cardRowCount(card: DeviceCard): number {
   return card.projects.reduce((n, p) => n + p.rows.length, 0);
 }
 
-/**
- * Project name for a synced row. Prefers the `project_path` basename; falls
- * back to the workspace title when the originating host never recorded a
- * project root (a plain root checkout created via the MCP tool only stamps
- * `project_root` for worktrees). `title` is always present, so a row never
- * renders under a bare "—".
- */
 export function remoteProjectName(row: WorkspaceSyncView): string | null {
   const fromPath = row.project_path
     ? row.project_path.split("/").filter(Boolean).slice(-1)[0] ?? null
@@ -84,13 +55,6 @@ export function remoteProjectName(row: WorkspaceSyncView): string | null {
   return fromPath ?? (row.title.trim() || null);
 }
 
-/**
- * Cluster a device's rows by project. Identity is the deterministic
- * `project_uid` when stamped, else the project path/name, so a repo root and
- * its worktrees (different paths, same uid) land together while two unrelated
- * repos sharing a basename do not. The root checkout floats to the top of its
- * cluster; clusters sort by name.
- */
 export function groupRowsByProject(rows: readonly DeviceRow[]): DeviceProject[] {
   const byKey = new Map<string, { name: string; rows: DeviceRow[] }>();
   for (const row of rows) {
@@ -126,14 +90,6 @@ export interface DeviceStatusSummary {
   detail: string | null;
 }
 
-/**
- * One-line reachability summary for a card header. A host the poller has
- * not reached yet this session is "checking", not offline — the app just
- * started, and a stale "unreachable" is a false alarm. A host that answers
- * SSH but reports a problem (helper missing, damaged or out of date) is
- * online in the network sense and useless in every other, so it asks for
- * attention.
- */
 export function describeStatus(
   status: HostStatusView | null,
   now: number,
@@ -158,10 +114,6 @@ export function describeStatus(
   };
 }
 
-/**
- * Where else a diverged branch lives, for the chip tooltip: "zeus",
- * "this device", or "zeus + 1 more".
- */
 function divergedLabel(
   info: DivergenceInfo,
   nameByServerId: ReadonlyMap<string, string>,
@@ -178,7 +130,6 @@ function divergedLabel(
   return `${labels[0]} + ${labels.length - 1} more`;
 }
 
-/** A local attach-in-place workspace: a window onto a host workspace. */
 export interface AttachedInPlace {
   hostId: number;
   remoteCwd: string;
@@ -192,11 +143,6 @@ export interface BuildDeviceCardsInput {
   now: number;
 }
 
-/**
- * Build the card list. Configured hosts keep their configured order; rows
- * whose host is unknown here trail as "another device" cards so nothing the
- * account knows about disappears silently.
- */
 export function buildDeviceCards({
   hosts,
   statuses,
@@ -212,17 +158,12 @@ export function buildDeviceCards({
     nameByServerId.set(h.server_id, h.name);
   }
 
-  // An attach-in-place workspace is a local window onto a host workspace that
-  // ALSO has a synced row. Showing both would offer "Open on host" for
-  // something already open here, so the row is hidden by `<host>::<path>`.
   const openInPlace = new Set<string>();
   for (const att of attachedInPlace) {
     const serverId = serverIdByHostId.get(att.hostId);
     if (serverId) openInPlace.add(`${serverId}::${att.remoteCwd}`);
   }
 
-  // Divergence is judged over every row the account knows about — a branch
-  // forked against this laptop's own copy is flagged too.
   const divergence = detectDivergedRows(syncRows);
   const toRow = (sync: WorkspaceSyncView): DeviceRow => {
     const info = divergence.get(sync.id);
@@ -232,9 +173,6 @@ export function buildDeviceCards({
     };
   };
 
-  // Rows that still map to a local workspace are this device's own — or a
-  // just-closed workspace whose soft-delete hasn't synced yet. Either way
-  // they are not something to pull or open remotely.
   const candidates = syncRows.filter(
     (row) =>
       row.workspace_id === null &&
@@ -268,8 +206,6 @@ export function buildDeviceCards({
     });
   }
 
-  // Orphans: known to the account but not configured on this device. One
-  // card per unknown host id; rows from a host-less device share one card.
   const orphans = new Map<string | null, WorkspaceSyncView[]>();
   for (const row of candidates) {
     if (claimed.has(row.id)) continue;
@@ -294,11 +230,6 @@ export function buildDeviceCards({
   return cards;
 }
 
-/**
- * Attach-in-place workspaces as one string, so the store subscription
- * only re-renders the page when that set changes rather than on every
- * app-state emit (git counters, agent state, …).
- */
 function selectAttachedKey(state: { appState: { workspaces: readonly { attach_only?: boolean; host_id?: number | null; remote_cwd?: string | null }[] } | null }): string {
   const parts: string[] = [];
   for (const ws of state.appState?.workspaces ?? []) {
@@ -314,8 +245,6 @@ export function useDeviceCards(): DeviceCard[] {
   const statuses = useHostStatuses();
   const syncRows = useWorkspacesSync();
   const attachedKey = useAppStore(selectAttachedKey);
-  // The coarse clock keeps "last seen 2d ago" honest while the page sits
-  // open, without a per-card timer.
   const now = useCoarseClock(true);
 
   const attachedInPlace = useMemo<AttachedInPlace[]>(

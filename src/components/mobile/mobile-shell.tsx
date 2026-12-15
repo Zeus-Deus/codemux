@@ -117,13 +117,11 @@ export function MobileShell({ overlays }: { overlays: ReactNode }) {
     setHome(false);
     setMore(false);
   };
-  // Shared commands and project actions also enter the GUI flow on mobile.
   useEffect(() => {
     if (!newWorkspaceOpen) return;
     startChat(newWorkspaceProjectDir);
     ui().setShowNewWorkspaceDialog(false);
   }, [newWorkspaceOpen, newWorkspaceProjectDir]);
-  // Creating a workspace or following a notification should enter its content.
   useEffect(() => {
     if (draft) setHome(false);
   }, [draft]);
@@ -156,9 +154,6 @@ export function MobileShell({ overlays }: { overlays: ReactNode }) {
         (filter === "settled" && isSettled))
     );
   });
-  // Attention first, as the desktop rail does: blocked work, then work waiting
-  // for review, then everything else in its existing order. A stable sort on
-  // a coarse rank (no clocks), so rows only move when their state changes.
   const attentionRank = (w: (typeof workspaces)[number]) => {
     const status = getWorkspaceStatus(w.surfaces, snapshot?.pane_statuses ?? {});
     return status === "permission" ? 0 : status === "review" ? 1 : 2;
@@ -239,14 +234,10 @@ export function MobileShell({ overlays }: { overlays: ReactNode }) {
             <ChevronDown size={14} className="shrink-0 text-muted-foreground" />
           </button>
         ) : (
-          // With no back button on the list, inset the title to the
-          // content's 16px edge instead of the header's 8px.
           <div className={cn("min-w-0 flex-1 truncate font-semibold", home && "pl-2")}>
             {home ? "Workspaces" : "New workspace"}
           </div>
         )}
-        {/* The list's title and its one primary action live in the app bar,
-            so the first workspace row starts right under the search. */}
         {home && (
           <button aria-label="New workspace" onClick={() => startChat()}>
             <Plus size={20} />
@@ -314,8 +305,6 @@ export function MobileShell({ overlays }: { overlays: ReactNode }) {
                 snapshot?.pane_statuses ?? {},
               );
               const isSettled = settled.some((s) => s.id === w.workspace_id);
-              // A settled workspace's leftover "Done · review" is old news:
-              // show it as Settled. Live work (working / needs you) still wins.
               const status =
                 isSettled && liveStatus === "review" ? null : liveStatus;
               const project = (w.project_root ?? w.cwd).split(/[\\/]/).pop();
@@ -361,9 +350,6 @@ export function MobileShell({ overlays }: { overlays: ReactNode }) {
                       </span>
                     </span>
                   </button>
-                  {/* Live work can't be settled yet, so no button is drawn
-                      (a faint disabled ✓ read as "almost done"); the empty
-                      44px column keeps every row's text the same width. */}
                   {!isSettled &&
                   (liveStatus === "working" || liveStatus === "permission" || liveStatus === "monitoring") ? (
                     <span className="mobile-settle w-11 shrink-0" aria-hidden="true" />
@@ -544,8 +530,6 @@ export function MobileShell({ overlays }: { overlays: ReactNode }) {
   );
 }
 
-/** The active session's name, unless it only repeats the workspace title (a
- *  terminal tab is named after its workspace) — then the branch says more. */
 function sessionSubtitle(workspace: WorkspaceSnapshot) {
   const tab = workspace.tabs.find((t) => t.tab_id === workspace.active_tab_id);
   if (tab && tab.title !== workspace.title) return tab.title;

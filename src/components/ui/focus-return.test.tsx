@@ -11,7 +11,6 @@ import { useUIStore } from "@/stores/ui-store";
 
 afterEach(() => cleanup());
 
-/** A dialog opened from state, like the command palette: no DialogTrigger. */
 function StoreDrivenDialog({ onCloseAutoFocus }: { onCloseAutoFocus?: (event: Event) => void }) {
   const [open, setOpen] = useState(false);
   return (
@@ -107,7 +106,6 @@ describe("Settings focus", () => {
     message.focus();
 
     act(() => useUIStore.getState().setShowSettings(true));
-    // Settings replaces the shell.
     view.rerender(<input aria-label="Search settings" />);
     await nextFrames();
     expect(screen.getByRole("textbox", { name: "Search settings" })).toHaveFocus();

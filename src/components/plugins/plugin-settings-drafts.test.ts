@@ -31,7 +31,6 @@ describe("plugin settings drafts", () => {
     const plugin = configurable();
     editPluginSettings(plugin, { draft: { label: "Sprint", token: "" }, clearedSecrets: new Set() });
     expect(entry()?.draft.label).toBe("Sprint");
-    // The host's values move on elsewhere; the edit still diffs against where it started.
     const moved = configurable({ settings: { label: "Renamed" } });
     expect(pluginSettingsView(moved, entry(moved)).base).toEqual({ label: "Board" });
     editPluginSettings(moved, { draft: { label: "Board", token: "" }, clearedSecrets: new Set() });
@@ -64,7 +63,6 @@ describe("plugin settings drafts", () => {
     editPluginSettings(configurable(), { draft: { label: "Sprint", token: "" }, clearedSecrets: new Set() });
     prunePluginSettingsDrafts([configurable()]);
     expect(entry()).not.toBeNull();
-    // A draft for different files is never shown against these.
     expect(pluginSettingsView(configurable({ digest: DIGEST_B }), null).draft.label).toBe("Board");
     prunePluginSettingsDrafts([configurable({ digest: DIGEST_B })]);
     expect(entry()).toBeNull();

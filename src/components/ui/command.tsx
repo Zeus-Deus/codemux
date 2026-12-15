@@ -19,8 +19,6 @@ import { SearchIcon, CheckIcon } from "lucide-react"
 
 function Command({
   className,
-  // cmdk points its input's aria-labelledby at this label, so an empty one
-  // leaves the search box unnamed. Callers pass something specific.
   label = "Search",
   ...props
 }: React.ComponentProps<typeof CommandPrimitive>) {
@@ -62,8 +60,6 @@ function CommandDialog({
         showCloseButton={showCloseButton}
         motion={motion}
       >
-        {/* Inside the content so a dialog kept mounted while closed leaves
-            no stray heading in the page. */}
         <DialogHeader className="sr-only">
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
@@ -104,8 +100,6 @@ function CommandList({
   return (
     <CommandPrimitive.List
       data-slot="command-list"
-      // The scrollbar is left to the browser default; callers that want a
-      // visible one pass `thin-scrollbar` (globals.css) via className.
       className={cn(
         "max-h-72 scroll-py-1 overflow-x-hidden overflow-y-auto outline-none",
         className

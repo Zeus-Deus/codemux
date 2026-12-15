@@ -26,7 +26,6 @@ import { markPaneReady } from "@/lib/perf/interaction-trace";
 interface ActionRowProps {
   icon: React.ReactNode;
   label: string;
-  /** The `keybind-registry` action that does the same thing, if any. */
   actionId?: string;
   onClick: () => void;
 }
@@ -47,10 +46,6 @@ function ActionRow({ icon, label, actionId, onClick }: ActionRowProps) {
 }
 
 export function EmptyWorkspaceState() {
-  // Select the workspace OBJECT, not the whole snapshot. Structural sharing
-  // keeps an unchanged workspace's reference across commits, so this only
-  // re-renders when the active workspace itself changes — subscribing to
-  // `appState` re-rendered on every snapshot / delta commit.
   const ws = useAppStore((s) =>
     s.appState?.workspaces.find(
       (w) => w.workspace_id === selectActiveWorkspaceId(s),
@@ -60,9 +55,6 @@ export function EmptyWorkspaceState() {
 
   const workspaceId = ws?.workspace_id;
 
-  // This is a real, immediately usable pane state: the action buttons are the
-  // content. Stamp it separately from WorkspaceMain's shell mount so a switch
-  // to a workspace with no surface still produces a complete trace.
   useLayoutEffect(() => {
     if (workspaceId) markPaneReady("empty", { target: workspaceId });
   }, [workspaceId]);
@@ -93,11 +85,6 @@ export function EmptyWorkspaceState() {
     setShowFileSearch(true);
   }, [setShowFileSearch]);
 
-  // A per-branch worktree can have its files removed; a repo root
-  // (protected) or a non-worktree workspace (primary checkout, plain
-  // folder, Home — `worktree_path` null) can only be closed. This mirrors
-  // the sidebar row's delete gate so the two affordances stay in lockstep
-  // with the backend's removal guard.
   const isWorktree = !!ws?.worktree_path;
   const isRepoRoot = ws?.protected === true;
   const canRemoveWorktree = isWorktree && !isRepoRoot;
@@ -112,19 +99,11 @@ export function EmptyWorkspaceState() {
     );
     if (!confirmed) return;
     if (canRemoveWorktree) {
-      // Worktree removal: the first attempt goes out non-forced. A dirty
-      // worktree now REFUSES before the workspace is closed; the helper
-      // toasts that message and its "Force delete" action reissues with
-      // forceDelete=true. Any other rejection is a plain error toast.
       void runDeleteWithForceToast({
         run: (force) =>
           closeWorkspaceWithWorktree(workspaceId, true, false, force),
       });
     } else {
-      // No worktree of its own — a destructive close would be refused by
-      // the backend guard and toast a misleading error. Close
-      // (non-destructive) so the workspace disappears while its files
-      // stay on disk.
       closeWorkspace(workspaceId, false).catch((err) =>
         toast.error("Close failed", {
           description: err instanceof Error ? err.message : String(err),
@@ -161,9 +140,6 @@ export function EmptyWorkspaceState() {
           />
         </div>
 
-        {/* Delete / close workspace — the label matches the action the
-            backend will actually take: only a per-branch worktree is
-            deleted (files removed); everything else is closed. */}
         <button
           type="button"
           onClick={handleDeleteWorkspace}

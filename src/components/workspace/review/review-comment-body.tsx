@@ -8,18 +8,10 @@ import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { btnCardXs } from "./review-ui";
 
-/** Where a suggestion in this comment would land. */
 export interface SuggestionTarget {
-  /** First line the suggestion replaces. */
   start: number;
-  /** The lines it replaces, read off the diff; null when the diff does
-   *  not have them, in which case only the proposed lines are shown. */
   original: string[] | null;
-  /** Absent ⇒ no Apply button: the branch is not checked out here, or
-   *  the original lines are unknown. */
   onApply?: (replacement: string[]) => Promise<unknown>;
-  /** Whether this replacement was already applied in this session, so a
-   *  remounted block shows Applied instead of offering it again. */
   isApplied?: (replacement: string[]) => boolean;
 }
 

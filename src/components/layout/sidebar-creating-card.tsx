@@ -5,9 +5,6 @@ import { useAgentChatStore } from "@/stores/agent-chat-store";
 import type { ChatDraft } from "@/stores/chat-draft-store";
 import { useProjectAppearance } from "./use-project-appearance";
 
-/** The ambient progress hairline along a card's bottom edge while a
- *  workspace is being created or its agent is starting. Shared with the real
- *  card so the hand-off keeps the same motion running. */
 export function CardProgressSweep() {
   return (
     <span
@@ -19,22 +16,11 @@ export function CardProgressSweep() {
   );
 }
 
-/** The project's own colour, so the stand-in already wears the tag the real
- *  row will. */
 function ThemedProjectTag({ name, path }: { name: string; path: string }) {
   const appearance = useProjectAppearance(path);
   return <ProjectTag name={name} color={appearance.customColor} />;
 }
 
-/**
- * Stand-in for a workspace the first prompt is creating right now.
- *
- * Sending from a new chat retires the sidebar's draft row on the spot, but
- * the workspace it becomes only reaches the snapshot seconds later (git
- * worktree, pane, session). This card fills that gap in the exact slot the
- * real card will take — newest-first, top of the active list — and copies
- * its box metrics, so the hand-off is a cross-fade rather than a jump.
- */
 export const SidebarCreatingCard = memo(function SidebarCreatingCard({
   draft,
   projectName,
@@ -44,8 +30,6 @@ export const SidebarCreatingCard = memo(function SidebarCreatingCard({
   projectName: string;
   projectPath: string | null;
 }) {
-  // The prompt that was just sent — the workspace is named from it, so it is
-  // the most honest title available before the backend names the real one.
   const prompt = useAgentChatStore((s) => {
     const first = s.threads[draft.threadId]?.messages.find(
       (m) => m.kind === "user_message",
@@ -63,7 +47,6 @@ export const SidebarCreatingCard = memo(function SidebarCreatingCard({
       data-creating-card={draft.draftId}
       className="card-in overflow-hidden"
     >
-      {/* The `card-in` grid row: no margin of its own, so it closes fully. */}
       <div>
       <div
         role="status"

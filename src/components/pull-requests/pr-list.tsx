@@ -26,20 +26,10 @@ import { PrRow } from "./pr-row";
 import { openProjectFlow } from "@/hooks/use-project-actions";
 import { useUIStore } from "@/stores/ui-store";
 
-/**
- * Past this many rows the list stops rendering and says so.
- *
- * Not a silent truncation: a list that quietly stops at 200 is a list
- * that lies about what you have. The line at the bottom names the number
- * it is not showing, and the search field above it is how you get to
- * them (numbers, not vibes).
- */
 const MAX_RENDERED = 200;
 
 const EMPTY_MOVED: Set<string> = new Set();
 
-/** `14:12` — the user's own clock, because the only question it answers
- *  is "when can I look again". */
 export function clockTime(epochMs: number): string {
   return new Date(epochMs).toLocaleTimeString(
     undefined,
@@ -56,37 +46,22 @@ const STATE_LABEL: Record<PrStateFilter, string> = {
 export interface PrListProps {
   rows: PrRowData[];
   viewerByRoot: Map<string, string | null>;
-  /** `projectRoot\0branch` → workspace id, resolved once by the page. */
   workspaceByBranch: Map<string, string>;
   failures: RootFailure[];
   hostCount: number;
-  /** Repositories with no remote: counted, never queried. */
   localOnlyCount?: number;
   updatedAt: number | null;
-  /** Rows on screen came from the last session's snapshot. */
   carried?: boolean;
-  /** When those rows were fetched — the age the header and the strip
-   *  both print, because it is the age of what you are looking at. */
   carriedAt?: number | null;
-  /** Every root's refresh failed. Partial failure stays in the footer;
-   *  this is what raises the strip. */
   allRootsFailed?: boolean;
-  /** The refresh cycle settled with nothing to show for itself. */
   refreshFailed?: boolean;
-  /** Epoch ms the host's budget refills at, when a refusal for exceeding
-   *  it has paused the polling; 0 when nothing is paused. It gets its
-   *  own sentence because it is the one failure with an answer to "what
-   *  do I do about it" that isn't "press the button again". */
   rateLimitedUntil?: number;
   isLoading: boolean;
   selectedKey: string | null;
   stateFilter: PrStateFilter;
   onStateFilter: (state: PrStateFilter) => void;
-  /** ↑↓ — move the list's cursor to a row. */
   onSelect: (row: PrRowData) => void;
-  /** A click on a row. Defaults to `onSelect`. */
   onOpen?: (row: PrRowData) => void;
-  /** ↵ — hand the keyboard to the detail column. */
   onOpenDetail: () => void;
   onRefresh: () => void;
 }
@@ -114,10 +89,6 @@ export function PrList({
   onRefresh,
 }: PrListProps) {
   const [query, setQuery] = useState("");
-  // null = the user hasn't chosen; the fold then follows the content:
-  // Watching stays folded while Needs-your-review / Yours have rows,
-  // but when it is the only populated group a folded header would be
-  // the entire page — so it opens itself. An explicit toggle wins.
   const [watchingChoice, setWatchingChoice] = useState<boolean | null>(null);
   const [listFocused, setListFocused] = useState(false);
   const [pointerInside, setPointerInside] = useState(false);
@@ -133,12 +104,6 @@ export function PrList({
   );
   const freshPlan = useMemo(() => planOf(freshGroups), [freshGroups]);
 
-  // ── Rule 03: polling can update, but not rearrange ──
-  //
-  // While the pointer is over the list or the keyboard is in it, the
-  // order you can see is the order that stays. A poll may change what a
-  // row *says* — its checks, its label — but not where it is, because
-  // the click you are about to make is aimed at a position.
   const hold = pointerInside || listFocused;
   const snapshot = useRef<PlanEntry[] | null>(null);
   const [applyToken, setApplyToken] = useState(0);
@@ -146,8 +111,6 @@ export function PrList({
   const { entries, moved } = useMemo(() => {
     if (!hold) return { entries: freshPlan, moved: EMPTY_MOVED };
     return freezePlan(freshPlan, snapshot.current);
-    // applyToken is a deliberate re-run trigger: adopting the new order
-    // is an action, not a data change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hold, freshPlan, applyToken]);
 
@@ -155,7 +118,6 @@ export function PrList({
     if (!hold) snapshot.current = freshPlan;
   }, [hold, freshPlan]);
 
-  /** A deliberate action: take whatever the poll wanted, now. */
   const applyPendingOrder = () => {
     snapshot.current = freshPlan;
     setApplyToken((token) => token + 1);
@@ -170,9 +132,6 @@ export function PrList({
   const watchingOpen =
     watchingChoice ?? (review.length === 0 && yours.length === 0 && watching.length > 0);
 
-  // What the keyboard walks: exactly what is on screen, folded groups
-  // excluded — an arrow key that lands on a row you can't see is a
-  // selection that appears to come from nowhere.
   const navigable = useMemo(
     () => [...review, ...yours, ...(watchingOpen ? watching : [])].slice(0, MAX_RENDERED),
     [review, yours, watching, watchingOpen],
@@ -206,8 +165,6 @@ export function PrList({
   };
 
   const select = (row: PrRowData) => {
-    // Choosing a row is deliberate: the order the poll has been holding
-    // applies now, while you are looking at the row you just picked.
     applyPendingOrder();
     onOpen(row);
   };
@@ -230,22 +187,9 @@ export function PrList({
     );
   };
 
-  // What the header claims, and it claims only what is true. Carried
-  // rows are hours old however recently the app started, so they say
-  // "as of 2h" rather than the "0s" a naive mount timestamp would print
-  // — the difference between stale-and-labelled and simply wrong.
   const dataAt = carried ? carriedAt : updatedAt;
   const age = dataAt ? shortAge(Date.now() - dataAt) : null;
 
-  // The strip, not the footer, when the whole cycle failed or when what
-  // you are reading is carried and the refresh behind it didn't land.
-  // Partial failure keeps the quieter footer treatment: the other
-  // repositories are current, and one line saying so is proportionate.
-  // A budget that is spent raises the strip on its own, without waiting
-  // for every root to have been refused individually: the polling is
-  // already paused at that point, and a page that has quietly stopped
-  // refreshing while looking perfectly normal is the one outcome worse
-  // than saying so.
   const showStaleStrip =
     rateLimitedUntil > 0 || (total > 0 && (allRootsFailed || (carried && refreshFailed)));
 
@@ -434,31 +378,6 @@ export function PrList({
 const GROUP_HEADER =
   "flex w-full items-center gap-1.5 px-2 pb-1 pt-3.5 text-caption font-medium";
 
-/**
- * The refresh failed and you are reading what was there before.
- *
- * Binding rule 2, given a shape: the rows stay, and one line above them
- * says what happened and how old what you can see is. It follows the
- * drift notice's anatomy — warn dot, sentence, action — because it is
- * the same idea one surface up: the world moved, here is what that means
- * for what you are reading, and here is the one thing to do about it.
- *
- * It is a strip and not a dialog, and it appears above the list rather
- * than over it, so nothing that was readable a moment ago stops being
- * readable.
- *
- * `resumesAt` swaps the sentence for the one case where "it failed"
- * would be a lie by omission: the host refused because the account's
- * hourly API budget is spent, and the page has stopped asking until it
- * refills. That is not a broken repository and pressing Retry is not
- * what fixes it — waiting is — so the strip says which, and until when.
- * Retry remains visible but disabled until the cooldown ends.
- *
- * A clock time rather than "in 15m", and the reason is specific to this
- * state: while the gate is up nothing is polling, so nothing re-renders,
- * so a countdown would sit frozen at whatever it read when the strip
- * first painted. "14:12" is still true an hour later.
- */
 function StaleStrip({
   age,
   hasRows,
@@ -466,17 +385,10 @@ function StaleStrip({
   onRetry,
 }: {
   age: string | null;
-  /** Whether there is in fact a list underneath. On a cold start that
-   *  was refused there isn't one, and the clause about what you are
-   *  looking at has to go — it would sit directly above an empty state
-   *  saying the opposite. */
   hasRows: boolean;
   resumesAt: number | null;
   onRetry: () => void;
 }) {
-  // Three facts, and the sentence names only the ones that are true:
-  // what happened, what you are looking at instead (nothing, on a cold
-  // start), and when it will right itself (only the budget knows that).
   const headline = resumesAt == null ? "The latest refresh failed" : "Rate limit reached";
   const showing = !hasRows
     ? null
@@ -526,15 +438,8 @@ function GroupHeader({ id, count }: { id: "review" | "yours"; count: number }) {
   );
 }
 
-/** Host CLI errors that mean "sign in", as opposed to "unreachable".
- *  Word stems rather than a bare `auth` prefix, so a repository named
- *  `auth-service` in a not-found error does not read as a sign-in one. */
 const AUTH_ERROR = /\b(?:un|re)?auth(?:enticat|oriz)|log ?in|sign(ed)? ?in|credential|token|\b401\b/i;
 
-/**
- * Every way to have nothing to show gets the sentence that fits it
- * plus the thing to do next (rule 05).
- */
 function EmptyList({
   hasRows,
   hasHosts,
@@ -547,16 +452,9 @@ function EmptyList({
 }: {
   hasRows: boolean;
   hasHosts: boolean;
-  /** Every open project is a repository with no remote. */
   allLocalOnly: boolean;
-  /** Set only when every repository that could be asked failed. */
   failures: RootFailure[];
   isLoading: boolean;
-  /** *Every* root refused and the page has stopped asking, so it has no
-   *  answer to give — as opposed to having one that happens to be
-   *  empty. One root being over budget while twenty others answered
-   *  "nothing open" is an answer, and saying otherwise would be the same
-   *  lie in the other direction. */
   unanswered: boolean;
   query: string;
   onClearQuery: () => void;
@@ -598,9 +496,6 @@ function EmptyList({
     );
   }
 
-  // Asked, and refused. The same rule as the loading case immediately
-  // below, for the same reason: "no open pull requests" is an answer,
-  // and we do not have one. The strip above this says when we will.
   if (unanswered) {
     return (
       <div className="flex flex-col items-start gap-2 px-2 py-8" data-testid="pr-list-unanswered">
@@ -625,9 +520,6 @@ function EmptyList({
     );
   }
 
-  // Every repository that could be asked failed, so "no open pull
-  // requests" would be a guess. Say what each one answered instead, and
-  // only point at signing in when that is what the host said.
   if (failures.length > 0) {
     const signedOut = failures.some((f) => AUTH_ERROR.test(f.message));
     return (
@@ -652,10 +544,6 @@ function EmptyList({
     );
   }
 
-  // The one place a loading state is still correct: nothing has ever
-  // been on this page, so there is nothing to keep instead (rule 02).
-  // Saying "no open pull requests" here would be answering a question
-  // the host has not been asked yet.
   if (isLoading) {
     return (
       <div className="flex flex-col items-start gap-2 px-2 py-8" data-testid="pr-list-first-load">

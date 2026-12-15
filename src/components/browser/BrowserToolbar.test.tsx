@@ -80,7 +80,6 @@ describe("BrowserToolbar", () => {
     expect(alert).toHaveTextContent("Couldn't open http://localhost:9999: net::ERR_CONNECTION_REFUSED");
     expect(input).toHaveAttribute("aria-invalid", "true");
     expect(onUrlChange).not.toHaveBeenCalled();
-    // The typed address survives so it can be corrected.
     expect(input).toHaveValue("localhost:9999");
 
     await userEvent.type(input, "0");
@@ -112,7 +111,6 @@ describe("BrowserToolbar", () => {
     await userEvent.type(input, "example.com{Enter}");
     await userEvent.click(await screen.findByRole("button", { name: "Stop" }));
 
-    // The daemon ran the open to completion before window.stop().
     finishOpen(null);
     await vi.waitFor(() => expect(onUrlChange).toHaveBeenCalledWith("https://example.com"));
     expect(input).toHaveValue("https://example.com");
@@ -140,8 +138,6 @@ describe("BrowserToolbar", () => {
     expect(mocks.openUrl).toHaveBeenCalledWith("http://localhost:5173");
     cleanup();
 
-    // On a remote viewer, localhost is the viewer's machine, not the
-    // desktop's, and there is no viewport to set either: no overflow.
     (window as { __CODEMUX_REMOTE__?: boolean }).__CODEMUX_REMOTE__ = true;
     try {
       renderToolbar({ currentUrl: "http://localhost:5173" });

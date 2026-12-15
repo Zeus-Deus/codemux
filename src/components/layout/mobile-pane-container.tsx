@@ -3,7 +3,6 @@ import { PaneNode } from "./PaneNode";
 export function leafPanes(node: PaneNodeSnapshot): PaneNodeSnapshot[] {
   return node.kind === "split" ? node.children.flatMap(leafPanes) : [node];
 }
-/** Selection is local to this browser; never rewrite the desktop's split tree. */
 export function MobilePaneContainer({
   workspace,
 }: {

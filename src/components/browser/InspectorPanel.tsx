@@ -8,8 +8,6 @@ import type { ElementInfo } from "./inspector";
 
 interface Props {
   element: ElementInfo;
-  /** Title of the pane "Send to agent" would deliver to; null when the
-   *  workspace has no agent chat or terminal to receive it. */
   agentTargetTitle: string | null;
   onDismiss: () => void;
   onTellAgent: (element: ElementInfo) => void;
@@ -61,8 +59,6 @@ export function InspectorPanel({ element, agentTargetTitle, onDismiss, onTellAge
         >
           {copied ? <Check className="size-3.5 text-ok" /> : <Copy className="size-3.5" />}
         </Button>
-        {/* The wrapper is the tooltip trigger: a disabled button gets no hover,
-            and the reason it is disabled must still be readable. */}
         <Tooltip>
           <TooltipTrigger asChild>
             <span className="inline-flex" tabIndex={agentTargetTitle ? undefined : 0}>

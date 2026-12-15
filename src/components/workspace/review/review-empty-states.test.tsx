@@ -34,10 +34,6 @@ beforeEach(() => {
 
 afterEach(() => cleanup());
 
-// Five different nothings — each one a different sentence and a
-// different next step. None of them is an empty panel, and none of them
-// is a control that cannot work.
-
 describe("no PR for a pushed branch", () => {
   it("says how far ahead the branch is and offers to open one", async () => {
     const user = userEvent.setup();
@@ -111,7 +107,6 @@ describe("branch is local only", () => {
         onOpenChanges={vi.fn()}
       />,
     );
-    // The label promises only what the button actually does.
     expect(screen.getByRole("button", { name: "Push branch" })).toBeInTheDocument();
     expect(screen.getByTestId("empty-local-only")).not.toHaveTextContent(
       "uncommitted changes",
@@ -156,7 +151,6 @@ describe("host not authenticated", () => {
     await user.click(screen.getByRole("button", { name: "Sign in" }));
     expect(writeText).toHaveBeenCalledWith("gh auth login");
 
-    // And offers to check again after signing in elsewhere.
     await user.click(screen.getByRole("button", { name: "Check again" }));
     expect(onRecheck).toHaveBeenCalled();
   });
@@ -185,8 +179,6 @@ describe("CLI missing", () => {
 
     expect(screen.getByText("GitHub CLI (gh) isn't installed")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Install gh" }));
-    // `installUrl` is stored scheme-less so it reads as prose; the
-    // opener still needs a real URL.
     expect(mockOpenUrl).toHaveBeenCalledWith("https://cli.github.com");
   });
 });
@@ -228,7 +220,6 @@ describe("host not supported", () => {
         "Codemux can see this repository but can't review or merge it here yet.",
       ),
     ).toBeInTheDocument();
-    // Binding rule 5: no greyed-out control anywhere in this state.
     for (const button of screen.getAllByRole("button")) {
       expect(button).not.toBeDisabled();
     }
@@ -240,8 +231,6 @@ describe("host not supported", () => {
   });
 
   it("does not borrow a vendor's name for a repo that vendor doesn't serve", () => {
-    // GitHub's presentation with an unserved checkout: naming GitHub
-    // here would be a lie about why the panel is empty.
     render(<UnsupportedHostState provider={github} url={null} />);
     expect(
       screen.getByText("No supported source control host for this repository"),

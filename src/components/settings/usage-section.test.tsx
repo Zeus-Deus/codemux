@@ -47,7 +47,6 @@ import { filterUsageSummary } from "./usage-filter";
 afterEach(() => cleanup());
 
 beforeEach(() => {
-  // Period/metric/view choices persist per device; tests start clean.
   localStorage.clear();
   vi.mocked(usageRefreshQuota).mockReset();
   vi.mocked(usageRefreshQuota).mockResolvedValue({
@@ -99,18 +98,10 @@ function flatModel(overrides: Partial<FlatModelUsage>): FlatModelUsage {
 const DAY = 86_400_000;
 const START = 1_800_000_000_000;
 
-/** One value per day of the fixture's week. */
 function week<T>(at: (day: number) => T): T[] {
   return Array.from({ length: 7 }, (_, day) => at(day));
 }
 
-/// A week of three providers that adds up the way real data does: every
-/// model sits under its provider's lane, each lane is the sum of its
-/// models, and the day buckets sum to the lanes and the totals.
-///
-/// Claude and OpenCode ran every day (Claude $9.40, OpenCode $0.92);
-/// Codex ran once, on Aug 7, which makes that the busiest day ($29.56).
-/// Totals: $91.48 and 11.1M tokens over 19 sessions.
 function summary(overrides: Partial<UsageSummary> = {}): UsageSummary {
   return {
     period: "7d",
@@ -203,7 +194,6 @@ function summary(overrides: Partial<UsageSummary> = {}): UsageSummary {
     composition: {
       processed_tokens: 11_121_000,
       cache_read_tokens: 7_821_000,
-      // 7.821M reads of 10.221M observed input.
       cache_read_share_of_input: 0.7652,
       input_tokens: 1_900_000,
       cache_write_tokens: 500_000,
@@ -212,7 +202,6 @@ function summary(overrides: Partial<UsageSummary> = {}): UsageSummary {
       cache_savings_usd: 41.2,
       cache_savings_multiplier: 3.2,
     },
-    // The models' own cost by type, summed.
     category_cost: {
       input: 5.63,
       output: 40.25,
@@ -224,7 +213,6 @@ function summary(overrides: Partial<UsageSummary> = {}): UsageSummary {
       provider_reported_share: 0.07,
       table_priced_share: 0.93,
       override_priced_share: 0,
-      // Kimi's 340K of 11.1M tokens.
       unpriced_token_share: 0.031,
       cache_savings_usd: 41.2,
     },
@@ -277,7 +265,6 @@ function summary(overrides: Partial<UsageSummary> = {}): UsageSummary {
           cost_usd: i === 6 ? 19.24 : 0,
         })),
       }),
-      // OpenCode reports its own cost for the models it can price.
       flatModel({
         provider: "opencode",
         model: "anthropic/claude-sonnet-4-5",
@@ -311,9 +298,6 @@ function summary(overrides: Partial<UsageSummary> = {}): UsageSummary {
   };
 }
 
-/** The `<section>` a heading or eyebrow titles, so a figure the page
- *  repeats elsewhere (a lane, the readout) cannot satisfy an assertion
- *  meant for this one. */
 function sectionOf(title: string): HTMLElement {
   return screen.getByText(title).closest("section") as HTMLElement;
 }
@@ -332,14 +316,11 @@ describe("number formatting", () => {
     expect(formatTokens(0)).toBe("0");
   });
 
-  /// Provider history on a busy machine puts the 30-day figure into
-  /// the billions; without a B tier the hero read "7961.5M".
   it("carries billions and trillions tiers", () => {
     expect(formatTokens(7_961_500_000)).toBe("7.96B");
     expect(formatTokens(1_000_000_000)).toBe("1B");
     expect(formatTokens(1_234_567_890)).toBe("1.23B");
     expect(formatTokens(2_500_000_000_000)).toBe("2.5T");
-    // A figure that rounds up to the next tier reads in that tier.
     expect(formatTokens(999_999_999)).toBe("1B");
     expect(formatTokens(999_600)).toBe("1M");
     expect(formatTokens(Number.POSITIVE_INFINITY)).toBe("0");
@@ -358,12 +339,9 @@ describe("number formatting", () => {
     expect(formatMoney(0)).toBe("$0.00");
   });
 
-  /// Five-figure estimates are normal once provider history is included
-  /// in, and `$36999.88` misreads at a glance.
   it("groups thousands in large money figures", () => {
     expect(formatMoney(36_999.88)).toBe("$36,999.88");
     expect(formatMoney(1_234_567.891)).toBe("$1,234,567.89");
-    // Small figures are untouched.
     expect(formatMoney(999.5)).toBe("$999.50");
   });
 });
@@ -375,16 +353,12 @@ describe("UsageSection", () => {
     const headline = sectionOf("Estimated API value");
     expect(within(headline).getByText("$91.48")).toBeInTheDocument();
     expect(within(headline).getByText("across 19 sessions · last 7 days")).toBeInTheDocument();
-    // The figure says what it is not: a bill.
     expect(within(headline).getByText(/^Not your bill: what this work would cost/)).toBeInTheDocument();
     expect(within(headline).getByRole("button", { name: "public API prices" })).toBeInTheDocument();
-    // Each provider lane carries its share and the other metric.
     const claudeLane = screen.getByRole("list", { name: "Claude Code models" }).parentElement!;
     expect(within(claudeLane).getByText("72%")).toBeInTheDocument();
     expect(within(claudeLane).getByText("$65.80")).toBeInTheDocument();
     expect(within(claudeLane).getByText("7.02M tokens")).toBeInTheDocument();
-    // Some tokens are unpriced, so the estimate says what it leaves out
-    // and offers the fix in place.
     expect(
       within(headline).getByText(/^Excludes 3\.1% of tokens from models with no known price\./),
     ).toBeInTheDocument();
@@ -393,7 +367,6 @@ describe("UsageSection", () => {
   });
 
   it("defaults to 7 days, refetches when the period changes, and exports the active period", async () => {
-    // jsdom has no blob-URL plumbing; stub just enough for the download.
     const createObjectURL = vi.fn(() => "blob:usage");
     const revokeObjectURL = vi.fn();
     Object.assign(URL, { createObjectURL, revokeObjectURL });
@@ -414,9 +387,6 @@ describe("UsageSection", () => {
     expect(revokeObjectURL).toHaveBeenCalled();
   });
 
-  /// "Today" is a TRAILING 24-hour window, so the header must read the
-  /// backend's own first/last bucket names rather than claiming
-  /// "Today, 00:00 – now" — most of the chart is usually yesterday.
   it("names the today range from its real first and last buckets", async () => {
     const HOUR = 3_600_000;
     vi.mocked(usageSummary).mockResolvedValue(
@@ -447,8 +417,6 @@ describe("UsageSection", () => {
     const chart = await screen.findByRole("group", { name: COST_CHART });
     expect(within(chart).queryByRole("tooltip")).not.toBeInTheDocument();
 
-    // jsdom has no layout, so the chart lays out at its fallback width
-    // with its rect at 0, and the far-left pointer lands on the first day.
     fireEvent.pointerMove(chart, { clientX: 0 });
 
     const readout = within(chart).getByRole("tooltip");
@@ -459,16 +427,11 @@ describe("UsageSection", () => {
     expect(within(row("claude")).getByText("$9.40")).toBeInTheDocument();
     expect(within(row("claude")).getByText("1M tok")).toBeInTheDocument();
     expect(within(row("opencode")).getByText("$0.92")).toBeInTheDocument();
-    // Codex did not run that day, so it reads as idle rather than $0.00.
     expect(within(row("codex")).getByText("—")).toBeInTheDocument();
     expect(readout).toHaveTextContent("Total$10.32");
-    // $10.32 against a $13.07 daily average.
     expect(readout).toHaveTextContent("vs period average−21%");
     expect(readout).toHaveTextContent("Top modelclaude-opus-4-5 · $6.72");
-    // One pointer for the page: the lanes' day strips light the same day,
-    // without a second readout of their own.
     const claudeStrip = screen.getByRole("img", { name: "Claude Code per day" });
-    // The lanes' sparklines mark the same day with a point.
     expect(claudeStrip.querySelector('[data-day="0"]')).not.toBeNull();
     expect(within(claudeStrip).queryByRole("tooltip")).not.toBeInTheDocument();
 
@@ -482,8 +445,6 @@ describe("UsageSection", () => {
     render(<UsageSection />, { wrapper: TooltipProvider });
     expect(await screen.findByRole("group", { name: COST_CHART })).toBeInTheDocument();
     expect(screen.getByText("Estimated API value")).toBeInTheDocument();
-    // Lane figures are API value, never a bill, so each says what its
-    // share is a share of.
     expect(screen.getAllByText("of value")).toHaveLength(3);
 
     await userEvent.click(screen.getByRole("radio", { name: "Tokens" }));
@@ -494,7 +455,6 @@ describe("UsageSection", () => {
     expect(within(headline).getByText("11.1M")).toBeInTheDocument();
     expect(within(headline).getByText("across 19 sessions · last 7 days")).toBeInTheDocument();
     expect(within(headline).getByText(/^Every token the models read or wrote/)).toBeInTheDocument();
-    // Under tokens the side figure is the cache share, not pricing.
     expect(within(headline).getByText("Reused from cache")).toBeInTheDocument();
     expect(within(headline).getByText("70%")).toBeInTheDocument();
     expect(screen.queryByText("How it's priced")).not.toBeInTheDocument();
@@ -532,8 +492,6 @@ describe("UsageSection", () => {
 
   it("nests each provider's models under its lane", async () => {
     render(<UsageSection />, { wrapper: TooltipProvider });
-    // No expand step: the models are listed from the start, each under
-    // the provider that ran it, largest first.
     const claude = await screen.findByRole("list", { name: "Claude Code models" });
     const modelButtons = (list: HTMLElement) =>
       within(list)
@@ -547,12 +505,10 @@ describe("UsageSection", () => {
       "Open gpt-5-codex details",
     ]);
 
-    // Only the model with subagent tokens carries the subagent pill.
     const opus = within(claude).getByRole("button", { name: "Open claude-opus-4-5 details" });
     const haiku = within(claude).getByRole("button", { name: "Open claude-haiku-4-5 details" });
     expect(within(haiku).getByText("subagents")).toBeInTheDocument();
     expect(within(opus).queryByText("subagents")).not.toBeInTheDocument();
-    // Shares are of the page's value: $47.04 and $18.76 of $91.48.
     expect(opus).toHaveTextContent("51%");
     expect(opus).toHaveTextContent("$47.04");
     expect(haiku).toHaveTextContent("21%");
@@ -560,13 +516,10 @@ describe("UsageSection", () => {
 
     const opencode = screen.getByRole("list", { name: "OpenCode models" });
     const kimi = within(opencode).getByRole("button", { name: "Open openrouter/kimi-k2 details" });
-    // Unpriced says so rather than reading $0.00, and its share is
-    // expressed in TOKENS: 340K of 11.1M.
     expect(within(kimi).getByText("no price")).toBeInTheDocument();
     expect(within(kimi).getByText("No price")).toBeInTheDocument();
     expect(kimi).toHaveTextContent("3.1% tok");
     expect(kimi).not.toHaveTextContent("$0.00");
-    // Under cost it ranks after the provider's priced model.
     const buttons = within(opencode).getAllByRole("button");
     expect(buttons[buttons.length - 1]).toBe(kimi);
   });
@@ -666,7 +619,6 @@ describe("plan quota meters", () => {
       }),
     );
     render(<UsageSection />, { wrapper: TooltipProvider });
-    // Meters speak in what is LEFT, the same words as the Limits view.
     const meters = await screen.findByRole("button", {
       name: "Claude Code plan limits: 5h 59% left, week 12% left. Open Limits.",
     });
@@ -675,12 +627,10 @@ describe("plan quota meters", () => {
     expect(within(meters).getByText("week")).toBeInTheDocument();
     expect(within(meters).getByText("12% left")).toBeInTheDocument();
     expect(screen.getByText("Max 20× · 12 sessions")).toBeInTheDocument();
-    // The reset time is in the meter's own note.
     await userEvent.hover(within(meters).getByText("5h"));
     expect(await screen.findByRole("tooltip")).toHaveTextContent(
       "5-hour window: 41% used, 59% left · resets 16:40.",
     );
-    // The meters lead to the full Limits view.
     await userEvent.click(meters);
     expect(screen.getByRole("radio", { name: "Limits" })).toHaveAttribute("aria-checked", "true");
   });
@@ -688,8 +638,6 @@ describe("plan quota meters", () => {
   it("leaves a lane with no quota without meters", async () => {
     render(<UsageSection />, { wrapper: TooltipProvider });
     await screen.findByText("By tool and model");
-    // No meters anywhere — an empty bar would imply a limit that does
-    // not exist for OpenCode.
     expect(screen.queryByText("5h")).not.toBeInTheDocument();
     expect(screen.queryByText("week")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /plan limits/ })).not.toBeInTheDocument();
@@ -711,7 +659,6 @@ describe("plan quota meters", () => {
     );
     render(<UsageSection />, { wrapper: TooltipProvider });
     await screen.findByText("By tool and model");
-    // The lane still reads as API value with no plan, whatever the auth.
     expect(screen.getAllByText("of value")).toHaveLength(3);
     expect(screen.getByText("12 sessions")).toBeInTheDocument();
     expect(screen.queryByText(/billed to/)).not.toBeInTheDocument();
@@ -732,7 +679,6 @@ describe("token types, over time and pricing", () => {
     ]) {
       expect(within(types).getByRole("button", { name: label })).toBeInTheDocument();
     }
-    // Cache share is measured against observed INPUT, not all tokens.
     expect(
       within(types.querySelector('[data-token-type="cache_read"]') as HTMLElement).getByText(
         "77% of all input",
@@ -740,24 +686,19 @@ describe("token types, over time and pricing", () => {
     ).toBeInTheDocument();
 
     const section = sectionOf("By token type");
-    // 900K of 11.1M tokens, $40.25 of $91.48.
     expect(section).toHaveTextContent("Output was 8.1% of tokens but 44% of the value");
     expect(section).toHaveTextContent(
       "Caching saved about $41.20 — the same work would have cost 3.2× as much without it.",
     );
-    // Each row reads its tokens and its cost against the period's totals:
-    // 1.9M of 11.1M tokens and $5.63 of $91.48 for new input.
     expect(
       within(types).getByText("New input: 1.9M tokens, 17% of tokens; $5.63, 6.2% of cost."),
     ).toHaveClass("sr-only");
     expect(
       within(types).getByText("Output: 900K tokens, 8.1% of tokens; $40.25, 44% of cost."),
     ).toBeInTheDocument();
-    // Provider-reported cost with no split has no tokens to count.
     expect(
       within(types).getByText("Not split by type: no tokens counted; $22.81, 25% of cost."),
     ).toBeInTheDocument();
-    // No provider reported a reasoning split, so there is no note.
     expect(screen.queryByText(/reasoning/)).not.toBeInTheDocument();
   });
 
@@ -779,8 +720,6 @@ describe("token types, over time and pricing", () => {
 
     await userEvent.click(screen.getByRole("radio", { name: "Table" }));
     expect(screen.queryByRole("group", { name: COST_CHART })).not.toBeInTheDocument();
-    // Day rows come from the same buckets the chart uses, newest first.
-    // The first "Aug 7" is the busiest-day answer above the table.
     const overTime = sectionOf("Over time");
     expect(
       within(overTime)
@@ -791,14 +730,10 @@ describe("token types, over time and pricing", () => {
     expect(
       JSON.parse(localStorage.getItem("codemux.usage.preferences.v1")!).timeView,
     ).toBe("table");
-    // The table under its "Day" header, apart from the answer line above it.
     const table = within(overTime).getByText("Day").parentElement!.parentElement!;
-    // Headers name what each column measures, not just "Total".
     expect(within(table).getByText("Total value")).toBeInTheDocument();
     expect(within(table).getByText("Tokens")).toBeInTheDocument();
     expect(within(overTime).getByText(/Each tool's estimated API value per day/)).toBeInTheDocument();
-    // Claude spent $9.40 every day in the fixture, OpenCode $0.92; Codex
-    // ran only on Aug 7 and is dashed on the other days.
     expect(within(table).getAllByText("$9.40")).toHaveLength(7);
     expect(within(table).getAllByText("$0.92")).toHaveLength(7);
     expect(within(table).getAllByText("$19.24")).toHaveLength(1);
@@ -826,11 +761,9 @@ describe("token types, over time and pricing", () => {
     const pricing = (await screen.findByText("How it's priced")).parentElement!;
     const share = (label: string) =>
       within(within(pricing).getByText(label).closest("li") as HTMLElement);
-    // Zero rows still render so the block keeps a stable shape.
     expect(share("Reported by the provider").getByText("0%")).toBeInTheDocument();
     expect(share("Codemux price list").getByText("100%")).toBeInTheDocument();
     expect(share("Your prices").getByText("0%")).toBeInTheDocument();
-    // Everything is priced, so there is nothing to call out.
     expect(screen.queryByText(/no known price/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Set prices" })).not.toBeInTheDocument();
   });
@@ -845,7 +778,6 @@ describe("provider history", () => {
         screen.getByText("Includes 19 sessions from Claude Code, Codex and OpenCode on this machine"),
       ).toBeInTheDocument();
     });
-    // The period's total, emphatically not the last scan's 12 found.
     expect(screen.queryByText(/Includes 12 /)).not.toBeInTheDocument();
     expect(screen.getByText("~/.claude/projects")).toBeInTheDocument();
     expect(screen.getByText("~/.codex/sessions")).toBeInTheDocument();
@@ -879,7 +811,6 @@ describe("provider history", () => {
     });
   });
 
-  /// A refresh must re-scan too, or new provider records stay invisible.
   it("refetches the same period and re-scans when the refresh button is pressed", async () => {
     render(<UsageSection />, { wrapper: TooltipProvider });
     await waitFor(() => expect(usageSummary).toHaveBeenCalledTimes(1));
@@ -887,7 +818,6 @@ describe("provider history", () => {
     await userEvent.click(screen.getByRole("button", { name: "Refresh usage" }));
     await waitFor(() => expect(usageSummary).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(usageScanProviderHistory).toHaveBeenCalledTimes(2));
-    // Same period, not a period change.
     expect(vi.mocked(usageSummary).mock.calls.every(([p]) => p === "7d")).toBe(true);
   });
 });
@@ -919,16 +849,12 @@ describe("limits view", () => {
     await userEvent.click(await screen.findByRole("radio", { name: "Limits" }));
 
     expect(await screen.findByText("Claude Max")).toBeInTheDocument();
-    // Five-hour first, whatever order the provider reported.
     const labels = screen.getAllByText(/^(5-hour|Weekly|Weekly · Fable)$/).map((el) => el.textContent);
     expect(labels).toEqual(["5-hour", "Weekly", "Weekly · Fable"]);
     expect(screen.getByText("90%")).toBeInTheDocument();
     expect(screen.getByText("28%")).toBeInTheDocument();
-    // Render time trails the fixture's clock by a few ms, so match the hour.
     expect(screen.getByText(/^resets in 2h [01]m$/)).toBeInTheDocument();
-    // A failed read is said out loud, not shown as an empty provider.
     expect(screen.getByText("Could not read limits: timed out")).toBeInTheDocument();
-    // The period does not apply to limits.
     expect(screen.getByRole("radio", { name: "7 days" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Export CSV" })).toBeDisabled();
   });
@@ -999,9 +925,7 @@ describe("model details and prices", () => {
     const dialog = await screen.findByRole("dialog");
     expect(dialog).toHaveTextContent("gpt-5-codex");
     expect(dialog).toHaveTextContent("$19.24");
-    // 1.9M reads of 2.5M observed input.
     expect(dialog).toHaveTextContent("Input from cache76%");
-    // $19.24 over 2.7M tokens.
     expect(dialog).toHaveTextContent("Avg per 1M tokens$7.13");
     expect(dialog).toHaveTextContent("Codemux's list-price table");
   });
@@ -1117,7 +1041,6 @@ describe("provider filter", () => {
     expect(onlyClaude.composition.cache_savings_multiplier).toBeCloseTo(105.8 / 65.8);
     expect(onlyClaude.category_cost.unsplit).toBe(0);
     expect(Object.keys(onlyClaude.buckets[0]!.providers)).toEqual(["claude"]);
-    // Nothing hidden that the summary contains: the summary itself.
     expect(filterUsageSummary(base, new Set(["cursor"]))).toBe(base);
   });
 
@@ -1129,7 +1052,6 @@ describe("provider filter", () => {
     await userEvent.click(await screen.findByRole("menuitemcheckbox", { name: /OpenCode/ }));
     await userEvent.keyboard("{Escape}");
 
-    // Claude's $65.80 plus Codex's $19.24.
     await waitFor(() => {
       expect(within(sectionOf("Estimated API value")).getByText("$85.04")).toBeInTheDocument();
     });
@@ -1188,7 +1110,6 @@ describe("breakdown ordering and shortcuts", () => {
     expect(screen.getByRole("radio", { name: "Limits" })).toHaveAttribute("aria-checked", "true");
     unmount();
 
-    // Settings renders the same section without page shortcuts.
     vi.mocked(usageSummary).mockClear();
     render(<UsageSection />, { wrapper: TooltipProvider });
     await waitFor(() => expect(usageSummary).toHaveBeenCalled());
@@ -1214,14 +1135,11 @@ describe("breakdown ordering and shortcuts", () => {
 });
 
 describe("over time and the model tree", () => {
-  /// Pointing at a model shows its part of every day on the chart, so a
-  /// spike can be traced to the model behind it.
   it("traces a model's part of each day on the chart while its row is pointed at", async () => {
     render(<UsageSection />, { wrapper: TooltipProvider });
     const chart = await screen.findByRole("group", { name: COST_CHART });
     expect(chart.querySelector("[data-overlay]")).toBeNull();
 
-    // Pointing at a model draws its own line over the providers'.
     const codex = screen.getByRole("button", { name: "Open gpt-5-codex details" });
     await userEvent.hover(codex);
     await waitFor(() => expect(chart.querySelectorAll("[data-overlay]")).toHaveLength(1));
@@ -1229,7 +1147,6 @@ describe("over time and the model tree", () => {
     await userEvent.unhover(codex);
     await waitFor(() => expect(chart.querySelector("[data-overlay]")).toBeNull());
 
-    // Opus ran every day; keyboard focus works the same as the pointer.
     const opus = screen.getByRole("button", { name: "Open claude-opus-4-5 details" });
     act(() => opus.focus());
     await waitFor(() => expect(chart.querySelectorAll("[data-overlay]")).toHaveLength(1));
@@ -1238,8 +1155,6 @@ describe("over time and the model tree", () => {
   });
 
   it("names the busiest day and its share of the period", async () => {
-    // Move Codex's one run to midweek, so the busiest day is not simply
-    // the latest one.
     const base = summary();
     vi.mocked(usageSummary).mockResolvedValue(
       summary({
@@ -1255,13 +1170,11 @@ describe("over time and the model tree", () => {
     );
     render(<UsageSection />, { wrapper: TooltipProvider });
     await screen.findByRole("group", { name: COST_CHART });
-    // $9.40 + $0.92 + $19.24 of $91.48.
     expect(sectionOf("Over time")).toHaveTextContent(
       "Busiest day: Aug 3 · $29.56, 32% of the period",
     );
 
     await userEvent.click(screen.getByRole("radio", { name: "Tokens" }));
-    // 1.002M + 200K + 2.7M of 11.1M tokens.
     await waitFor(() =>
       expect(sectionOf("Over time")).toHaveTextContent(
         "Busiest day: Aug 3 · 3.9M, 35% of the period",
@@ -1270,8 +1183,6 @@ describe("over time and the model tree", () => {
   });
 
   it("lists a provider's top three models and reveals the rest on request", async () => {
-    // Three more Claude models, carved out of Haiku so the lane still
-    // adds up: 120K tokens and $0.94 between them.
     const base = summary();
     vi.mocked(usageSummary).mockResolvedValue(
       summary({
@@ -1310,7 +1221,6 @@ describe("over time and the model tree", () => {
 
     await userEvent.click(within(claude).getByRole("button", { name: "Show fewer" }));
     expect(shown()).toHaveLength(3);
-    // A provider with three models or fewer has nothing to reveal.
     expect(
       within(screen.getByRole("list", { name: "Codex models" })).queryByRole("button", {
         name: /^Show/,

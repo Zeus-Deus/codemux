@@ -49,7 +49,6 @@ function SessionIcon({ kind }: { kind: string }) {
   );
 }
 
-/** Tabs and split leaves share one picker instead of consuming two phone rows. */
 export function MobileSessionSheet({
   workspace,
   open,
@@ -65,8 +64,6 @@ export function MobileSessionSheet({
   useEffect(() => {
     const changed = previousTab.current !== workspace.active_tab_id;
     previousTab.current = workspace.active_tab_id;
-    // The launcher opens a new tab. Our own selection closes only after
-    // its awaited pane activation, rather than midway through that work.
     if (open && changed && !pending.current) onOpenChange(false);
   }, [workspace.active_tab_id, open, onOpenChange]);
 
@@ -75,7 +72,6 @@ export function MobileSessionSheet({
     pending.current = true;
     setBusy(true);
     try {
-      // Tab activation hydrates its surface before selecting a split leaf.
       await activateTab(workspace.workspace_id, tabId);
       if (paneId) await activatePane(paneId);
       useUIStore.getState().setRightPanelTab(workspace.workspace_id, null);

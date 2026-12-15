@@ -11,10 +11,6 @@ import userEvent from "@testing-library/user-event";
 
 import type { ArchivedWorkspaceSnapshot } from "@/tauri/types";
 
-// ── Mocks ──
-//
-// `vi.mock()` factories are hoisted above `import`s, so any spies they
-// reference must be created via `vi.hoisted` to survive that hoist.
 const { mockUnarchive, mockDeleteArchived, mockToast, mockState } = vi.hoisted(
   () => ({
     mockUnarchive: vi.fn(),
@@ -26,7 +22,6 @@ const { mockUnarchive, mockDeleteArchived, mockToast, mockState } = vi.hoisted(
       warning: vi.fn(),
       undoable: vi.fn(),
     },
-    // Mutable app-store twin; tests assign `appState`/`homeDir` per case.
     mockState: { appState: null as unknown, homeDir: null as string | null },
   }),
 );
@@ -46,10 +41,6 @@ vi.mock("@/components/remote/is-remote-client", () => ({
   isRemoteClient: () => remote.value,
 }));
 
-// Keep the store module's PURE helpers (resolveProjectRoot,
-// projectDisplayName) real — the section shares them with the sidebar
-// grouping and the tests assert on that shared labeling — while the
-// stateful hooks read from the mutable twin above.
 vi.mock("@/stores/app-store", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/stores/app-store")>();
@@ -148,7 +139,6 @@ describe("ArchiveSection — grouping and entry rendering", () => {
     expect(screen.getByText("blog-cleanup")).toBeInTheDocument();
     expect(screen.getAllByText("feature/work").length).toBeGreaterThan(0);
     expect(screen.getAllByText(/Archived 2 days ago/).length).toBeGreaterThan(0);
-    // Recent entries carry no stale hint.
     expect(screen.queryByText("Stale")).not.toBeInTheDocument();
     expect(
       screen.queryByText("Delete archived workspaces from the Codemux desktop app."),
@@ -172,7 +162,6 @@ describe("ArchiveSection — grouping and entry rendering", () => {
     await userEvent.type(search, "CHORE/");
     expect(screen.getByText("blog-cleanup")).toBeInTheDocument();
     expect(screen.queryByText("feature-work")).not.toBeInTheDocument();
-    // The emptied project group goes too, not just its rows.
     expect(screen.queryByText("myapp")).not.toBeInTheDocument();
 
     await userEvent.clear(search);
@@ -186,8 +175,6 @@ describe("ArchiveSection — grouping and entry rendering", () => {
   });
 
   it("labels home-rooted entries 'Home' — the sidebar grouping's label rule", () => {
-    // Shared `projectDisplayName` rule: a project root that IS the home
-    // directory groups under "Home", not the path basename ("user").
     mockState.homeDir = "/home/user";
     setArchived([
       makeEntry({ project_root: null, cwd: "/home/user" }),
@@ -255,7 +242,6 @@ describe("ArchiveSection — delete", () => {
     ]);
     render(<ArchiveSection />);
 
-    // No trash-delete affordance for the root…
     expect(
       screen.queryByRole("button", { name: /Delete archived workspace/i }),
     ).not.toBeInTheDocument();
@@ -265,7 +251,6 @@ describe("ArchiveSection — delete", () => {
     );
 
     const dialog = await screen.findByRole("dialog");
-    // …and the confirm dialog never offers file deletion.
     expect(
       within(dialog).queryByText(/delete worktree from disk/i),
     ).not.toBeInTheDocument();
@@ -295,7 +280,6 @@ describe("ArchiveSection — delete", () => {
     );
     const dialog = await screen.findByRole("dialog");
 
-    // Opt into worktree deletion; branch sub-option defaults to true.
     await userEvent.click(
       within(dialog).getByLabelText(/Also delete worktree from disk/i),
     );
@@ -326,7 +310,6 @@ describe("ArchiveSection — delete", () => {
       within(dialog).getByRole("button", { name: /^Delete$/i }),
     );
 
-    // Dialog stays open showing the backend message verbatim.
     expect(await screen.findByText(dirtyMessage)).toBeInTheDocument();
     expect(mockToast.error).not.toHaveBeenCalled();
 

@@ -80,7 +80,6 @@ import type { FooterActionId } from "@/lib/footer-actions";
 import { CustomizeFooterDialog } from "./customize-footer-dialog";
 import { useFooterAvailability } from "./footer-availability";
 
-/** One footer icon (32px) plus the gap after it, for working out how many fit. */
 const FOOTER_SLOT = 36;
 
 /**
@@ -105,8 +104,6 @@ function AppMenuFooter({ version }: { version: string | null }) {
     (s) => s.requestDesktopUpdate,
   );
 
-  // Copy stays short enough to sit on one line beside the version: the strip
-  // is a status readout, not the update flow — the toast owns that.
   let label = "Up to date";
   let tone = "text-ok";
   let action: (() => void) | null = null;
@@ -115,11 +112,6 @@ function AppMenuFooter({ version }: { version: string | null }) {
     label = "Checking…";
     tone = "text-muted-foreground";
   } else if (state === "update-available") {
-    // The remote client has no updater plugin, so `startDownload` there is a
-    // no-op; its only route is asking the desktop to update itself, exactly as
-    // the toast's "Update & restart desktop" button does. A package-manager
-    // install cannot be replaced in place either, so it opens the release
-    // page, as the toast does.
     label = isRemote ? "Update desktop" : "Update available";
     tone = "font-medium text-foreground";
     if (isRemote) {
@@ -141,16 +133,12 @@ function AppMenuFooter({ version }: { version: string | null }) {
     tone = "font-medium text-foreground";
     action = installAndRestart;
   } else if (state === "error") {
-    // The strip has room for the action, not the reason; the reason rides in
-    // the tooltip and in full on the toast.
     label = "Retry update";
     tone = "text-bad";
     action = retry;
     title = `Update failed${errorMessage ? `: ${errorMessage}` : ""}`;
   }
 
-  // Up to date and a failed update are states, so they carry the status
-  // symbol; the rest are actions or progress and read as words alone.
   const symbol =
     state === "error" ? "failed" : state === "update-available" || state === "ready" || state === "checking" || state === "downloading" ? null : "done";
   const status = (
@@ -166,18 +154,12 @@ function AppMenuFooter({ version }: { version: string | null }) {
         Codemux {version ? `v${version}` : ""}
       </span>
       <span className="flex-1" />
-      {/* No checker has published yet (the first check is still pending, or
-          this is a dev build where it never runs). The version alone is still
-          a fact; "Up to date" would be a claim nothing has verified. */}
       {!published ? null : action ? (
         <button
           type="button"
           onClick={action}
           title={title}
           className={cn(
-            // `tone` is a fixed status colour, so hover has to *deepen* it on
-            // a light rail and *lift* it on a dark one — a single
-            // `brightness-125` washes the label out to nothing on white.
             "flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-sm px-1 text-label underline-offset-2 transition-colors duration-150 hover:underline",
             tone,
           )}
@@ -222,8 +204,6 @@ function AppMenu({
               aria-label="Menu"
               className="text-muted-foreground"
             >
-              {/* An ellipsis, not a gear: the gear means Settings inside
-                  this menu, and this trigger opens a collection of actions. */}
               <MoreHorizontal className="size-4" />
             </Button>
           </DropdownMenuTrigger>
@@ -294,8 +274,6 @@ function AppMenu({
         >
           <LogOut />
           <span className="flex-1 text-muted-foreground">Sign out</span>
-          {/* Only shown when the frontend actually knows the account — a
-              signed-out or offline install gets no invented name. */}
           {accountName && (
             <span className={cn(MENU_ROW_META, "max-w-[96px] truncate")}>
               {accountName}
@@ -369,7 +347,6 @@ function FooterDestination({
       {labeled && action.label}
     </Button>
   );
-  // A labelled row already says what it is; only icon-only buttons need the tooltip.
   if (labeled) return button;
   return (
     <Tooltip>
@@ -381,13 +358,6 @@ function FooterDestination({
   );
 }
 
-/**
- * A footer icon that can be dragged to a new slot. The wrapper is only the
- * drag handle: the 5px activation distance keeps a plain click reaching the
- * inner button, and dnd-kit swallows the click that ends a real drag.
- * `attributes` is not spread so the inner button stays the only focusable,
- * semantic control.
- */
 function SortableFooterDestination({
   pin,
   tooltipSide,
@@ -416,10 +386,6 @@ function SortableFooterDestination({
   );
 }
 
-/**
- * The footer while a utility page is open: one way out, back to the
- * workspace the page opened over. Destinations return once you're back.
- */
 function SidebarBackButton({ collapsed }: { collapsed: boolean }) {
   const closeUtilityPages = useUIStore((s) => s.closeUtilityPages);
   const button = (
@@ -479,8 +445,6 @@ export function SidebarFooterBar() {
       hasDevices,
     ),
   );
-  // Every destination is an icon, so the row is one uniform strip. Reserve
-  // space for the permanent menu, then the overflow trigger if needed.
   const capacity = collapsed
     ? Math.max(1, Math.floor((height * 0.35) / FOOTER_SLOT) - 1)
     : Math.max(0, Math.floor((width - 16 - FOOTER_SLOT) / FOOTER_SLOT));
@@ -518,14 +482,10 @@ export function SidebarFooterBar() {
           <SidebarBackButton collapsed={collapsed} />
         ) : (
           <>
-            {/* The app menu anchors the start of the row; destinations pack
-                beside it so the strip reads as one left-aligned group. */}
             <AppMenu
               tooltipSide={tooltipSide}
               onCustomize={() => setCustomizing(true)}
             />
-            {/* Destinations reorder by drag; the menu stays outside the sortable
-                list so it always anchors the start. */}
             <DndContext
               sensors={sensors}
               collisionDetection={closestCenter}

@@ -27,18 +27,9 @@ import { cn } from "@/lib/utils";
 
 interface Props {
   tabId: string;
-  /** Owning workspace for switch-trace attribution. Omitted in the right-panel
-   *  document deck, which is not itself the switched main pane. */
   workspaceId?: string;
-  /** Hosted inside the right-panel deck: the pane's own toolbar is
-   *  suppressed because the deck's shared pane bar carries those controls
-   *  (source toggle, wrap, copy, file tree) for every pane. */
   embedded?: boolean;
-  /** Controlled rendered/raw mode. Omitted ⇒ the pane keeps its own
-   *  state (markdown opens rendered, everything else raw). */
   viewMode?: EditorViewMode;
-  /** Soft-wrap long lines. Defaults to on, which is what the main-area
-   *  editor tab has always done. */
   wrap?: boolean;
 }
 
@@ -50,19 +41,12 @@ export function isMarkdownFile(path: string): boolean {
   return ext === "md" || ext === "mdx" || ext === "markdown";
 }
 
-/** How often an open file is re-stat'ed for changes made outside the editor
- *  (agents, terminals, other tools). A stat is cheap; content is re-read only
- *  when the size or mtime moves. */
 export const DISK_POLL_MS = 2000;
 const NOTICE_MS = 1500;
-/** Matches the `duration-150` surface fade on the notice. */
 const NOTICE_FADE_MS = 150;
 const bufferSync = Annotation.define<boolean>();
 const readOnly = [EditorState.readOnly.of(true), EditorView.editable.of(false)];
 
-/** Swap the document for `next` by replacing only the span that differs, so
- *  the cursor, selection and scroll position outside an agent's edit stay
- *  where the user left them. */
 function replaceDocument(view: EditorView, next: string, addToHistory: boolean) {
   const prev = view.state.doc.toString();
   const max = Math.min(prev.length, next.length);
@@ -115,11 +99,7 @@ export function EditorPane({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [content, setContent] = useState("");
   const [loadedFilePath, setLoadedFilePath] = useState<string | null>(null);
-  /** Disk content that changed underneath unsaved edits, awaiting the
-   *  user's Reload / Keep mine choice. */
   const [diskConflict, setDiskConflictState] = useState<string | null>(null);
-  /** Mirrors `diskConflict` synchronously so a save fired in the same tick
-   *  as the conflict appearing still sees it. */
   const diskConflictRef = useRef<string | null>(null);
   const setDiskConflict = useCallback((disk: string | null) => {
     diskConflictRef.current = disk;
@@ -127,12 +107,8 @@ export function EditorPane({
   }, []);
   const [notice, setNotice] = useState<"saved" | "reloaded" | null>(null);
   const [noticeFading, setNoticeFading] = useState(false);
-  /** Signature of the disk version the buffer was last reconciled with.
-   *  `null` means unknown, so the next check re-reads and compares content. */
   const diskSignatureRef = useRef<string | null>(null);
   const checkingDiskRef = useRef(false);
-  /** Bumped by every load and save, so a disk check that started before one
-   *  of them drops its now-stale read instead of reverting the buffer. */
   const diskEpochRef = useRef(0);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -154,7 +130,6 @@ export function EditorPane({
     }
   }, [errorMsg, filePath, isImage, isVideo, loadedFilePath, workspaceId]);
 
-  // Default to rendered for markdown files when filePath changes
   useEffect(() => {
     if (filePath && isMarkdownFile(filePath)) {
       setViewMode("rendered");
@@ -163,7 +138,6 @@ export function EditorPane({
     }
   }, [filePath]);
 
-  // Initialize tab
   useEffect(() => {
     initTab(tabId);
   }, [tabId, initTab]);
@@ -185,10 +159,6 @@ export function EditorPane({
     [],
   );
 
-  /** Replace the buffer with `disk` and make it the new clean baseline.
-   *  `undoable` keeps the replaced text one Ctrl+Z away, so Reload can be
-   *  taken back; a silent reload stays out of the history so Ctrl+Z cannot
-   *  quietly revert the outside edit. */
   const adoptDiskContent = useCallback(
     (disk: string, undoable: boolean) => {
       const view = viewRef.current;
@@ -207,9 +177,6 @@ export function EditorPane({
     [tabId, setBaselineContent, setDiskConflict],
   );
 
-  /** Reconcile the buffer with a disk version that differs from what it was
-   *  loaded from: reload a clean buffer in place, but never touch unsaved
-   *  edits without asking. */
   const reconcileDiskContent = useCallback(
     (disk: string) => {
       const tab = useEditorStore.getState().getTab(tabId);
@@ -220,7 +187,6 @@ export function EditorPane({
         return;
       }
       if (view.state.doc.toString() === disk) {
-        // The buffer already matches the new disk content: nothing to ask.
         setBaselineContent(tabId, disk);
         setContent(disk);
         setDiskConflict(null);
@@ -243,8 +209,6 @@ export function EditorPane({
     checkingDiskRef.current = true;
     const epoch = diskEpochRef.current;
     try {
-      // Stat before reading: a write that lands between the two moves the
-      // signature again, so the next check still catches it.
       const signature = await fileSignature(path);
       if (signature === diskSignatureRef.current) return;
       const disk = await readFile(path);
@@ -252,15 +216,11 @@ export function EditorPane({
       if (useEditorStore.getState().getTab(tabId)?.filePath !== path) return;
       diskSignatureRef.current = signature;
       reconcileDiskContent(disk);
-    } catch {
-      // Deleted, renamed or briefly unreadable mid-write: keep the buffer
-      // as it is and look again on the next tick.
-    } finally {
+    } catch {} finally {
       checkingDiskRef.current = false;
     }
   }, [tabId, reconcileDiskContent]);
 
-  // Save handler
   const handleSave = useCallback(async () => {
     const view = viewRef.current;
     const editor = useEditorStore.getState();
@@ -268,8 +228,6 @@ export function EditorPane({
     const path = tab?.filePath;
     if (!view || !path || tab.closing || isLoadingRef.current) return;
 
-    // A pending conflict means disk holds a version the user has not
-    // chosen to replace yet; Reload or Keep mine decides, not Ctrl+S.
     if (diskConflictRef.current != null) return;
 
     const submitted = view.state.doc.toString();
@@ -282,8 +240,6 @@ export function EditorPane({
         await save.previous;
         if (!save.ownsTab() || (viewRef.current === view && diskConflictRef.current != null)) return;
       }
-      // Refuse to silently overwrite a version written since this buffer
-      // last synced with disk (an agent edit, typically).
       const signature = await fileSignature(path).catch(() => null);
       if (!save.ownsTab()) return;
       if (signature !== null && signature !== knownSignature) {
@@ -299,8 +255,6 @@ export function EditorPane({
       await writeFile(path, submitted);
       written = submitted;
       if (!save.ownsTab() || viewRef.current !== view) return;
-      // Unknown until the next check re-reads it, which also confirms the
-      // write landed as this buffer.
       diskSignatureRef.current = null;
       setDiskConflict(null);
       flashNotice("saved");
@@ -320,8 +274,6 @@ export function EditorPane({
     flashNotice("reloaded");
   }, [diskConflict, tabId, adoptDiskContent, flashNotice]);
 
-  /** Keep the unsaved edits and treat the newer disk version as the base,
-   *  so the next save deliberately replaces it. */
   const keepMine = useCallback(() => {
     const tab = useEditorStore.getState().getTab(tabId);
     if (diskConflict == null || !tab || tab.closing) return;
@@ -331,11 +283,9 @@ export function EditorPane({
     setDiskConflict(null);
   }, [diskConflict, tabId, setBaselineContent, setDirty, setDiskConflict]);
 
-  // Stable ref for save so keymap always calls the latest version
   const handleSaveRef = useRef(handleSave);
   handleSaveRef.current = handleSave;
 
-  // Create CodeMirror instance
   useEffect(() => {
     if (!containerRef.current) return;
 
@@ -414,8 +364,6 @@ export function EditorPane({
     }
   }, [isClosing, tabId]);
 
-  // Wrap is a compartment so the deck's pane-bar toggle can flip it
-  // without tearing the editor down and reloading the file.
   useEffect(() => {
     if (!viewRef.current) return;
     viewRef.current.dispatch({
@@ -425,7 +373,6 @@ export function EditorPane({
     });
   }, [wrap]);
 
-  // Update theme when it changes
   useEffect(() => {
     if (!viewRef.current) return;
     viewRef.current.dispatch({
@@ -433,13 +380,10 @@ export function EditorPane({
     });
   }, [theme]);
 
-  // Load file content when filePath changes
   useEffect(() => {
     const view = viewRef.current;
     if (!view || !filePath) return;
 
-    // Previewable media renders in a dedicated viewer below \u2014 no need to read
-    // bytes into the text editor or show a "binary" error.
     if (isImageExtension(filePath) || isVideoExtension(filePath)) {
       setErrorMsg(null);
       return;
@@ -475,8 +419,6 @@ export function EditorPane({
       setContent(draft);
       setLoadedFilePath(filePath);
       isLoadingRef.current = false;
-      // Compare disk with the original baseline, just as if the pane had
-      // stayed open. A changed or unreadable file must not replace the draft.
       if (tab?.pendingSave) {
         void tab.pendingSave.done.then(() => { if (!cancelled) void checkDisk(); });
       } else {
@@ -486,7 +428,6 @@ export function EditorPane({
       void readFile(filePath)
         .then((c) => {
           if (cancelled || useEditorStore.getState().getTab(tabId)?.filePath !== filePath) return;
-          // Out of the undo history: Ctrl+Z must not empty a freshly opened file.
           view.dispatch({
             changes: { from: 0, to: view.state.doc.length, insert: c },
             annotations: [Transaction.addToHistory.of(false), bufferSync.of(true)],
@@ -528,9 +469,6 @@ export function EditorPane({
     };
   }, [filePath, tabId, setBaselineContent, setDiskConflict, checkDisk]);
 
-  // Watch the open text file for edits made outside the editor. Polling a
-  // stat matches how the diff and changes panels refresh; checks also run
-  // the moment the window regains focus or becomes visible.
   const watchDisk =
     filePath != null && loadedFilePath === filePath && errorMsg == null;
   useEffect(() => {
@@ -556,12 +494,6 @@ export function EditorPane({
     if (viewModeProp == null && isMd && revealRequest) setViewMode("raw");
   }, [isMd, revealRequest, viewModeProp]);
 
-  // A source-reference click can target an already-open doc pane. Requests
-  // carry a nonce so clicking the same citation twice still re-centres it,
-  // and each is consumed once applied: `loadedFilePath` flips to the current
-  // file on every mount, and the right panel mounts only the active pane, so
-  // an unconsumed request would replay its cursor/scroll/focus reset on every
-  // tab switch back.
   useEffect(() => {
     const view = viewRef.current;
     if (!view || !revealRequest || loadedFilePath !== filePath) return;
@@ -626,11 +558,8 @@ export function EditorPane({
     );
   }
 
-  // Content to render: if dirty use live editor content, otherwise baseline
   const renderedContent = isDirty ? content : baselineContent;
 
-  // Sits in the header; an embedded pane hides that header, so there the
-  // chip floats over the top-right corner of the content instead.
   const noticeChip = notice != null && !isDirty && (
     <span
       role="status"
@@ -651,8 +580,6 @@ export function EditorPane({
   return (
     <div className="relative flex h-full w-full flex-col">
       {embedded && noticeChip}
-      {/* Toolbar — suppressed in the deck, whose shared pane bar owns
-          the path crumb and the source/wrap/copy controls. */}
       <PanelHeader className={cn(embedded && "hidden", "gap-1.5 px-3")}>
         <span className="text-label font-mono text-muted-foreground truncate min-w-0">
           {filePath}
@@ -663,7 +590,6 @@ export function EditorPane({
         {!embedded && noticeChip}
         <div className="flex-1" />
 
-        {/* View mode toggle — markdown files only */}
         {isMd && (
           <div
             role="group"
@@ -701,8 +627,6 @@ export function EditorPane({
           role="alert"
           className="mx-2.5 mb-1.5 flex shrink-0 items-center gap-2 rounded-md bg-needs-you-soft py-1.5 pr-1.5 pl-3"
         >
-          {/* Wraps rather than truncates: a narrow deck must still say why
-              the buttons are there. */}
           <span className="min-w-0 flex-1 text-body-sm font-medium text-foreground">
             Changed on disk. Your edits are unsaved.
           </span>
@@ -722,18 +646,14 @@ export function EditorPane({
         </div>
       )}
 
-      {/* Image viewer — shown instead of the text editor for image files */}
       {isImage && <ImageViewer key={filePath} filePath={filePath} />}
 
-      {/* Video viewer — stream local recordings through Tauri's asset URL. */}
       {isVideo && <VideoViewer key={filePath} filePath={filePath} />}
 
-      {/* Rendered markdown view */}
       {isMd && viewMode === "rendered" && (
         <MarkdownRendered content={renderedContent} filePath={filePath} />
       )}
 
-      {/* CodeMirror container — hidden for rendered or media previews */}
       <div
         ref={containerRef}
         className="flex-1 min-h-0 overflow-hidden [&_.cm-editor]:h-full [&_.cm-scroller]:overflow-auto"

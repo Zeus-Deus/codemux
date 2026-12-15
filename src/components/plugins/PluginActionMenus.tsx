@@ -18,14 +18,8 @@ import { capturePluginTarget, runPluginAction } from "./plugin-actions";
 import { readPlatformCatalogue, usePlatformCatalogue } from "./platform-adapter";
 import { pluginProjectIdOf, workspaceActiveThreadId, workspaceById } from "./workspace-context";
 
-/** Longest selection a plugin receives; the contract bounds action context text. */
 export const PLUGIN_SELECTION_MAX_LENGTH = 64_000;
 
-/**
- * Thread-menu plugin actions in a sidebar row's context menu. Entries are
- * read when the menu opens (it mounts only while open), and the target is the
- * row's chat, wherever the user is when the action ends.
- */
 export function PluginThreadMenuItems({ workspace }: { workspace: WorkspaceSnapshot }) {
   return (
     <PluginBoundary label="Plugin chat actions" fallback={null}>
@@ -65,7 +59,6 @@ function ThreadMenuItems({ workspace }: { workspace: WorkspaceSnapshot }) {
   );
 }
 
-/** The text selected inside `root`, if the selection lies within it. */
 function selectionWithin(root: Element | null): string | null {
   if (root === null || typeof window.getSelection !== "function") return null;
   const selection = window.getSelection();
@@ -76,11 +69,6 @@ function selectionWithin(root: Element | null): string | null {
   return text.trim() === "" ? null : text;
 }
 
-/**
- * Message-selection plugin actions under an assistant reply. The selection
- * inside this reply is captured as the menu opens (else the whole reply);
- * the action's result lands only in this chat's composer.
- */
 interface PluginMessageActionsProps {
   messageId: string;
   text: string;
@@ -133,7 +121,6 @@ function MessageActions({ messageId, text, workspaceId, threadId }: PluginMessag
           aria-label="Plugin actions"
           title="Plugin actions"
           data-testid="message-plugin-actions"
-          // Before the press can collapse the reader's selection.
           onPointerDownCapture={capture}
           onKeyDownCapture={(event) => {
             if (event.key === "Enter" || event.key === " " || event.key === "ArrowDown") capture();

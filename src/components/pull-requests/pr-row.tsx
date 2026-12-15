@@ -14,7 +14,6 @@ import type { PrRow as PrRowData } from "@/lib/pr-overview";
 import { groupDigits, shortAge } from "@/components/workspace/review/review-ui";
 import { StatusSymbol, type StatusKind } from "@/components/ui/status-indicator";
 
-/** "5m" — the list has room for a magnitude, not a sentence. */
 function compactAge(iso: string | null): string | null {
   if (!iso) return null;
   const then = Date.parse(iso);
@@ -22,10 +21,6 @@ function compactAge(iso: string | null): string | null {
   return shortAge(Date.now() - then);
 }
 
-/**
- * The pull request's own state beside its number: open, draft, merged or
- * closed. Quiet ink — the status word carries the colour.
- */
 function StateGlyph({ row }: { row: PrRowData }) {
   const state = row.state?.toUpperCase();
   const [Icon, label] =
@@ -42,14 +37,9 @@ function StateGlyph({ row }: { row: PrRowData }) {
 interface StateLabel {
   text: string;
   kind: StatusKind;
-  /** Ink and weight of the word. */
   className: string;
 }
 
-/**
- * The state that decides what to do next, as a status word: something is
- * blocking, it is ready, or it is finished.
- */
 function stateLabel(row: PrRowData): StateLabel | null {
   const state = row.state?.toUpperCase();
   if (state === "MERGED") {
@@ -58,14 +48,10 @@ function stateLabel(row: PrRowData): StateLabel | null {
   if (state === "CLOSED") {
     return { text: "Closed", kind: "idle", className: "font-medium text-subtle-foreground" };
   }
-  if (row.is_draft) return null; // the Draft word says it instead
+  if (row.is_draft) return null;
   if (row.review_decision === "CHANGES_REQUESTED") {
     return { text: "Changes requested", kind: "needs-you", className: "font-semibold text-needs-you" };
   }
-  // "Ready to merge" is a claim about CI as well as about approval, so
-  // it waits for CI to have said something. Before the stats land the
-  // row simply shows no label — an approved pull request whose build is
-  // about to come back red must not be called ready in the meantime.
   if (row.review_decision === "APPROVED" && row.checks != null && row.checks !== "failing") {
     return { text: "Ready to merge", kind: "done", className: "font-medium text-ok" };
   }
@@ -137,8 +123,6 @@ function ChecksStatus({
   );
 }
 
-/** The host mark: lighter for GitHub, stronger for GitLab — at this size the
- *  difference is all it has to carry. */
 function HostMark({ kind }: { kind: string }) {
   return (
     <span
@@ -156,13 +140,9 @@ export interface PrRowProps {
   row: PrRowData;
   provider: ProviderPresentation;
   selected: boolean;
-  /** The row the keyboard is on — it shows its action like a hover. */
   focused: boolean;
-  /** Rule 03: the poll wanted to move this row and was held off. */
   moved: boolean;
-  /** Workspace already standing on this branch, when there is one. */
   existingWorkspaceId: string | null;
-  /** One-line density, for the folded Watching group. */
   dense?: boolean;
   onSelect: () => void;
 }
@@ -241,8 +221,6 @@ function PrRowImpl({
         rowTone,
       )}
     >
-      {/* Titles never wrap: a two-line title pushes the row below it off
-          the fold and makes every row a different height. */}
       <div
         className={cn(
           "flex min-w-0 items-baseline gap-2",
@@ -271,9 +249,6 @@ function PrRowImpl({
         )}
       </div>
 
-      {/* The action floats over the end of the title line, revealed by
-          visibility rather than inserted: hovering changes no layout, so
-          running the pointer down the list doesn't make rows twitch. */}
       <span
         data-testid="pr-row-action-slot"
         className="absolute right-2 top-1.5 flex justify-end"
@@ -283,7 +258,6 @@ function PrRowImpl({
             type="button"
             data-testid="pr-row-checkout"
             disabled={busy}
-            // Nothing to tab to while it is invisible.
             tabIndex={-1}
             onClick={checkOut}
             className={cn(
@@ -298,8 +272,6 @@ function PrRowImpl({
       </span>
 
       <div className="flex min-w-0 items-center gap-2 text-label text-subtle-foreground">
-        {/* A closed or merged draft reads as closed or merged: where it
-            ended up says more than what it was. */}
         {row.is_draft && !label ? (
           <span className="flex shrink-0 items-center gap-1.5 font-medium">
             <StatusSymbol status="idle" size="sm" labelled={false} />
@@ -346,8 +318,6 @@ function PrRowImpl({
   );
 }
 
-/** The quiet mark rule 03 asks for: this row changed while you were
- *  reading, and its new position is waiting. */
 function MovedMark() {
   return (
     <span
@@ -358,6 +328,4 @@ function MovedMark() {
   );
 }
 
-// The list re-renders on every 30s poll and on every keyboard move;
-// without this each of those walks all 50 rows.
 export const PrRow = memo(PrRowImpl);

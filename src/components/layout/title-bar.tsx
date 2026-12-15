@@ -75,11 +75,6 @@ import {
 } from "@/stores/synced-settings-store";
 import { describeError } from "@/lib/describe-error";
 
-// ── IDE Launcher (legacy bar) ──
-//
-// The GUI chrome moved this into the Workspace details card's
-// "Open in <editor>" row; the legacy h-9 bar keeps its labelled chip.
-
 function IdeLauncher() {
   const { editors, defaultEditor, defaultEditorId, isLoading, open, unavailable } =
     useEditorLauncher();
@@ -141,8 +136,6 @@ function IdeLauncher() {
   );
 }
 
-// ── Sidebar Toggle ──
-
 function SidebarToggleButton({
   open,
   onToggle,
@@ -171,18 +164,6 @@ function SidebarToggleButton({
   );
 }
 
-// ── Fixed panel-control cluster ──
-//
-// The resource monitor, Workspace details, full-expand and the right-panel
-// toggle, pinned to the window's top-right corner just inside the native
-// window buttons, on one evenly spaced rhythm. This cluster does not move:
-// panel open or closed, narrow or wide, it is in the same place. That is the
-// whole point of it existing separately from the action island — the island
-// stops at the panel's left edge (it belongs to the workspace column), and
-// when the toggle rode along inside it, opening the panel teleported the
-// button hundreds of pixels left and left a dead 40px strip above the
-// panel's own tab row. See `src/lib/titlebar-geometry.ts`.
-
 function RightPanelChromeCluster({
   workspaceId,
   remPx,
@@ -201,11 +182,6 @@ function RightPanelChromeCluster({
   );
   const open = rightPanelTab !== null;
 
-  // True toggle. Opening lands on the picker sentinel, which resolves to
-  // whatever panes the deck already has — and to the surface picker when it
-  // has none, instead of force-opening Files over the user's last choice.
-  // Collapsing goes through the store's one collapse path, which owns the
-  // "a collapsed panel is not a surface" rule (it undocks the agent browser).
   const togglePanel = () => {
     if (open) collapseRightPanel(workspaceId);
     else setRightPanelTab(workspaceId, RIGHT_PANEL_EMPTY);
@@ -218,10 +194,7 @@ function RightPanelChromeCluster({
       style={{ right: `${panelClusterRight(isRemoteClient(), remPx) + pluginWidth}px` }}
       onPointerDown={(e) => e.stopPropagation()}
     >
-      {/* Leads the run so it keeps its place when the panel opens, rather
-          than riding the workspace band to the panel's edge. */}
       <ResourceMonitor variant="ghost" />
-      {/* Full-expand leaves no workspace column for the card to sit in. */}
       <WorkspaceDetailsToggle disabled={open && maximized} />
       {open && (
         <PaneActionButton
@@ -245,17 +218,6 @@ function RightPanelChromeCluster({
     </div>
   );
 }
-
-// ── Pinned preset tiles (GUI chrome) ──
-//
-// One 28px icon tile per preset the user has opted into via the title-bar
-// pin toggle in the `+` launcher (`useTitlebarPinsStore` —
-// src/stores/titlebar-pins-store.ts), NOT `preset.pinned` (that flag means
-// "show in the legacy PresetBar" and is unrelated — nearly every built-in
-// preset ships `pinned: true` for that bar). Default is an empty store: no
-// tiles. Click launches exactly like the launcher row for that preset kind;
-// Shift-click still splits for CLI presets. `+` remains the only way to
-// reach everything else (and the only way to pin/unpin).
 
 function PinnedPresetTile({
   preset,
@@ -302,11 +264,6 @@ function PinnedPresetTiles({ workspace }: { workspace: WorkspaceSnapshot }) {
   );
   const workspaceId = workspace.workspace_id;
 
-  // Same semantics as today's inline chat favorite: always a new tab,
-  // Shift has no effect (chat_agent launches never split from here). The
-  // preset arg is unused today (error text stays "Chat Agent" for every
-  // chat_agent preset, matching the prior implementation) but kept in the
-  // signature so each mapped tile still gets its own bound handler.
   const launchChat = (_preset: TerminalPreset) => () => {
     launchAgentChatPane(workspaceId, null, null, "new_tab").catch((err) => {
       toast.error(`Chat Agent: ${describeError(err)}`);
@@ -314,8 +271,6 @@ function PinnedPresetTiles({ workspace }: { workspace: WorkspaceSnapshot }) {
     });
   };
 
-  // Mirrors AgentLauncher's `launchCli`: plain click opens a new tab,
-  // Shift-click splits the active surface.
   const launchCli = (preset: TerminalPreset) => (e: React.MouseEvent) => {
     const mode = e.shiftKey ? "split_pane" : "new_tab";
     const modelSelection = preset.launch_config?.model_selection ?? null;
@@ -351,16 +306,6 @@ function PinnedPresetTiles({ workspace }: { workspace: WorkspaceSnapshot }) {
   );
 }
 
-// ── Workspace slots (GUI chrome) ──
-//
-// Self-subscribes to the active workspace so its per-tick re-render
-// (fresh snapshot ref every backend emit) stays isolated to the heading,
-// tab strip, launcher and pinned tiles, never churning the window controls
-// or resource monitor sitting in the sibling right cluster.
-//
-// The heading names the project and the workspace. Tabs appear only once
-// there is more than one: a lone tab has nothing to switch to, and the
-// heading carries its label, menu and chat history.
 function TitleBarWorkspaceSlots() {
   const workspace = useActiveWorkspace();
   const homeDir = useHomeDir();
@@ -386,7 +331,6 @@ function TitleBarWorkspaceSlots() {
   );
 }
 
-/** The project a draft will open in, as the sidebar's draft block names it. */
 function useDraftProjectName(draft: ChatDraft | null): string | null {
   const homeDir = useHomeDir();
   const workspaceRoot = useAppStore((s) => {
@@ -406,14 +350,6 @@ function useDraftProjectName(draft: ChatDraft | null): string | null {
   }
 }
 
-// ── Draft slots (GUI chrome, lazy-creation draft) ──
-//
-// The draft counterpart of `TitleBarWorkspaceSlots`: while a chat draft
-// is the active surface there is no workspace (so no backend tabs), just
-// the one chat being composed. The heading names where it will open, and
-// the draft `+` launcher materialises it with a preset. Keeps the titlebar
-// silhouette identical to the post-materialise workspace chrome, so sending
-// the first prompt no longer swaps the whole top bar.
 function TitleBarDraftSlots() {
   const draft = useChatDraftStore(selectActiveDraft);
   const projectName = useDraftProjectName(draft);
@@ -446,20 +382,11 @@ function TitleBarDraftSlots() {
   );
 }
 
-// ── Title Bar ──
-
 interface TitleBarProps {
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
 }
 
-/**
- * Any measured sidebar width at or below this is the collapsed icon rail
- * (3.25rem = 52px — see `SIDEBAR_WIDTH_ICON` in `ui/sidebar.tsx`), never an
- * expanded sidebar: `SidebarRail` drag and every preset keep expanded widths
- * far above it. Used to centre the floating sidebar toggle over the rail's
- * icon column.
- */
 const COLLAPSED_RAIL_MAX_WIDTH = 64;
 
 export function TitleBar({ sidebarOpen, onToggleSidebar }: TitleBarProps) {
@@ -476,9 +403,6 @@ export function TitleBar({ sidebarOpen, onToggleSidebar }: TitleBarProps) {
   // `useGuiChrome`.
   const guiChrome = useGuiChrome();
   const draftGuiChrome = useDraftGuiChrome();
-  // The *rendered* width, not the stored one: the panel's stored width can
-  // exceed what fits in the current window (see `right-panel-width.ts`), and
-  // the band has to stop at the panel's real edge.
   const rightPanelWidth = useUIStore((s) =>
     resolveRightPanelWidth(s.rightPanelWidth, s.rightPanelRowWidth ?? 0),
   );
@@ -488,41 +412,18 @@ export function TitleBar({ sidebarOpen, onToggleSidebar }: TitleBarProps) {
       : false,
   );
   const rightPanelMaximized = useUIStore((s) => s.rightPanelMaximized);
-  // A utility page (Pull requests, Devices, …) covers the workspace and
-  // draws its own header in this band, so the workspace's tabs, actions
-  // and panel controls step aside while it is open.
   const pageOpen = useUIStore((s) => selectUtilityPage(s) !== null);
-  // The measured content row — the only honest width for "the panel covers
-  // everything" while full-expand is on, since the panel then has no inline
-  // width of its own.
   const rightPanelRowWidth = useUIStore((s) => s.rightPanelRowWidth);
-  // During a lazy draft the backend's "active workspace" is whatever was
-  // focused before the draft opened, and the draft surface never renders
-  // that workspace's right panel. Reading its `rightPanelTabs` entry would
-  // stop the floating band ~328px short of the right edge with nothing
-  // below it — same reason the draft branch suppresses the other
-  // workspace-scoped controls.
   const rightPanelOpen = guiChrome && activeWorkspacePanelOpen;
   const panelMaximized = rightPanelOpen && rightPanelMaximized;
   const remoteClient = isRemoteClient();
-  // The corner's controls are rem-sized; its geometry scales with them.
   const remPx = useRootFontPx();
   const resourceMonitorShown = useSyncedSettingsStore(selectShowResourceMonitor);
-  // How much of the band the panel owns, measured from the window's right
-  // edge. Everything the *workspace* puts in the band has to stop here.
   const panelBandWidth = panelMaximized
     ? rightPanelRowWidth > 0
       ? rightPanelRowWidth
       : rightPanelWidth
     : rightPanelWidth;
-  // The band's right inset, measured from the window's right edge.
-  //
-  // Panel closed, the workspace band stops one rhythm gap short of the
-  // fixed panel cluster (`topRightReserve`), so its last control — the
-  // resource monitor — continues the corner's evenly spaced run instead of
-  // floating apart from it (see `TITLEBAR_RHYTHM_GAP`). Panel open, the
-  // band tracks the panel's edge. A draft has no panel cluster to clear,
-  // only the native window buttons.
   const normalBandRightInset = rightPanelOpen
     ? panelBandWidth + 8
     : guiChrome
@@ -544,28 +445,15 @@ export function TitleBar({ sidebarOpen, onToggleSidebar }: TitleBarProps) {
         data-tauri-drag-region
         className="relative flex h-9 w-full shrink-0 items-center justify-between border-b border-line bg-sidebar"
       >
-        {/* Left */}
         <div className="flex items-center gap-1 pl-2">
           <SidebarToggleButton open={sidebarOpen} onToggle={onToggleSidebar} />
         </div>
 
-        {/* Center — left intentionally empty so the title bar reads as
-            a calm drag region. Command palette is reachable from the
-            sidebar footer + its keyboard shortcut. */}
-
-        {/* Right */}
         <div className="flex items-center gap-1.5 pr-0.5">
           <TitlebarActions />
-          {/* Resource monitor — CPU/memory usage of Codemux + every
-              terminal process tree. Self-gates on the
-              appearance.show_resource_monitor setting and renders null
-              when disabled. */}
           <ResourceMonitor />
           <IdeLauncher />
           <WindowControls />
-          {/* Web remote client only: the connection chip takes the slot the
-              hidden window controls free up. Quiet while connected; the loud
-              reconnecting/offline states live in the app-wide banner. */}
           {isRemoteClient() && <RemoteConnectionChip />}
         </div>
       </div>
@@ -594,11 +482,6 @@ export function TitleBar({ sidebarOpen, onToggleSidebar }: TitleBarProps) {
           data-testid="titlebar-drag-layer"
           data-tauri-drag-region
           className="pointer-events-auto absolute inset-y-0 left-0"
-          // Maximized, the panel owns everything right of the sidebar, so
-          // the layer is sized from the left instead of trusting a row
-          // measurement that may not have landed yet. An open utility page
-          // gets the same: its header is its own drag surface, and a layer
-          // over it would swallow clicks on its controls.
           style={
             panelMaximized || pageOpen
               ? { width: `${sidebarGapWidth}px` }
@@ -611,15 +494,6 @@ export function TitleBar({ sidebarOpen, onToggleSidebar }: TitleBarProps) {
         />
       )}
 
-      {/* Sidebar control island. The sidebar surface itself now reaches the
-          top edge; its first local row reserves this small collision area.
-
-          The collapsed sidebar is a 52px icon rail (`--sidebar-width-icon`)
-          that centres its 28px controls, so the toggle joins that vertical
-          axis instead of hugging the window edge 6px to its left — the
-          floating button is the top of the rail's icon column and must
-          read as part of it. Beside an expanded sidebar there is no icon
-          axis to join and the toggle keeps its corner inset. */}
       <div
         data-testid="titlebar-sidebar-cluster"
         className="pointer-events-auto absolute top-1 z-10 flex h-8 items-center"
@@ -635,15 +509,6 @@ export function TitleBar({ sidebarOpen, onToggleSidebar }: TitleBarProps) {
         <SidebarToggleButton open={sidebarOpen} onToggle={onToggleSidebar} />
       </div>
 
-      {/* Workspace band. It spans only the space between the measured left
-          sidebar and either the right panel or the fixed top-right cluster.
-          Tabs and actions are separate islands with a calm drag region
-          between.
-
-          Full-expand hides it outright: the panel then owns the whole
-          content row, so the workspace tabs would be labels for a column
-          that is zero pixels wide, drawn on top of the panel's own tab row.
-          Restoring brings them straight back. */}
       <div
         data-testid="titlebar-floating-band"
         className={cn(
@@ -663,12 +528,6 @@ export function TitleBar({ sidebarOpen, onToggleSidebar }: TitleBarProps) {
           {guiChrome ? <TitleBarWorkspaceSlots /> : <TitleBarDraftSlots />}
         </div>
 
-        {/* Calm drag gap between the two islands. Same web-client rule as
-            the full-width layer above: keep the flex spacer for layout, but
-            stay transparent to pointer events where there is no window to
-            drag. Its floor is what keeps the band draggable once the tabs
-            fill it; the tab island takes everything else and scrolls past
-            that. */}
         <div
           data-testid="titlebar-drag-gap"
           data-tauri-drag-region={remoteClient ? undefined : true}
@@ -682,15 +541,10 @@ export function TitleBar({ sidebarOpen, onToggleSidebar }: TitleBarProps) {
           data-testid="titlebar-action-island"
           className={cn(
             "pointer-events-auto flex h-8 shrink-0 items-center",
-            // GUI chrome: the same rhythm as the corner cluster it leads into.
             guiChrome ? "gap-1" : "gap-0.5",
           )}
           onPointerDown={(e) => e.stopPropagation()}
         >
-          {/* GUI chrome: Run sits here as an icon; "Open in editor" lives in
-              the Workspace details card and the resource monitor in the fixed
-              corner cluster. Keyed: an open run form and its draft belong
-              to one workspace. */}
           {guiChrome && activeWorkspaceId && (
             <RunButton key={activeWorkspaceId} workspaceId={activeWorkspaceId} variant="titlebar" />
           )}
@@ -701,25 +555,14 @@ export function TitleBar({ sidebarOpen, onToggleSidebar }: TitleBarProps) {
 
       <TitlebarActions floating className="fixed top-1 z-40 h-8 rounded-md bg-card" style={{ right: panelClusterRight(remoteClient, remPx) - 4 }} />
 
-      {/* Panel controls. Fixed to the window's top-right corner, just inside
-          the native buttons — the one cluster in this band whose position
-          never depends on the panel. Workspace-only: a draft renders no
-          right panel, so there is nothing for it to control. */}
       {guiChrome && activeWorkspaceId && !pageOpen && (
         <RightPanelChromeCluster workspaceId={activeWorkspaceId} remPx={remPx} pluginWidth={pluginWidth} />
       )}
 
-      {/* The Workspace details card, pinned to the workspace column's
-          top-right corner (or, when the column is too narrow for it and a
-          readable chat lane, a popover in that same corner). Hidden with
-          the workspace column: under a utility page or a fully expanded
-          panel there is nothing for it to sit beside. */}
       {guiChrome && activeWorkspaceId && !pageOpen && !panelMaximized && (
         <WorkspaceDetailsHost
           workspaceId={activeWorkspaceId}
           rightInset={rightPanelOpen ? panelBandWidth : 0}
-          // Match the 10px gap from the titlebar buttons' bottom (34px)
-          // to the card's top (44px), scaled with the interface size.
           edgeGap={(10 * remPx) / 16}
           remPx={remPx}
           columnWidth={
@@ -731,11 +574,7 @@ export function TitleBar({ sidebarOpen, onToggleSidebar }: TitleBarProps) {
         />
       )}
 
-      {/* Native window controls stay attached to the physical window edge,
-          outside the workspace action island. */}
       {!remoteClient && (
-        // The buttons are 28px; centring them in the band's 32px row keeps
-        // them on the same axis as the panel controls beside them.
         <div className="pointer-events-auto absolute right-1 top-1 z-10 flex h-8 items-center">
           <div className="overflow-hidden rounded-md">
             <WindowControls />

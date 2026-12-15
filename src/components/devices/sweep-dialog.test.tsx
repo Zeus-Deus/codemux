@@ -5,10 +5,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { runSweep, SweepDialog, type SweepProgress } from "./sweep-dialog";
 import type { SweepCandidate } from "./use-sweep-candidates";
 
-// ── Mocks ───────────────────────────────────────────────────────
-
 const h = vi.hoisted(() => ({
-  /** In-flight removals, oldest first; each test settles them by hand. */
   pending: [] as { id: string; resolve: () => void; reject: (err: unknown) => void }[],
   close: vi.fn(),
   evict: vi.fn(),
@@ -36,8 +33,6 @@ vi.mock("@/lib/toast", () => ({
   },
 }));
 
-// ── Helpers ─────────────────────────────────────────────────────
-
 type Result = "ok" | "dirty" | "broken";
 
 const REJECTION: Record<Exclude<Result, "ok">, string> = {
@@ -49,7 +44,6 @@ function makeCandidates(ids: string[]): SweepCandidate[] {
   return ids.map((id) => ({ id, title: `feat/${id}`, bytes: 100 }));
 }
 
-/** Wait for the next removal to be in flight, then answer it. */
 async function answerNext(result: Result): Promise<void> {
   await vi.waitFor(() => {
     if (h.pending.length === 0) throw new Error("no removal in flight");
@@ -71,8 +65,6 @@ beforeEach(() => {
 });
 
 afterEach(cleanup);
-
-// ── runSweep ────────────────────────────────────────────────────
 
 describe("runSweep", () => {
   it("reports running totals against a denominator fixed at entry", async () => {
@@ -117,8 +109,6 @@ describe("runSweep", () => {
   });
 });
 
-// ── SweepDialog ─────────────────────────────────────────────────
-
 describe("SweepDialog", () => {
   it("keeps the job line and denominator still while the numbers move", async () => {
     const onOpenChange = vi.fn();
@@ -134,7 +124,6 @@ describe("SweepDialog", () => {
     expect(screen.getByText("removing feat/a")).toBeInTheDocument();
 
     await answerNextInDialog("ok");
-    // The settled shelf shrinks under the dialog as worktrees go.
     rerender(
       <SweepDialog
         open
@@ -148,7 +137,6 @@ describe("SweepDialog", () => {
     expect(screen.getByText("of 3 left")).toBeInTheDocument();
     expect(screen.getByText("100 B")).toBeInTheDocument();
     expect(screen.getByText("removing feat/b")).toBeInTheDocument();
-    // Nothing skipped yet, so no skipped count at all — not even a zero.
     expect(screen.queryByText(/\d+ skipped/)).toBeNull();
 
     await answerNextInDialog("dirty");
@@ -160,7 +148,6 @@ describe("SweepDialog", () => {
     expect(screen.getByText("of 3 left")).toBeInTheDocument();
     expect(screen.getByText("1 held uncommitted or unpushed work")).toBeInTheDocument();
     expect(screen.queryByText("1 skipped")).toBeNull();
-    // The dialog is the receipt, so no toast repeats it.
     expect(h.toastSuccess).not.toHaveBeenCalled();
     expect(h.toastWarning).not.toHaveBeenCalled();
 
@@ -185,7 +172,6 @@ describe("SweepDialog", () => {
 
     expect(await screen.findByText("Sweep complete")).toBeInTheDocument();
     expect(screen.getByText(summary)).toBeInTheDocument();
-    // Failures keep the warning toast, which needs their error bodies.
     if (result === "broken") {
       expect(h.toastWarning).toHaveBeenCalledWith("Nothing removed · 1 failed", {
         description: `feat/a: ${REJECTION.broken}`,

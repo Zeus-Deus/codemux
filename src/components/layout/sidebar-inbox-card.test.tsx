@@ -40,13 +40,9 @@ vi.mock("@/tauri/commands", () => ({
   workspacePullBack: vi.fn().mockResolvedValue({ ok: true, message: "" }),
 }));
 
-// Per-test device list; reset in `beforeEach`.
 let hosts: { id: number; name: string }[] = [];
 vi.mock("@/stores/hosts-store", () => ({ useHosts: () => hosts }));
 
-// These tests exercise the row's actions and appearance. Keep userEvent's
-// incidental pointer/focus events from starting real Radix hover timers that
-// can outlive teardown; hover behavior has its own workspace-hover-card tests.
 vi.mock("./workspace-hover-card", () => ({
   WorkspaceHoverCard: ({ children }: { children: React.ReactNode }) => children,
 }));
@@ -62,7 +58,6 @@ function appStoreState() {
     workspacePushPullInFlight: null,
     workspacePushPullStartedAt: null,
     setWorkspacePushPullInFlight: vi.fn(),
-    // Optimistic selection: the activation helper writes these before invoke.
     pendingActiveWorkspaceId: null,
     pendingActivationAt: null,
     beginPendingActivation: vi.fn(),
@@ -76,12 +71,9 @@ vi.mock("@/stores/app-store", async (importOriginal) => {
     vi.fn((selector: (s: unknown) => unknown) => selector(appStoreState())),
     { getState: () => appStoreState() },
   );
-  // The real selectors run against the faked slice — the activation helper
-  // reads `selectActiveWorkspaceId` to decide whether to open a trace.
   return { ...actual, useAppStore, useHomeDir: () => "/home/u" };
 });
 
-// Late imports so the mocks above apply.
 import {
   SidebarInboxCard,
   META_CLUSTER_MIN_WIDTH,
@@ -148,8 +140,6 @@ function renderCard(overrides: Partial<CardProps> = {}) {
       <SidebarInboxCard {...props} />
     </TooltipProvider>,
   );
-  // The Settle/Snooze buttons carry the workspace title in their labels too,
-  // so the card itself is addressed by its data attribute rather than by role.
   const card = utils.container.querySelector(
     "[data-inbox-card]",
   ) as HTMLElement;
@@ -184,7 +174,6 @@ describe("SidebarInboxCard — two lines", () => {
         status,
         workspace: makeWorkspace({ title: "myapp" }),
       });
-      // The title once, on its own line; the project is the tag on line two.
       expect(within(card).getAllByText("myapp")).toHaveLength(1);
       const line = metaLine(container);
       expect(within(line).getByRole("img", { name: "myapp" })).toHaveAttribute(
@@ -240,7 +229,6 @@ describe("SidebarInboxCard — active card in view", () => {
     expect(scrollIntoView).toHaveBeenCalledTimes(2);
     expect(scrollIntoView).toHaveBeenLastCalledWith({ block: "nearest", behavior: "smooth" });
 
-    // A re-render that leaves the card active never scrolls again.
     draw(true, true);
     expect(scrollIntoView).toHaveBeenCalledTimes(2);
   });
@@ -307,8 +295,6 @@ describe("SidebarInboxCard — snooze affordance", () => {
   });
 
   it("resolves the wake times when the menu opens, not when the card rendered", async () => {
-    // Offsetting the real clock rather than freezing it keeps every timeout and
-    // `waitFor` inside userEvent/testing-library moving forward normally.
     let offset = 0;
     const realNow = Date.now.bind(Date);
     const nowSpy = vi
@@ -324,9 +310,6 @@ describe("SidebarInboxCard — snooze affordance", () => {
       );
       const first = vi.mocked(props.onSnooze).mock.calls[0][1];
 
-      // Time passes with the card still mounted and never re-rendered by a
-      // clock tick. A preset resolved at render time would still be quoting
-      // the old instant here.
       offset = 3 * HOUR;
       await userEvent.click(trigger);
       await userEvent.click(
@@ -341,9 +324,6 @@ describe("SidebarInboxCard — snooze affordance", () => {
   });
 
   it("names the concrete wake time beside each relative label", async () => {
-    // Pinned to a Wednesday: on Sundays the "Next week" preset is
-    // deliberately withheld (it would duplicate "Tomorrow"), and this test
-    // is about the label, not that rule.
     const nowSpy = vi
       .spyOn(Date, "now")
       .mockReturnValue(new Date(2026, 5, 10, 12, 0, 0).getTime());
@@ -354,8 +334,6 @@ describe("SidebarInboxCard — snooze affordance", () => {
       );
 
       const nextWeek = await screen.findByText("Next week");
-      // "Next week" alone never says which day or hour; the absolute half is
-      // what stops a deferral being a guess.
       expect(nextWeek.closest('[role="menuitem"]')?.textContent).toMatch(
         /Next week.+0?9[:.]00/,
       );
@@ -367,20 +345,13 @@ describe("SidebarInboxCard — snooze affordance", () => {
   it("keeps the hover cluster pinned open while the snooze menu is open", async () => {
     const { card } = renderCard();
     const trigger = screen.getByRole("button", { name: 'Snooze "Ship it"' });
-    // The reveal rides the cluster the buttons share, not each button, so the
-    // three actions can never half-appear.
     const cluster = trigger.parentElement!;
-    // At rest the cluster is CSS-hidden and only revealed by hover/focus.
     expect(cluster.className).toContain("hidden");
     expect(card).toHaveAttribute("data-receded", "true");
 
     await userEvent.click(trigger);
 
-    // With the menu open the reveal is state-driven, so the pointer leaving
-    // the card can no longer collapse the trigger out from under it.
     expect(cluster.className).not.toContain("hidden");
-    // The menu portal owns pointer/focus now, but the row must stay visually
-    // restored for the duration of that interaction.
     expect(card).not.toHaveAttribute("data-receded");
   });
 
@@ -393,7 +364,6 @@ describe("SidebarInboxCard — snooze affordance", () => {
 
     const [id, until] = vi.mocked(props.onSnooze).mock.calls[0];
     expect(id).toBe("ws-1");
-    // Tomorrow morning, not an arithmetic day from now.
     expect(new Date(until).getHours()).toBe(9);
     expect(activateWorkspace).not.toHaveBeenCalled();
   });
@@ -401,8 +371,6 @@ describe("SidebarInboxCard — snooze affordance", () => {
 
 describe("SidebarInboxCard — unread / woke", () => {
   it("marks an unread card with a heavier title and no extra dot", () => {
-    // The assertion is the *relationship* — unread outweighs read — not the
-    // two weights, which belong to the type scale.
     const weightOf = (el: HTMLElement) => {
       const scale: Record<string, number> = {
         "font-normal": 400,
@@ -474,9 +442,6 @@ describe("SidebarInboxCard — multi-select", () => {
   it("selects without activating on a modified click", async () => {
     const { props, card } = renderCard();
 
-    // fireEvent rather than userEvent: the modifier has to ride on the click
-    // itself, and userEvent's held-key state does not survive between its
-    // one-shot top-level calls.
     fireEvent.click(card, { ctrlKey: true });
     expect(props.onSelect).toHaveBeenLastCalledWith("ws-1", "toggle");
 
@@ -493,8 +458,6 @@ describe("SidebarInboxCard — multi-select", () => {
     const { container } = renderCard({ selected: true, isActive: false });
     const card = container.querySelector("[data-inbox-card]");
     expect(card).toHaveAttribute("data-selected", "true");
-    // A ring in the stronger line over the soft fill: selection never shares
-    // the active row's one signal.
     expect(card?.className).toContain("ring-line-strong");
     expect(card?.className).toContain("bg-sel");
   });
@@ -514,14 +477,6 @@ describe("SidebarInboxCard — multi-select", () => {
 });
 
 describe("SidebarInboxCard — bright and dim", () => {
-  // Prominence is reserved for rows that want a human: the one you are in,
-  // needs-you, done-review, unread, woke, and anything ticked for a bulk
-  // action. A quietly-working agent and an idle row you have already read sit
-  // back in the quiet ink, and hover/focus brings the title straight back.
-  //
-  // Dim is a colour, never an opacity on the row — that is what lets the
-  // status word stay exempt, so a background row still says out loud what its
-  // agent is doing.
   it("dims a quietly-working row's title with the quiet ink, not opacity", () => {
     const { card } = renderCard({ status: "working" });
     expect(card).toHaveAttribute("data-receded", "true");
@@ -529,7 +484,6 @@ describe("SidebarInboxCard — bright and dim", () => {
     const title = screen.getByText("Ship it");
     expect(title.className).toMatch(/(^|\s)text-subtle-foreground(\s|$)/);
     expect(title.className).not.toMatch(/opacity/);
-    // Hover and keyboard focus both restore the full ink.
     expect(title.className).toContain("group-hover/card:text-foreground");
     expect(title.className).toContain("group-focus-within/card:text-foreground");
   });
@@ -554,7 +508,6 @@ describe("SidebarInboxCard — bright and dim", () => {
 
     const tag = screen.getByRole("img", { name: "myapp" });
     expect(tag.className).toContain("opacity-60");
-    // RESTORE_ON_ROW_HOVER: pointer and keyboard focus both bring it back.
     expect(tag.className).toContain("group-hover/card:opacity-100");
     expect(tag.className).toContain("group-focus-within/card:opacity-100");
     const pr = screen.getByRole("button", { name: "Pull request #87 — open" });
@@ -580,10 +533,8 @@ describe("SidebarInboxCard — bright and dim", () => {
     });
 
     const chip = screen.getByText("#42").closest("button")!;
-    // The quiet ink, not an opacity: text is never faded.
     expect(chip.className).toContain("text-subtle-foreground");
     expect(chip.className).not.toMatch(/\bopacity-\d/);
-    // Hover and keyboard focus both bring it back to full prominence.
     expect(chip.className).toContain("group-hover/card:text-muted-foreground");
     expect(chip.className).toContain("group-focus-within/card:text-muted-foreground");
   });
@@ -653,10 +604,6 @@ describe("SidebarInboxCard — working status", () => {
 });
 
 describe("SidebarInboxCard — status line alignment", () => {
-  // jsdom does not lay out, so these assert the DOM contract that *produces*
-  // the alignment rather than the pixels: the status and detail flow from the
-  // left, the detail absorbs the slack, and everything after it is pinned
-  // right, with the trailing cluster last.
   it("puts the PR after the flexible detail so it right-aligns", () => {
     const { container } = renderCard({
       workspace: makeWorkspace({
@@ -684,11 +631,9 @@ describe("SidebarInboxCard — status line alignment", () => {
       return children[children.length - 1] as HTMLElement;
     };
 
-    // A bare row still aligns with its neighbours…
     expect(trailing()).toHaveAttribute("data-meta-trailing");
     expect(trailing().style.minWidth).toBe(`${META_CLUSTER_MIN_WIDTH}px`);
 
-    // …and the list's reservation wins over the card's own content.
     rerender(
       <TooltipProvider>
         <SidebarInboxCard {...props} metaClusterMinWidth={46} />
@@ -709,10 +654,6 @@ describe("SidebarInboxCard — status line alignment", () => {
 
 describe("SidebarInboxCard — pin affordance", () => {
   it("offers Pin on every card, guardrail or not", () => {
-    // Pin is the one action with no lifecycle guardrail: it changes where a
-    // card is shown, never whether its agent is interruptible. A working or
-    // blocked card that offered nothing at all would also have no way out of
-    // the context menu, which is where this gesture used to be buried.
     for (const status of [
       null,
       "working",
@@ -750,10 +691,7 @@ describe("SidebarInboxCard — pin affordance", () => {
   });
 
   it("hides the resting pin marker under the pointer", () => {
-    // The revealed cluster carries its own pin glyph, so leaving the marker up
-    // would draw two pins on one row.
     const { container } = renderCard({ pinned: true });
-    // An SVG node, so `className` is an SVGAnimatedString — read the attribute.
     const marker = container.querySelector('[aria-label="Pinned workspace"]')!;
     const classes = marker.getAttribute("class") ?? "";
     expect(classes).toContain("group-hover/card:hidden");
@@ -849,7 +787,6 @@ describe("SidebarInboxCard — provider logos", () => {
       )!.className;
     const dim = logos("working");
     expect(dim).toMatch(/(^|\s)grayscale(\s|$)/);
-    // Hover and keyboard focus both restore the colour.
     expect(dim).toContain("group-hover/card:grayscale-0");
     expect(dim).toContain("group-focus-within/card:opacity-100");
     cleanup();
@@ -893,8 +830,6 @@ describe("SidebarInboxCard — another machine's workspace", () => {
     expect(activateWorkspace).not.toHaveBeenCalled();
   });
 
-  // The local backend cannot resolve another machine's workspace id, so the
-  // linked-issue chip must not open the popover that looks the issue up.
   it("shows the linked issue without asking the local backend for it", async () => {
     renderCard({
       machine,
@@ -914,14 +849,10 @@ describe("SidebarInboxCard — another machine's workspace", () => {
 
 describe("metaClusterWidth", () => {
   it("sizes the trailing cluster for the busiest card in the list", () => {
-    // Never less than the widest single indicator, and no gap for a run
-    // indicator standing alone.
     expect(metaClusterWidth(0, false)).toBe(META_CLUSTER_MIN_WIDTH);
     expect(metaClusterWidth(1, false)).toBe(META_CLUSTER_MIN_WIDTH);
     expect(metaClusterWidth(0, true)).toBe(META_CLUSTER_MIN_WIDTH);
-    // 3 overlapping logos: one 14px logo plus two 13px steps.
     expect(metaClusterWidth(3, false)).toBe(40);
-    // …plus the 12px run glyph and one gap.
     expect(metaClusterWidth(3, true)).toBe(58);
   });
 
@@ -929,12 +860,6 @@ describe("metaClusterWidth", () => {
 
 describe("SidebarInboxCard — memo boundary", () => {
   it("is wrapped in React.memo", () => {
-    // The behavioral half of this guarantee — that the inbox actually hands
-    // the card reference-stable props, so the boundary bails out — is asserted
-    // in `sidebar-inbox-delta.test.tsx`. This is the other half: the boundary
-    // exists at all. Losing the wrapper would silently restore "every card
-    // re-renders on every backend tick", with no failing render assertion
-    // anywhere to catch it.
     expect(
       (SidebarInboxCard as unknown as { $$typeof?: symbol }).$$typeof,
     ).toBe(Symbol.for("react.memo"));
@@ -967,8 +892,6 @@ describe("SidebarInboxCard — working duration", () => {
 });
 
 describe("SidebarInboxCard — monitoring status", () => {
-  // Monitoring is a live state, so its word keeps its tone on a dim row, and
-  // it is calm: an eye, never a spinner or a pulse.
   it("shows the eye and the word in the secondary ink on a dim row", () => {
     const { card, container } = renderCard({ status: "monitoring" as ActivePaneStatus });
     expect(card).toHaveAttribute("data-receded", "true");
@@ -980,8 +903,6 @@ describe("SidebarInboxCard — monitoring status", () => {
     expect(symbol.getAttribute("class") ?? "").not.toMatch(/spin|animate|pulse/);
   });
 
-  // Settle/Snooze are guarded only against live and blocked agents. A
-  // workspace left babysitting CI is exactly the kind of thing a user parks.
   it("still offers Settle and Snooze", () => {
     renderCard({ status: "monitoring" as ActivePaneStatus });
     expect(

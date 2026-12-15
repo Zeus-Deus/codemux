@@ -91,15 +91,8 @@ import type { SurfaceAction } from "./surface-actions";
 export interface DeckTab {
   id: RightPanelTab;
   label: string;
-  /** Who contributed the pane, for panes that are not CodeMux's own (a
-   *  plugin's name). Named in the tooltip and the accessible name, so a
-   *  plugin pane titled "Changes" never passes for the core pane. */
   attribution?: string;
-  /** What the pane has to say at a glance: a count ("12", "3/4") or a
-   *  status symbol (Review's checks). */
   badge?: ReactNode;
-  /** A count the person is being asked to deal with (a failed subagent):
-   *  drawn with the Needs you symbol and colour, active or not. */
   badgeTone?: "attention";
   testId?: string;
 }
@@ -115,8 +108,6 @@ function TabBadge({ tab }: { tab: DeckTab }) {
     <span
       data-tab-badge
       className={cn(
-        // A row, not a run of inline text: a badge can be a count plus a
-        // status symbol (Review), which must sit beside the count.
         "inline-flex items-center gap-1 text-label font-normal tabular-nums",
         attention ? "font-semibold text-needs-you" : "text-subtle-foreground",
       )}
@@ -163,10 +154,7 @@ function DeckTabChip({
         onClick={onSelect}
         aria-pressed={active}
         aria-label={tab.attribution ? name : undefined}
-        // The full name on hover, for labels the cap below truncates.
         title={name}
-        // The right padding is the close button's own area: it appears on
-        // hover, and must never sit over the label it would then close.
         className="flex h-full min-w-0 items-center gap-1.5 whitespace-nowrap pr-6 pl-2 text-body-sm"
       >
         <span className="min-w-0 max-w-[140px] truncate">{tab.label}</span>
@@ -193,11 +181,6 @@ function DeckTabChip({
   );
 }
 
-/**
- * Every open tab as a vertical list, for a row too narrow to show them all.
- * The strip itself still scrolls; this is the way to reach a tab that sits
- * behind the fade without panning for it. Arrow keys move between rows.
- */
 function OverflowTabList({
   tabs,
   activeTab,
@@ -242,7 +225,6 @@ function OverflowTabList({
   );
 }
 
-/** Up/Down/Home/End between the rows of an {@link OverflowTabList}. */
 function moveTabListFocus(
   event: React.KeyboardEvent<HTMLElement>,
   container: HTMLElement | null,
@@ -272,11 +254,6 @@ function moveTabListFocus(
   rows[next].focus();
 }
 
-/**
- * The chevron that lists every open tab while some are out of view. In a
- * row too narrow to show even the active tab beside it, the active tab and
- * the chevron become one button (`activeTabTrigger`).
- */
 function OpenTabsMenu({
   tabs,
   activeTab,
@@ -288,8 +265,6 @@ function OpenTabsMenu({
   activeTab: RightPanelTab | null;
   onSelect: (id: RightPanelTab) => void;
   activeTabTrigger?: DeckTab;
-  /** The `+` menu's entries, listed under the tabs when the row has no
-   *  room for the `+` itself. */
   openPane?: { surfaces: SurfaceAction[]; onOpenFile: () => void; openFileKeys: string };
 }) {
   const [open, setOpen] = useState(false);
@@ -380,7 +355,6 @@ function OpenTabsMenu({
                 icon: surface.icon,
                 onOpen: surface.onOpen,
                 keys: "",
-                // A plugin pane is named with its plugin, as in the + menu.
                 attribution: isPluginPane(surface.id) ? surface.description : "",
               })),
               {
@@ -422,10 +396,8 @@ function OpenTabsMenu({
   );
 }
 
-/** Width of the edge fade that marks clipped tabs. */
 const EDGE_FADE_PX = 16;
 
-/** Tracks which edges of the tab scroller have tabs hidden behind them. */
 function useEdgeFade(
   scrollerRef: React.RefObject<HTMLDivElement | null>,
   contentRef: React.RefObject<HTMLDivElement | null>,
@@ -471,17 +443,10 @@ function edgeMask(edges: { start: boolean; end: boolean }): string | undefined {
   return `linear-gradient(to right, ${from}, ${to})`;
 }
 
-/** Room a scrolling row keeps beside the active tab, so it still reads as
- *  a row of tabs rather than one tab and a sliver. */
 const MIN_PEEK_REM = 2.5;
-/** The Open tabs chevron and the `+` (`size-6.5`). */
 const CHEVRON_REM = 1.625;
-/** The drag gap's floor (`min-w-4`). */
 const DRAG_GAP_REM = 1;
 
-/** Header children that take the tabs' slot; everything else is fixed.
- *  The `+` folds into the collapsed button's list, so it is budgeted at
- *  its own size whether or not it is drawn. */
 const TAB_SLOT_IDS = new Set([
   "right-panel-tabs-scroll",
   "right-panel-tabs-overflow",
@@ -511,7 +476,6 @@ function useCollapsedRow(
   const measure = useCallback(() => {
     const header = headerRef.current;
     const content = contentRef.current;
-    // Not laid out (a hidden panel, or jsdom): nothing to fit.
     if (!header || !content || header.clientWidth === 0) {
       setCollapsed(false);
       return;
@@ -560,18 +524,10 @@ export interface PaneTabStripProps {
   activeTab: RightPanelTab | null;
   onSelect: (id: RightPanelTab) => void;
   onClose: (id: RightPanelTab) => void;
-  /** Close several tabs at once (the tab context menu). `focus` is the tab
-   *  to land on if the active one is among them; `null` for the picker. */
   onCloseMany: (ids: RightPanelTab[], focus: RightPanelTab | null) => void;
-  /** Drag-to-reorder landed: the strip's full new order. */
   onReorder: (ids: RightPanelTab[]) => void;
-  /**
-   * Everything the panel can open, in registry order — the *same* array
-   * that drives the empty-state picker (`pane-picker.tsx`).
-   */
   surfaces: SurfaceAction[];
   onOpenFile: () => void;
-  /** Resolved binding for the file-search action, shown next to "Open file…". */
   openFileKeys: string;
   /**
    * The row is the window's titlebar band (GUI chrome): flush with the top
@@ -617,10 +573,6 @@ export const PaneTabStrip = memo(function PaneTabStrip({
   const { containerRef, dragTabId, dropIndicatorLeft, getPillProps } =
     useTabReorder<HTMLDivElement>(tabIds, onReorder as (ids: string[]) => void);
 
-  // A plain vertical wheel pans the strip once it overflows. `overflow-x:
-  // auto` only answers to native horizontal input on its own. See
-  // `@/lib/wheel`. The scroller is also the reorder hook's measurement
-  // container, so both share one ref.
   const attachWheelScroll = useHorizontalWheelScroll<HTMLDivElement>();
   const setScrollerNode = useCallback(
     (node: HTMLDivElement | null) => {
@@ -643,9 +595,6 @@ export const PaneTabStrip = memo(function PaneTabStrip({
   const activeIndex = tabs.findIndex((tab) => tab.id === activeTab);
   const collapsedTab = collapsed && activeIndex >= 0 ? tabs[activeIndex] : null;
 
-  // The active tab must never be the clipped one: not when it is picked
-  // (from the strip or the tab list, where it may already be active but
-  // scrolled away), and not when the panel narrows under it.
   const revealTab = useCallback(
     (id: RightPanelTab | null) => {
       if (id == null) return;
@@ -711,9 +660,6 @@ export const PaneTabStrip = memo(function PaneTabStrip({
       <DropdownMenuContent align="start" className="w-auto min-w-[216px]">
         <DropdownMenuGroup>
           <DropdownMenuLabel className={MENU_SECTION_LABEL}>Open pane</DropdownMenuLabel>
-          {/* Same `surfaces` array the empty-panel picker renders, including
-              Terminal, which is a *workspace* pane and routes to the action
-              the main tab strip's "+" uses. */}
           {coreSurfaces.map((surface) => (
             <DropdownMenuItem
               key={surface.id}
@@ -725,8 +671,6 @@ export const PaneTabStrip = memo(function PaneTabStrip({
             </DropdownMenuItem>
           ))}
         </DropdownMenuGroup>
-        {/* Plugin panes get their own group, each attributed to its plugin,
-            so none can pass for a core pane. Absent without any. */}
         {pluginSurfaces.length > 0 && (
           <DropdownMenuGroup className="mt-1.5">
             <DropdownMenuLabel className={MENU_SECTION_LABEL}>Plugins</DropdownMenuLabel>
@@ -769,9 +713,6 @@ export const PaneTabStrip = memo(function PaneTabStrip({
       className={cn("relative gap-0.5 bg-transparent px-2.5", className)}
       style={inTitlebar ? { paddingRight: `${reserve}px` } : undefined}
     >
-      {/* `scroll-px-4` keeps a tab scrolled into view clear of the fade.
-          Collapsed, the run stays laid out but out of view and out of the
-          accessibility tree, so the row can tell when it fits again. */}
       <div
         ref={setScrollerNode}
         data-testid="right-panel-tabs-scroll"
@@ -789,8 +730,6 @@ export const PaneTabStrip = memo(function PaneTabStrip({
         >
           {tabs.map((tab, index) => (
             <ContextMenu key={tab.id}>
-              {/* A wrapper, so the chip's own pointer handlers (reorder)
-                  don't have to be merged with the menu trigger's. */}
               <ContextMenuTrigger asChild>
                 <div className="flex shrink-0">
                   <DeckTabChip

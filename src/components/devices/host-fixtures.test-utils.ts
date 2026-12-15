@@ -5,11 +5,6 @@ import type {
 } from "@/tauri/commands";
 import type { WorkspaceSnapshot } from "@/tauri/types";
 
-/**
- * Builders for the device-related tests. One copy so a field added to a
- * view lands in every suite at once.
- */
-
 export function host(
   id: number,
   name: string,
@@ -26,7 +21,6 @@ export function host(
   };
 }
 
-/** A probed-and-offline status unless overridden. */
 export function status(
   hostId: number,
   partial: Partial<HostStatusView> = {},
@@ -45,7 +39,6 @@ export function status(
 
 let nextRowId = 1;
 
-/** A sibling-device row on zeus unless overridden. */
 export function syncRow(partial: Partial<WorkspaceSyncView> = {}): WorkspaceSyncView {
   const id = partial.id ?? nextRowId++;
   return {

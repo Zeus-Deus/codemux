@@ -10,15 +10,6 @@ import {
   type TeardownHandle,
 } from "./deferred-teardown";
 
-/**
- * Phase 4 coverage: the expensive tail of TerminalPane's unmount (scrollback
- * serialize + persist, WebGL dispose, term.dispose) must not run before the
- * incoming pane paints, and must run exactly once afterwards.
- *
- * xterm and every IPC/store dependency are stubbed — this asserts lifecycle
- * ORDER, not rendering. `log` is a single ordered event stream so a test can
- * state "serialize before create" directly.
- */
 const h = vi.hoisted(() => ({
   log: [] as string[],
   terminals: [] as { index: number; disposed: number; input: HTMLTextAreaElement; cols: number; rows: number; options: Record<string, unknown> }[],
@@ -161,8 +152,6 @@ vi.mock("@xterm/addon-fit", () => ({
 }));
 
 vi.mock("@xterm/addon-serialize", () => ({
-  // One SerializeAddon per Terminal, constructed in the same order, so the
-  // addon's index identifies the terminal it serializes.
   SerializeAddon: class {
     index = h.serializeAddons++;
     serialize() {
@@ -354,7 +343,6 @@ vi.mock("@/lib/open-right-panel-doc", () => ({
   openRightPanelDoc: (...args: unknown[]) => openRightPanelDoc(...(args as [])),
 }));
 
-// Imported after the mocks so the pane picks them up.
 const { TerminalPane } = await import("./TerminalPane");
 
 function schedulerHarness() {
@@ -385,8 +373,6 @@ function schedulerHarness() {
     for (const cb of pending) cb();
   };
   return {
-    /** Paint boundary + idle slot: what the real scheduler grants after the
-     *  incoming pane is on screen. */
     settle: () => {
       drain(frames);
       drain(frames);
@@ -530,9 +516,6 @@ describe("TerminalPane deferred teardown", () => {
     expect(resizePty).not.toHaveBeenCalled();
   });
 
-  // A split or panel change made while the pane was hidden left the shell at
-  // its old width until the next resize event, so the first keystrokes after
-  // showing it wrapped at the stale width.
   it("re-syncs the PTY size as soon as a hidden pane is shown", async () => {
     schedulerHarness();
     const pane = (visible: boolean) => (
@@ -558,10 +541,8 @@ describe("TerminalPane deferred teardown", () => {
       view.unmount();
     });
 
-    // Synchronous half: output/input flow is stopped immediately.
     expect(detachPtyOutput).toHaveBeenCalledTimes(1);
     expect(h.log).toContain("pump-cancel");
-    // Deferred half: nothing expensive ran inside the switch.
     expect(h.serializeCalls).toBe(0);
     expect(cacheTerminalScrollback).not.toHaveBeenCalled();
     expect(h.terminals[0].disposed).toBe(0);
@@ -575,7 +556,6 @@ describe("TerminalPane deferred teardown", () => {
     expect(h.terminals[0].disposed).toBe(1);
     expect(h.webgls[0].disposed).toBe(1);
     expect(pendingTeardownSessionIds()).toEqual([]);
-    // Serialize must precede disposal — the addon reads the live buffer.
     expect(h.log.indexOf("serialize:0")).toBeLessThan(h.log.indexOf("dispose:0"));
   });
 
@@ -602,7 +582,6 @@ describe("TerminalPane deferred teardown", () => {
     const view = renderPane("sess-a");
     await act(async () => {});
 
-    // A → B: A's teardown parks.
     await act(async () => {
       view.rerender(
         <TerminalPane
@@ -638,7 +617,6 @@ describe("TerminalPane deferred teardown", () => {
     expect(h.log.indexOf("webgl-dispose:0")).toBeLessThan(
       h.log.indexOf("webgl-create:2"),
     );
-    // Only B is still parked, so at most one abandoned terminal is alive.
     expect(pendingTeardownSessionIds()).toEqual(["sess-b"]);
   });
 
@@ -659,7 +637,6 @@ describe("TerminalPane deferred teardown", () => {
           />,
         );
       });
-      // Never more than the queue bound, regardless of switch rate.
       expect(pendingTeardownSessionIds().length).toBeLessThanOrEqual(2);
     }
 
@@ -726,11 +703,9 @@ describe("TerminalPane exited shell", () => {
 
     expect(h.log).toContain("restart");
     expect(restartTerminalSession).toHaveBeenCalledExactlyOnceWith("sess-a", "original-shell");
-    // The respawned runtime has no subscribers, so the pane attaches again.
     expect(attachPtyOutput).toHaveBeenCalledTimes(2);
     const second = vi.mocked(attachPtyOutput).mock.calls[1][1].id;
     expect(unregisterCallback.mock.calls).toEqual([[first]]);
-    // Still the same xterm: the old output stays above the restart marker.
     expect(h.terminals).toHaveLength(1);
     view.unmount();
     expect(unregisterCallback.mock.calls).toEqual([[first], [second]]);
@@ -829,7 +804,6 @@ describe("TerminalPane exited shell", () => {
     expect(attachPtyOutput).not.toHaveBeenCalled();
 
     await act(async () => finishResize());
-    // A busy renderer can paint its first frame after the replacement attaches.
     await act(async () => {
       const pending = [...frames.values()];
       frames.clear();
@@ -965,7 +939,6 @@ describe("TerminalPane exited shell", () => {
     h.status = { state: "exited", message: "Shell exited with code 2", exit_code: 2 };
     h.sessionState = "exited";
 
-    // Focus sits in xterm's textarea when the shell exits.
     const fromTerminal = renderPane("sess-a");
     const overlay = fromTerminal.container.querySelector(".terminal-overlay")!;
     const xtermInput = overlay.previousElementSibling!.appendChild(
@@ -978,8 +951,6 @@ describe("TerminalPane exited shell", () => {
     );
     cleanup();
 
-    // Focus sits in a sibling of the terminal inside the pane, where the
-    // find bar renders: the user is typing a query and keeps focus.
     const fromFind = renderPane("sess-a");
     const shell = fromFind.container.querySelector(".terminal-overlay")!.parentElement!;
     const findInput = shell.appendChild(document.createElement("input"));
@@ -1088,8 +1059,6 @@ describe("TerminalPane OSC 8 hyperlinks", () => {
   }
 
   it("asks even when the text looks like its own address", async () => {
-    // The buffer text can be concealed, recolored or wrapped, so matching
-    // text alone never proves what the user saw.
     const { view, click } = await hyperlink("https://github.com/acme/app/pull/7");
     await click("https://github.com/acme/app/pull/7");
     expect(view.getByRole("alertdialog").textContent).toContain("https://github.com/acme/app/pull/7");
@@ -1125,7 +1094,6 @@ describe("TerminalPane OSC 8 hyperlinks", () => {
     const { view, click } = await hyperlink("https://github.com/acme/app/pull/7");
     await click(`https://github.com:${"x".repeat(2000)}@evil.example/oauth`);
     const host = view.getByText("evil.example");
-    // Its own bounded line, not inside the full-address box.
     expect(host.parentElement?.textContent).toBe("Opens evil.example");
     expect(host.parentElement?.className).toContain("max-h-16");
     expect(host.parentElement?.textContent).not.toContain("xxxx");

@@ -16,7 +16,6 @@ import {
 import { useUIStore } from "@/stores/ui-store";
 import { dockBrowserInRightPanel } from "@/tauri/commands";
 
-// Matches the backend's desktop viewport preset when no default is configured.
 const DESKTOP_PEEK_VIEWPORT = { width: 1280, height: 800 };
 
 function BrowserPeek() {
@@ -59,7 +58,6 @@ function BrowserPeek() {
   return <PeekShell content={content} workspaceId={workspaceId} allowExit={!pluginOpen} />;
 }
 
-/** Browser and plugin bodies share chrome and one mutually exclusive open state. */
 export function BrowserPeekOverlay() {
   return <><BrowserPeek /><PluginPeekOverlay /></>;
 }

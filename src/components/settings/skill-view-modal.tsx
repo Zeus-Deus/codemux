@@ -23,7 +23,6 @@ import type { Skill } from "@/tauri/commands";
 import { CompatibilityBadge } from "./compatibility-badge";
 
 interface Props {
-  /** Skill to display, or `null` to keep the modal closed. */
   skill: Skill | null;
   onClose: () => void;
 }
@@ -51,9 +50,6 @@ export function SkillViewModal({ skill, onClose }: Props) {
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent
         data-testid="skill-view-modal"
-        // ~80% of viewport, capped at 1152px (72rem). Long pre blocks
-        // (directory trees, bash tables) need real width — `max-w-3xl`
-        // (768px) clipped them visibly.
         className="flex max-h-[85vh] w-[min(80vw,72rem)] max-w-none flex-col overflow-hidden sm:max-w-none"
       >
         <DialogHeader>

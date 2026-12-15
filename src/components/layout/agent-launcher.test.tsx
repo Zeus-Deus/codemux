@@ -4,7 +4,6 @@ import { act, cleanup, fireEvent, render as rtlRender, screen, waitFor } from "@
 import userEvent from "@testing-library/user-event";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
-// Tooltips need the provider `main.tsx` mounts around the whole app.
 const render = (ui: Parameters<typeof rtlRender>[0]) =>
   rtlRender(ui, { wrapper: TooltipProvider });
 
@@ -14,7 +13,6 @@ import type {
   WorkspaceSnapshot,
 } from "@/tauri/types";
 
-// ── Mocks ──
 const mocks = vi.hoisted(() => ({
   presetStore: null as PresetStoreSnapshot | null,
   agentChatCreatePane: vi.fn().mockResolvedValue("pane-new"),
@@ -149,13 +147,11 @@ function openLauncher() {
   });
 }
 
-/** Text of the row cmdk currently has selected (its keyboard cursor). */
 function selectedItemText(): string | null {
   const selected = document.querySelector('[cmdk-item][aria-selected="true"]');
   return selected?.textContent ?? null;
 }
 
-/** `data-value` of every row cmdk left mounted after filtering. */
 function visibleItemValues(): string[] {
   return Array.from(document.querySelectorAll("[cmdk-item]")).map(
     (el) => el.getAttribute("data-value") ?? "",
@@ -236,7 +232,6 @@ describe("AgentLauncher", () => {
     expect(screen.getByText("Chat Agent")).toBeInTheDocument();
     expect(screen.getByText("Claude Code")).toBeInTheDocument();
     expect(screen.getByText("Codex")).toBeInTheDocument();
-    // Panes + Manage presets footer.
     expect(screen.getByText("Terminal")).toBeInTheDocument();
     expect(screen.getByText("Browser")).toBeInTheDocument();
     expect(screen.getByText("Manage presets…")).toBeInTheDocument();
@@ -266,7 +261,6 @@ describe("AgentLauncher", () => {
       screen.getByTestId("launcher-destination-builtin-claude"),
     ).toHaveTextContent("terminal");
 
-    // Still selectable: launching explains why it cannot start.
     act(() => {
       fireEvent.click(codex);
     });
@@ -305,9 +299,6 @@ describe("AgentLauncher", () => {
     expect(
       screen.getByTestId("launcher-destination-builtin-claude"),
     ).toHaveTextContent("terminal");
-    // Hidden with opacity, never `display: none` — the toggle has to stay in
-    // the tab order and the accessibility tree.
-    // It is revealed by pointer hover, cmdk selection and keyboard focus.
     const pin = screen.getByTestId("launcher-pin-toggle-builtin-claude");
     expect(pin).toHaveClass(
       "opacity-0",
@@ -318,8 +309,6 @@ describe("AgentLauncher", () => {
     expect(pin).not.toHaveClass("hidden");
 
     const list = screen.getByTestId("agent-launcher-list");
-    // The footer lives inside the list (cmdk only navigates items inside the
-    // list sizer) and is parked on the bottom edge with `sticky`.
     const footerItem = screen
       .getByText("Manage presets…")
       .closest("[cmdk-item]") as HTMLElement;
@@ -350,9 +339,6 @@ describe("AgentLauncher", () => {
     render(<AgentLauncher workspace={makeWorkspace()} />);
     openLauncher();
     const input = screen.getByPlaceholderText("Launch an agent…");
-    // More presses than there are rows: cmdk does not loop, so this lands on
-    // the last navigable item — which must be the footer. One `act` per press,
-    // since cmdk reads the selected row back off the DOM between presses.
     for (let i = 0; i < 10; i++) {
       act(() => {
         fireEvent.keyDown(input, { key: "ArrowDown" });
@@ -452,9 +438,6 @@ describe("AgentLauncher", () => {
   });
 });
 
-// GUI draft chrome — the `+` launcher rendered in the titlebar's draft
-// variant. Picking a preset materialises the draft (shared
-// `launchDraftWithPreset` path with the legacy draft PresetBar).
 it.each(["workspace", "draft"] as const)("keeps the %s launcher's tooltip closed after a pointer pick and returns focus on Escape", async (kind) => {
   const user = userEvent.setup();
   render(kind === "workspace"
@@ -468,7 +451,6 @@ it.each(["workspace", "draft"] as const)("keeps the %s launcher's tooltip closed
   expect(trigger).not.toHaveFocus();
   expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
   await user.click(trigger);
-  // A pointer interaction inside the menu must not suppress a later Escape.
   await user.click(screen.getByRole("combobox"));
   await user.keyboard("{Escape}");
   await waitFor(() => expect(trigger).toHaveFocus());
@@ -516,8 +498,6 @@ describe("DraftAgentLauncher", () => {
     render(<DraftAgentLauncher draft={makeDraft()} />);
     openDraftLauncher();
     const input = screen.getByPlaceholderText("Start with an agent…");
-    // One `act` per press: cmdk reads the selected row back off the DOM, so
-    // the selection has to flush between presses.
     for (let i = 0; i < 10; i++) {
       act(() => {
         fireEvent.keyDown(input, { key: "ArrowDown" });
@@ -564,7 +544,6 @@ describe("DraftAgentLauncher", () => {
     ];
     expect(draftId).toBe("draft-1");
     expect(preset.id).toBe(presetId);
-    // Workspace-scoped launch paths must NOT fire from a draft.
     expect(mocks.applyPreset).not.toHaveBeenCalled();
     expect(mocks.agentChatCreatePane).not.toHaveBeenCalled();
   });
@@ -596,10 +575,6 @@ describe("DraftAgentLauncher", () => {
   });
 });
 
-// Issue 2 fix — pinned title-bar tiles are opt-in via a hover-revealed pin
-// toggle on each GUI/CLI row, backed by `useTitlebarPinsStore` (separate
-// from `preset.pinned`, the legacy-PresetBar flag). The toggle must never
-// launch the row.
 describe("AgentLauncher — titlebar pin toggle", () => {
   it.each(["builtin-chat-agent", "builtin-claude"])(
     "toggles the titlebar-pins store for %s without launching it",
@@ -636,11 +611,9 @@ describe("AgentLauncher — titlebar pin toggle", () => {
     expect(
       screen.queryByTestId("launcher-destination-builtin-claude"),
     ).toBeNull();
-    // Hover swaps in PinOff so a pinned row reads as "click to unpin".
     expect(screen.getByTestId("launcher-unpin-icon-builtin-claude")).toHaveClass(
       "group-hover/command-item:block",
     );
-    // An unpinned row keeps the plain Pin icon in both states.
     expect(
       screen.getByTestId("launcher-pin-toggle-builtin-codex"),
     ).toHaveAttribute("aria-label", "Pin to title bar");

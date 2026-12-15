@@ -126,8 +126,6 @@ describe("WebhookPanel", () => {
   });
 
   it("keeps the secret label within the store's 200-byte limit for a long name", async () => {
-    // Names may be up to 200 bytes, and the secret label has the same limit.
-    // Emoji are surrogate pairs, so a cut must not split one.
     const name = "😀".repeat(49) + "x";
     commands.secretsStore.mockResolvedValue({ id: "secret_new", label: "x", created_at: "" });
     commands.automationsSetWebhookSignature.mockResolvedValue(automation({ name }));

@@ -25,15 +25,11 @@ export function ChatGptWelcome({ enterWorkbench }: { enterWorkbench: boolean }) 
     finally { setSaving(false); }
   };
   return <Dialog open={status?.phase === "connected" && status.welcomePending} onOpenChange={(open) => { if (!open) void dismiss(); }}>
-    {/* Centered with layout rather than the default translate, which leaves
-        text soft on a half pixel (see DIALOG_CRISP_POSITION). Focus starts
-        on the acknowledgement, not the first control (the usage link). */}
     <DialogContent className="inset-0 m-auto h-fit translate-x-0 translate-y-0 p-6 sm:max-w-md" showCloseButton={false}
       onOpenAutoFocus={(event) => { event.preventDefault(); gotItRef.current?.focus(); }}
       onEscapeKeyDown={(event) => { event.preventDefault(); void dismiss(); }} onPointerDownOutside={(event) => event.preventDefault()}>
       <ProviderLogo provider="codex" className="size-6" />
       <DialogHeader>
-        {/* A first-run moment, so it takes the sign-in screen's serif voice. */}
         <DialogTitle
           style={{ fontFamily: "'Instrument Serif', Georgia, serif" }}
           className="text-[1.75rem] font-normal leading-tight tracking-[-0.01em]"

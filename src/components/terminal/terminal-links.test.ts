@@ -124,8 +124,6 @@ describe("hyperlinkDestination", () => {
     expect(hyperlinkDestination(`https://github.com:${"x".repeat(300)}@evil.example/a`)).toBe("evil.example");
     expect(hyperlinkDestination("https://example.com:8443/a")).toBe("example.com:8443");
     expect(hyperlinkDestination("https://bücher.example/")).toBe("xn--bcher-kva.example");
-    // Mail recipients can hide in to/cc/bcc fields; the dialog shows the
-    // full address for those instead of a one-line summary.
     expect(hyperlinkDestination("mailto:dev@example.com?bcc=leak@evil.example")).toBeNull();
   });
 });
@@ -149,7 +147,6 @@ describe("hyperlinkTitle", () => {
   });
 });
 
-/** A buffer of fixed-width rows; `wide` marks two-cell glyphs. */
 function fakeTerminal(rows: { cells: string[]; wrapped?: boolean }[]) {
   const lines = rows.map((row) => ({
     isWrapped: !!row.wrapped,
@@ -169,8 +166,6 @@ function fakeTerminal(rows: { cells: string[]; wrapped?: boolean }[]) {
 
 describe("readLogicalLine", () => {
   it("joins wrapped rows and maps wide glyphs to their cells", () => {
-    // "✅ a.ts:1" where ✅ takes two cells (the second is a width-0 spacer),
-    // wrapped across two rows of five cells.
     const term = fakeTerminal([
       { cells: ["✅", "\u0000", " ", "a", "."] },
       { cells: ["t", "s", ":", "1", " "], wrapped: true },

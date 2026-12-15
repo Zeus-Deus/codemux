@@ -5,11 +5,6 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { ProjectOnboarding } from "./project-onboarding";
 import { PartialPresetLaunchError } from "@/lib/partial-preset-launch";
 
-// ── Mock Tauri commands ──
-//
-// The component fires several side-effecting calls on mount (branch list,
-// worktree list, etc.). Resolve them with empty defaults so the component
-// reaches its rendered state. Then we can assert on skip behavior.
 vi.mock("@/tauri/commands", () => ({
   listBranchesDetailed: vi.fn().mockResolvedValue([]),
   listWorktrees: vi.fn().mockResolvedValue([]),
@@ -106,8 +101,6 @@ function renderOnboarding(overrides: {
 }
 
 async function flushMountEffects() {
-  // The mount useEffect does Promise.all(...) then setState. Flushing a
-  // microtask tick lets the mocked commands resolve before we click.
   await act(async () => {
     await Promise.resolve();
   });
@@ -168,7 +161,6 @@ describe("ProjectOnboarding — task and agent", () => {
       expect.objectContaining({ action: expect.objectContaining({ label: "Copy prompt" }) }),
     );
     expect(onComplete).toHaveBeenCalledTimes(1);
-    // The temporary workspace closes only after the real one exists.
     expect(mockCloseWorkspace).toHaveBeenCalledWith("ws-temp-1", false);
     expect(mockCreate.mock.invocationCallOrder[0]).toBeLessThan(
       mockCloseWorkspace.mock.invocationCallOrder[0],
@@ -288,7 +280,6 @@ describe("ProjectOnboarding — task and agent", () => {
     await flushMountEffects();
     fireEvent.change(screen.getByLabelText("Task"), { target: { value: "Add dark mode" } });
 
-    // Enter on the agent pill (or its portaled menu) must not advance the step.
     fireEvent.keyDown(screen.getByRole("button", { name: "Agent: Claude Code" }), { key: "Enter" });
     expect(screen.getByLabelText("Task")).toBeInTheDocument();
 
@@ -328,10 +319,8 @@ describe("ProjectOnboarding — failures", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("created but couldn't be opened");
     expect(mockCloseWorkspace).not.toHaveBeenCalled();
 
-    // The retry only reopens, so the button must not promise a new create.
     fireEvent.click(screen.getByRole("button", { name: "Open workspace" }));
     await flushMountEffects();
-    // A second create would fail with "branch already exists".
     expect(mockCreate).toHaveBeenCalledTimes(1);
     expect(mockActivate).toHaveBeenLastCalledWith("ws-new");
     expect(onComplete).toHaveBeenCalledTimes(1);
@@ -348,7 +337,6 @@ describe("ProjectOnboarding — failures", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Create workspace" }));
     await flushMountEffects();
-    // WorkspaceMain auto-dismisses the wizard once the new workspace lands.
     unmount();
     await act(async () => {
       failActivate("window busy");
@@ -467,9 +455,6 @@ describe("ProjectOnboarding — stepper", () => {
 
 describe("ProjectOnboarding — skip affordance", () => {
   it("skip invokes onCancel only, leaving the temp workspace open", async () => {
-    // Leaving the temp workspace intact lands the user in the real
-    // workspace shell, not <EmptyState />. Closing it would defeat the
-    // purpose of the skip affordance.
     const { onCancel, onComplete } = renderOnboarding();
     await flushMountEffects();
 
@@ -481,15 +466,9 @@ describe("ProjectOnboarding — skip affordance", () => {
   });
 
   it("unmount does not crash if a debounce timer is outstanding", async () => {
-    // Regression guard for the post-unmount-setState warning. Type into the
-    // task input to schedule a debounce, then unmount before it fires.
-    // Previously the timer would fire after unmount and trigger a React
-    // warning; the new unmount-cleanup effect clears it.
     vi.useFakeTimers();
     try {
       const { unmount } = renderOnboarding();
-      // Advance past the initial mount microtasks without letting the real
-      // event loop race us; the mock resolvers use microtasks so this is OK.
       await act(async () => {
         await vi.advanceTimersByTimeAsync(0);
       });
@@ -497,16 +476,11 @@ describe("ProjectOnboarding — skip affordance", () => {
       const taskInput = screen.getByPlaceholderText(/add dark mode/i);
       fireEvent.change(taskInput, { target: { value: "build a rocket" } });
 
-      // The debounce is 500ms in the component. Unmount before it fires.
       unmount();
 
-      // Now advance past the debounce window. If the cleanup works, no
-      // setState-on-unmounted-component occurs; if it doesn't, React logs
-      // a warning which vitest surfaces as a stderr line.
       await act(async () => {
         await vi.advanceTimersByTimeAsync(1000);
       });
-      // Getting here without throwing is the pass condition.
       expect(true).toBe(true);
     } finally {
       vi.useRealTimers();

@@ -32,7 +32,6 @@ describe("plugin start page", () => {
       viewId: "home",
       upgraded: { installationId: "inst-1", pluginId: "acme.realm", viewId: "home" },
     });
-    // A second source with the same id, even turned off, makes the old preference ambiguous.
     const ambiguous = [withPage(), withPage({ installationId: "inst-2", enabled: false })];
     expect(resolve(legacy, ambiguous)).toEqual({ kind: "core" });
     expect(pluginStartPageInstallationId(legacy, ambiguous)).toBeNull();

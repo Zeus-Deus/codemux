@@ -67,7 +67,6 @@ function review(over: Partial<ReviewComment> = {}): ReviewComment {
   };
 }
 
-/** A promise whose settling this test controls. */
 function deferred<T = unknown>() {
   let resolve!: (value: T) => void;
   let reject!: (reason?: unknown) => void;
@@ -114,20 +113,15 @@ describe("thread rendering", () => {
     });
 
     const rendered = screen.getAllByTestId("review-thread");
-    // Order, not just presence: the open question is why anyone opens
-    // this section.
     expect(rendered[0]).toHaveAttribute("data-thread-id", "T-open");
     expect(rendered[1]).toHaveAttribute("data-thread-id", "T-resolved");
 
-    // Open: its words are on screen without a click.
     expect(screen.getByText("Still open here.")).toBeInTheDocument();
 
-    // Resolved: a header with the count, and the conversation folded.
     expect(screen.getByText(/Resolved · 2 comments/)).toBeInTheDocument();
     expect(screen.queryByText("Settled question.")).not.toBeInTheDocument();
     expect(screen.getByTestId("unresolved-count")).toHaveTextContent("1 unresolved");
 
-    // Its header unfolds it.
     await userEvent.click(screen.getByTestId("thread-resolved-header-T-resolved"));
     expect(screen.getByText("Settled question.")).toBeInTheDocument();
   });
@@ -135,7 +129,6 @@ describe("thread rendering", () => {
   it("labels an outdated thread rather than hiding it", () => {
     renderThreads({ threads: [thread({ is_outdated: true, line: null })] });
     expect(screen.getByTestId("thread-outdated")).toHaveTextContent("Outdated");
-    // The objection is still readable — only its lines went away.
     expect(screen.getByText(/needs a close/)).toBeInTheDocument();
   });
 
@@ -156,7 +149,6 @@ describe("reply", () => {
     expect(onReply).toHaveBeenCalledTimes(1);
     expect(onReply.mock.calls[0][1]).toBe("looks right to me");
 
-    // In flight: send is disabled, and every word is still there.
     expect(screen.getByTestId("thread-reply-send-T1")).toBeDisabled();
     expect(box).toHaveValue("looks right to me");
 
@@ -185,7 +177,6 @@ describe("reply", () => {
     );
     expect(box).toHaveValue("a paragraph nobody wants to retype");
 
-    // Retry sends exactly what failed.
     await user.click(screen.getByTestId("thread-reply-retry-T1"));
     expect(onReply.mock.calls[1][1]).toBe("a paragraph nobody wants to retype");
     await waitFor(() => expect(box).toHaveValue(""));
@@ -200,7 +191,6 @@ describe("reply", () => {
     await user.keyboard("half a thought");
     await user.keyboard("{Escape}");
 
-    // Escape gives the keyboard back; it does not throw work away.
     expect(box).toHaveValue("half a thought");
     expect(box).not.toHaveFocus();
   });
@@ -265,8 +255,6 @@ describe("dedupe", () => {
     });
 
     expect(screen.getAllByText("This needs a close on the error path.")).toHaveLength(1);
-    // The verdict summary is a different resource and stays: it is what
-    // the reviewer said *about* the review, not a thread comment.
     expect(screen.getByText("Left two notes; nothing blocking.")).toBeInTheDocument();
   });
 
@@ -279,8 +267,6 @@ describe("dedupe", () => {
   });
 
   it("drops a review summary that is the same note as a thread comment", () => {
-    // GitLab's shape: a review summary and a thread comment are one
-    // note, sharing an id and a body.
     renderThreads({
       threads: [
         thread({
@@ -303,11 +289,9 @@ describe("capability gating", () => {
       onSetResolved: undefined,
     });
 
-    // Readable — every thread is still there.
     expect(screen.getAllByTestId("review-thread")).toHaveLength(2);
     expect(screen.getByText(/needs a close/)).toBeInTheDocument();
 
-    // And not a single control that would answer with an apology.
     expect(screen.queryByTestId("thread-reply-input-T1")).not.toBeInTheDocument();
     expect(screen.queryByTestId("thread-resolve-T1")).not.toBeInTheDocument();
   });
@@ -399,7 +383,6 @@ describe("comment content", () => {
     const block = screen.getByTestId("comment-suggestion");
     expect(within(block).getByText("old one", { exact: false })).toBeInTheDocument();
     expect(within(block).getByText("new line", { exact: false })).toBeInTheDocument();
-    // The fence itself is never shown as text.
     expect(screen.queryByText(/```/)).not.toBeInTheDocument();
 
     await user.click(within(block).getByTestId("apply-suggestion"));
@@ -503,7 +486,6 @@ describe("anchors", () => {
     expect(onJumpToLine).toHaveBeenLastCalledWith("src/a.ts", "RIGHT", 12);
     await user.click(doneAnchor);
     expect(onJumpToLine).toHaveBeenLastCalledWith("src/b.ts", "LEFT", 4);
-    // The resolved thread stayed folded: the anchor is not its header.
     expect(screen.getByTestId("thread-resolved-header-T-done")).toHaveAttribute(
       "aria-expanded",
       "false",

@@ -99,8 +99,6 @@ function CopyButton({ text }: { text: string }) {
   );
 }
 
-/** Where a thread's suggestions would land, given its anchor. Supplied
- *  by the detail surface, which owns the diff and the checkout. */
 export type SuggestionResolver = (anchor: {
   path: string;
   side: AnchorSide;
@@ -108,22 +106,14 @@ export type SuggestionResolver = (anchor: {
   end: number;
 }) => SuggestionTarget | null;
 
-/** Opens the Code tab on one line. */
 export type JumpToLine = (path: string, side: AnchorSide, line: number) => void;
 
-/** A thread's side, for payloads that predate it: RIGHT, the new file. */
 export function threadSide(thread: PrReviewThread): AnchorSide {
   return thread.side === "LEFT" ? "LEFT" : "RIGHT";
 }
 
 const ANCHOR_PILL = "font-mono px-0 text-subtle-foreground truncate";
 
-/**
- * `src/a.ts:84` — the mono pill a thread is anchored by.
- *
- * A link into the Code tab when there is a line to go to: reading a
- * thread on Summary, the next question is always what it is about.
- */
 function AnchorPill({
   path,
   line,
@@ -153,9 +143,6 @@ function AnchorPill({
       onClick={() => onJump(path, side, line)}
       className={cn(
         ANCHOR_PILL,
-        // Ember on hover: the muted-on-muted accent fill this had was
-        // close to invisible in dark mode, and the pill gave no sign of
-        // being clickable.
         "min-w-0 rounded-sm outline-none transition-colors duration-100 hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring/60",
         tzMeta,
       )}
@@ -196,17 +183,6 @@ function SendToAgentButton({ onSend }: { onSend: () => Promise<unknown> }) {
   );
 }
 
-/**
- * The reply box on one thread.
- *
- * The whole of binding rule 4 lives in the `.then` below: the text is
- * cleared *after* the host has accepted it and at no other moment. A
- * failed reply keeps every word and says so, with Retry sending exactly
- * what failed — nobody retypes a paragraph because a laptop was on a
- * train.
- *
- * Escape blurs rather than discards, for the same reason.
- */
 function ThreadReplyBox({
   threadId,
   onReply,
@@ -219,14 +195,6 @@ function ThreadReplyBox({
   const [error, setError] = useState<string | null>(null);
   const ref = useRef<HTMLTextAreaElement>(null);
 
-  /**
-   * One line at rest, as tall as what you have written after that.
-   *
-   * A fixed two-row box is both too big in a list of threads and too
-   * small for a real reply — at three sentences it hides its own first
-   * line, which is the one thing a composer may never do. Capped so a
-   * long reply scrolls instead of pushing the thread off screen.
-   */
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -252,8 +220,6 @@ function ThreadReplyBox({
         rows={1}
         value={body}
         placeholder="Reply…"
-        // Never disabled while in flight: a request in progress is no
-        // reason to stop someone typing the next sentence.
         onChange={(e) => setBody(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === "Escape") {
@@ -287,8 +253,6 @@ function ThreadReplyBox({
         <Kbd>{modEnterLabel()}</Kbd>
       </div>
       {error && (
-        // The drift notice's language, at comment scale: a dot, the
-        // reason in words, and the one action worth offering.
         <div
           role="status"
           data-testid={`thread-reply-error-${threadId}`}
@@ -370,7 +334,6 @@ export interface ThreadProps {
   onJumpToLine?: JumpToLine;
 }
 
-/** Where this thread's suggestions would land, when it has any. */
 function useSuggestionTarget(
   thread: PrReviewThread,
   suggestionTargetFor?: SuggestionResolver,
@@ -379,8 +342,6 @@ function useSuggestionTarget(
     if (!suggestionTargetFor || !thread.path || thread.line == null) return null;
     if (!thread.comments.some((c) => hasSuggestion(c.body))) return null;
     const side = threadSide(thread);
-    // A range that starts on the other side counts its two ends in
-    // different files: there is no one run of lines to show or replace.
     if (thread.start_side && thread.start_side !== side) return null;
     return suggestionTargetFor({
       path: thread.path,
@@ -391,7 +352,6 @@ function useSuggestionTarget(
   }, [thread, suggestionTargetFor]);
 }
 
-/** Send to agent and Resolve: what can be done about a thread. */
 function ThreadActions({
   thread,
   resolved,
@@ -407,9 +367,6 @@ function ThreadActions({
   return (
     <div className="flex flex-wrap items-center gap-1.5 pl-7">
       {leading}
-      {/* An agent can only act on something still open; a resolved
-          thread is a record, and handing one over would be work with
-          nowhere to land. */}
       {canSend && (
         <SendToAgentButton
           onSend={() =>
@@ -420,8 +377,6 @@ function ThreadActions({
               path: thread.path,
               line: thread.line,
               verdict: null,
-              // The thread's opening comment is the context the latest
-              // one was written under, when they are not the same.
               parent:
                 last.id !== root.id ? { author: root.author, body: root.body } : null,
             })
@@ -439,12 +394,6 @@ function ThreadActions({
   );
 }
 
-/**
- * One thread, open.
- *
- * Resolved threads render this too — behind a header you have to click,
- * because a settled conversation is a record and an open one is work.
- */
 function ThreadBody(props: ThreadProps) {
   const { thread, onReply, suggestionTargetFor } = props;
   const target = useSuggestionTarget(thread, suggestionTargetFor);
@@ -470,8 +419,6 @@ function ThreadBody(props: ThreadProps) {
 }
 
 function OutdatedLabel() {
-  // Muted, not hidden, and never a reason to drop the thread: the lines
-  // moved, the objection did not.
   return (
     <span data-testid="thread-outdated" className={cn("text-muted-foreground", tzMeta)}>
       Outdated
@@ -479,7 +426,6 @@ function OutdatedLabel() {
   );
 }
 
-/** An open thread: anchor, state labels, conversation, actions. */
 function UnresolvedThread(props: ThreadProps) {
   const { thread, onJumpToLine } = props;
   return (
@@ -503,14 +449,6 @@ function UnresolvedThread(props: ThreadProps) {
   );
 }
 
-/**
- * A settled thread, folded to one line.
- *
- * "Resolved · 3 comments" is the whole header on purpose: what a reader
- * needs from a closed conversation is that it is closed and how much of
- * it there is. The words themselves are one click away and nothing is
- * deleted.
- */
 function ResolvedThread(props: ThreadProps) {
   const { thread, onJumpToLine } = props;
   const [open, setOpen] = useState(false);
@@ -541,8 +479,6 @@ function ResolvedThread(props: ThreadProps) {
             {thread.comments.length === 1 ? "comment" : "comments"}
           </span>
         </button>
-        {/* Beside the header rather than in it: a link inside a button
-            is two controls pretending to be one. */}
         <AnchorPill
           path={thread.path}
           line={thread.line}
@@ -560,13 +496,6 @@ function ResolvedThread(props: ThreadProps) {
   );
 }
 
-/**
- * A thread where it was written: under its line in the Code tab.
- *
- * Folded to its opening comment, because the diff is what is being read
- * and a long conversation at full height would push the code it is about
- * off the screen. A resolved thread folds further, to a one-line chip.
- */
 export function CodeThread(props: ThreadProps) {
   const { thread, resolved } = props;
   const [open, setOpen] = useState(false);
@@ -598,8 +527,6 @@ export function CodeThread(props: ThreadProps) {
     );
   }
 
-  // With no replies and no way to write one, opening the thread would
-  // show the same single comment again, so there is nothing to toggle.
   const canOpen = open || replies > 0 || !!props.onReply;
   const toggle = canOpen && (
     <button
@@ -645,15 +572,6 @@ export function CodeThread(props: ThreadProps) {
   );
 }
 
-/**
- * Resolution, flipped optimistically, per thread.
- *
- * Resolving is one click with one visible consequence, and waiting a
- * round trip to see it makes the button feel broken. So the flip is
- * immediate and the entry is dropped once the host's own answer agrees
- * with it — which also means a thread someone else resolved in another
- * window still lands here on the next poll.
- */
 export function useOptimisticResolve(
   threads: PrReviewThread[],
   onSetResolved?: (thread: PrReviewThread, resolved: boolean) => Promise<unknown>,
@@ -667,7 +585,6 @@ export function useOptimisticResolve(
       const next: Record<string, boolean> = {};
       for (const [id, value] of Object.entries(prev)) {
         const thread = threads.find((t) => t.id === id);
-        // Gone, or agreed with: the override has done its job.
         if (!thread || thread.is_resolved === value) {
           changed = true;
           continue;
@@ -688,8 +605,6 @@ export function useOptimisticResolve(
     return (thread: PrReviewThread, resolved: boolean) => {
       setPendingResolve((prev) => ({ ...prev, [thread.id]: resolved }));
       onSetResolved(thread, resolved).catch((err) => {
-        // Rolled back to what the host actually says, and said out loud —
-        // a flip that quietly undoes itself is worse than one that fails.
         setPendingResolve((prev) => {
           const next = { ...prev };
           delete next[thread.id];
@@ -706,21 +621,12 @@ export function useOptimisticResolve(
 interface Props {
   reviews: ReviewComment[];
   inlineComments: InlineReviewComment[];
-  /**
-   * Real threads, with resolution state. Empty on a host that serves
-   * none, in which case this surface is exactly what it was before them.
-   */
   threads?: PrReviewThread[];
   isLoading?: boolean;
-  /** Hands one comment to an agent. Absent ⇒ no handoff drawn. */
   onSendToAgent?: (task: ReviewThreadTask) => Promise<unknown>;
-  /** Absent ⇒ the host has not declared replies; no composer is drawn. */
   onReply?: (thread: PrReviewThread, body: string) => Promise<unknown>;
-  /** Absent ⇒ no Resolve button. Rejection rolls the flip back. */
   onSetResolved?: (thread: PrReviewThread, resolved: boolean) => Promise<unknown>;
-  /** Shows suggestions as changes, and applies them when it can. */
   suggestionTargetFor?: SuggestionResolver;
-  /** Absent ⇒ anchors are labels, not links. */
   onJumpToLine?: JumpToLine;
 }
 
@@ -776,12 +682,11 @@ export function ReviewThreads({
   );
 
   const grouped = useMemo(() => {
-    // Group inline comments by pull_request_review_id
     const inlineByReview = new Map<number, InlineReviewComment[]>();
     const orphanInline: InlineReviewComment[] = [];
 
     for (const c of visibleInline) {
-      if (c.in_reply_to_id) continue; // skip threaded replies, show only top-level
+      if (c.in_reply_to_id) continue;
       if (c.pull_request_review_id) {
         const existing = inlineByReview.get(c.pull_request_review_id) ?? [];
         existing.push(c);
@@ -796,17 +701,11 @@ export function ReviewThreads({
       inlineComments: inlineByReview.get(r.id) ?? [],
     }));
 
-    // A comment whose review is not in the list has to land somewhere.
-    // Before threads that could not happen; now it can — a review
-    // summary may be deduped away (GitLab, where the summary and a
-    // thread comment are one note) while a comment filed under it is
-    // not. Dropping those would be the dedupe deleting evidence.
     const shown = new Set(visibleReviews.map((r) => r.id));
     for (const [reviewId, list] of inlineByReview) {
       if (!shown.has(reviewId)) orphanInline.push(...list);
     }
 
-    // Add orphan inline comments as standalone entries
     if (orphanInline.length > 0) {
       result.push({
         review: {
@@ -823,8 +722,6 @@ export function ReviewThreads({
     return result;
   }, [visibleReviews, visibleInline]);
 
-  // Unresolved first, and expanded: the open questions are the reason
-  // anyone opens this section.
   const unresolvedThreads = threads.filter((t) => !resolvedOf(t));
   const resolvedThreads = threads.filter((t) => resolvedOf(t));
 
@@ -876,12 +773,7 @@ export function ReviewThreads({
           <UnresolvedThread key={thread.id} {...threadProps(thread)} />
         ))}
 
-        {/* Review verdicts sit between the two: they are context for the
-            open threads above, and they outrank a settled conversation. */}
         {grouped.map((g) => (
-          // Composite key (`review.id` is unique within reviews; orphan
-          // group falls back to its first inline comment's id since array
-          // index would lose collapse state on reorder — analysis §4).
           <div
             key={
               g.review.id !== 0
@@ -890,7 +782,6 @@ export function ReviewThreads({
             }
             className="space-y-1"
           >
-            {/* Review header */}
             <div className="flex items-center gap-1.5 px-1 py-0.5">
               <AuthorAvatar name={g.review.author} />
               <span className={cn("font-medium text-foreground truncate", tzRowTitle)}>
@@ -904,16 +795,12 @@ export function ReviewThreads({
               )}
             </div>
 
-            {/* Review body */}
             {g.review.body && (
               <div className="space-y-1 pl-7 pr-1">
                 <div className="group/comment flex items-start gap-1.5">
                   <CommentBody body={g.review.body} className="flex-1" />
                   <CopyButton text={g.review.body} />
                 </div>
-                {/* An inline comment carries its own, better-anchored
-                    action; the review body only earns one when it is the
-                    whole of what the reviewer said. */}
                 {onSendToAgent && g.inlineComments.length === 0 && (
                   <SendToAgentButton
                     onSend={() =>
@@ -929,21 +816,12 @@ export function ReviewThreads({
               </div>
             )}
 
-            {/* Inline comments */}
             {g.inlineComments.map((ic) => (
-              // Composite key prevents collisions when the same inline
-              // comment id is re-used across review threads (rare but
-              // GitHub does it for "comment on the same line in two
-              // reviews"). `g.review.id` is 0 for the orphan group;
-              // that's still unique relative to keyed reviews.
               <div
                 key={`${g.review.id}-${ic.id}`}
                 className="group/comment ml-7 mr-1 border-l-2 border-line pl-2 space-y-1"
               >
                 <div className="flex min-w-0 items-center gap-1.5">
-                  {/* LEFT only for a comment left on a deletion; RIGHT
-                      for everything else, and for a payload that does
-                      not say. */}
                   <AnchorPill
                     path={ic.path}
                     line={ic.line}
@@ -963,8 +841,6 @@ export function ReviewThreads({
                         path: ic.path,
                         line: ic.line,
                         verdict: g.review.state,
-                        // The review's own body is the context this
-                        // comment was written under, when there is one.
                         parent:
                           g.review.body && g.review.id !== 0
                             ? { author: g.review.author, body: g.review.body }

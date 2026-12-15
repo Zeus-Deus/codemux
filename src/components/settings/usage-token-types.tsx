@@ -6,20 +6,14 @@ import { formatMoney, formatPercent, formatTokens } from "./usage-format";
 
 export interface TokenTypeRow {
   key: "input" | "cache_read" | "cache_write" | "output" | "unsplit";
-  /** Plain name, e.g. "Reused context". */
   label: string;
-  /** The provider-docs name, e.g. "cache read", shown small next to the label. */
   technical?: string;
-  /** One-sentence explanation shown on hover of the label. */
   hint: string;
-  /** `null` when the kind has no tokens to count (unsplit cost). */
   tokens: number | null;
   cost: number;
-  /** Optional muted note under the label, e.g. "73% of all input". */
   note?: string;
 }
 
-/** Below a cent, unsplit cost is rounding, not usage. */
 const UNSPLIT_FLOOR_USD = 0.005;
 
 function buildRows(
@@ -60,7 +54,6 @@ function buildRows(
       hint: "Text and code the model wrote, including hidden reasoning where the provider reports it.",
       tokens: tokens.output,
       cost: cost.output,
-      // Only some providers split reasoning out; the rest say nothing.
       note: tokens.reasoning > 0 ? `incl. ${formatTokens(tokens.reasoning)} reasoning` : undefined,
     },
   ];
@@ -76,7 +69,6 @@ function buildRows(
   return rows;
 }
 
-/** The period's rows, from its composition and its cost by type. */
 export function tokenTypeRows(
   composition: UsageComposition,
   categoryCost: CategoryCost,
@@ -94,7 +86,6 @@ export function tokenTypeRows(
   );
 }
 
-/** One model's rows, from its own split (for the model dialog). */
 export function modelTokenTypeRows(model: FlatModelUsage): TokenTypeRow[] {
   const input = model.input_tokens + model.cache_read_tokens + model.cache_write_tokens;
   return buildRows(
@@ -110,7 +101,6 @@ export function modelTokenTypeRows(model: FlatModelUsage): TokenTypeRow[] {
   );
 }
 
-/** A share of a total, or null when there is no total to share. */
 function shareOf(value: number | null, total: number): number | null {
   return value === null || total <= 0 ? null : value / total;
 }
@@ -130,7 +120,6 @@ function ShareTrack({
         <div
           className={cn(
             "absolute inset-y-0 min-w-1 rounded-full transition-[width] duration-250 ease-out",
-            // Both sides grow outward from the centre column.
             side === "tokens" ? "right-0" : "left-0",
             emphasized ? "bg-foreground" : "bg-foreground/45",
           )}
@@ -164,16 +153,6 @@ function ShareValue({
   );
 }
 
-/**
- * Where the tokens went beside where the money went, one row per kind of
- * token. Tokens grow left from the centre labels and cost grows right, on
- * the same 0–100% share-of-total scale, so a kind that is a sliver of the
- * tokens and most of the bill reads as exactly that.
- *
- * One five-column grid (value, track, label, track, value) with each row a
- * subgrid, so every track starts and ends at the same x whatever the width
- * of its figures.
- */
 export function UsageTokenTypes({
   rows,
   emphasis,
@@ -181,10 +160,7 @@ export function UsageTokenTypes({
   className,
 }: {
   rows: TokenTypeRow[];
-  /** Which side matches the page's Cost/Tokens switch; that side draws at
-   *  full ink, the other at 45%. */
   emphasis: "cost" | "tokens";
-  /** Smaller rows and no header explanations, for the model dialog. */
   compact?: boolean;
   className?: string;
 }) {

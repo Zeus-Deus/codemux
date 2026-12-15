@@ -10,11 +10,6 @@ import {
 } from "./model";
 import { readPluginCatalogue, readPluginInvokeResult } from "./wire";
 
-/**
- * One installation exactly as `platform_transport.rs` serializes it: serde
- * writes `null` for every absent `Option`, sends secrets as `{ hasSecret }`,
- * keeps `requiredCapabilities` apart and unknown fields as they are.
- */
 const hostInstallation = {
   installationId: "plugin-0123",
   generation: "6f0f3f5e-1d1b-4c38-9d4f-8a9e3b0c7d21",
@@ -76,7 +71,6 @@ describe("readPluginCatalogue on the host's wire shape", () => {
     expect(pluginSourceLabel(installation.source)).toBe("https://example.com/board.git");
     expect(installation.manifest.threadStatus).toEqual([{ id: "live", title: "Live" }]);
     expect(installation.manifest.sidebarViews).toEqual([{ id: "all", title: "All", groupBy: "project" }]);
-    // Before normalizing, `pendingUpdate: null` crashed the review and recovery rows.
     expect(pluginReviewSubject(installation).kind).toBe("install");
     expect(pluginApprovalBacklogStep(installation)).toBe("consent");
     expect(() => pluginRecoveryDetails(installation, (iso) => iso)).not.toThrow();
@@ -116,7 +110,6 @@ describe("readPluginCatalogue on the host's wire shape", () => {
       },
     });
     expect(pluginReviewSubject(installation)).toMatchObject({ kind: "update", revision: "previous", digest: "c".repeat(64) });
-    // The installed revision stays offered while the staged one waits.
     expect(installation.digest).toBe("a".repeat(64));
     expect(pluginRecoveryActions(installation, true).usePrevious).toBeNull();
   });
@@ -124,7 +117,6 @@ describe("readPluginCatalogue on the host's wire shape", () => {
   it("keeps unreadable and future records visible without letting them run or crash", () => {
     const catalogue = readPluginCatalogue({
       installations: [
-        // The host's placeholder for a record it could not read.
         {
           installationId: "plugin-broken",
           generation: "unavailable",

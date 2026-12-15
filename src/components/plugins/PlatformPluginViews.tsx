@@ -25,7 +25,6 @@ function unavailableReason(
   );
 }
 
-/** Resolves the installation live, so a view never outlives the plugin's enablement. */
 function PluginViewResolver(props: {
   readonly installationId: string;
   readonly viewId: string;
@@ -71,12 +70,10 @@ function PluginViewResolver(props: {
   );
 }
 
-/** A plugin page in the utility-page area, opened by id `@platform:<installation>:<view>`. */
 export function PlatformPluginPage({ installationId, viewId }: { installationId: string; viewId: string }) {
   const catalogue = usePlatformCatalogue();
   const entry = findPluginView(catalogue.catalogue?.installations ?? [], installationId, viewId);
   const close = () => useUIStore.getState().setShowPluginPage(null);
-  // A side panel shown full screen (the phone layout) keeps its chat context.
   const workspace = useActiveWorkspace();
   const besideChat = entry?.view.placement === "side-panel" && workspace !== null;
   return (
@@ -94,11 +91,6 @@ export function PlatformPluginPage({ installationId, viewId }: { installationId:
   );
 }
 
-/**
- * A side-panel view in a workspace's right panel, beside the chat the
- * workspace shows. Registered by installation, so it follows that
- * installation's live generation.
- */
 export function PlatformSidePanel({
   installationId,
   viewId,

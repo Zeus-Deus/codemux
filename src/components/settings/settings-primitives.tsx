@@ -1,12 +1,3 @@
-/**
- * Layout primitives shared by the settings shell and the sections
- * extracted out of it.
- *
- * They live here rather than in `settings-view.tsx` so an extracted
- * section can render the real heading instead of a copy of its markup —
- * importing it back out of the shell would make the two files a cycle.
- */
-
 import {
   Children,
   cloneElement,
@@ -30,15 +21,10 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 
-/** Whether a section's `SectionHeader` titles the whole page, or one of
- *  several sections stacked under a page title. */
 const SectionHeadingLevel = createContext<"page" | "section">("page");
 
-/** The page title the Settings header bar already shows. A section header
- *  repeating it renders only its description and action. */
 const SettingsPageTitle = createContext<string | null>(null);
 
-/** Provides the title shown in the Settings header bar. */
 export function SettingsPageTitleProvider({
   title,
   children,
@@ -49,16 +35,10 @@ export function SettingsPageTitleProvider({
   return <SettingsPageTitle.Provider value={title}>{children}</SettingsPageTitle.Provider>;
 }
 
-/** Renders a page's stacked sections with section-sized headings. */
 export function StackedSections({ children }: { children: React.ReactNode }) {
   return <SectionHeadingLevel.Provider value="section">{children}</SectionHeadingLevel.Provider>;
 }
 
-/** The title of a settings section. Every section renders this one
- *  heading: stacked under a page (inside `StackedSections`) it titles its
- *  section; alone on its page the header bar already carries the title, so
- *  only the description and `action` show. `action` holds section-level
- *  buttons or a master toggle; `icon` sits before the title. */
 export function SectionHeader({
   title,
   description,
@@ -76,8 +56,6 @@ export function SectionHeader({
   const pageTitle = useContext(SettingsPageTitle);
   const titleInBar = !stacked && pageTitle !== null && pageTitle === title;
   if (titleInBar && !description && !action) return null;
-  // In a narrow container (a phone, a slim pane) the action drops under the
-  // full-width copy instead of squeezing it.
   return (
     <div className={cn("@container", titleInBar ? "mb-6" : "mb-4", className)}>
       <div className="flex items-start justify-between gap-6 @max-[30rem]:flex-col @max-[30rem]:gap-3">
@@ -107,12 +85,6 @@ export function SectionHeader({
 
 type ControlLabelProps = { id: string; "aria-describedby"?: string };
 
-/** Give a row's control the row's label and description.
- *
- *  Only controls that put `id` on a labelable element are wired: a Switch
- *  or Input directly, or a Select's trigger. Anything else (a picker, a
- *  read-only value, a button with its own text) keeps its own name, and
- *  the row becomes a labelled group instead. */
 function labelControl(
   child: React.ReactNode,
   props: ControlLabelProps,
@@ -140,8 +112,6 @@ function labelControl(
   return { node: child, labelled: false };
 }
 
-/** A small mark for a setting stored on this machine only. Everything
- *  without it follows your account to other devices. */
 function DeviceOnlyMark({ id }: { id: string }) {
   return (
     <TooltipProvider>
@@ -160,8 +130,6 @@ function DeviceOnlyMark({ id }: { id: string }) {
   );
 }
 
-/** The key to the device-only mark, shown once under a page's description
- *  on pages that use it. */
 export function DeviceOnlyLegend() {
   return (
     <span className="mt-1 flex items-center gap-1.5 text-label text-subtle-foreground">
@@ -171,10 +139,6 @@ export function DeviceOnlyLegend() {
   );
 }
 
-/** One setting: label and description on the left, its control on the
- *  right. The label names the control for assistive tech, and
- *  `scope="device"` marks a setting that does not sync. Settings search
- *  highlights the containing `data-settings-row`. */
 export function SettingRow({
   label,
   description,
@@ -196,9 +160,6 @@ export function SettingRow({
     id: controlId,
     "aria-describedby": describedBy,
   });
-  // A switch is compact enough to stay beside its copy at any width; wider
-  // controls drop under the full-width copy once the row is narrow (a phone,
-  // a slim pane) instead of squeezing it into a tall ribbon.
   const compact = isValidElement(children) && children.type === Switch;
   return (
     <div
@@ -237,9 +198,6 @@ export function SettingRow({
   );
 }
 
-/** In-section group label for grouped content (e.g. "New chats",
- *  "Detected editors"): the quiet sentence-case label that heads a stack
- *  of rows, with an optional description and action. */
 export function SubsectionHeader({
   title,
   description,
@@ -270,9 +228,6 @@ export function SubsectionHeader({
   );
 }
 
-/** Soft block for things like environment-variable lists,
- *  test-connection panels and info notes: the raised fill with no border,
- *  so it never competes with the content inside it. */
 export function SettingsCard({
   children,
   className,
@@ -295,14 +250,6 @@ export function SettingsCard({
   );
 }
 
-/** Segmented control — a row of plain text options; the chosen one takes
- *  the soft selected fill and weight, as every other selection in the app
- *  (`ui/toggle.tsx`), not a solid fill that reads as a primary button.
- *
- *  Lifted out of `settings-view.tsx` when the Usage section needed the
- *  same control for its period and metric pickers. Importing it back
- *  out of the shell would make the two files a cycle — the reason this
- *  module exists. */
 export function SegmentedControl<T extends string>({
   value,
   onChange,
@@ -313,20 +260,12 @@ export function SegmentedControl<T extends string>({
 }: {
   value: T;
   onChange: (value: T) => void;
-  /** `title` is the option's hover text, e.g. its keyboard shortcut. */
   options: { value: T; label: string; title?: string }[];
   ariaLabel?: string;
-  /** Keeps the control in place but inert, for a choice that does not
-   *  apply to the current view. */
   disabled?: boolean;
-  /** `sm` is the in-card variant (the Cost/Tokens metric toggle), which
-   *  sits beside content rather than titling it. */
   size?: "sm" | "md";
 }) {
   const optionRefs = useRef<(HTMLButtonElement | null)[]>([]);
-  // One tab stop for the whole group (the checked option, or the first
-  // when nothing is checked); arrow keys move the selection, as in a
-  // native radio group.
   const selectedIndex = options.findIndex((opt) => opt.value === value);
   const tabStop = selectedIndex === -1 ? 0 : selectedIndex;
   const moveSelection = (event: KeyboardEvent, index: number) => {
@@ -394,8 +333,6 @@ export function SegmentedControl<T extends string>({
   );
 }
 
-/** A one-line outcome under a control ("Cookies cleared", "Couldn't
- *  connect"): the status symbol in its tone beside plain text, no box. */
 export function SettingsNotice({
   status,
   role,

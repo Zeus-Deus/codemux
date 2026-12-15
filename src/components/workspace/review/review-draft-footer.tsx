@@ -9,15 +9,6 @@ interface Props {
   onSubmit: () => void;
 }
 
-/**
- * The bar that exists only while you have unsent notes.
- *
- * It lives on the detail surface rather than inside the Code tab, so
- * walking back to Summary — or to another PR and back — never loses
- * sight of a review nobody has seen. "not visible to anyone yet" is the
- * sentence doing the real work: the whole point of a pending review is
- * that it isn't one yet.
- */
 export function ReviewDraftFooter({ drafts, onDiscard, onSubmit }: Props) {
   const [confirming, setConfirming] = useState(false);
   const { notes, files, unanchored } = draftCounts(drafts);

@@ -99,15 +99,9 @@ const PARKING_NODE_ID = "codemux-terminal-parking";
  * carries its own fail-safes (resume on attach/close + a max-park backstop)
  * so a dropped resume can never wedge a PTY.
  */
-const FLOW_HIGH_WATERMARK_BYTES = 16 * 1024 * 1024; // 16 MiB
-const FLOW_LOW_WATERMARK_BYTES = 4 * 1024 * 1024; // 4 MiB
+const FLOW_HIGH_WATERMARK_BYTES = 16 * 1024 * 1024;
+const FLOW_LOW_WATERMARK_BYTES = 4 * 1024 * 1024;
 
-/**
- * One shared TextDecoder for every channel callback for every session.
- * Allocating a fresh `new TextDecoder()` per chunk was measurable main-thread
- * overhead under load. With `stream: false` (the default for `decode()`),
- * each call is independent — no cross-call state to worry about.
- */
 const SHARED_DECODER = new TextDecoder("utf-8", { fatal: false });
 
 function maybeKittyOrDA(data: Uint8Array): boolean {
@@ -136,25 +130,13 @@ export interface CachedTerminal {
   fitAddon: FitAddon;
   serializeAddon: SerializeAddon;
   unicode11Addon: Unicode11Addon;
-  /** Last cols/rows pushed to the backend; used for resize no-op detection. */
   lastDims: { cols: number; rows: number };
-  /** Latest pane ID this session is rendered under. Updated on each attach
-   *  because the custom key handler (interrupt-clears) consults pane status. */
   paneId: string | null;
-  /** Cleared by disposeTerminal so a late channel callback short-circuits
-   *  instead of writing into a disposed Terminal. */
   disposed: boolean;
-  /** True when the wrapper has been moved to the parking node. Bytes still
-   *  flow into xterm regardless — this is purely a DOM-location signal. */
   parked: boolean;
-  /** True after Rust has a live output_channel for this session. */
   outputAttached: boolean;
-  /** In-flight attach promise to avoid duplicate attach_pty_output calls. */
   outputAttachPromise: Promise<void> | null;
-  /** Incremented on detach/dispose so stale async attach completions are ignored. */
   outputAttachEpoch: number;
-  /** Kitty keyboard protocol stack (push/pop/reset).
-   *  Stays per-session because the agent-side stack is per-PTY. */
   kittyStack: number[];
   kittyLevel: number;
   /** Pending PTY-output chunks queued from the channel callback. Drained
@@ -166,21 +148,9 @@ export interface CachedTerminal {
    *  parses thousands of IPC payloads + xterm escape sequences in one
    *  go and freezes hard with input dead until parsing finishes. */
   writeQueue: Uint8Array[];
-  /** Running total of `writeQueue` chunk byte lengths. Kept in lockstep with
-   *  the queue (push adds, pump-drain subtracts, dispose resets) so the
-   *  flow-control watermark check is O(1) instead of summing the queue. */
   writeQueueBytes: number;
-  /** True when we've asked the backend to pause this session's PTY read loop
-   *  because `writeQueueBytes` crossed the HIGH watermark. Cleared when the
-   *  queue drains below LOW, or on detach/dispose (so a parked pane never
-   *  leaves a background agent blocked on write). */
   flowPaused: boolean;
-  /** True while `pumpWrites` is iterating. Re-entrant pump kicks become
-   *  no-ops; the running pump picks up newly queued chunks on its next
-   *  iteration. */
   writePumpRunning: boolean;
-  /** Disposers for resources the cache owns (input handler, serialize
-   *  registration, query-suppression handlers). Called from disposeTerminal. */
   cleanups: Array<() => void>;
 }
 
@@ -254,8 +224,6 @@ function buildScrollbackPayload(
   );
   if (!session) return null;
 
-  // O(1) reverse-index lookup; see `buildSessionWorkspaceIndex` in
-  // `app-store.ts`.
   const workspaceId = getSessionWorkspaceId(sid);
 
   const scrollbackLines =
@@ -348,17 +316,12 @@ function createCachedTerminal(
   const cleanupQuerySuppression = suppressQueryResponses(terminal);
   entry.cleanups.push(cleanupQuerySuppression);
 
-  // ── User input handler ──
-  // Stable: sessionId never changes for a given cache entry.
   const dataDisposable = terminal.onData((data) => {
     if (entry.disposed) return;
     writePtyInput(sessionId, data);
   });
   entry.cleanups.push(() => dataDisposable.dispose());
 
-  // ── Serialization registration ──
-  // Lives for the cache entry's lifetime (not the React mount), so unmounted-
-  // but-cached panes still serialize on app close.
   const unregisterSerialize = registerTerminalForSerialize(sessionId, () =>
     buildScrollbackPayload(entry),
   );
@@ -393,8 +356,6 @@ async function pumpWrites(entry: CachedTerminal): Promise<void> {
     while (entry.writeQueue.length > 0 && !entry.disposed) {
       const next = entry.writeQueue.shift();
       if (!next) continue;
-      // The chunk leaves our queue here; account for it before writing so
-      // the flow-control watermark reflects only bytes still waiting on us.
       entry.writeQueueBytes -= next.length;
       if (entry.writeQueueBytes < 0) entry.writeQueueBytes = 0;
       entry.terminal.write(next);
@@ -406,19 +367,11 @@ async function pumpWrites(entry: CachedTerminal): Promise<void> {
   }
 }
 
-/**
- * Ask the backend to pause this session's PTY read loop when the write queue
- * has grown past the HIGH watermark. Called from the channel callback right
- * after a chunk is queued. Single-shot per pause cycle (guarded by
- * `flowPaused`).
- */
 function maybeApplyBackpressure(entry: CachedTerminal): void {
   if (entry.flowPaused) return;
   if (entry.writeQueueBytes <= FLOW_HIGH_WATERMARK_BYTES) return;
   entry.flowPaused = true;
   pausePtyOutput(entry.sessionId).catch((err) => {
-    // Pause didn't land (e.g. the session just exited). Drop the guard so a
-    // later over-watermark push retries rather than us believing we paused.
     entry.flowPaused = false;
     console.error(
       `[Codemux] flow-control pause failed for ${entry.sessionId}:`,
@@ -459,18 +412,9 @@ async function attachPtyChannel(entry: CachedTerminal): Promise<void> {
     if (entry.disposed) return;
     const bytes = extractBytes(payload);
     if (!bytes) return;
-    // Kitty stack has to advance at receive time regardless of park state —
-    // the input handler reads kittyLevel synchronously on every keystroke and
-    // a stale stack would send the wrong CSI-u sequences. Runs before
-    // queueing so query responses are dispatched in IPC-arrival order, not
-    // delayed behind the throttled xterm-write pump.
     scanKittyProtocol(entry, bytes);
-    // Queue + pump rather than calling terminal.write synchronously. See
-    // pumpWrites for the rationale (reattach-replay freeze fix).
     entry.writeQueue.push(bytes);
     entry.writeQueueBytes += bytes.length;
-    // Flow control: if a fast producer has outrun the pump, ask the backend
-    // to pause the PTY so the queue can't grow without bound.
     maybeApplyBackpressure(entry);
     void pumpWrites(entry);
   });
@@ -497,10 +441,6 @@ function detachPtyChannel(entry: CachedTerminal): void {
   entry.outputAttachEpoch += 1;
   const shouldDetach = entry.outputAttached || entry.outputAttachPromise !== null;
   entry.outputAttached = false;
-  // If we had this session's PTY paused for flow control, resume it on the
-  // way out. A parked/disposed pane keeps its daemon-backed agent running in
-  // the background — leaving it paused would block that agent on write. (The
-  // daemon also resumes on its own fail-safes; this just makes it immediate.)
   if (entry.flowPaused) {
     entry.flowPaused = false;
     resumePtyOutput(entry.sessionId).catch(console.error);
@@ -510,18 +450,11 @@ function detachPtyChannel(entry: CachedTerminal): void {
   }
 }
 
-/**
- * Restore on-disk scrollback into a freshly-created xterm. Skips replay if
- * the saved buffer was alt-screen (TUI) — fresh shell is more useful than a
- * frozen frame of vim.
- */
 async function restoreScrollback(entry: CachedTerminal): Promise<void> {
   const restoreEnabled =
     useSyncedSettingsStore.getState().settings.session_restore.enabled;
   if (!restoreEnabled) return;
 
-  // O(1) reverse-index lookup; see `buildSessionWorkspaceIndex` in
-  // `app-store.ts`.
   const workspaceId = getSessionWorkspaceId(entry.sessionId);
   if (!workspaceId || !entry.paneId) return;
 
@@ -537,21 +470,9 @@ async function restoreScrollback(entry: CachedTerminal): Promise<void> {
         "\r\n\x1b[2m── session restored ──\x1b[0m\r\n\r\n",
       );
     }
-  } catch {
-    // Restore failed — fresh shell is still usable
-  }
+  } catch {}
 }
 
-/**
- * Get an existing cache entry or create + initialize a new one.
- *
- * On cold start (cache miss) this also restores disk scrollback and attaches
- * the PTY-output channel. On warm reuse, it returns the existing entry —
- * the caller just needs to attachToContainer.
- *
- * `isNew` lets the caller distinguish the two paths so it can show a status
- * overlay only on cold start.
- */
 export async function getOrCreateTerminal(
   sessionId: string,
   options: TerminalCreateOptions,
@@ -565,7 +486,6 @@ export async function getOrCreateTerminal(
   const entry = createCachedTerminal(sessionId, options);
   cache.set(sessionId, entry);
 
-  // Clear stale on-disk-cached bytes (we are about to attach live)
   uncacheTerminalScrollback(sessionId).catch(() => {});
 
   try {
@@ -573,8 +493,6 @@ export async function getOrCreateTerminal(
     if (entry.disposed) return { entry, isNew: true };
     await attachPtyChannel(entry);
   } catch (err) {
-    // Init failed partway — tear the half-formed entry down so the next
-    // mount retries cold-start instead of finding a stuck cache hit.
     if (cache.get(sessionId) === entry) {
       disposeTerminal(sessionId);
     }
@@ -583,11 +501,6 @@ export async function getOrCreateTerminal(
   return { entry, isNew: true };
 }
 
-/**
- * Reparent the cached wrapperEl into the live container and fit the terminal
- * to its new dimensions. No-ops if the container has zero dims (it hasn't
- * laid out yet) — the caller's ResizeObserver will fit once it does.
- */
 export function attachToContainer(
   sessionId: string,
   containerEl: HTMLElement,
@@ -611,12 +524,6 @@ export function attachToContainer(
   return entry;
 }
 
-/**
- * Reparent the wrapperEl back to the parking node and detach the PTY output
- * channel. xterm stays alive; Rust buffers output until the next attach.
- *
- * Idempotent — calling on an already-parked entry is a no-op.
- */
 export function detachFromContainer(sessionId: string): void {
   const entry = cache.get(sessionId);
   if (!entry || entry.disposed) return;
@@ -633,19 +540,10 @@ export function detachFromContainer(sessionId: string): void {
   }
 }
 
-/**
- * Dispose the cache entry. Call this when the session itself ends (close
- * button, workspace deletion, app shutdown) — NOT on component unmount.
- *
- * Caches the final scrollback to the Rust backstop so app-close-while-the-
- * pane-is-mid-dispose still gets persisted on disk.
- */
 export function disposeTerminal(sessionId: string): void {
   const entry = cache.get(sessionId);
   if (!entry) return;
 
-  // Best-effort persistence of final state. We're not awaiting this — the
-  // session is going away regardless and Rust accepts a fire-and-forget cache.
   const restoreEnabled =
     useSyncedSettingsStore.getState().settings.session_restore.enabled;
   if (restoreEnabled) {
@@ -658,8 +556,6 @@ export function disposeTerminal(sessionId: string): void {
   entry.disposed = true;
   cache.delete(sessionId);
   detachPtyChannel(entry);
-  // Drop any chunks still queued for the throttled write pump — the
-  // pump's loop guard re-checks `disposed` between iterations and exits.
   entry.writeQueue.length = 0;
   entry.writeQueueBytes = 0;
 
@@ -683,12 +579,6 @@ export function disposeTerminal(sessionId: string): void {
   }
 }
 
-/**
- * Apply a fresh theme to every cached terminal. Called by the app-level
- * theme observer so unmounted-but-cached panes still pick up theme changes
- * — without this, switching theme while a pane is parked would leave it
- * stuck on the old palette until the user changed theme a second time.
- */
 export function applyThemeToAllTerminals(theme: ITheme): void {
   for (const entry of cache.values()) {
     if (entry.disposed) continue;
@@ -700,17 +590,14 @@ export function applyThemeToAllTerminals(theme: ITheme): void {
   }
 }
 
-/** Test/debug helper: peek at the cache without leaking the Map. */
 export function hasCachedTerminal(sessionId: string): boolean {
   return cache.has(sessionId);
 }
 
-/** Test/debug helper: read cache entry for identity assertions. */
 export function peekCachedTerminal(sessionId: string): CachedTerminal | null {
   return cache.get(sessionId) ?? null;
 }
 
-/** Test-only helper: count of live cache entries. */
 export function _cacheSize(): number {
   return cache.size;
 }

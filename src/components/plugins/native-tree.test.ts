@@ -38,7 +38,6 @@ describe("buildPluginTreeLayout", () => {
       { id: "n1", kind: "thread", threadId: "t-a", parentId: "g" },
     ]);
     expect(sections[0]).toMatchObject({ key: "tree:g", heading: { kind: "group", title: "Shipping" }, count: 3 });
-    // The child workspace follows its placed parent.
     expect(sections[0]!.rows.map((row) => [row.key, row.children.map((child) => child.key)])).toEqual([
       ["ws-b", ["ws-b-child"]],
       ["ws-a", []],

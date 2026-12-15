@@ -32,13 +32,6 @@ function DialogClose({
   return <DialogPrimitive.Close data-slot="dialog-close" {...props} />
 }
 
-/**
- * How a dialog enters and leaves. `default` zooms in over a blurred backdrop:
- * right for dialogs that interrupt to ask something. `quick` is for overlays
- * summoned from the keyboard many times a day (the command palette, the
- * search overlays): a 100ms opacity fade over a plain dim, no movement and
- * no blur to composite, so the panel is there by the time the user types.
- */
 type DialogMotion = "default" | "quick"
 
 const OVERLAY_MOTION: Record<DialogMotion, string> = {

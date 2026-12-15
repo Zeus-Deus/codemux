@@ -54,15 +54,6 @@ import { launchAgentChatPane } from "@/lib/agent-chat/launch-pane";
 import type { TerminalPreset, WorkspaceSnapshot } from "@/tauri/types";
 import { describeError } from "@/lib/describe-error";
 
-/**
- * Hover-revealed pin toggle rendered inside a GUI/CLI preset row in the
- * launcher. Opts a preset id into `useTitlebarPinsStore` — the separate,
- * user-controlled set that drives `PinnedPresetTiles` in title-bar.tsx
- * (default empty; unrelated to `preset.pinned`, which only affects the
- * legacy PresetBar). Must never launch the row: every pointer handler
- * stops propagation so cmdk's `CommandItem` never sees the click and
- * fires `onSelect`.
- */
 function TitlebarPinToggle({
   presetId,
   destination,
@@ -77,11 +68,6 @@ function TitlebarPinToggle({
   };
 
   return (
-    // The trailing slot is `relative` so an unpinned toggle can sit on top of
-    // the destination label instead of next to it: the design swaps the two on
-    // hover, but the toggle must keep its box (hiding it with `display: none`
-    // drops it out of the tab order and the accessibility tree), so it fades
-    // in over the label rather than pushing it around.
     <div className="relative ml-auto flex shrink-0 items-center">
       {!pinned && (
         <span
@@ -112,8 +98,6 @@ function TitlebarPinToggle({
       >
         {pinned ? (
           <>
-            {/* Hovering a pinned row swaps in `PinOff` so the click target
-                reads as "unpin", matching the aria-label/title. */}
             <Pin
               data-testid={`launcher-pin-icon-${presetId}`}
               className="size-3 group-hover/command-item:hidden group-data-selected/command-item:hidden"
@@ -134,7 +118,6 @@ function TitlebarPinToggle({
   );
 }
 
-/** Legacy `preset.pinned` marker (the PresetBar flag, not the title-bar pins). */
 function PresetPinnedBadge({ presetId }: { presetId: string }) {
   return (
     <span
@@ -146,9 +129,6 @@ function PresetPinnedBadge({ presetId }: { presetId: string }) {
   );
 }
 
-/** Icon + name for a CLI preset row. A preset whose agent binary is not on
- *  PATH stays selectable (picking it explains why it cannot launch) but is
- *  dimmed so the installed agents read first. */
 function CliPresetLabel({
   preset,
   installed,
@@ -193,11 +173,6 @@ function LauncherDestination({
   );
 }
 
-/**
- * Scroll shell from design 1a. Unlike the shared CommandList default, the
- * launcher advertises overflow with a thin draggable scrollbar and edge fades,
- * and keeps the "Manage presets…" row parked on the bottom edge.
- */
 function LauncherCommandList({
   children,
   testId,
@@ -222,12 +197,6 @@ function LauncherCommandList({
         className="thin-scrollbar max-h-[min(28rem,calc(var(--radix-popover-content-available-height,20rem)-3rem))] scroll-pt-5 scroll-pb-16"
       >
         {children}
-        {/* The footer stays INSIDE the list: cmdk only treats items inside
-            the list sizer as navigable, and only they can be referenced by
-            the listbox's aria-activedescendant. `sticky` gives it the fixed
-            look without moving it out of the list. When cmdk filters the
-            footer away this wrapper collapses to zero height, which drops
-            the bottom fade back onto the list's own bottom edge. */}
         <div className="sticky bottom-0 z-20">
           <ScrollEdgeFade
             edge="bottom"
@@ -270,11 +239,6 @@ interface AgentLauncherProps {
   mobile?: boolean;
 }
 
-/**
- * Open the launcher when the `openLauncher` keybind fires. Only requests made
- * after mount count, so switching workspaces (which remounts the launcher)
- * never reopens it for an old press.
- */
 function useLauncherOpenRequest(open: () => void, enabled: boolean) {
   const request = useUIStore((s) => s.launcherOpenRequest);
   const handled = useRef(request);
@@ -285,23 +249,11 @@ function useLauncherOpenRequest(open: () => void, enabled: boolean) {
   }, [request, enabled, open]);
 }
 
-/**
- * The `+` launcher popover in GUI chrome. Replaces the always-present
- * preset strip: every agent still launches from here (GUI chat presets +
- * CLI agents), plus Terminal / Browser panes and a "Manage presets"
- * shortcut. Preset data comes from the live preset store snapshot.
- */
 export function AgentLauncher({ workspace, mobile = false }: AgentLauncherProps) {
   const [open, setOpen] = useState(false);
   const skipFocusReturn = useRef(false);
   const launcher = useRef<HTMLDivElement>(null);
   const presetStore = usePresetStore();
-  // Track whether Shift was held when a CLI row was chosen so keyboard
-  // and mouse both reach the split path (cmdk's onSelect drops the event).
-  // Kept in sync from the live pointer/key event right before onSelect and
-  // reset whenever the popover toggles, so an aborted mousedown (press then
-  // release off the row, no select) can't leak a stale `true` into a later
-  // keyboard selection.
   const shiftHeld = useRef(false);
   const installed = usePresetAvailability(open && !mobile);
 
@@ -309,23 +261,17 @@ export function AgentLauncher({ workspace, mobile = false }: AgentLauncherProps)
     shiftHeld.current = false;
     setOpen(next);
   };
-  // The mobile sheet's copy has no keyboard to answer to.
   useLauncherOpenRequest(() => handleOpenChange(true), !mobile);
 
   const workspaceId = workspace.workspace_id;
 
   const presets = presetStore?.presets ?? [];
-  // GUI section — native chat presets (spawn an agent_chat pane).
   const chatPresets = presets.filter((p) => p.kind === "chat_agent");
-  // CLI section — pinned first, then unpinned, matching the preset bar's
-  // left-to-right priority.
   const cliPresets = presets
     .filter((p) => p.kind === "cli")
     .sort((a, b) => Number(b.pinned) - Number(a.pinned));
 
   const launchChat = () => {
-    // Radix keeps the search input mounted through the exit animation.
-    // Release the caret now so the new chat can take the first keystroke.
     skipFocusReturn.current = true;
     const focused = document.activeElement;
     if (focused instanceof HTMLElement && launcher.current?.contains(focused)) focused.blur();
@@ -409,7 +355,6 @@ export function AgentLauncher({ workspace, mobile = false }: AgentLauncherProps)
           if (open) skipFocusReturn.current = false;
         }}
         onCloseAutoFocus={(event) => {
-          // Pointer picks must not refocus the launcher and open its tooltip.
           if (skipFocusReturn.current) event.preventDefault();
           skipFocusReturn.current = false;
         }}
@@ -417,11 +362,6 @@ export function AgentLauncher({ workspace, mobile = false }: AgentLauncherProps)
         <Command label="Search agents and tools">
           <CommandInput
             placeholder="Launch an agent…"
-            // cmdk fires onSelect without the DOM event, so mirror the live
-            // Shift state here: on Enter this handler runs (bubble target)
-            // before cmdk's root keydown triggers onSelect, and it clears any
-            // Shift left over from an aborted mousedown so a keyboard select
-            // never inherits it.
             onKeyDown={(e) => {
               shiftHeld.current = e.shiftKey;
             }}
@@ -555,7 +495,6 @@ export function DraftAgentLauncher({ draft }: DraftAgentLauncherProps) {
     draft.target.kind !== "home" && !draft.promoting,
   );
 
-  // Same gate as the legacy draft PresetBar (`isHomeDraft return null`).
   if (draft.target.kind === "home") return null;
   const onDevice = draftHostId(draft) !== null;
 

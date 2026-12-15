@@ -23,8 +23,6 @@ vi.mock("@/stores/chat-draft-store", () => {
   };
 });
 vi.mock("@/components/layout/workspace-main", () => ({
-  // An uncontrolled input makes an accidental remount observable: its value
-  // belongs to this mounted conversation, not to a mocked persistent store.
   WorkspaceMain: () => <textarea aria-label="Conversation draft" />,
 }));
 vi.mock("./mobile-session-sheet", () => ({

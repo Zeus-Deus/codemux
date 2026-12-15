@@ -68,7 +68,6 @@ describe("AboutSection", () => {
     render(<AboutSection />);
     expect(await screen.findByText(/Codemux v0\.23\.1/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Release notes/ }));
-    // Vitest runs with DEV set, where the notes link is the release list.
     expect(openUrl).toHaveBeenCalledWith("https://github.com/Zeus-Deus/codemux/releases");
     fireEvent.click(screen.getByRole("button", { name: "Show log file" }));
     await waitFor(() =>

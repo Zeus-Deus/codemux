@@ -42,9 +42,6 @@
 
 import { isLinuxWebKitGtk } from "@/lib/webkit";
 
-// `isLinuxWebKitGtk` moved to `@/lib/webkit` (shared with the chat transcript
-// fade gate, issue #129). Re-exported here so existing importers/tests that
-// pull it from this module keep working.
 export { isLinuxWebKitGtk };
 
 /**
@@ -80,7 +77,6 @@ export type WebglProbeResult =
       renderer: string | null;
     };
 
-/** Minimal slice of WebGL2RenderingContext the probe touches (injectable in tests). */
 export interface ProbeGlContext {
   getExtension(name: string): { UNMASKED_RENDERER_WEBGL?: number; loseContext?: () => void } | null;
   getParameter(pname: number): unknown;
@@ -92,7 +88,6 @@ export type ProbeContextFactory = () => ProbeGlContext | null;
 function defaultContextFactory(): ProbeGlContext | null {
   if (typeof document === "undefined") return null;
   const canvas = document.createElement("canvas");
-  // Match the addon's requirement: it renders with WebGL2 specifically.
   return canvas.getContext("webgl2") as ProbeGlContext | null;
 }
 
@@ -101,15 +96,10 @@ function readRendererOverride(): "webgl" | "dom" | null {
     const value = globalThis.localStorage?.getItem(RENDERER_OVERRIDE_STORAGE_KEY);
     return value === "webgl" || value === "dom" ? value : null;
   } catch {
-    return null; // storage unavailable (private mode, sandbox) — no override
+    return null;
   }
 }
 
-/**
- * Probe the WebGL2 stack and decide whether xterm's WebGL addon should load.
- * Pure given the injected inputs; see `shouldLoadWebglAddon` for the cached
- * production entry point.
- */
 export function probeWebglRenderer(
   createContext: ProbeContextFactory = defaultContextFactory,
   userAgent: string = typeof navigator !== "undefined" ? navigator.userAgent : "",
@@ -139,13 +129,9 @@ export function probeWebglRenderer(
   } catch {
     renderer = null;
   } finally {
-    // Release the throwaway context's GPU/driver resources promptly instead
-    // of waiting for canvas GC.
     try {
       gl.getExtension("WEBGL_lose_context")?.loseContext?.();
-    } catch {
-      // Best-effort cleanup only.
-    }
+    } catch {}
   }
 
   if (override === "webgl") {
@@ -175,20 +161,10 @@ const DECLINE_REASON_DETAIL: Record<
   override: () => `localStorage["${RENDERER_OVERRIDE_STORAGE_KEY}"] override`,
 };
 
-/**
- * The verdict from this session's probe, or `null` when nothing has asked for
- * one yet (no terminal pane has mounted). Read-only on purpose: diagnostics
- * report what the app decided, they do not create a throwaway GL context to
- * find out.
- */
 export function getCachedWebglProbe(): WebglProbeResult | null {
   return cachedResult;
 }
 
-/**
- * Cached production entry point: decide once per app session and log the
- * verdict once so a lag report can be matched to the renderer in use.
- */
 export function shouldLoadWebglAddon(): WebglProbeResult {
   if (cachedResult) return cachedResult;
   cachedResult = probeWebglRenderer();
@@ -208,7 +184,6 @@ export function shouldLoadWebglAddon(): WebglProbeResult {
   return cachedResult;
 }
 
-/** Test hook: clear the module-level probe cache. */
 export function resetWebglProbeCacheForTests(): void {
   cachedResult = null;
 }

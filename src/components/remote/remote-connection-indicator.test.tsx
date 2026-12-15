@@ -44,9 +44,7 @@ describe("RemoteConnectionChip", () => {
     renderChip();
     const chip = screen.getByTestId("remote-connection-chip");
     expect(chip).toHaveTextContent("Remote");
-    // Steady state is quiet: it must not scream "polite" live-region updates.
     expect(chip).toHaveAttribute("aria-live", "off");
-    // Not a floating pill: the host lives in the accessible label + tooltip.
     expect(chip).toHaveAttribute(
       "aria-label",
       "Remote — connected to 127.0.0.1:4379",
@@ -84,7 +82,6 @@ describe("RemoteConnectionBanner", () => {
     expect(banner).toHaveTextContent("Reconnecting to 127.0.0.1:4379…");
     expect(banner).toHaveAttribute("data-state", "reconnecting");
     expect(banner).toHaveAttribute("aria-live", "polite");
-    // Loud = centered fixed overlay, never the old bottom-left anchor.
     expect(banner.className).toContain("fixed");
     expect(banner.className).toContain("-translate-x-1/2");
     expect(

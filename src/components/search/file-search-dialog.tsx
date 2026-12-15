@@ -26,9 +26,7 @@ import {
   staleListClass,
 } from "./search-dialog-parts";
 
-/** Results asked of the backend per query. Hitting it means there may be more. */
 export const FILE_SEARCH_LIMIT = 20;
-/** Per-section cap for the empty-query suggestions. */
 const SUGGESTION_LIMIT = 8;
 
 type SuggestionSection = "open" | "changed";
@@ -48,7 +46,6 @@ function activeWorkspace() {
   return state.appState?.workspaces.find((w) => w.workspace_id === activeId);
 }
 
-/** Files already open in the active workspace's editor tabs. */
 function openEditorPaths(cwd: string): string[] {
   const ws = activeWorkspace();
   if (!ws) return [];
@@ -64,10 +61,6 @@ function openEditorPaths(cwd: string): string[] {
 export function FileSearchDialog() {
   const open = useUIStore((s) => s.showFileSearch);
   const setOpen = useUIStore((s) => s.setShowFileSearch);
-  // Subscribe only to cwd (a primitive string) instead of the whole
-  // workspace object. The dialog used to re-render on every backend
-  // tick because the workspace ref churns; now it only re-renders when
-  // cwd actually changes (i.e. workspace switch).
   const cwd = useActiveWorkspaceCwd() ?? "";
 
   const [query, setQuery] = useState("");
@@ -78,7 +71,6 @@ export function FileSearchDialog() {
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  // Bumped per query so a slow response can't overwrite a newer one.
   const requestRef = useRef(0);
 
   // The shell keeps this dialog mounted after its first open so Radix can
@@ -99,7 +91,6 @@ export function FileSearchDialog() {
     if (open) setTimeout(() => inputRef.current?.focus(), 0);
   }, [open]);
 
-  // Offer the files the user most likely wants before they type anything.
   useEffect(() => {
     if (!open) return;
     const opened = openEditorPaths(cwd);
@@ -109,8 +100,6 @@ export function FileSearchDialog() {
     getGitStatus(cwd)
       .then((files) => {
         if (cancelled || !Array.isArray(files)) return;
-        // Git collapses a brand-new folder into one untracked "dir/" entry,
-        // which the editor can't open, so only real file paths are offered.
         const changed = files
           .filter(
             (f) => f.status !== "deleted" && !f.path.endsWith("/") && !opened.includes(f.path),
@@ -125,10 +114,8 @@ export function FileSearchDialog() {
     };
   }, [open, cwd]);
 
-  // Debounced search
   useEffect(() => {
     const request = ++requestRef.current;
-    // Closing keeps the last results so the list fades out intact.
     if (!open) return;
     if (!cwd || !query.trim()) {
       setResults([]);
@@ -161,17 +148,10 @@ export function FileSearchDialog() {
 
   const openFile = useCallback(
     async (filePath: string) => {
-      // Pull the live workspace at click time via getState so the
-      // dialog doesn't subscribe to the workspace ref (which churns on
-      // every backend tick). On user click, latency from a single
-      // getState read is irrelevant.
       const ws = activeWorkspace();
       if (!ws) return;
       try {
         const fullPath = filePath.startsWith("/") ? filePath : `${cwd}/${filePath}`;
-        // "Open file…" from the right panel's `+` menu targets the deck:
-        // the pick becomes a closable doc pane there instead of yanking
-        // the user to a main-area editor tab.
         if (useUIStore.getState().fileSearchTarget === "right-panel") {
           openRightPanelDoc(ws.workspace_id, fullPath);
         } else {
@@ -198,7 +178,6 @@ export function FileSearchDialog() {
     }
   };
 
-  // Scroll selected item into view
   useEffect(() => {
     const item = listRef.current?.querySelector<HTMLElement>(
       `[data-item-index="${selectedIndex}"]`,
@@ -210,16 +189,6 @@ export function FileSearchDialog() {
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      {/* `DIALOG_CRISP_POSITION`: this dialog is nothing but text, and the
-       *  default translate-based centering was rasterizing it on a half
-       *  pixel — see the constant for the mechanism.
-       *
-       *  No `×`: this app's overlays close on Escape or a backdrop click and
-       *  pass `showCloseButton={false}` — the palette, clone, new-workspace,
-       *  confirm-push, archive and settings dialogs all do. This one never
-       *  opted out, so it inherited the shared absolutely-positioned button,
-       *  which landed on the search input's top-right corner because the
-       *  content here is `p-0` rather than the `p-4` that button assumes. */}
       <DialogContent
         className={cn(DIALOG_CRISP_POSITION, "gap-0 overflow-hidden p-0")}
         showCloseButton={false}
@@ -283,9 +252,6 @@ export function FileSearchDialog() {
                     />
                   </span>
                   {dirPath && (
-                    // RTL clips the start of a deep path, so the folder the
-                    // file actually sits in stays visible; <bdi> keeps the
-                    // path itself reading left to right.
                     <span
                       dir="rtl"
                       className="min-w-0 flex-1 truncate text-left text-label text-subtle-foreground"

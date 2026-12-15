@@ -32,7 +32,6 @@ import { HermesProviderDetail } from "./hermes-setting";
 import { CustomAcpDetail } from "./custom-acp-settings";
 import { ProviderAccountsSettings } from "./provider-accounts-settings";
 
-/** The CLIs Codemux drives directly, in list order. */
 const BUILT_IN: readonly { id: AgentChatProviderKind; name: string }[] = [
   { id: "claude", name: "Claude" },
   { id: "codex", name: "Codex" },
@@ -43,9 +42,6 @@ const BUILT_IN: readonly { id: AgentChatProviderKind; name: string }[] = [
 ];
 const PROBED: readonly AgentChatProviderKind[] = BUILT_IN.map((p) => p.id);
 
-/** Turn a provider on or off. Untouched new-chat drafts sitting on a
- *  provider that was just turned off move to the next default, so an open
- *  empty composer cannot start a chat on it. */
 function toggleProvider(id: AgentChatProviderKind, on: boolean) {
   if (!setProviderEnabled(id, on)) return;
   if (!on) useChatDraftStore.getState().applyNewChatDefaults(new Set([id]));
@@ -54,8 +50,6 @@ function toggleProvider(id: AgentChatProviderKind, on: boolean) {
 const LAST_PROVIDER_HINT =
   "New chats need at least one of Claude, Codex, OpenCode, Cursor, Grok or Antigravity.";
 
-/** Selection: a built-in provider, Hermes, a saved custom agent, or the
- *  editor for a new one. */
 type Selected =
   | { kind: "builtin"; id: AgentChatProviderKind }
   | { kind: "hermes" }
@@ -76,10 +70,6 @@ function healthStatus(report: ProviderHealthReport | null | undefined, pending: 
   return { tone: "error", label: "Not working" };
 }
 
-/**
- * Settings → Providers: every agent Codemux can run, one row each, with the
- * selected provider's accounts and setup on the right.
- */
 export function ProvidersSection() {
   const remote = isRemoteClient();
   const disabled = useDisabledProviders();
@@ -91,10 +81,6 @@ export function ProvidersSection() {
   const catalogs = useCustomAcp((s) => s.catalogs);
   const acpWarning = useCustomAcpEvents();
   const [selected, setSelected] = useState<Selected>({ kind: "builtin", id: "claude" });
-  // A custom agent whose editor is open: its list switch stays inert so a
-  // flag-only save cannot replace the definition being edited. Writes in
-  // flight are locked per agent in `useAcpMutationLock`, independent of
-  // which panel is mounted.
   const [editingAgent, setEditingAgent] = useState<string | null>(null);
   const mutatingAgents = useAcpMutationLock((s) => s.pending);
   const selectedAgentId = selected.kind === "acp" ? selected.id : null;
@@ -112,7 +98,6 @@ export function ProvidersSection() {
     void useChatGptStore.getState().bootstrap();
   }, []);
 
-  // A deleted custom agent cannot stay selected.
   useEffect(() => {
     if (selected.kind === "acp" && agents && !agents.some((a) => a.id === selected.id)) {
       setSelected({ kind: "builtin", id: "claude" });
@@ -254,7 +239,6 @@ export function ProvidersSection() {
   );
 }
 
-/** Flip a custom agent's own enabled flag, retaining every saved value. */
 async function setCustomAgentEnabled(agent: AcpAgent, enabled: boolean) {
   await runAcpMutation(agent.id, async () => {
     await acpSaveAgent({
@@ -289,7 +273,6 @@ function ProviderListRow({
   enabled: boolean;
   onEnabledChange: (enabled: boolean) => void;
   switchDisabled?: boolean;
-  /** Why the provider cannot be turned off right now. */
   lockedReason?: string;
 }) {
   return (
@@ -343,7 +326,6 @@ function BuiltInDetail({
   const [checking, setChecking] = useState(false);
   const showChecking = useDelayedPending(checking);
   const ready = enabled && report?.installed;
-  // Opening a provider's page is the intent that lets its catalog load.
   useEffect(() => {
     if (ready) void refreshProviderCapabilitiesForIntent(id);
   }, [id, ready]);
@@ -418,8 +400,6 @@ function BuiltInDetail({
   );
 }
 
-/** Codex's ChatGPT plan sign-ins: every saved account, which one is in use,
- *  and switching or adding another. */
 function ChatGptAccounts() {
   const status = useChatGptStore((s) => s.status);
   const busy = useChatGptStore((s) => s.busy);
@@ -430,8 +410,6 @@ function ChatGptAccounts() {
   const pending = status?.phase === "pending";
   const connected = status?.phase === "connected";
   const profiles = status?.profiles ?? [];
-  // The connection is the authority: a connected account the saved list
-  // does not (yet) include still shows, with its email.
   const saved =
     connected && !profiles.some((p) => p.id === status.activeProfileId)
       ? [{ id: status.activeProfileId ?? "active", label: "ChatGPT plan", email: status.email, connected: true }, ...profiles]

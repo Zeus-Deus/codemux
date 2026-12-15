@@ -15,17 +15,11 @@ const IMAGE_EXTS = new Set([
   "ico",
 ]);
 
-/** Image attachments get a thumbnail; everything else a typed glyph. */
 function isImagePath(path: string): boolean {
   const ext = path.split(".").pop()?.toLowerCase() ?? "";
   return IMAGE_EXTS.has(ext);
 }
 
-/** Pasted clipboard images land in a dedicated temp dir
- *  (`codemux-clipboard-images/paste-<uuid>.<ext>`). Surfacing the raw
- *  UUID is noise — show a friendly label and keep the real path in the
- *  hover title. The dir marker is the reliable signal (cross-platform,
- *  not fooled by a user file that happens to start with `paste-`). */
 function attachmentLabel(path: string, isImage: boolean): string {
   const name = basename(path);
   if (isImage && path.includes("codemux-clipboard-images")) {
@@ -35,16 +29,10 @@ function attachmentLabel(path: string, isImage: boolean): string {
 }
 
 interface Props {
-  /** Absolute filesystem path of the attached file. */
   path: string;
   onRemove: () => void;
 }
 
-/** Chip for a staged file/image attachment in the new-workspace composer.
- *  Images render a real thumbnail (via the Tauri asset protocol); other
- *  files fall back to a typed glyph. Mirrors the footer pill vocabulary
- *  (bordered, muted) so the attachment strip reads as a sibling of the
- *  agent/model pills below it. */
 export function WorkspaceAttachmentChip({ path, onRemove }: Props) {
   const [thumbErrored, setThumbErrored] = useState(false);
   const isImage = isImagePath(path);

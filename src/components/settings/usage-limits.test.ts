@@ -39,7 +39,6 @@ describe("limit windows", () => {
   });
 
   it("measures elapsed time from the kind's length when none is reported", () => {
-    // 150 of 300 minutes left → half elapsed.
     expect(elapsedShare(w({}), NOW)).toBeCloseTo(0.5);
     expect(elapsedShare(w({ window_mins: 600 }), NOW)).toBeCloseTo(0.75);
     expect(elapsedShare(w({ kind: "overage" }), NOW)).toBeNull();

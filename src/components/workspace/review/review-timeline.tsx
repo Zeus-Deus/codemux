@@ -25,20 +25,6 @@ import {
   tzMetaNum,
 } from "./review-ui";
 
-/**
- * The Timeline rail.
- *
- * The one screen here a host cannot render: agent runs sit in the
- * history next to the review comments that prompted them, on an ember
- * rail segment that says at a glance which entries are yours and local.
- *
- * Every entry has the same skeleton — a 17px gutter holding a dot and the
- * connecting line, then the content column — so an entry type this build
- * has never seen (`other`) still lands on the rail at the right place
- * rather than breaking it.
- */
-
-/** Dot colours, one per meaning rather than one per event. */
 type DotTone = "neutral" | "strong" | "warn" | "bad" | "green" | "ember" | "violet";
 
 function Dot({ tone, spinning }: { tone: DotTone; spinning?: boolean }) {
@@ -79,8 +65,6 @@ function Row({
 }: {
   tone: DotTone;
   spinning?: boolean;
-  /** The rail stops at the last entry — a line running into empty space
-   *  reads as "still loading". */
   last: boolean;
   emberRail?: boolean;
   children: React.ReactNode;
@@ -90,11 +74,6 @@ function Row({
     <div className="flex gap-2.5" data-testid={testId}>
       <div className="flex w-4.5 flex-none flex-col items-center">
         <Dot tone={tone} spinning={spinning} />
-        {/* The rail is what makes these one history rather than a stack
-            of unrelated cards, so it is drawn at the border's own weight
-            — at 40% it washed out and the entries read as floating. It
-            stops at the last entry: a line running into empty space
-            reads as "still loading". */}
         {!last && (
           <span
             aria-hidden
@@ -126,12 +105,9 @@ const Meta = ({ children }: { children: React.ReactNode }) => (
   <span className={cn("text-muted-foreground", tzMeta)}>{children}</span>
 );
 
-/** A review comment, quoted the way the thread list quotes it. */
 function QuotedCard({ anchor, body }: { anchor?: string | null; body: string }) {
   if (!anchor && !body) return null;
   return (
-    // Capped: on the full-width page a quote stretched to 1,400px, and
-    // a line of prose that long stops being readable as a quote.
     <div className="flex max-w-[760px] flex-col gap-1 rounded-md bg-popover px-3 py-2">
       {anchor && (
         <span className={cn("font-mono text-muted-foreground", tzEyebrow)}>{anchor}</span>
@@ -145,7 +121,6 @@ function QuotedCard({ anchor, body }: { anchor?: string | null; body: string }) 
   );
 }
 
-/** How a verdict reads as a verb, and which dot it earns. */
 function verdictWording(verdict: string): { verb: string; tone: DotTone } {
   switch (verdict.toUpperCase()) {
     case "APPROVED":
@@ -159,7 +134,6 @@ function verdictWording(verdict: string): { verb: string; tone: DotTone } {
   }
 }
 
-/** What older agent run records report having done. */
 function runVerb(kind: AgentRunRecord["kind"]): string {
   if (kind === "review-thread") return "addressed this thread";
   if (kind === "failing-check") return "fixed a failing check";
@@ -173,8 +147,6 @@ function HostEntry({
 }: {
   event: PrTimelineEvent;
   last: boolean;
-  /** Only the newest push says it — checks run against the latest head,
-   *  so claiming it on an older push would be false. */
   showChecksReran: boolean;
 }) {
   const age = relativeAge(event.created_at);
@@ -294,8 +266,6 @@ function HostEntry({
         </Row>
       );
 
-    // An event this build has never seen. One line, its own label, never
-    // dropped — a history with silent holes is worse than a plain row.
     case "other":
       return (
         <Row tone="neutral" last={last} testId="timeline-entry-other">
@@ -348,7 +318,6 @@ function AgentEntry({
           </span>
         )}
         <div className="flex items-center gap-1.5">
-          {/* Omitted rather than guessed — see `AgentRunRecord`. */}
           {stats && (
             <span className={cn("font-mono text-muted-foreground", tzEyebrow)}>{stats}</span>
           )}
@@ -389,13 +358,6 @@ function ChecksEntry({ checks }: { checks: ChecksSummary }) {
   );
 }
 
-/**
- * Everything ▾ / Host only.
- *
- * "Host only" is not a de-emphasis of the agent runs — it removes them,
- * because the question it answers is "what would a teammate reading this
- * pull request on the web see?", and the honest answer is: not those.
- */
 export function TimelineFilterPicker({
   value,
   onChange,
@@ -430,17 +392,13 @@ export function TimelineFilterPicker({
 
 export interface ReviewTimelineProps {
   entries: TimelineEntry[];
-  /** Never loaded once. Only this earns a skeleton (binding rule 2). */
   loading: boolean;
-  /** Age of the newest good history when the poll is failing — the rail
-   *  keeps rendering and says how old it is. */
   staleAgeMs: number | null;
 }
 
 export function ReviewTimeline({ entries, loading, staleAgeMs }: ReviewTimelineProps) {
   const [opening, setOpening] = useState<string | null>(null);
 
-  /** The newest push, so only it claims that checks re-ran. */
   const newestPushId = useMemo(() => {
     for (let i = entries.length - 1; i >= 0; i--) {
       const entry = entries[i];
@@ -456,10 +414,6 @@ export function ReviewTimeline({ entries, loading, staleAgeMs }: ReviewTimelineP
 
   const hasChecksRow = entries.some((e) => e.type === "checks");
 
-  /**
-   * The ship-2 route, run backwards: the workspace the thread landed in,
-   * then the tab it landed in when one was recorded.
-   */
   const openThread = async (run: AgentRunRecord) => {
     if (opening) return;
     setOpening(run.id);
@@ -467,8 +421,6 @@ export function ReviewTimeline({ entries, loading, staleAgeMs }: ReviewTimelineP
       await activateWorkspaceInteraction(run.workspaceId);
       if (run.threadTabId) await activateTab(run.workspaceId, run.threadTabId);
     } catch (err) {
-      // The workspace may have been closed since the run — say so rather
-      // than failing silently on a button that looks like it worked.
       const target = run.threadTabId
         ? run.promptNotSent ? "terminal" : "thread"
         : "workspace";
@@ -514,8 +466,6 @@ export function ReviewTimeline({ entries, loading, staleAgeMs }: ReviewTimelineP
             key={entry.id}
             event={entry.event}
             last={last}
-            // A push only claims "checks re-ran" when there are checks to
-            // have re-run and it is the head they ran against.
             showChecksReran={hasChecksRow && entry.id === newestPushId}
           />
         );

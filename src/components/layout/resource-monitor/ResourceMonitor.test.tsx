@@ -5,8 +5,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { ResourceMetricsSnapshot } from "@/tauri/types";
 
-// ── Mocks ──
-
 let showResourceMonitor = true;
 
 vi.mock("@/stores/synced-settings-store", () => ({
@@ -35,8 +33,6 @@ vi.mock("@/lib/toast", () => ({
 }));
 
 import { ResourceMonitor, resetLowDiskNoticesForTests } from "./ResourceMonitor";
-
-// ── Fixtures ──
 
 function makeSnapshot(): ResourceMetricsSnapshot {
   return {
@@ -103,8 +99,6 @@ function renderMonitor(variant?: "ghost" | "outline" | "toolbar") {
   );
 }
 
-// ── Tests ──
-
 describe("ResourceMonitor", () => {
   beforeEach(() => {
     resetLowDiskNoticesForTests();
@@ -138,9 +132,6 @@ describe("ResourceMonitor", () => {
     renderMonitor(variant);
     const trigger = screen.getByRole("button", { name: "Resource monitor" });
     expect(trigger).toHaveAttribute("data-variant", expected);
-    // Regression: `size="icon-sm"` sets no `[&_svg]` size override, so
-    // dropping the explicit class silently promoted the icon to the button
-    // base's `size-4` — in the legacy title bar as well as the GUI one.
     expect(trigger.querySelector("svg")).toHaveClass("size-3.5");
   });
 
@@ -149,13 +140,10 @@ describe("ResourceMonitor", () => {
     fireEvent.click(screen.getByRole("button", { name: "Resource monitor" }));
 
     expect(await screen.findByText("Resources")).toBeInTheDocument();
-    // App + workspace breakdown appears once the async query resolves.
     expect(await screen.findByText("Codemux App")).toBeInTheDocument();
-    // Project group, workspace, and session rows from the snapshot.
     expect(screen.getByText("codemux")).toBeInTheDocument();
     expect(screen.getByText("feature-branch")).toBeInTheDocument();
 
-    // Room on the disk: no warning anywhere.
     const row = screen.getByTestId("resource-disk-app_data");
     expect(row).toHaveTextContent("Codemux data disk");
     expect(row).toHaveTextContent("200.00 GB free of 500.00 GB");
@@ -172,8 +160,6 @@ describe("ResourceMonitor", () => {
       {
         role: "app_data",
         total_bytes: 500 * 1024 * 1024 * 1024,
-        // Below 1 GB: critical. The notifier's de-duplication is covered by
-        // low-disk.test; this file only checks the toast fires.
         available_bytes: 512 * 1024 * 1024,
       },
     ];

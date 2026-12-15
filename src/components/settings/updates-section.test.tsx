@@ -70,8 +70,6 @@ afterEach(cleanup);
 describe("UpdatesSection", () => {
   it("counts every updatable item, names the skipped ones, and reports a partial failure", async () => {
     render(<UpdatesSection />);
-    // Claude here, buildbox's outdated helper and its Codex. Cursor is the
-    // system package's job, so it is skipped rather than counted.
     const button = await screen.findByRole("button", { name: "Update all (3)" });
     expect(screen.getByText(/Omarchy system package/)).toBeInTheDocument();
 

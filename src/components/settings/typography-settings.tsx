@@ -100,9 +100,6 @@ export function TypographySettings() {
     }).catch(console.error);
   };
 
-  // A pre-migration blob has no code size of its own and borrows the terminal
-  // size. Materialize it the moment the two surfaces are presented as
-  // independent, otherwise editing the terminal size drags code along.
   const codeSizeIsBorrowed = appearance.code_font_size == null;
 
   const updateMode = (mode: TypographyMode) => {
@@ -114,8 +111,6 @@ export function TypographySettings() {
   };
 
   const updateDeveloperSize = (size: number) => {
-    // The linked view presents one developer size, so persist code + terminal
-    // atomically. Advanced values then start from exactly what users saw.
     updateAppearance({ code_font_size: size, terminal_font_size: size });
   };
 
@@ -135,9 +130,6 @@ export function TypographySettings() {
     updateAppearance({ shell_font: null, terminal_font_family: family });
   };
 
-  // The pickers show what actually renders, so they read the resolved
-  // preference rather than the raw field: a migrated blob keeps its choice in
-  // `shell_font` until the first write here clears it.
   const storedConversationFamily = normalizeFontFamily(appearance.conversation_font_family);
   const storedTerminalFamily = normalizeFontFamily(
     appearance.terminal_font_family ?? appearance.shell_font,
@@ -641,11 +633,6 @@ function PreviewCodeLine({
   );
 }
 
-/**
- * The real terminal paints `--background`; the preview only dips a touch
- * below the page so it reads as a pane. A 16% black mix is right on a dark
- * canvas but lands as a grey slab on white, so light dips 4%.
- */
 function TerminalPreview({ family, size }: { family: string; size: number }) {
   return (
     <PreviewFrame>

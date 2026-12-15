@@ -90,8 +90,6 @@ import { usePluginKnownProjects } from "@/components/plugins/known-projects";
 import { pluginTreeRowKeys } from "@/components/plugins/native-tree";
 import { PluginTreeSections, usePluginTreeLayout } from "@/components/plugins/PluginTreeSidebar";
 
-/** Start a chat in a project, matching Ctrl+Shift+N: a lazy project draft
- *  when agent chat is on, otherwise (or with Shift) the New Workspace dialog. */
 async function newChatInProject(projectPath: string, shiftKey: boolean) {
   const ui = useUIStore.getState();
   const flags = useFeatureFlags.getState();
@@ -115,12 +113,6 @@ async function newChatInProject(projectPath: string, shiftKey: boolean) {
   }
 }
 
-/** The hover `+` on the Chats and project headers, laid over the shared
- *  sidebar action primitives: 24px with a 14px glyph, hidden until its
- *  header is hovered or contains keyboard focus, and visible on touch. The
- *  primitive's enlarged touch target (`after:`) is dropped so it never
- *  overlaps the header's own toggle. */
-/** A quiet sentence-case group label above a section's rows. */
 const GROUP_LABEL_CLASS = "h-7 items-end px-2 pb-1 pt-0";
 
 const HEADER_PLUS_CLASS =
@@ -132,21 +124,11 @@ interface ProjectRowProps {
   status: ActivePaneStatus | null;
   isActive: boolean;
   unread: boolean;
-  /** Time text when no live status speaks: relative time since work, or
-   *  time until a snooze wakes. */
   meta: string | null;
-  /** Parked rows (settled / snoozed), shown in the shelf or under a project
-   *  with nothing live. */
   parked: "settled" | "snoozed" | null;
-  /** Settings → Appearance → Sidebar → Show git stats. */
   showGitStats: boolean;
 }
 
-/** One workspace row. A live row is the same two lines as the Activity
- *  view's (title and time; status, detail, PR and provider logos) without the
- *  project tag, which the group header already says. A parked row is one
- *  quiet line, like the Activity view's shelves. Memoized with primitive
- *  props, so a status flip on one workspace re-renders only that row. */
 const ProjectRow = memo(function ProjectRow({
   workspace,
   repo,
@@ -161,12 +143,7 @@ const ProjectRow = memo(function ProjectRow({
   const activate = () => {
     activateWorkspaceInteraction(id).catch(console.error);
   };
-  // Settle / snooze guardrail shared with the inbox: live or blocked work can
-  // never be parked, and a pin overrides parking.
   const canPark = workspace.pinned_at == null && isSnoozeable(status);
-  // Bright vs dim, by the Activity view's rule: the open workspace, a
-  // blocked or finished one and unread output are bright; quiet work, and
-  // anything parked, is dim. Hover restores the title.
   const receded =
     !isActive &&
     !unread &&
@@ -306,7 +283,6 @@ const ProjectRow = memo(function ProjectRow({
   );
 });
 
-/** Project tag for a group header, resolving the project's colour. */
 function GroupAvatar({ name, path }: { name: string; path: string }) {
   const appearance = useProjectAppearance(path);
   return <ProjectTag name={name} color={appearance.customColor} />;
@@ -320,16 +296,11 @@ function shelfLabel(settled: number, snoozed: number): string {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** Long enough for `Collapse` to finish unfolding before a reveal scroll. */
 const REVEAL_AFTER_MS = 260;
 
-/** Settled-shelf paging: recent history first, the deep tail on request. */
 const SHELF_INITIAL_COUNT = 10;
 const SHELF_PAGE_COUNT = 25;
 
-/** A footer disclosure ("N more projects", the Settled shelf): one of the
- *  quiet toggles on the line at the foot of the list. Its content opens
- *  above the line. */
 function FooterToggle({
   open,
   label,
@@ -383,8 +354,6 @@ export function SidebarProjectsView() {
   const expandProjectRequest = useUIStore((s) => s.expandProjectRequest);
 
   const loadInbox = useSidebarInboxStore((s) => s.load);
-  // Rows only animate once the stored settled/snoozed lists have loaded, so
-  // hydration never plays as a burst of rows opening and closing at boot.
   const rowMotion = useSidebarInboxStore((s) => s.loaded);
   const settled = useSidebarInboxStore((s) => s.settled);
   const snoozed = useSidebarInboxStore((s) => s.snoozed);
@@ -401,8 +370,6 @@ export function SidebarProjectsView() {
   useEffect(() => {
     void loadInbox();
   }, [loadInbox]);
-
-  // ── Derived data (memoized: the grouping only moves when its inputs do) ──
 
   const settledIds = useMemo(() => new Set(settled.map((e) => e.id)), [settled]);
   const snoozedIds = useMemo(() => new Set(snoozed.map((e) => e.id)), [snoozed]);
@@ -440,11 +407,6 @@ export function SidebarProjectsView() {
     return map;
   }, [allWorkspaces, paneStatuses]);
 
-  // The lifecycle writes (resurface, wake, the wake timer) are made by
-  // `useInboxLifecycle`, which runs whichever view is mounted. This override
-  // only covers the frame between a status landing and that effect's store
-  // write: a parked workspace whose agent is working or blocked shows as live
-  // at once instead of flashing hidden first.
   const liveOverride = useMemo(() => {
     const out = new Set<string>();
     for (const id of parkedIds) {
@@ -460,12 +422,8 @@ export function SidebarProjectsView() {
     return map;
   }, [allWorkspaces]);
 
-  // A plugin's declared view only changes the grouping's rules: when quiet
-  // projects fold away, and whether projects without workspaces get a heading.
   const pluginLayout = usePluginSidebarLayout();
   const declared = pluginLayout.view;
-  // Empty projects come from every project Codemux knows (open and archived
-  // workspaces), the registry plugins see, never a truncated recent list.
   const knownProjects = usePluginKnownProjects();
   const showEmptyProjects = declared?.emptyProjects === "show";
   const quietAfterMs = declared ? (declared.quietAfterDays === undefined ? null : declared.quietAfterDays * DAY_MS) : undefined;
@@ -510,8 +468,6 @@ export function SidebarProjectsView() {
     ],
   );
 
-  // A plugin tree, when one is chosen and served, arranges the same live rows;
-  // until then (or when it can't be read) the built-in grouping shows.
   const treeKey = pluginLayout.selected?.kind === "tree" ? pluginLayout.selected.key : null;
   const treeLayout = usePluginTreeLayout({
     nodes: pluginLayout.nodes,
@@ -522,7 +478,6 @@ export function SidebarProjectsView() {
     activeWorkspaceId,
   });
 
-  // Interned `{name, path}` per project so memoized rows keep a stable `repo`.
   const repoIntern = useRef(new Map<string, InboxRepo>());
   const repoByWorkspace = useMemo(() => {
     const intern = repoIntern.current;
@@ -547,8 +502,6 @@ export function SidebarProjectsView() {
     ? projectGroups.find((g) => g.projectPath === filter)?.projectName ?? null
     : null;
 
-  // Same fallback as the inbox: a filtered project that vanished resets the
-  // filter instead of leaving an unexplained empty list.
   const appStateLoaded = useAppStore((s) => s.appState !== null);
   useEffect(() => {
     if (!appStateLoaded || filter === null) return;
@@ -556,23 +509,18 @@ export function SidebarProjectsView() {
     setFilter(null);
   }, [appStateLoaded, filter, projectGroups, setFilter]);
 
-  // The Needs-you strip asks a folded group to open before it scrolls to the
-  // blocked row. Consume the one-shot request.
   useEffect(() => {
     if (!expandProjectRequest) return;
     if (folded[expandProjectRequest]) setFolded(expandProjectRequest, false);
     useUIStore.getState().clearExpandProjectRequest(expandProjectRequest);
   }, [expandProjectRequest, folded, setFolded]);
 
-  // Alt+1..9 targets the visible live rows in this view's order.
   const jumpKey = (treeLayout ? pluginTreeRowKeys(treeLayout.sections) : visibleLiveIds(model, folded)).join(" ");
   useEffect(() => {
     setJumpTargets(jumpKey ? jumpKey.split(" ") : []);
   }, [jumpKey]);
   useEffect(() => () => setJumpTargets([]), []);
 
-  // A project with nothing live opens onto its parked rows. That fold is
-  // session-only and starts closed, unlike the persisted fold of live groups.
   const [openQuiet, setOpenQuiet] = useState<ReadonlySet<string>>(new Set());
   const setQuietOpen = useCallback((path: string, folded: boolean) => {
     setOpenQuiet((prev) => {
@@ -582,12 +530,9 @@ export function SidebarProjectsView() {
       return next;
     });
   }, []);
-  // The footer disclosures, also session-only and closed on launch.
   const [moreOpen, setMoreOpen] = useState(false);
   const [shelfOpen, setShelfOpen] = useState(false);
   const [shelfLimit, setShelfLimit] = useState(SHELF_INITIAL_COUNT);
-  // The footer toggles stick to the bottom of a long list, so what they open
-  // lands out of sight above them; bring it into view once it has unfolded.
   const moreRef = useRef<HTMLDivElement>(null);
   const shelfRef = useRef<HTMLDivElement>(null);
   const reveal = (ref: React.RefObject<HTMLDivElement | null>) => {
@@ -608,10 +553,6 @@ export function SidebarProjectsView() {
   const idleMeta = (ws: WorkspaceSnapshot) =>
     ws.last_active_at != null ? formatElapsed(now - ws.last_active_at) : null;
 
-  // Rows are sidebar menu items; follow-up children sit in a
-  // `SidebarMenuSub`, which draws the guide line. The sub list is pulled
-  // back to the old geometry (15px indent, 6px gutter, no gap) so a child
-  // row keeps its full 32px height and width.
   const renderRows = (
     rows: readonly ProjectsRow[],
     nested = false,
@@ -681,8 +622,6 @@ export function SidebarProjectsView() {
     <PresenceList animate={rowMotion}>{list.map(renderParkedRow)}</PresenceList>
   );
 
-  /** Parked rows a section lists inline: all of them when it has nothing
-   *  live and is open, otherwise only the open workspace, which never hides. */
   const inlineParked = (section: ProjectsSection, open: boolean) =>
     section.rows.length === 0 && open
       ? section.parked
@@ -711,8 +650,6 @@ export function SidebarProjectsView() {
   const renderProject = (project: ProjectsSection) => {
     const quiet = project.rows.length === 0;
     const open = quiet ? openQuiet.has(project.path) : folded[project.path] !== true;
-    // A create in flight (or its failed row) is live work: it shows even
-    // while a quiet project's history is closed.
     const pending =
       open || quiet ? (pendingByProject.get(project.path) ?? []) : [];
     const parked = inlineParked(project, open);
@@ -732,9 +669,6 @@ export function SidebarProjectsView() {
           needsYou={!open && hasNeedsYou(project.rows)}
           onToggle={quiet ? setQuietOpen : setFolded}
         />
-        {/* Live rows fold; the rows that show either way (a create in
-            flight, the open workspace, a quiet project's history) sit in
-            their own list below and enter or leave row by row. */}
         <Collapse open={open}>
           <SidebarMenu className={cn("pl-5", !hasTail && "pb-1")}>
             {renderRows(project.rows)}
@@ -755,7 +689,6 @@ export function SidebarProjectsView() {
   const shelfSettledCount = model.shelf.filter((e) =>
     settledIds.has(e.workspace.workspace_id),
   ).length;
-  // Grouped even while closed, so the shelf folds away with its rows.
   const shelfGroups = groupShelf(model.shelf, shelfLimit, activeWorkspaceId);
   const shelfHidden =
     model.shelf.length -
@@ -797,7 +730,6 @@ export function SidebarProjectsView() {
 
         {treeLayout && treeKey && (
           <SidebarGroup className="p-0">
-            {/* Creates in flight are live work; the tree can't place them yet. */}
             {pendingWorkspaces.length > 0 && (
               <SidebarMenu className="pb-1">
                 {pendingWorkspaces.map((pw) => (
@@ -854,10 +786,6 @@ export function SidebarProjectsView() {
         {((!treeLayout && model.quietProjects.length > 0) || model.shelf.length > 0) && (
           <>
           <div className="mt-auto flex flex-col">
-            {/* Whatever the toggles below open lists here, above them. The
-                toggles are a sibling, not a child, so their sticky box is
-                bounded by the whole list and they stay at the bottom of the
-                scroller wherever it is scrolled. */}
             {!treeLayout && model.quietProjects.length > 0 && (
               <SidebarGroup
                 ref={moreRef}
@@ -921,7 +849,6 @@ export function SidebarProjectsView() {
                   )}
                   count={model.shelf.length}
                   onToggle={() => {
-                    // Reset paging on open, so a long shelf folds away whole.
                     if (!shelfOpen) {
                       setShelfLimit(SHELF_INITIAL_COUNT);
                       reveal(shelfRef);
@@ -939,8 +866,6 @@ export function SidebarProjectsView() {
   );
 }
 
-/** "Chats" section header with a hover `+` for a new home-directory chat —
- *  the same gesture as the header's New agent button. */
 function ChatsHeader() {
   const handleNewAgent = useNewAgentAction();
   return (
@@ -979,11 +904,8 @@ const ProjectGroupHeader = memo(function ProjectGroupHeader({
   name: string;
   path: string;
   count: number;
-  /** Shown in place of a zero count: time since the project's last
-   *  activity. */
   meta: string | null;
   folded: boolean;
-  /** Folded and hiding a workspace that is waiting on the user. */
   needsYou: boolean;
   onToggle: (path: string, folded: boolean) => void;
 }) {
@@ -1025,7 +947,6 @@ const ProjectGroupHeader = memo(function ProjectGroupHeader({
           </span>
         )}
       </button>
-      {/* The count and create action share a cell, outside the fold toggle. */}
       <span
         aria-hidden
         className={cn(

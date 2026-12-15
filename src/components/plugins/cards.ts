@@ -1,8 +1,3 @@
-/**
- * Conversation cards: what an agent's `plugin_invoke` call leaves in the
- * transcript. The recorded summary is the durable record and always renders;
- * the plugin's live view mounts only while this host can serve it now.
- */
 import { nativeToolCall } from "@/lib/agent-chat/native-tool-call";
 import type { ToolCallItem } from "@/lib/agent-chat/types";
 import {
@@ -15,14 +10,8 @@ import {
 import { isPluginActive, pluginInactiveReason } from "./model";
 import { isRecord } from "@/lib/is-record";
 
-// Claude sees Codemux tools as `mcp__codemux__plugin_invoke` (or with the
-// server prefix repeated), Codex as `codemux_mcp__codemux__plugin_invoke` for
-// dynamic calls and `mcp__codemux__plugin_invoke` for native MCP calls; all end
-// in the server-scoped name after `__`. A same-named tool on another MCP server
-// does not match.
 const TOOL_NAME = /(?:^|__)codemux__plugin_invoke$/;
 
-/** Codex's settled envelope reports a failed call outside the result blocks. */
 function codexEnvelopeFailed(content: unknown): boolean {
   if (!isRecord(content)) return false;
   if (content.status === "failed") return true;
@@ -33,11 +22,6 @@ function codexEnvelopeFailed(content: unknown): boolean {
   return false;
 }
 
-/**
- * The called tool's name and recorded output. Codex wraps calls in native item
- * envelopes (`dynamicToolCall` with `contentItems`, `mcpToolCall` with a
- * server-scoped `result`); the shared parser unwraps them.
- */
 function invocation(item: ToolCallItem): { name: string; output: unknown; failed: boolean } {
   const native = nativeToolCall(item);
   if (native?.kind === "tool") {
@@ -98,11 +82,6 @@ function parseJson(text: string): unknown {
   }
 }
 
-/**
- * The invoke result object inside whatever the provider recorded: the object
- * itself, `{ structuredContent }`, a JSON string, or an MCP content array (or
- * `{ content: [...] }`) whose text block or string entry is that JSON.
- */
 function resultObject(content: unknown, depth = 0): Record<string, unknown> | undefined {
   if (depth > 3 || content === null || content === undefined) return undefined;
   if (typeof content === "string") return resultObject(parseJson(content), depth + 1);
@@ -121,13 +100,8 @@ function resultObject(content: unknown, depth = 0): Record<string, unknown> | un
   return undefined;
 }
 
-/** Parsed once per recorded result: the transcript asks about every tool row on each pass. */
 const cardCache = new WeakMap<object, { readonly content: unknown; readonly card: PluginCardReference | undefined }>();
 
-/**
- * The card a completed `plugin_invoke` call carries, if any. The host stamped
- * its provenance; this only decides whether to ask for the view.
- */
 export function pluginCardFromToolItem(item: ToolCallItem): PluginCardReference | undefined {
   if (item.status !== "done") return undefined;
   const cached = cardCache.get(item);
@@ -143,23 +117,16 @@ export type PluginCardPresentation =
   | { readonly kind: "live"; readonly installation: PluginInstallation; readonly view: PluginView }
   | {
       readonly kind: "summary";
-      /** The plugin's current name, when it is still installed. */
       readonly pluginName: string | null;
-      /** Why the card is only a summary; null while the plugin list is still loading. */
       readonly reason: string | null;
     };
 
 export function resolvePluginCardPresentation(input: {
   readonly card: PluginCardReference;
-  /** The host serves card views at all; null until known. */
   readonly supported: boolean | null;
-  /** The whole catalogue (not the runnable subset), null until loaded. */
   readonly installations: ReadonlyArray<PluginInstallation> | null;
   readonly executionDisabled: boolean;
 }): PluginCardPresentation {
-  // The host serves a card only to the installation that stamped it (a
-  // same-source reinstall keeps that id) while its data owner is unchanged.
-  // A shared plugin id from another source never matches.
   const installation = input.installations?.find((entry) => entry.installationId === input.card.installationId) ?? null;
   const summary = (reason: string | null): PluginCardPresentation => ({
     kind: "summary",

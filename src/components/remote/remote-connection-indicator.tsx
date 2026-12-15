@@ -31,12 +31,6 @@ import { StatusSymbol } from "@/components/ui/status-indicator";
 import { useRemoteConnectionStore } from "@/remote/remote-connection-store";
 import { isRemoteClient } from "./is-remote-client";
 
-/**
- * Steady connected chip for the title bar's right cluster.
- *
- * `compact` matches the GUI-chrome (h-10) bar's 28px chip shape; the
- * default matches the legacy (h-9) bar's 24px chips.
- */
 export function RemoteConnectionChip({ compact = false }: { compact?: boolean }) {
   const status = useRemoteConnectionStore((s) => s.status);
   const host = useRemoteConnectionStore((s) => s.host);
@@ -77,13 +71,6 @@ export function RemoteConnectionChip({ compact = false }: { compact?: boolean })
   );
 }
 
-/**
- * Loud, centered banner for the degraded states. Mounted once near the app
- * root so it survives every view (main shell, settings, empty state) — it
- * is app-wide, not tied to the title bar. Sits just under the title bar so
- * it never covers the window-control edge, and never touches the
- * bottom-left zone the old floating pill collided with.
- */
 export function RemoteConnectionBanner() {
   const status = useRemoteConnectionStore((s) => s.status);
   const host = useRemoteConnectionStore((s) => s.host);

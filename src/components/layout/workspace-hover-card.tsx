@@ -55,8 +55,6 @@ import {
   providerRef,
 } from "@/lib/source-control";
 
-/** Project identity for the hovered workspace — same shape the inbox card
- *  and the rail already resolve from the grouping pipeline. */
 export interface HoverCardRepo {
   name: string;
   path: string;
@@ -65,24 +63,12 @@ export interface HoverCardRepo {
 interface Props {
   workspace: WorkspaceSnapshot;
   repo: HoverCardRepo;
-  /** Derived agent status. Every caller — rail, inbox card, settled row —
-   *  computes it from the live pane statuses; null means genuinely idle. */
   status: ActivePaneStatus | null;
-  /** Set for a workspace on another of the account's machines. */
   deviceName?: string;
   children: React.ReactNode;
 }
 
-/** How long the pointer must rest on a row before the FIRST card opens. Long
- *  enough that sweeping the mouse down the sidebar never flashes a card (and
- *  above the tooltips' 300ms, so the richer card never beats them), short
- *  enough that a deliberate hover still feels prompt. Once a card is up the shared
- *  group phase takes over and the rest open with no delay at all — see
- *  `@/lib/hover-card-group` for why the second card should not re-pay this. */
 const OPEN_DELAY_MS = 400;
-/** Long enough for the pointer to cross the 10px offset gap into the card and
- *  select a path — but it never delays a sweep, because a card is superseded
- *  outright the moment another one opens (`registerOpenHoverCard`). */
 const CLOSE_DELAY_MS = 100;
 
 function rectContains(rect: DOMRect, point: { x: number; y: number }) {
@@ -94,20 +80,6 @@ function rectContains(rect: DOMRect, point: { x: number; y: number }) {
   );
 }
 
-// `shortenPath`, `STATUS_LABEL`, and the status tone classes are shared with
-// the command palette — see `@/lib/shorten-path` and `@/lib/pane-status`.
-
-/**
- * Hover details for a sidebar workspace. The sidebar row is deliberately terse
- * — a truncated title, a branch, and a couple of counters — so everything the
- * row had to drop lands here: the full title, the linked issue, the complete
- * git picture (including `behind` and changed-file counts the row never shows),
- * PR state, detected ports, which device it runs on, and the real path on disk.
- *
- * Wraps its children as the trigger. Mount it INSIDE the context-menu wrapper
- * (on a different element than `ContextMenuTrigger`) so the two `asChild`
- * triggers never compose onto the same node.
- */
 export function WorkspaceHoverCard({
   workspace,
   repo,
@@ -120,13 +92,6 @@ export function WorkspaceHoverCard({
   const dragging = useContext(SidebarDragContext);
   const menuOpen = useContext(WorkspaceMenuOpenContext) || dragging;
   const menuOpenRef = useRef(menuOpen);
-  // `instant` is captured when the card opens, not read live, and it governs
-  // BOTH ends of the card's motion (see `data-instant` in
-  // `@/components/ui/hover-card`). A card that DID wait its delay animates in
-  // and fades out, even though the group is — by definition — active by the
-  // time it closes. A card that skipped the delay gets neither: it appears at
-  // once and hard-cuts on close, which is only ever mid-sweep, where a
-  // fade-out would linger over the card that just replaced it.
   const [{ open, instant }, setCardState] = useState({
     open: false,
     instant: false,
@@ -149,19 +114,6 @@ export function WorkspaceHoverCard({
     }));
   }, []);
 
-  // The modal menu makes the row lose the pointer, which would clear the
-  // suppression; hold it from the menu opening until the pointer leaves the
-  // row after the menu closes, so neither focus returning nor the pointer
-  // being handed back to the row can pop the card over the dismissed menu.
-  // If the pointer is already off the row when the menu closes (an item far
-  // down a long menu), no leave will follow, so the next real pointerenter
-  // releases it instead, or that hover would be swallowed. Focus handed back
-  // to the row by the closing menu still cannot open the card before then.
-  // A menu opened from the keyboard has no pointer to track, so the next
-  // pointerenter releases it too, and so does focus leaving the row, which is
-  // the only release a keyboard-only user can reach.
-  // The trigger is `asChild`, typed as an anchor; a callback ref takes the
-  // row element as the plain HTMLElement it is.
   const triggerRef = useRef<HTMLElement | null>(null);
   const setTriggerNode = useCallback((node: HTMLElement | null) => {
     triggerRef.current = node;
@@ -172,8 +124,6 @@ export function WorkspaceHoverCard({
     menuOpenRef.current = menuOpen;
     if (!menuOpen) {
       const point = lastPointer.current;
-      // This also runs when a row first mounts. Only dismissing a menu
-      // with a known pointer position needs a synchronous layout read.
       const rect = point ? triggerRef.current?.getBoundingClientRect() : undefined;
       lastPointer.current = null;
       if (!point || (rect && !rectContains(rect, point))) {
@@ -209,14 +159,11 @@ export function WorkspaceHoverCard({
         asChild
         ref={setTriggerNode}
         onPointerDownCapture={(event) => {
-          // Selection must not leave a preview covering the newly opened chat.
-          // Capture also catches nested row actions that stop propagation.
           suppressUntilPointerLeave.current = true;
           releaseOnPointerEnter.current = false;
           lastPointer.current = { x: event.clientX, y: event.clientY };
           setCardState((prev) => ({ ...prev, open: false }));
         }}
-        // Runs before Radix's own enter handler, so this hover can open.
         onPointerEnter={() => {
           if (!releaseOnPointerEnter.current || menuOpenRef.current) return;
           releaseOnPointerEnter.current = false;
@@ -225,14 +172,10 @@ export function WorkspaceHoverCard({
         onPointerLeave={() => {
           if (menuOpenRef.current) return;
           suppressUntilPointerLeave.current = false;
-          // The point is stale once the pointer is off the row; a menu later
-          // opened from the keyboard must not read it as still on the row.
           lastPointer.current = null;
         }}
         onBlur={(event) => {
           if (menuOpenRef.current) return;
-          // Blur bubbles: focus moving to a nested action is still inside the
-          // row, and the pointer-down that moved it must stay suppressed.
           const next = event.relatedTarget;
           if (next instanceof Node && event.currentTarget.contains(next)) return;
           releaseOnPointerEnter.current = false;
@@ -279,15 +222,11 @@ export function WorkspaceHoverCardBody({
   workspace: WorkspaceSnapshot;
   repo: HoverCardRepo;
   status: ActivePaneStatus | null;
-  /** The machine a workspace from another environment lives on. */
   deviceName?: string;
 }) {
   const appearance = useProjectAppearance(repo.path);
   const homeDir = useHomeDir();
   const hosts = useHosts();
-  // Select the raw slice, then narrow in a memo: a selector that returns a
-  // fresh array every call breaks `useSyncExternalStore`'s snapshot equality
-  // and spins React into an infinite re-render.
   const detectedPorts = useAppStore((s) => s.appState?.detected_ports);
   const ports = useMemo(
     () =>
@@ -296,17 +235,6 @@ export function WorkspaceHoverCardBody({
       ),
     [detectedPorts, workspace.workspace_id],
   );
-  // `pid: 0` is a sentinel, not a process id. The backend stamps it on
-  // Docker-published container ports (one row per published host port) and on
-  // static `.codemux/ports.json` entries, so counting raw pids collapsed a
-  // whole compose stack into "1 running" and claimed a live process for a
-  // workspace that had only *declared* its ports in config.
-  //
-  // Count evidence instead of rows: one per distinct real pid, plus one per
-  // distinct Docker-published port — each of those is a container the daemon
-  // reports as up. Static entries count for nothing; they say the workspace
-  // uses a port, not that anything is listening on it, and the Ports row above
-  // already lists them either way.
   const runningProcessCount = useMemo(() => {
     const pids = new Set<number>();
     const dockerPorts = new Set<number>();
@@ -325,14 +253,9 @@ export function WorkspaceHoverCardBody({
 
   const providers = getWorkspaceProviders(workspace.surfaces);
   const prState = normalizePrState(workspace.pr_state);
-  // `scProvider` — the *hosting* product. Distinct from `providers`
-  // above, which is the set of AI agent backends running in this
-  // workspace's panes.
   const scProvider = providerForWorkspace(workspace);
   const prHost = hostOf(workspace.pr_url);
   const prHeadBranch = workspace.pr_head_branch ?? null;
-  // More than one PR gets its own section listing each one; the single-row
-  // treatment below is for the ordinary one-PR workspace.
   const prs = workspacePrs(workspace);
   const hasPrSet = prs.length > 1;
   const issue = workspace.linked_issue;
@@ -351,9 +274,6 @@ export function WorkspaceHoverCardBody({
   const hasUncommitted =
     workspace.git_additions > 0 || workspace.git_deletions > 0;
 
-  // `host_id` alone decides remote-ness. The hosts list loads asynchronously,
-  // so a name may not be resolvable yet — fall back to a neutral label rather
-  // than letting an unresolved lookup claim the workspace is local.
   const isRemote = deviceName != null || workspace.host_id != null;
   const host = isRemote
     ? (hosts.find((h) => h.id === workspace.host_id) ?? null)
@@ -361,8 +281,6 @@ export function WorkspaceHoverCardBody({
   const location =
     deviceName ?? (isRemote ? (host?.name ?? "Another device") : "This device");
 
-  // The worktree checkout is the path the user actually works in; remote_cwd
-  // is the real path on the host for an attach-in-place workspace.
   const path = workspace.worktree_path ?? workspace.remote_cwd ?? workspace.cwd;
 
   return (
@@ -385,8 +303,6 @@ export function WorkspaceHoverCardBody({
             </span>
           )}
         </div>
-        {/* Full title — the row truncates it, so this is often the whole
-            reason the user hovered. */}
         <h2 className="text-body font-semibold leading-[1.35] text-pretty text-foreground">
           {workspace.title}
         </h2>
@@ -433,8 +349,6 @@ export function WorkspaceHoverCardBody({
             value={`↓${workspace.git_behind}`}
           />
         )}
-        {/* A clean tree is worth stating outright — the row shows nothing at
-            all in that case, which is ambiguous with "stats hidden". */}
         {isGit &&
           !hasUncommitted &&
           workspace.git_changed_files === 0 &&
@@ -453,12 +367,6 @@ export function WorkspaceHoverCardBody({
             />
           )
         )}
-        {/* Only when the change request is NOT the checked-out branch's. This is the
-            details surface, so it can afford to answer the question the badge
-            raises: the workspace has a PR, yet the Branch row above says
-            something else. Naming the head branch says the PR came off a side
-            branch — and explains why merging it will not settle this card. On
-            the ordinary matching case the row would be pure repetition. */}
         {prState &&
           !hasPrSet &&
           !isPrOnCurrentBranch(prHeadBranch, workspace.git_branch) && (
@@ -508,11 +416,6 @@ export function WorkspaceHoverCardBody({
           valueClassName={isRemote ? "text-status-remote" : undefined}
           muted={!isRemote}
         />
-        {/* Detected hosting product. Only shown once detection has
-            actually classified this checkout: on a workspace with no
-            `provider_kind` the presentation map falls back to GitHub for
-            copy purposes, but stating "GitHub" here would be asserting a
-            detection result that does not exist. */}
         {workspace.provider_kind && (
           <DetailRow
             label="Hosting"
@@ -527,9 +430,6 @@ export function WorkspaceHoverCardBody({
           <DetailRow
             label={runningProcessCount === 1 ? "Process" : "Processes"}
             value={
-              // `role="img"` collapses the glyph and its count into one
-              // labelled node, the same way the sidebar indicator does — an
-              // `aria-label` on a bare span is ignored by screen readers.
               <span
                 role="img"
                 aria-label={`${runningProcessCount} running ${runningProcessCount === 1 ? "process" : "processes"}`}
@@ -543,8 +443,6 @@ export function WorkspaceHoverCardBody({
         )}
       </div>
 
-      {/* Real path on disk, last: the least-scannable line, and the one users
-          most often want to copy or confirm. Wraps rather than truncates. */}
       <p className="px-3.5 pt-2 break-all font-mono text-caption leading-relaxed text-subtle-foreground">
         {shortenPath(path, homeDir)}
       </p>
@@ -561,21 +459,8 @@ function hostOf(url: string | null | undefined): string | null {
   }
 }
 
-/** How many PRs the hover card lists before summarising the rest. Nine — the
- *  stack that motivated this — fits; a set much deeper than that belongs on the
- *  Pull Requests page rather than in a hover card. */
 const PR_SET_VISIBLE = 10;
 
-/** Every PR a workspace owns, one row each, bottom of the stack first.
- *
- *  This is what the chip's `+8` is standing in for: which of them have landed
- *  and which are still open. Each row carries its own state icon and color,
- *  so "four merged, five open" is read off the column of glyphs rather than
- *  counted. The head branch rides alongside because in a stack it is the only
- *  thing that says what each PR is *for*.
- *
- *  PRs that build on one another are joined by a rail through their icons, so
- *  a stack reads as one piece of work and unrelated PRs stand apart. */
 function PrSetRows({
   prs,
   provider,
@@ -617,9 +502,6 @@ function PrSetRows({
       <ul className="flex flex-col pb-1 pl-23 pr-1.5">
         {visible.map(({ pr, linksDown, linksUp }) => (
           <li key={pr.number} className="relative">
-            {/* Rail segments stop short of the icon (centred 14px in: px-2
-                plus half of size-3) so the line joins glyphs without
-                striking through them. */}
             {linksDown && (
               <span
                 aria-hidden

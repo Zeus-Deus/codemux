@@ -29,32 +29,19 @@ const VERDICTS: VerdictOption[] = [
 interface Props {
   open: boolean;
   prNumber: number;
-  /** Where the body and the verdict live between visits to this sheet. */
   draftKey: DraftKey;
   drafts: LineDraft[];
-  /** The action bar's half-written review — one draft pool, not two. */
   initialBody: string;
   initialVerdict: string;
-  /** GitLab has no request-changes verdict, so it isn't offered. */
   canRequestChanges: boolean;
-  /** Declared separately from request-changes: a host can serve one
-   *  verdict and not the other. */
   canApprove: boolean;
   submitting: boolean;
-  /** Why this can't be sent, in words. Null when it can. */
   blockedReason: string | null;
   onReanchor: () => void;
   onCancel: () => void;
   onSubmit: (verdict: string, body: string) => void;
 }
 
-/**
- * What you're about to send, before you send it.
- *
- * The notes are listed in full rather than counted: a pending review is
- * written over an hour of reading, and the last chance to notice that
- * one of them was a note to yourself is here.
- */
 export function ReviewSubmitSheet({
   open,
   prNumber,
@@ -73,16 +60,6 @@ export function ReviewSubmitSheet({
   const [verdict, setVerdict] = useState(initialVerdict);
   const [body, setBody] = useState(initialBody);
 
-  // ── Edits go back into the draft pool ──
-  //
-  // The sheet used to seed itself from the store and never write back,
-  // so everything typed here existed only in this component's state:
-  // clicking Re-anchor closed the sheet and lost it, reopening reseeded
-  // from the older action-bar text, and a failed submit kept it alive
-  // only in the retry buffer. There is meant to be one draft per pull
-  // request, not one per surface that can edit it, so every keystroke
-  // lands in the same place the action bar reads from and this sheet
-  // reseeds from next time.
   const editBody = (value: string) => {
     setBody(value);
     setReviewDraft(draftKey, value);
@@ -93,16 +70,9 @@ export function ReviewSubmitSheet({
     setLastVerdict(draftKey, id);
   };
 
-  // Two reasons a send can be blocked, and they are not interchangeable:
-  // `blockedReason` is about the notes and offers Re-anchor, this one is
-  // about the body and is answered by typing. Both are said in words
-  // above the footer; the notes take precedence because re-anchoring is
-  // the bigger interruption.
   const bodyRequirement = reviewBodyRequirement(verdict, body);
   const blocked = blockedReason ?? bodyRequirement;
 
-  // Rendered from the declarations, so the sheet and the action bar
-  // cannot disagree about which verdicts this host has.
   const options = VERDICTS.filter(
     (v) =>
       (v.id !== "request-changes" || canRequestChanges) &&
@@ -221,9 +191,6 @@ export function ReviewSubmitSheet({
               type="button"
               className={btnEmberSolid}
               data-testid="submit-review-confirm"
-              // A wordless comment or request-for-changes is refused by
-              // the host, so it is refused here — with the reason above,
-              // and a textarea right there to answer it.
               disabled={submitting || bodyRequirement != null}
               onClick={() => onSubmit(verdict, body)}
             >

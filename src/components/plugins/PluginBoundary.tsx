@@ -1,11 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
 
-/**
- * Keeps a fault in plugin UI inside its own spot: a card falls back to its
- * recorded summary, a menu entry or chip to nothing, and the transcript,
- * sidebar or menu around it keeps working. A new `resetKey` (another card,
- * a refreshed catalogue) tries again.
- */
 export class PluginBoundary extends Component<
   { children: ReactNode; fallback: ReactNode; resetKey?: string; label: string },
   { failed: boolean; resetKey: string | undefined }

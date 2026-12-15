@@ -54,7 +54,6 @@ describe("getUsageSeverity", () => {
   });
 
   it("flags share-based severity when the parent is under pressure", () => {
-    // Parent is busy (80% CPU) and this row owns most of it.
     const severity = getUsageSeverity(
       { cpu: 50, memory: 0 },
       { cpu: 80, memory: 0 },

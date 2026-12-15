@@ -23,8 +23,6 @@ function port(
   };
 }
 
-// groupPorts only reads `workspace_id` and `title`, so a minimal cast keeps
-// the fixtures readable without building a full WorkspaceSnapshot.
 const ws = (id: string, title: string) =>
   ({ workspace_id: id, title }) as unknown as WorkspaceSnapshot;
 
@@ -47,9 +45,9 @@ describe("groupPorts", () => {
   it("orders groups workspace → docker → other, labelling by workspace title", () => {
     const groups = groupPorts(
       [
-        port({ port: 5000 }), // other: no workspace, no source
+        port({ port: 5000 }),
         port({ port: 9000, source: "docker", workspace_id: "ws1", label: "c-1" }),
-        port({ port: 3000, workspace_id: "ws1" }), // workspace
+        port({ port: 3000, workspace_id: "ws1" }),
       ],
       [ws("ws1", "My Project")],
     );
@@ -92,7 +90,6 @@ describe("SidebarPortsPopover", () => {
     const name = await screen.findByTestId("port-name");
     expect(name).not.toHaveAttribute("title");
 
-    // jsdom lays nothing out, so the name fits: no tooltip.
     fireEvent.focus(name);
     expect(screen.queryByRole("tooltip")).toBeNull();
     fireEvent.blur(name);

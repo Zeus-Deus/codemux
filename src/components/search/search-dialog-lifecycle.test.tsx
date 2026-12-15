@@ -23,7 +23,6 @@ import type { SearchResult } from "@/tauri/types";
 vi.mock("@/tauri/commands", () => ({
   searchFileNames: vi.fn(),
   searchInFiles: vi.fn(),
-  // File search offers changed files before a query is typed.
   getGitStatus: vi.fn(() => Promise.resolve([])),
 }));
 vi.mock("@/stores/app-store", () => ({
@@ -79,7 +78,6 @@ function searchInput(): HTMLInputElement {
   return screen.getByRole("textbox") as HTMLInputElement;
 }
 
-/** A result's file name, which the row splits around the highlighted match. */
 function fileName(name: string) {
   return (_: string, element: Element | null) => element?.textContent === name;
 }
@@ -95,7 +93,6 @@ describe("file search across opens", () => {
     expect(screen.getByText(fileName("app.tsx"))).toBeInTheDocument();
 
     act(() => useUIStore.setState({ showFileSearch: false }));
-    // Still mounted for the exit animation, with the list intact.
     expect(screen.getByRole("dialog", { hidden: true })).toHaveAttribute("data-state", "closed");
     expect(screen.getByText(fileName("app.tsx"))).toBeInTheDocument();
     expect(screen.queryByText("No matching files")).toBeNull();

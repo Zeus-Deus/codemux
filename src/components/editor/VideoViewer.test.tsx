@@ -28,8 +28,6 @@ describe("VideoViewer", () => {
     expect(video).toHaveAttribute("preload", "metadata");
   });
 
-  // A webview honouring preload="metadata" can settle at HAVE_METADATA without
-  // ever firing `canplay`, which used to strand the spinner over live controls.
   it.each(["canplay", "loadedmetadata", "loadeddata"])(
     "reveals the player once %s arrives",
     (eventName) => {
@@ -50,13 +48,11 @@ describe("VideoViewer", () => {
     const video = container.querySelector("video")!;
 
     act(() => video.dispatchEvent(new Event("error")));
-    // A late readiness event does not bring the player back.
     act(() => video.dispatchEvent(new Event("loadedmetadata")));
 
     expect(screen.getByText("Can’t play this video")).toBeInTheDocument();
     expect(screen.getByText(/codec.*system webview/i)).toBeInTheDocument();
     expect(container.querySelector("video")).toBeNull();
-    // Painted on the theme background, not the cinema black.
     const fallback = container.firstElementChild!;
     expect(fallback).toHaveClass("bg-[var(--background)]");
     expect(fallback.className).not.toContain("#050505");
@@ -66,7 +62,6 @@ describe("VideoViewer", () => {
     const { container } = render(<VideoViewer filePath="/abs/demo.webm" />);
 
     expect(screen.getByTestId("video-viewer")).toHaveClass("bg-[#050505]");
-    // Theme-derived text can be dark; the spinner sits on the black stage.
     expect(container.querySelector(".animate-spin")).toHaveClass("text-white/60");
   });
 });

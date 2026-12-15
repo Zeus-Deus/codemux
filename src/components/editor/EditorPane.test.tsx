@@ -5,7 +5,6 @@ import { EditorView } from "@codemirror/view";
 import { undo } from "@codemirror/commands";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 
-// A one-file fake disk: `signature` moves with every write, like size+mtime.
 const disk = { content: "", version: 0 };
 const writeFile = vi.fn(async (_path: string, content: string) => {
   disk.content = content;
@@ -31,7 +30,6 @@ import { EditorPane } from "./EditorPane";
 import { useEditorStore } from "@/stores/editor-store";
 import { closeTab, fileSignature, readFile } from "@/tauri/commands";
 
-// CodeMirror measures selection rectangles; jsdom has no layout for ranges.
 Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
 Range.prototype.getBoundingClientRect = () => new DOMRect();
 
@@ -53,7 +51,6 @@ function delayNextWrite() {
   return finish;
 }
 
-/** Window focus runs an immediate disk check, so no timers are needed. */
 async function checkDisk() {
   await act(async () => {
     window.dispatchEvent(new Event("focus"));
@@ -326,7 +323,6 @@ describe("EditorPane disk sync", () => {
       let closing!: ReturnType<typeof closeTab>;
       act(() => {
         closing = closeTab("workspace", TAB);
-        // The close and the edit happen before React can render the new state.
         undo(view);
         type(view, "// same tick\n");
         save(view);
@@ -364,7 +360,6 @@ describe("EditorPane disk sync", () => {
     expect(useEditorStore.getState().tabs[TAB].isDirty).toBe(false);
     expect(screen.getByRole("status")).toHaveTextContent("Reloaded from disk");
 
-    // A silent reload stays out of the undo history.
     act(() => { undo(view); });
     expect(view.state.doc.toString()).toBe("const a = 1;\nconst b = 2;\n");
     expect(useEditorStore.getState().tabs[TAB].isDirty).toBe(false);
@@ -470,7 +465,6 @@ describe("EditorPane disk sync", () => {
     expect(await screen.findByRole("status")).toHaveTextContent("Saved");
     expect(useEditorStore.getState().tabs[TAB].isDirty).toBe(false);
 
-    // Its own write is not mistaken for an outside change.
     await checkDisk();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(view.state.doc.toString()).toBe("const a = 1;\n// mine\n");

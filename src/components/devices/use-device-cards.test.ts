@@ -95,7 +95,6 @@ describe("buildDeviceCards", () => {
       syncRows: [
         row({ id: 1, ...branch, git_head_sha: "aaa", host_server_id: "srv-zeus" }),
         row({ id: 2, ...branch, git_head_sha: "bbb", host_server_id: "srv-pandora" }),
-        // The local copy is not a card row, but it still counts as a fork.
         row({ id: 3, ...branch, git_head_sha: "ccc", host_server_id: null, workspace_id: "local" }),
         row({ id: 4, title: "clean", host_server_id: "srv-zeus" }),
       ],

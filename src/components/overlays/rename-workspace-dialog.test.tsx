@@ -130,8 +130,6 @@ describe("getWorkspaceRenameStatus", () => {
     expect(
       getWorkspaceRenameStatus({ ...base, name: "  ALREADY-USED  " }).kind,
     ).toBe("taken");
-    // Re-casing the workspace's own name is a real rename, not a collision —
-    // the caller leaves the renamed workspace out of `takenNames`.
     expect(getWorkspaceRenameStatus({ ...base, name: "Original" }).kind).toBe(
       "ready",
     );
@@ -200,7 +198,6 @@ describe("RenameWorkspaceDialog", () => {
     await user.keyboard("{Enter}");
     expect(mocks.renameWorkspace).not.toHaveBeenCalled();
 
-    // Same project, different casing — still the same label.
     await user.type(input, "review-open-prs");
     expect(
       screen.getByText("Another workspace already uses this name"),
@@ -208,7 +205,6 @@ describe("RenameWorkspaceDialog", () => {
     await user.keyboard("{Enter}");
     expect(mocks.renameWorkspace).not.toHaveBeenCalled();
 
-    // Same name under a different project is fine.
     await user.clear(input);
     await user.type(input, "shared-name");
     expect(
@@ -261,14 +257,10 @@ describe("RenameWorkspaceDialog", () => {
     );
     expect(container).toBeEmptyDOMElement();
 
-    // This dialog is mounted at the app root, so a closed one must cost
-    // nothing on the app-state firehose.
     onRender.mockClear();
     act(() => setWorkspaces([makeWorkspace("ws-1", "add-gpt5-benchmark-runs")]));
     expect(onRender).not.toHaveBeenCalled();
 
-    // Control: the same emit does reach the open dialog, so the assertion
-    // above is measuring a real subscription rather than a dead Profiler.
     act(() => useUIStore.setState({ renameWorkspaceId: "ws-1" }));
     onRender.mockClear();
     act(() => setWorkspaces([makeWorkspace("ws-1", "add-gpt5-benchmark-runs")]));

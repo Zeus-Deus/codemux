@@ -9,7 +9,6 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
   openUrl: (...args: unknown[]) => mockOpenUrl(...args),
 }));
 
-// Mock Tauri commands
 vi.mock("@/tauri/commands", () => ({
   activateWorkspace: vi.fn().mockResolvedValue(undefined),
   archiveWorkspace: vi.fn().mockResolvedValue("archive-1"),
@@ -31,8 +30,6 @@ vi.mock("@/tauri/commands", () => ({
     number: 92, title: "Test", state: "Open", labels: [], assignees: [],
     url: "https://github.com/u/r/issues/92", body: null,
   }),
-  // Cloud-push step 2 additions — same shape as the other mock in
-  // sidebar-workspace-row.test.tsx.
   hostsList: vi.fn().mockResolvedValue([]),
   workspacePushToHost: vi
     .fn()
@@ -42,16 +39,11 @@ vi.mock("@/tauri/commands", () => ({
     .mockResolvedValue({ ok: true, message: "", rsync_summary: null }),
 }));
 
-// `useDefaultBranch` uses a module-level cache; reset between suites so a
-// mock return from a prior test doesn't leak in.
 import { __resetDefaultBranchCacheForTests } from "./sidebar-workspace-row.test-utils";
 import { useSidebarDensityStore } from "@/stores/sidebar-density-store";
 import { useAppStore } from "@/stores/app-store";
 beforeEach(() => {
   __resetDefaultBranchCacheForTests();
-  // Row density is now derived from live agent + git state (the old
-  // Clean/Branch/Detailed setting is gone). Reset the non-persisted density
-  // store so seen/settled timestamps never leak between cases.
   useSidebarDensityStore.setState({
     statusSince: {},
     settledAt: {},
@@ -59,10 +51,6 @@ beforeEach(() => {
   });
 });
 
-// Flush pending microtasks + unmount before the next test so late-resolving
-// `getDefaultBranch` promises finish their React update inside the jsdom
-// lifetime instead of after teardown (which would log a spurious
-// "window is not defined" from React's scheduler).
 afterEach(async () => {
   await act(async () => {
     await Promise.resolve();
@@ -71,7 +59,6 @@ afterEach(async () => {
   cleanup();
 });
 
-// Mock stores
 vi.mock("@/stores/ui-store", () => ({
   useUIStore: vi.fn((selector) => {
     const state = {
@@ -142,9 +129,6 @@ const pr = (pr_state: string) => ({
 });
 
 describe("SidebarWorkspaceRow", () => {
-  // The leading icon names the checkout kind; on a worktree with a pull
-  // request it turns into the PR-state icon, so the row carries the
-  // open/merged/closed signal at its leading edge.
   it.each([
     ["primary checkout", { worktree_path: null }, "lucide-laptop"],
     ["worktree with no PR", { worktree_path: WORKTREE }, "lucide-git-branch"],
@@ -155,7 +139,6 @@ describe("SidebarWorkspaceRow", () => {
     const { container } = renderRow(overrides);
     expect(container.querySelector(`svg.${icon}`)).toBeInTheDocument();
     if ("pr_state" in overrides) {
-      // The plain branch icon is replaced.
       expect(container.querySelector("svg.lucide-git-branch")).toBeNull();
     }
   });
@@ -164,15 +147,11 @@ describe("SidebarWorkspaceRow", () => {
     mockOpenUrl.mockClear();
     vi.mocked(activateWorkspace).mockClear();
     const { container } = renderRow(pr("OPEN"));
-    // The only PR button is the leading icon; the "#39" duplicate in the
-    // trailing slot is gone — the icon's tooltip already carries the number.
     const buttons = container.querySelectorAll("button[aria-label*='Open PR #39']");
     expect(buttons).toHaveLength(1);
     expect(container.textContent).not.toContain("#39");
     fireEvent.click(buttons[0]);
     expect(mockOpenUrl).toHaveBeenCalledWith("https://github.com/u/r/pull/39");
-    // The icon click must NOT activate the workspace — that's reserved
-    // for the rest of the row.
     expect(activateWorkspace).not.toHaveBeenCalled();
   });
 
@@ -221,8 +200,6 @@ describe("SidebarWorkspaceRow", () => {
     });
 
     it("clicking the row clears any active draft AND activates the workspace", () => {
-      // Pre-seed an active draft so WorkspaceMain would otherwise
-      // keep the draft surface on screen after activation.
       const draft = useChatDraftStore.getState().getOrCreateHomeDraft();
       useChatDraftStore.getState().setActiveDraft(draft.draftId);
 
@@ -233,10 +210,6 @@ describe("SidebarWorkspaceRow", () => {
       expect(activateWorkspace).toHaveBeenCalledWith("ws-target");
     });
 
-    // The row must go through the optimistic helper like every other
-    // activation surface: without the pending id the selection only paints
-    // once the backend snapshot lands, and a competing click through this row
-    // would strand another row's pending id until its 5 s timeout.
     it("sets the optimistic pending id in the click's own task", () => {
       useAppStore.setState({ pendingActiveWorkspaceId: null });
       const { container } = renderRow({ workspace_id: "ws-optimistic" });

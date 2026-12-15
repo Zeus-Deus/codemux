@@ -73,30 +73,24 @@ interface Props {
   onCancel: () => void;
 }
 
-/** A field's visible label. */
 const FIELD_LABEL_CLASS = "text-label font-normal text-muted-foreground";
-/** A quiet inline text action. */
 const TEXT_LINK_CLASS =
   "h-6 font-medium text-foreground underline decoration-line-strong underline-offset-3 transition-colors duration-100 hover:decoration-foreground";
 
 export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onCancel }: Props) {
-  // ── Step state ──
   const [step, setStep] = useState<Step>("workspace");
 
-  // ── Step 1 state ──
   const [task, setTask] = useState("");
   const [generatedBranch, setGeneratedBranch] = useState("");
   const [branchEdited, setBranchEdited] = useState(false);
   const [baseBranch, setBaseBranch] = useState("main");
 
-  // ── Step 2 state ──
   const [setupMode, setSetupMode] = useState<SetupMode>("checklist");
   const [actions, setActions] = useState<(DetectedSetup & { checked: boolean })[]>([]);
   const [setupContent, setSetupContent] = useState("");
   const [teardownContent, setTeardownContent] = useState("");
   const [teardownOpen, setTeardownOpen] = useState(false);
 
-  // ── Agent state ──
   const [agents, setAgents] = useState<TerminalPreset[]>([]);
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
   const setLastSelectedAgentId = useUIStore((s) => s.setLastSelectedAgentId);
@@ -104,7 +98,6 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
   const removePendingWorkspace = useUIStore((s) => s.removePendingWorkspace);
   const failPendingWorkspace = useUIStore((s) => s.failPendingWorkspace);
 
-  // ── Data state ──
   const [detailedBranches, setDetailedBranches] = useState<BranchDetail[]>([]);
   const [branchesLoading, setBranchesLoading] = useState(true);
   const [worktrees, setWorktrees] = useState<WorktreeInfo[]>([]);
@@ -112,22 +105,14 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
   const [showImportConfirm, setShowImportConfirm] = useState(false);
   const [importProgress, setImportProgress] = useState<{ current: number; total: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // Which way the last step change went, so the entering step slides in
-  // from the side the user is moving toward.
   const [stepDirection, setStepDirection] = useState<"forward" | "back">("forward");
 
   const taskInputRef = useRef<HTMLInputElement>(null);
   const setupStepRef = useRef<HTMLDivElement>(null);
   const branchGenTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Workspace a previous Create attempt already made. If opening it failed,
-  // a retry only reopens it: creating again would hit "branch already exists".
   const [createdWorkspaceId, setCreatedWorkspaceId] = useState<string | null>(null);
-  // The created workspace landing in the app store usually auto-dismisses
-  // this wizard (WorkspaceMain) before a failed open is reported, so late
-  // failures must not rely on inline state alone.
   const mounted = useRef(true);
 
-  // ── External worktrees (not the main repo, not bare, not detached) ──
   const externalWorktrees = useMemo(
     () =>
       worktrees.filter(
@@ -140,7 +125,6 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
     [worktrees, projectDir],
   );
 
-  // ── Load data on mount ──
   useEffect(() => {
     let cancelled = false;
     setBranchesLoading(true);
@@ -158,10 +142,7 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
       setWorktrees(wt);
       setBaseBranch(defBranch);
       setActions(detected.map((d) => ({ ...d, checked: d.enabled })));
-      // Same agent list as NewWorkspaceDialog: pinned CLI presets only.
       const cliAgents = presetSnap.presets.filter((p) => p.pinned && p.kind === "cli");
-      // Read once rather than subscribing: picking an agent below updates
-      // the store, and that must not re-run this whole mount load.
       const last = useUIStore.getState().lastSelectedAgentId;
       setAgents(cliAgents);
       setSelectedAgentId(
@@ -177,9 +158,6 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
     };
   }, [projectDir]);
 
-  // ── Focus handoff on step change ──
-  // The control that moved the user (Continue / Back) unmounts with its
-  // step, so focus would otherwise fall to <body>.
   useEffect(() => {
     const timer = setTimeout(() => {
       if (step === "workspace") {
@@ -198,7 +176,6 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
     [agents, selectedAgentId],
   );
 
-  // ── Clear debounce timer on unmount to avoid post-unmount setState ──
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -207,13 +184,11 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
     };
   }, []);
 
-  // ── Skip onboarding — dismiss wizard, leave temp workspace intact ──
   const handleSkip = () => {
     if (branchGenTimeout.current) clearTimeout(branchGenTimeout.current);
     onCancel();
   };
 
-  // ── Debounced branch name generation (only when not manually edited) ──
   const handleTaskChange = (value: string) => {
     setTask(value);
     if (branchEdited) return;
@@ -236,13 +211,11 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
     }, 500);
   };
 
-  // ── Manual branch name edit ──
   const handleBranchChange = (value: string) => {
     setBranchEdited(true);
     setGeneratedBranch(value);
   };
 
-  // ── Step 1 → Step 2 ──
   const handleContinue = () => {
     if (!task.trim()) return;
     setStepDirection("forward");
@@ -254,21 +227,18 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
     setStep("workspace");
   };
 
-  // ── Toggle action in checklist ──
   const toggleAction = (id: string) => {
     setActions((prev) =>
       prev.map((a) => (a.id === id ? { ...a, checked: !a.checked } : a)),
     );
   };
 
-  // ── Switch to custom mode, pre-fill with checked commands ──
   const switchToCustom = () => {
     const checked = actions.filter((a) => a.checked).map((a) => a.command);
     setSetupContent(checked.join("\n"));
     setSetupMode("custom");
   };
 
-  // ── Collect final setup commands ──
   const collectSetupCommands = (): string[] => {
     if (setupMode === "checklist") {
       return actions.filter((a) => a.checked).map((a) => a.command);
@@ -286,9 +256,6 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
       .filter(Boolean);
   };
 
-  // Retire the temporary root workspace only once the real one is open.
-  // Closing it first unmounts this wizard, so a failed create used to drop
-  // the user on the empty state with no error and no project.
   const finishCreate = useCallback(
     async (workspaceId: string) => {
       await activateWorkspace(workspaceId);
@@ -298,7 +265,6 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
     [tempWorkspaceId, onComplete],
   );
 
-  // ── Create workspace ──
   const handleCreateWorkspace = useCallback(
     async (saveScripts: boolean) => {
       if (isCreating || importProgress !== null) return;
@@ -323,7 +289,6 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
           return;
         }
 
-        // Save scripts if requested
         if (saveScripts) {
           const setup = collectSetupCommands();
           const teardown = collectTeardownCommands();
@@ -337,7 +302,6 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
           }
         }
 
-        // Generate branch name if not already generated
         let branch = generatedBranch;
         if (!branch) {
           branch = task.trim()
@@ -345,12 +309,11 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
             : await generateRandomBranchName(projectDir);
         }
 
-        // The task is kept locally for manual entry after the terminal opens.
         const prompt = task.trim();
         const created = await createWorktreeWorkspaceResult(
           projectDir,
           branch,
-          true, // new branch
+          true,
           "single",
           baseBranch || null,
           null,
@@ -402,7 +365,6 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
         } else if (launchError) {
           toast.error(`Workspace opened, but ${selectedAgent?.name ?? "Agent"} could not be confirmed open: ${launchError}`);
         }
-        // Title the new workspace from the task, separately from its branch.
         if (!created.adopted && task.trim()) {
           autoNameWorkspace(created.workspaceId, task);
         }
@@ -449,7 +411,6 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
     ],
   );
 
-  // ── Import all external worktrees ──
   const handleImportAll = async () => {
     setShowImportConfirm(false);
     if (isCreating || importProgress !== null) return;
@@ -472,8 +433,6 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
     }
     setImportProgress(null);
 
-    // Nothing imported: keep the temporary workspace (and this wizard) so
-    // the project stays open and the user can see what went wrong.
     if (imported.length === 0) {
       setError(
         failed.length > 0
@@ -488,8 +447,6 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
         description: `Not imported: ${failed.map((f) => f.branch).join(", ")}`,
       });
     }
-    // The wizard is usually gone by now (the imports dismiss it), so a
-    // failed open is reported as a toast rather than inline.
     await activateWorkspace(imported[imported.length - 1]).catch((err) => {
       toast.failure("Imported, but couldn't open the workspace", err);
     });
@@ -499,10 +456,6 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
     onComplete();
   };
 
-  // ── Key handling ──
-  // Bound to the Step 1 text inputs only: on the step wrapper it also caught
-  // Enter from the agent menu and branch picker, which bubble through React
-  // portals, and advanced the step instead of picking the item.
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
@@ -512,18 +465,13 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
 
   const projectName = basename(projectDir) || "project";
   const stepIndex = step === "workspace" ? 0 : 1;
-  // motion-safe: reduced-motion users get the instant swap.
   const stepEnterClass = cn(
     "motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-150",
     stepDirection === "forward"
       ? "motion-safe:slide-in-from-right-2"
       : "motion-safe:slide-in-from-left-2",
   );
-  // Create and Import all each retire the temporary workspace and finish
-  // the wizard, so only one of them may run at a time.
   const busy = isCreating || importProgress !== null;
-  // After a create whose open failed, the button only reopens that
-  // workspace: task, agent and branch edits no longer apply to it.
   const createLabel = createdWorkspaceId
     ? "Open workspace"
     : selectedAgent
@@ -583,7 +531,6 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
               </p>
             </div>
 
-            {/* Worktrees already on disk can come in as workspaces. */}
             {externalWorktrees.length > 0 && (
               <div className="flex items-center gap-3.5">
                 <div className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -615,7 +562,6 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
               </div>
             )}
 
-            {/* ── Step 1: Workspace ── */}
             {step === "workspace" && (
               <div
                 key="workspace"
@@ -634,7 +580,6 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
                     />
                   </div>
 
-                  {/* Branch name — editable, with the base branch picker */}
                   <div className="flex flex-col gap-1.5">
                     <Label htmlFor="onboarding-branch" className={FIELD_LABEL_CLASS}>Branch</Label>
                     <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
@@ -659,7 +604,6 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
 
                 {errorAlert}
 
-                {/* Agent that starts on the task, then Continue */}
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2">
                   {agents.length > 0 && (
                     <>
@@ -707,7 +651,6 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
               </div>
             )}
 
-            {/* ── Step 2: Setup ── */}
             {step === "setup" && (
               <div
                 key="setup"
@@ -715,7 +658,6 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
                 className={cn("flex flex-col gap-7", stepEnterClass)}
               >
                 <div className="flex flex-col gap-2">
-                {/* Mode A: Checklist */}
                 {setupMode === "checklist" && actions.length > 0 && (
                   <div
                     role="group"
@@ -755,7 +697,6 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
                   </div>
                 )}
 
-                {/* Mode B: No detection */}
                 {setupMode === "checklist" && actions.length === 0 && (
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
                     <p className="min-w-0 flex-1 text-body-sm text-muted-foreground">
@@ -779,7 +720,6 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
                   </div>
                 )}
 
-                {/* Mode C: Custom commands */}
                 {setupMode === "custom" && (
                   <div className="flex flex-col gap-2">
                     <Textarea
@@ -797,7 +737,6 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
                   </div>
                 )}
 
-                {/* Teardown commands */}
                 <Collapsible
                   open={teardownOpen}
                   onOpenChange={setTeardownOpen}
@@ -845,7 +784,6 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
 
                 {errorAlert}
 
-                {/* Buttons */}
                 <div className="flex flex-wrap items-center gap-2">
                   <Button
                     variant="secondary"
@@ -876,7 +814,6 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
         </div>
       </div>
 
-      {/* ── Import confirmation dialog ── */}
       <AlertDialog open={showImportConfirm} onOpenChange={setShowImportConfirm}>
         <AlertDialogContent>
           <AlertDialogHeader>

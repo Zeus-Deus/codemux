@@ -167,7 +167,6 @@ describe("plugin trees in the Projects view", () => {
     await renderView();
     const tree = screen.getByRole("region", { name: "Work" });
     const shipping = within(tree).getByRole("button", { name: /Shipping/ }).closest("[data-plugin-tree-section]") as HTMLElement;
-    // The host's row: same activation target and hover card as the built-in view.
     expect(within(shipping).getByText("Title ws-1").closest("[data-projects-row]")).toHaveAttribute("data-projects-row", "ws-1");
     const other = within(tree).getByRole("button", { name: /Other chats/ }).closest("[data-plugin-tree-section]") as HTMLElement;
     expect(within(other).getByText("Title ws-2")).toBeInTheDocument();
@@ -175,7 +174,6 @@ describe("plugin trees in the Projects view", () => {
   });
 
   it("reads the tree again shortly after host-owned workspaces, chats or activity change", async () => {
-    // The plugin never signals: like the Projects Tree, it reads host metadata on each read.
     let reads = 0;
     readTree = async () => {
       reads += 1;
@@ -206,11 +204,9 @@ describe("plugin trees in the Projects view", () => {
       within(screen.getByRole("region", { name: "Work" }))
         .getByRole("button", { name: /Shipping/ })
         .closest("[data-plugin-tree-section]") as HTMLElement;
-    // The layout menu only needs the choice, so the Projects view is the one reader.
     const mounted = reads;
     expect(mounted).toBe(1);
 
-    // A new chat appears, then its agent starts working: one burst, one read.
     workspaces = [...workspaces, workspace("ws-3", "t-3")];
     await rerender();
     expect(within(screen.getByRole("region", { name: "Work" })).getByText("Title ws-3").closest("[data-plugin-tree-section]")).not.toBe(shipping());
@@ -219,7 +215,6 @@ describe("plugin trees in the Projects view", () => {
     await vi.waitFor(() => expect(within(shipping()).getByText("Title ws-3")).toBeInTheDocument(), { timeout: 2_000 });
     expect(reads).toBe(mounted + 1);
 
-    // A change the tree doesn't arrange (a git count) reads nothing.
     workspaces = workspaces.map((ws) => ({ ...ws, git_ahead: ws.git_ahead + 1 }));
     await rerender();
     await act(async () => {
@@ -279,7 +274,6 @@ describe("plugin trees in the Projects view", () => {
         { id: "g", kind: "group", title: "Pinned" },
         { id: "n1", kind: "thread", threadId: "t-1", parentId: "g" },
         { id: "n2", kind: "thread", threadId: "t-2", parentId: "g" },
-        // Every app chat is pinned, so its heading has no rows; lib has only archived work.
         { id: "p-app", kind: "project", projectId: "proj-app" },
         { id: "p-lib", kind: "project", projectId: "proj-lib" },
         { id: "p-unknown", kind: "project", projectId: "proj-nowhere" },
@@ -293,7 +287,6 @@ describe("plugin trees in the Projects view", () => {
     expect(sections()).toEqual(["tree:g", `project:${APP}`, `project:${LIB}`]);
     expect(within(screen.getByRole("region", { name: "Work" })).getByText("lib")).toBeInTheDocument();
 
-    // Filtered to one project, only its own empty heading stays.
     act(() => useSidebarInboxStore.setState({ filter: APP }));
     expect(sections()).toEqual(["tree:g", `project:${APP}`]);
   });
@@ -313,7 +306,6 @@ describe("plugin trees in the Projects view", () => {
     await renderView();
     expect(screen.queryByRole("region", { name: "Work" })).toBeNull();
     expect(screen.getByRole("region", { name: "Projects" })).toBeInTheDocument();
-    // The choice waits for the plugin to come back.
     expect(useSidebarViewStore.getState().pluginLayout).toBe("inst-1/tree:work");
   });
 
@@ -325,7 +317,6 @@ describe("plugin trees in the Projects view", () => {
     });
     workspaces = [
       workspace("ws-1", "t-1"),
-      // A quiet project: settled long ago, so the built-in grouping folds it into "N more projects".
       workspace("ws-old", "t-old", { cwd: LIB, project_root: LIB, project_uid: "proj-lib", last_active_at: 1, last_visited_at: 1 }),
     ];
     persistedSettled = JSON.stringify({ settled: [{ id: "ws-old", at: 1 }], snoozed: [], keepActive: [], activity: {} });
@@ -337,7 +328,6 @@ describe("plugin trees in the Projects view", () => {
     cleanup();
     __resetSidebarInboxStoreForTests();
 
-    // `quietAfterDays` absent: nothing folds away.
     useSidebarViewStore.setState({ pluginLayout: "inst-1/all" });
     await renderView();
     expect(screen.queryByRole("region", { name: "More projects" })).toBeNull();

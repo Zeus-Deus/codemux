@@ -1,8 +1,3 @@
-/**
- * What the two search dialogs do with a query: where a picked hit lands,
- * how a pending search looks, and what they say about caps, errors and
- * their own toggles.
- */
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
@@ -78,7 +73,6 @@ describe("content search", () => {
 
     type("needle");
     await screen.findByText("needle");
-    // Paths show relative to the workspace.
     expect(screen.getByText("src/a.ts")).toBeInTheDocument();
     fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
 
@@ -143,7 +137,6 @@ describe("content search", () => {
 
     commands.searchInFiles.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
     type("firs");
-    // Pending: the old row stays put and the spinner sits in the input.
     expect(screen.getByLabelText("Searching")).toBeInTheDocument();
     expect(screen.getByText("hit", { exact: false })).toBeInTheDocument();
     await waitFor(() => expect(commands.searchInFiles).toHaveBeenCalledTimes(2));
@@ -173,7 +166,6 @@ describe("file search", () => {
     expect(await screen.findByText("Changed")).toBeInTheDocument();
     expect(screen.getByText("changed.ts")).toBeInTheDocument();
     expect(screen.queryByText("gone.ts")).toBeNull();
-    // An untracked folder comes back from git as one "feature/" entry.
     expect(screen.queryByText("feature")).toBeNull();
   });
 

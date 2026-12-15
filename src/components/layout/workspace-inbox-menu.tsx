@@ -31,20 +31,9 @@ import type {
 
 interface Props {
   workspace: WorkspaceSnapshot;
-  /** The project this workspace belongs to (name + absolute root path).
-   *  Carries the project-level avatar actions into the menu — every inbox row
-   *  shape already resolves it for its avatar, so right-clicking any workspace
-   *  can reach the settings for its owning project. */
   repo: { name: string; path: string };
-  /** Optional Settle / Un-settle entry surfaced at the top of the menu —
-   *  the inbox card passes "settle" (when settleable), a settled row passes
-   *  "unsettle", so the right-click menu mirrors the hover affordance. */
   settleAction?: SettleMenuAction;
-  /** Optional Snooze / Wake entry, the deferral sibling of `settleAction` —
-   *  a card passes "snooze" with its resolved presets, a snoozed row passes
-   *  "wake". */
   snoozeAction?: SnoozeMenuAction;
-  /** Optional "Mark unread" entry. */
   unreadAction?: { onMarkUnread: () => void };
   children: React.ReactNode;
 }
@@ -69,12 +58,6 @@ function WorkspaceProjectImageDialog({
   );
 }
 
-/** Shared right-click wrapper for both inbox row shapes (active card and
- *  settled one-liner): the standard workspace context menu plus the
- *  destructive-delete and push-confirm dialogs it can open. Owns the same
- *  archive/close/push semantics as everywhere else — local rows archive
- *  (undoable), attach-in-place/remote rows close (the backend refuses to
- *  archive them). */
 export function WorkspaceInboxMenu({
   workspace,
   repo,
@@ -177,8 +160,6 @@ export function WorkspaceInboxMenu({
         </ContextMenu>
       </WorkspaceMenuOpenContext.Provider>
 
-      {/* Sits outside the ContextMenu subtree: selecting the menu item
-          unmounts the menu, which would tear the dialog down with it. */}
       {showImageDialog && (
         <WorkspaceProjectImageDialog
           repo={repo}

@@ -22,22 +22,12 @@ import {
 import { useSettingsStore } from "@/stores/settings-store";
 import { useChatGptStore } from "@/stores/chatgpt-store";
 
-/**
- * Settings → Agent → New chats → Default model.
- *
- * "Automatic" stores nothing and prefers a connected ChatGPT plan, then
- * Claude's default model. "Custom" stores provider, model and effort; every write
- * also re-seeds untouched composer drafts so the open composer agrees with
- * the setting straight away.
- */
 export function NewChatModelSetting() {
   const settings = useSettingsStore((state) => state.settings);
   const setSetting = useSettingsStore((state) => state.set);
   const capabilities = useProviderCapabilities();
   useChatGptStore((state) => state.status?.phase);
   const custom = !!settings[NEW_CHAT_SETTING_KEYS.provider];
-  // Read through the resolver so the controls show what a new chat will
-  // actually get, including the fallbacks for a model that went away.
   const resolved = resolveNewChatModelDefaults();
   const providerCaps = selectCapabilities(capabilities, resolved.provider);
   const model = selectModel(providerCaps, resolved.model);

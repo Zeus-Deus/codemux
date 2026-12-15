@@ -2,7 +2,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 
-// ── Mutable mock state ──
 let hasWorkspacesFlag = false;
 let activeWorkspaceIdFlag = "ws-1";
 let enableLazyFlag = false;
@@ -19,8 +18,6 @@ let showDevicesFlag = false;
 let addProjectSheetFlag: "open" | "clone" | "new" | null = null;
 let commandPaletteOpenFlag = false;
 let renderPluginPeekFlag = false;
-// Appearance state: the machine-local legacy palette key, the synced theme id,
-// and the two writes the shell can make in response to them.
 let localSettings: Record<string, string> = {};
 let syncedThemeId = "default";
 const {
@@ -39,14 +36,10 @@ const setLocalSetting = vi.fn((key: string, value: string) => {
 });
 const updateSyncedSetting = vi.fn(
   async (_section: string, key: string, value: unknown) => {
-    // Mirrors the real store's optimistic local write.
     if (key === "theme") syncedThemeId = String(value);
   },
 );
 
-// The real AppShell imports a lot. We mock the heavy children down to
-// sentinel text nodes so we can assert which branch of the shell
-// rendered.
 vi.mock("@/components/chat/LocalSessionImport", () => ({
   LocalSessionImport: () => <div data-testid="import-overlay" />,
 }));
@@ -59,8 +52,6 @@ vi.mock("./app-sidebar", () => ({
 vi.mock("./workspace-main", () => ({
   WorkspaceMain: () => <div data-testid="workspace-main" />,
 }));
-// Most shell cases use a sentinel; navigation cases keep the plugin overlay
-// real to verify that leaving a covered view actually reveals its body.
 vi.mock("@/components/browser/BrowserPeekOverlay", () => ({
   BrowserPeekOverlay: () => renderPluginPeekFlag ? <PluginPeekOverlay /> : <div data-testid="browser-peek-overlay" />,
 }));
@@ -100,9 +91,6 @@ vi.mock("@/components/ui/sidebar", () => ({
   SidebarInset: ({ children }: { children: React.ReactNode }) => (
     <div>{children}</div>
   ),
-  // Consumed by `SidebarToggleBridge`, which publishes the real
-  // `toggleSidebar` (mobile Sheet included) to the UI store for the Ctrl+B
-  // keybind and the command palette.
   useSidebar: () => ({ toggleSidebar: vi.fn() }),
 }));
 
@@ -183,7 +171,6 @@ vi.mock("@/stores/settings-store", () => ({
     ),
     { getState: () => ({ load: vi.fn(), set: setLocalSetting }) },
   ),
-  // Appearance selectors read by AppShell to apply palette/density attrs.
   selectDensity: () => "comfortable",
   selectReduceMotion: () => false,
 }));
@@ -203,8 +190,6 @@ vi.mock("@/stores/synced-settings-store", () => ({
   selectBackdrop: () => "none",
 }));
 
-// Only `applyTheme` is stubbed; the shell's theme resolution stays real so the
-// spy sees the theme the user would actually get.
 vi.mock("@/lib/themes", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/themes")>()),
   applyTheme: applyThemeSpy,
@@ -364,14 +349,12 @@ describe("AppShell rendering gates", () => {
     const shell = () => view.getByTestId("title-bar").parentElement!;
     expect(shell()).toHaveClass("motion-safe:animate-in");
 
-    // A child's animation ending must not cut the shell's own fade short.
     fireEvent.animationEnd(view.getByTestId("workspace-main"));
     expect(shell()).toHaveClass("motion-safe:animate-in");
 
     fireEvent.animationEnd(shell());
     expect(shell()).not.toHaveClass("motion-safe:animate-in");
 
-    // Settings replaces the whole tree; coming back must not fade again.
     showSettingsFlag = true;
     view.rerender(<AppShell />);
     showSettingsFlag = false;
@@ -393,10 +376,7 @@ describe("AppShell rendering gates", () => {
     hasWorkspacesFlag = true;
     showDevicesFlag = true;
     const { findByTestId, getByTestId, queryByTestId } = render(<AppShell />);
-    // The page is a lazy route, so it resolves after a microtask tick.
     expect(await findByTestId("devices-view")).toBeInTheDocument();
-    // The sidebar stays, and the workspace stays mounted underneath the
-    // page — inert, so Back returns to it without remounting anything.
     expect(getByTestId("app-sidebar")).toBeInTheDocument();
     expect(getByTestId("workspace-main").parentElement).toHaveAttribute("inert");
     expect(queryByTestId("empty-state")).toBeNull();
@@ -463,10 +443,6 @@ describe("AppShell theme activation", () => {
   beforeEach(resetMockState);
 
   it("does not touch the theme while the stores are still loading", () => {
-    // The inline boot script has already painted the user's theme; the synced
-    // store is still handing out the DEFAULT_SETTINGS placeholder here, so
-    // applying it would repaint to Graphite and persist it over the boot
-    // shadow.
     syncedLoading = true;
     render(<AppShell />);
     expect(applyThemeSpy).not.toHaveBeenCalled();
@@ -483,8 +459,6 @@ describe("AppShell theme activation", () => {
     render(<AppShell />);
     expect(applyThemeSpy).toHaveBeenCalledTimes(1);
     expect(applyThemeSpy.mock.calls[0]![0]).toMatchObject({ id: "ocean" });
-    // Persistence is left at its default: this is the real applied theme, so
-    // it is exactly what the next boot should paint.
     expect(applyThemeSpy.mock.calls[0]![1]).toBeUndefined();
   });
 
@@ -514,9 +488,6 @@ describe("AppShell legacy warm-palette migration", () => {
     );
     expect(updateSyncedSetting).toHaveBeenCalledTimes(1);
 
-    // The user now deliberately picks Graphite. With the legacy key retired the
-    // migration must stay quiet — it used to re-fire forever, making Graphite
-    // unselectable on any machine that ever ran the Warm palette.
     syncedThemeId = "default";
     applyThemeSpy.mockClear();
     rerender(<AppShell />);
@@ -527,8 +498,6 @@ describe("AppShell legacy warm-palette migration", () => {
   });
 
   it("does not migrate while the stores are still loading", () => {
-    // The placeholder synced id reads as "default" during load; acting on it
-    // would stamp "warm" over whatever theme the account actually holds.
     localSettings = { "appearance.palette": "warm" };
     syncedThemeId = "iris";
     syncedLoading = true;

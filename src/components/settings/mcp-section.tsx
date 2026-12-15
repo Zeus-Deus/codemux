@@ -34,42 +34,15 @@ import { SectionHeader } from "./settings-primitives";
 import { eyebrowVariants } from "@/components/ui/eyebrow";
 import { Spinner } from "@/components/ui/spinner";
 
-/** Slow-start threshold (ms). Servers stuck in `starting` longer than
- *  this surface a "taking longer than usual" hint. 3 s matches
- *  Cursor's UX. */
 const SLOW_START_THRESHOLD_MS = 3000;
 
-/** Advisory-only threshold. Every tool from every enabled server is
- *  always registered with the agent — nothing is ever dropped. Above
- *  this total we show an informational note, because very large tool
- *  lists cost context tokens and can degrade tool selection. */
 const MANY_TOOLS_THRESHOLD = 80;
 
 interface Props {
-  /** Active workspace's project root (or null when no project is selected
-   *  — e.g. user opened settings from Home). Project-scoped config files
-   *  are skipped when this is null; user-wide files still load. */
   projectRoot: string | null;
 }
 
-/**
- * Settings → MCP Servers (Stage 2: live runtime status + toggles).
- *
- * Mirrors Skills section structure. Each row shows:
- *   - server name + source badges (codemux always-on, multi-source dedupe).
- *   - live runtime status dot (running/starting/errored/stopped).
- *   - tools count when running.
- *   - toggle switch (suppressed for the Codemux always-on row).
- *   - restart button on errored rows; tooltip shows stderr tail.
- *
- * On mount: fetches discovered configs, syncs disabledIds to backend,
- * primes the runtime so users see live status without first opening
- * a chat. The hook listens to `mcp-status-changed` for incremental
- * updates so the UI never polls.
- */
 export function McpSection({ projectRoot }: Props) {
-  // Chat-only (the page definition gates it). Inbound control is Outside
-  // assistants on Connections.
   return <OutboundMcpSection projectRoot={projectRoot} />;
 }
 
@@ -84,8 +57,6 @@ function OutboundMcpSection({ projectRoot }: Props) {
   const toggleDisabled = useMcpStore((s) => s.toggleDisabled);
   const syncToBackend = useMcpStore((s) => s.syncToBackend);
 
-  // Stage 4 — modal state. Click a row → set `pendingServer` →
-  // McpToolModal renders. Closing nulls it out.
   const [pendingServer, setPendingServer] =
     useState<McpServerConfig | null>(null);
 
@@ -122,9 +93,6 @@ function OutboundMcpSection({ projectRoot }: Props) {
   const groups = useMemo(() => groupByPrimarySource(servers), [servers]);
   const collidingNames = useMemo(() => collidingNameSet(servers), [servers]);
 
-  // Live total across running servers. The runtime hook already
-  // tracks `mcp-status-changed`, so this stays current as servers
-  // come up / go down.
   const totalTools = useMemo(() => {
     let sum = 0;
     for (const runtime of runtimes.values()) {
@@ -213,8 +181,6 @@ function OutboundMcpSection({ projectRoot }: Props) {
   );
 }
 
-/** Informational note for heavy tool loads. Purely advisory — every
- *  tool is still registered with the agent; nothing is dropped. */
 function ToolLoadNote({ total }: { total: number }) {
   return (
     <div
@@ -300,7 +266,6 @@ function ServerRow({
   const isCodemuxSelf = server.id === MCP_CODEMUX_SELF_ID;
   const approval =
     runtime?.status.kind === "needsApproval" && !disabled ? runtime.status : null;
-  // Paired devices get no fingerprint: approving happens on the host.
   const approveFingerprint = approval?.fingerprint ?? null;
 
   const reportFailure = (verb: "start" | "stop" | "restart" | "approve") => (err: unknown) => {
@@ -312,9 +277,6 @@ function ServerRow({
 
   const handleToggle = (next: boolean) => {
     onToggle();
-    // The store-level toggle persists + syncs to the backend; here we
-    // just trigger the runtime spawn/stop so the row's status updates
-    // immediately without waiting for the next prime.
     if (next) {
       void startMcpServerCmd(server.id, projectRoot).catch(
         reportFailure("start"),
@@ -381,8 +343,6 @@ function ServerRow({
             </span>
           )}
         </div>
-        {/* While it waits, the whole definition shows, wrapped, so nothing
-            the approval covers hides past the row's edge. */}
         <p
           className={cn(
             "mt-0.5 font-mono text-label text-subtle-foreground",
@@ -416,7 +376,6 @@ function ServerRow({
           Approve
         </Button>
       )}
-      {/* Revealed on row hover or keyboard focus, always shown on touch. */}
       <Button
         variant="ghost"
         size="sm"
@@ -426,7 +385,6 @@ function ServerRow({
       >
         View tools
       </Button>
-      {/* Restart affordance for errored rows. Stays out of the way otherwise. */}
       {runtime?.status.kind === "errored" && !isCodemuxSelf && (
         <Button
           variant="ghost"
@@ -439,7 +397,6 @@ function ServerRow({
           Restart
         </Button>
       )}
-      {/* Codemux always-on row: no toggle. Every other row: switch. */}
       {!isCodemuxSelf && (
         <Switch
           checked={!disabled}

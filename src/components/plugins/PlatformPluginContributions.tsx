@@ -43,7 +43,6 @@ function threadTarget(installation: PluginInstallation, workspaceId: string | nu
 
 const statusChip = (props: ComposerStatusProps) => <PluginThreadStatusChips {...props} />;
 
-/** Stable render functions per side panel, so the right panel keeps its mounted view. */
 const sidePanelRenders = new Map<string, (props: { workspaceId: string }) => React.ReactNode>();
 function sidePanelRender(installationId: string, viewId: string) {
   const key = `${installationId}\0${viewId}`;
@@ -57,20 +56,11 @@ function sidePanelRender(installationId: string, viewId: string) {
   return render;
 }
 
-/**
- * Offers isolated platform plugins through the app's existing slots: palette
- * actions and view openers, side panels in the right panel, compact chat
- * statuses, and sidebar layouts. Everything is derived from the live
- * catalogue, so a plugin that stops, is disabled or becomes unavailable
- * disappears from every entry point at once. Mount once at the app root.
- */
 export function PlatformPluginContributions() {
   const { catalogue } = usePlatformCatalogue();
   const installations = pluginRunnableInstallations(catalogue);
   const layoutChoice = useSidebarViewStore((state) => state.pluginLayout);
 
-  // Keyed by what is offered, not by record identity: a status-only catalogue
-  // refresh must not re-register (and remount) every contribution.
   const actions = pluginActionEntries(installations, "palette");
   const views = pluginViewEntries(installations);
   const layouts = pluginSidebarLayoutOptions(installations);
@@ -98,7 +88,6 @@ export function PlatformPluginContributions() {
     for (const { installation, action } of latest.actions) {
       const name = installation.manifest.name;
       const data: PaletteCommandData = {
-        // The plugin is named, so an action can't pass for a core command.
         label: `${action.title} · ${name}`,
         icon: Puzzle,
         keywords: ["plugin", name, action.description ?? ""].join(" "),
@@ -108,7 +97,6 @@ export function PlatformPluginContributions() {
         },
       };
       contributions.push({
-        // Installation ids are unique where manifest ids are not (two sources, one id).
         id: `@${installation.installationId}:action.${action.id}`,
         area: PALETTE_AREA,
         source: PLATFORM_CONTRIBUTION_SOURCE,
@@ -133,7 +121,6 @@ export function PlatformPluginContributions() {
         label: `Open ${view.title} · ${name}`,
         icon: PanelsTopLeft,
         keywords: ["plugin", "open", "view", name].join(" "),
-        // A side panel needs a chat to sit beside.
         requiresWorkspace: view.placement === "side-panel",
         run: ({ workspaceId }) => {
           const { target } = threadTarget(installation, workspaceId);
@@ -175,7 +162,6 @@ export function PlatformPluginContributions() {
     return registry.registerMany(contributions);
   }, [signature, layoutChoice]);
 
-  // A window coming back may have missed catalogue signals while asleep.
   useEffect(() => {
     const onFocus = () => void refreshPlatformCatalogue();
     window.addEventListener("focus", onFocus);
@@ -193,11 +179,6 @@ export function PlatformPluginContributions() {
 
 const SEEN_ATTENTION_KEY = "codemux:plugins:seen-attention";
 
-/**
- * Says once when plugins stop or become unavailable (often right after an app
- * update), pointing at their details. A new problem has a new key, so an old
- * dismissal never hides it. Settings keeps showing the state either way.
- */
 function PluginAttentionToast() {
   const { catalogue } = usePlatformCatalogue();
   const notice = catalogue === null || catalogue.executionDisabled ? null : pluginAttentionNotice(catalogue.installations);
@@ -207,34 +188,22 @@ function PluginAttentionToast() {
     let seen: string | null = null;
     try {
       seen = localStorage.getItem(SEEN_ATTENTION_KEY);
-    } catch {
-      // No storage: the toast may repeat, which is fine.
-    }
+    } catch {}
     if (seen === notice.key) return;
     try {
       localStorage.setItem(SEEN_ATTENTION_KEY, notice.key);
-    } catch {
-      // As above.
-    }
+    } catch {}
     const show = notice.tone === "error" ? toast.error : toast.warning;
     show(notice.title, {
       description: notice.description,
       action: { label: "Details", onClick: () => openPluginSettings(notice.entries.length === 1 ? notice.entries[0]?.installationId : undefined) },
     });
-    // Keyed on the problem, not on the record objects that carry it.
   }, [key]);
   return null;
 }
 
-/** How long the start page may wait for the plugin list before the app just starts. */
 const START_PAGE_WAIT_MS = 4_000;
 
-/**
- * Opens this device's start page once per app load, if its plugin can serve
- * it by the time the plugin list loads. It never holds the app: anything
- * missing, failed, slow or not allowed leaves the usual start, and a page the
- * person opened meanwhile wins.
- */
 function PluginStartPageLauncher() {
   const { catalogue, loaded } = usePlatformCatalogue();
   useEffect(() => {

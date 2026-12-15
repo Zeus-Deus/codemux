@@ -19,42 +19,21 @@ import { evictWorktreeSizes, type SweepCandidate } from "./use-sweep-candidates"
 
 export interface SweepOutcome {
   closed: number;
-  /** Refused by the backend because the worktree still holds work. */
   skipped: number;
-  /** Rejected for any other reason (teardown script, git, IO). */
   failed: number;
   freedBytes: number;
-  /** "<title>: <error>" per failure, for the toast body. */
   failures: string[];
 }
 
 export interface SweepProgress {
-  /** Candidates completed, 1-based. */
   index: number;
-  /** `candidates.length`, captured once at entry. */
   total: number;
-  /** The workspace just attempted. */
   title: string;
-  /** Running totals so far. */
   outcome: SweepOutcome;
 }
 
-/**
- * The backend's dirty/unpushed refusal. Other "use force" rejections (a
- * failing teardown script, say) are real failures, not the sweep working
- * as intended, and are reported as such.
- */
 const KEEPS_WORK_PATTERN = /uncommitted change|unpushed commit/i;
 
-/**
- * Remove every candidate's worktree without force and without touching
- * its branch — the dialog only promises to free disk. The backend refuses
- * a dirty or unpushed worktree; that refusal is the feature here (a sweep
- * must never be the thing that loses work), so it counts as skipped.
- *
- * `signal` is checked between candidates only: an aborted sweep finishes
- * the removal already in flight, and whatever was removed stays removed.
- */
 export async function runSweep(
   candidates: readonly SweepCandidate[],
   onProgress?: (p: SweepProgress) => void,
@@ -125,10 +104,7 @@ const EMPTY_OUTCOME: SweepOutcome = {
   failures: [],
 };
 
-/** One sweep, from the Sweep click until the dialog closes. */
 interface SweepRun {
-  /** The candidates as they were at the click. The live prop shrinks as
-   *  worktrees go, so nothing on the progress surface reads it. */
   queue: readonly SweepCandidate[];
   progress: SweepProgress | null;
   settled: boolean;
@@ -139,14 +115,9 @@ interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   candidates: readonly SweepCandidate[];
-  /** Sum of the measured candidates; null while nothing is known. */
   knownBytes: number | null;
 }
 
-/**
- * Confirm for the "This device" sweep chip. Once confirmed, the same dialog
- * becomes the progress surface and then the receipt.
- */
 export function SweepDialog({ open, onOpenChange, candidates, knownBytes }: Props) {
   const [run, setRun] = useState<SweepRun | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -185,8 +156,6 @@ export function SweepDialog({ open, onOpenChange, candidates, knownBytes }: Prop
       <DialogContent
         className={cn("sm:max-w-[380px]", run && "gap-0 overflow-hidden p-0")}
         showCloseButton={false}
-        // Back to the confirm only once the close animation is over, so the
-        // receipt doesn't flash into the confirm on its way out.
         onCloseAutoFocus={() => {
           if (run?.settled) setRun(null);
         }}
@@ -236,11 +205,6 @@ export function SweepDialog({ open, onOpenChange, candidates, knownBytes }: Prop
   );
 }
 
-/**
- * Job line, hero pair, rail, now line. Every region has a fixed height and
- * keeps it from the first tick into the receipt, so the dialog never
- * resizes while you watch it.
- */
 function SweepProgressSurface({
   run,
   onStop,
@@ -255,9 +219,7 @@ function SweepProgressSurface({
   const index = progress?.index ?? 0;
   const outcome = progress?.outcome ?? EMPTY_OUTCOME;
   const stopped = settled && index < total;
-  // A receipt with anything other than clean removals keeps its proportions.
   const partial = stopped || outcome.failed > 0;
-  // The worktree being removed right now: the one after the last reported.
   const current = queue[Math.min(index, total - 1)]?.title ?? "";
 
   const nowLine = settled

@@ -52,28 +52,16 @@ describe("search dialogs — chrome", () => {
     for (const cls of DIALOG_CRISP_POSITION.split(" ")) {
       expect(el).toHaveClass(cls);
     }
-    // The defaults that would re-introduce the composited half-pixel.
     expect(el).not.toHaveClass("-translate-x-1/2");
     expect(el).not.toHaveClass("-translate-y-1/2");
     expect(el).not.toHaveClass("top-1/2");
 
-    // Keyboard overlays like the command palette: a quick fade, no zoom or
-    // slide, so the field is there by the time the user types.
     expect(el).toHaveClass("duration-100");
     expect(el.className).not.toMatch(/zoom-|slide-/);
 
-    // Close affordance. Every other overlay in the app passes
-    // `showCloseButton={false}` and closes on Escape or a backdrop click.
-    // These two never opted out, so they inherited the shared
-    // `absolute top-2 right-2` button — which, over their `p-0` content,
-    // landed on the search input's top-right corner instead of the padded
-    // header it assumes.
     expect(screen.queryByRole("button", { name: /close/i })).toBeNull();
   });
 
-  // `DIALOG_CRISP_POSITION` is only correct if every offset in it is a whole
-  // number of pixels at any window size — a percentage would put us straight
-  // back on a half pixel.
   it("uses no percentage offsets", () => {
     expect(DIALOG_CRISP_POSITION).not.toMatch(/\d\/\d/);
     expect(DIALOG_CRISP_POSITION).not.toMatch(/%/);

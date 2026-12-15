@@ -9,10 +9,6 @@ import { StatusSymbol, type StatusKind } from "@/components/ui/status-indicator"
 import { providerRef, resolveProvider } from "@/lib/source-control";
 import { matchesPrSearch, parsePrSearch, rowKey, type PrRow } from "@/lib/pr-overview";
 
-/**
- * Arrow keys walk the open tabs (focus only; Enter or Space switches, so
- * passing over a tab doesn't mount its whole detail), Delete closes.
- */
 function onTabKeyDown(
   event: React.KeyboardEvent<HTMLElement>,
   select: () => void,
@@ -42,7 +38,6 @@ const CHECKS_STATUS: Record<string, { kind: StatusKind; word: string }> = {
   passing: { kind: "done", word: "Checks passing" },
 };
 
-/** The checks verdict as a symbol; nothing when the host has none to give. */
 function ChecksSymbol({ checks }: { checks: string | null }) {
   const status = checks ? CHECKS_STATUS[checks] : undefined;
   if (!status) return null;
@@ -56,25 +51,13 @@ function ChecksSymbol({ checks }: { checks: string | null }) {
 export interface PrTabStripProps {
   tabs: PrRow[];
   activeKey: string | null;
-  /** Everything loaded, for the `+` picker. */
   candidates: PrRow[];
   onSelect: (row: PrRow) => void;
   onClose: (key: string) => void;
-  /** Hide the panel; its tabs come back with the next pull request opened. */
   onClosePanel: () => void;
   onOpenInBrowser: () => void;
 }
 
-/**
- * The open pull requests, as tabs.
- *
- * Each tab carries its own checks symbol, so two open pull requests tell
- * you their state without being switched to — which is the whole reason
- * to keep more than one open at a time.
- *
- * Page-local: these are what *this session* is working through, not a
- * setting, so they are deliberately not persisted.
- */
 export function PrTabStrip({
   tabs,
   activeKey,
@@ -115,8 +98,6 @@ export function PrTabStrip({
             data-testid={`pr-tab-${row.number}`}
             data-active={active}
             onMouseDown={(event) => {
-              // Middle click closes, the same as everywhere else tabs
-              // exist; it must not also select on the way past.
               if (event.button === 1) {
                 event.preventDefault();
                 onClose(key);

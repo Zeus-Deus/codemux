@@ -1,18 +1,9 @@
-/**
- * Local intents: what a plugin result or view may ask of the client that
- * invoked it. They are applied only to that client, and only against where
- * the user was when they acted; a reply that lands after the user moved on
- * never writes into whatever became active.
- */
 import type { PluginClientIntent, PluginInvokeResult, PluginManifest } from "./contract";
 import { isRecord } from "@/lib/is-record";
 
-/** Where the user invoked a plugin, captured before the request goes out. */
 export interface PluginInvocationOrigin {
   readonly installationId: string;
-  /** Compared with the client's location when the result arrives. */
   readonly locationKey: string;
-  /** The composer the action was invoked against, if any; inserts go only here. */
   readonly composerKey: string | null;
   readonly threadId: string | null;
 }
@@ -24,13 +15,11 @@ export type PluginIntentStep =
       readonly kind: "insert";
       readonly composerKey: string;
       readonly text: string;
-      /** False when the user left the origin; the client says where the text went. */
       readonly visible: boolean;
     }
   | {
       readonly kind: "navigate";
       readonly intent: NavigationIntent;
-      /** `offer` leaves the user where they are and asks first. */
       readonly mode: "apply" | "offer";
     }
   | { readonly kind: "rejected"; readonly intent: PluginClientIntent; readonly reason: string };
@@ -43,30 +32,21 @@ function quoteText(text: string, quote: boolean | undefined): string {
     .join("\n");
 }
 
-/**
- * How each intent reaches the invoking client. At most one navigation applies
- * directly, and only while the user is still where they invoked; the rest are
- * offered.
- */
 export function planPluginIntents(input: {
   readonly origin: PluginInvocationOrigin;
   readonly manifest: Pick<PluginManifest, "views">;
   readonly intents: ReadonlyArray<PluginClientIntent>;
   readonly currentLocationKey: string;
-  /** Whether this client can open the url inside Codemux for the origin thread. */
   readonly canOpenPreview: boolean;
 }): ReadonlyArray<PluginIntentStep> {
   const stayed = input.currentLocationKey === input.origin.locationKey;
   let navigated = false;
-  // An applied navigation that leaves the origin thread hides its composer,
-  // wherever the insert sits in the list.
   let leaves = false;
   const leavesOrigin = (intent: NavigationIntent): boolean => {
     switch (intent.type) {
       case "thread.reveal":
         return intent.threadId !== input.origin.threadId;
       case "view.open":
-        // Side panels open beside the origin thread; anything else opens as a page.
         return !(
           input.origin.threadId !== null &&
           input.manifest.views.some((view) => view.id === intent.viewId && view.placement === "side-panel")
@@ -113,13 +93,11 @@ export function planPluginIntents(input: {
   return leaves ? steps.map((step) => (step.kind === "insert" ? { ...step, visible: false } : step)) : steps;
 }
 
-/** Intents from a newer plugin API that this client could not read. */
 export function pluginUnsupportedIntentCount(result: PluginInvokeResult): number {
   const count = result.unsupportedIntentCount;
   return typeof count === "number" && Number.isSafeInteger(count) && count > 0 ? count : 0;
 }
 
-/** One notice per result, however many intents were dropped. */
 export function pluginUnsupportedIntentNotice(pluginName: string, count: number) {
   return {
     title: `${pluginName} asked for something this app can't do yet`,

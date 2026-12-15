@@ -64,11 +64,8 @@ const DISK_LOCATIONS: Record<ResourceDiskRole, string> = {
 
 const NO_DISKS: ResourceDiskMetrics[] = [];
 
-// Module-level so the title bar's several monitor instances, which share one
-// query, announce a low disk once between them.
 let nextLowDiskNotices = createLowDiskNotifier();
 
-/** Forget which low-disk levels were announced, so tests start clean. */
 export function resetLowDiskNoticesForTests(): void {
   nextLowDiskNotices = createLowDiskNotifier();
 }
@@ -99,10 +96,6 @@ interface ResourceMonitorProps {
   variant?: "ghost" | "outline" | "toolbar";
 }
 
-/**
- * Title-bar resource monitor: a CPU-chip icon that opens a popover showing
- * how much CPU + memory Codemux and every terminal process tree are using.
- */
 export function ResourceMonitor({
   className,
   variant = "ghost",
@@ -124,17 +117,11 @@ export function ResourceMonitor({
     isFetching,
   } = useQuery({
     queryKey: ["resource_metrics"],
-    // Closed, only the host share and the severity dot are on screen, so the
-    // backend serves a cached summary instead of walking every process.
     queryFn: () => getResourceMetrics(open),
     enabled,
-    // Poll fast while the popover is open, slow while it is closed so the
-    // tooltip / severity dot stay roughly fresh without wasting work.
     refetchInterval: open ? 2000 : 15000,
   });
 
-  // Opening asks for detail immediately rather than showing the summary's
-  // (possibly minute-old) per-process rows until the first 2 s tick.
   useEffect(() => {
     if (open) void refetch();
   }, [open, refetch]);
@@ -220,11 +207,6 @@ export function ResourceMonitor({
               }
               className={cn("relative text-muted-foreground", className)}
             >
-              {/* Explicit 14px: `size="icon-sm"` sets no `[&_svg]` size, so
-                  dropping this would fall through to the button base's
-                  `size-4` and silently grow the glyph 14→16px — in the
-                  legacy title bar too. 14px also matches the neighbouring
-                  titlebar glyphs (PanelLeft/PanelRight, preset tiles). */}
               <Cpu className="size-3.5" />
               {diskSeverity !== "normal" && (
                 <span
@@ -391,7 +373,6 @@ export function ResourceMonitor({
   );
 }
 
-/** One volume's free space; tinted once it crosses a disk threshold. */
 function DiskRow({ disk }: { disk: ResourceDiskMetrics }) {
   const severity = getDiskSeverity(disk.available_bytes, disk.total_bytes);
   return (

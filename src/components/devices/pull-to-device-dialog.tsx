@@ -37,7 +37,6 @@ import { StatusSymbol } from "@/components/ui/status-indicator";
 import { Spinner } from "@/components/ui/spinner";
 
 interface Props {
-  /** The synced row the user wants to adopt. Null = dialog closed. */
   syncRow: WorkspaceSyncView | null;
   onOpenChange: (open: boolean) => void;
 }
@@ -45,10 +44,6 @@ interface Props {
 const FIRST_PULL_DONE_KEY_PREFIX = "codemux.workspaces.firstPullDone.";
 
 function firstPullDoneKey(): string {
-  // Per-device machine id would be ideal; for v1 use a single global
-  // flag scoped by the app's persistence root. The cost of being
-  // slightly imprecise here is that a user on a multi-account
-  // machine sees the disclosure twice — acceptable.
   return `${FIRST_PULL_DONE_KEY_PREFIX}default`;
 }
 
@@ -63,9 +58,7 @@ function hasSeenFirstPull(): boolean {
 function markFirstPullSeen() {
   try {
     localStorage.setItem(firstPullDoneKey(), "1");
-  } catch {
-    // localStorage disabled — non-fatal, just always pre-expand.
-  }
+  } catch {}
 }
 
 /**
@@ -109,8 +102,6 @@ export function PullToDeviceDialog({ syncRow, onOpenChange }: Props) {
   const open = syncRow !== null;
   const serverId = syncRow?.server_id ?? null;
 
-  // Load preview when the dialog opens. Aborts on close so we don't
-  // leak a pending IPC after the user dismisses.
   useEffect(() => {
     if (!open || !serverId) return;
     let cancelled = false;
@@ -133,21 +124,12 @@ export function PullToDeviceDialog({ syncRow, onOpenChange }: Props) {
     };
   }, [open, serverId]);
 
-  // Adoption mode is decided by the preview — host-backed when
-  // possible, clone-fallback when the workspace has no shared host
-  // but does have a project_remote.
   const isCloneMode =
     !!preview && !preview.can_host_adopt && preview.can_clone_adopt;
 
   const handleSubmit = useCallback(async () => {
     if (!syncRow || !serverId || !preview) return;
     setSubmitting(true);
-    // Optimistic: signal the in-flight state immediately so the
-    // sidebar + Devices page show a spinner the moment the dialog
-    // closes. We don't have a local workspace id yet (the shell is
-    // created inside the adopt command), so we key the in-flight
-    // signal on the server id prefixed to avoid colliding with real
-    // workspace ids.
     const inFlightKey = `pending-adopt-${serverId}`;
     setPushPullInFlight(inFlightKey);
     onOpenChange(false);
@@ -180,18 +162,12 @@ export function PullToDeviceDialog({ syncRow, onOpenChange }: Props) {
         return;
       }
 
-      // Resolve the local hosts.id matching the host we just
-      // pulled from — needed for the Undo = push-back flow. The
-      // hosts cache is populated by the Devices page before the
-      // dialog ever opens, so this lookup is synchronous.
       const sourceHostServerId = syncRow.host_server_id;
       const sourceHost = sourceHostServerId
         ? hosts.find((h) => h.server_id === sourceHostServerId)
         : null;
 
       if (sourceHost) {
-        // Push-back as Undo: data-safety guardrail. Wrong pull is
-        // one click from recovery within 10s.
         toast.undoable({
           message: `Pulled ${syncRow.title} to this device`,
           description: preview.host_label
@@ -213,9 +189,6 @@ export function PullToDeviceDialog({ syncRow, onOpenChange }: Props) {
           },
         });
       } else {
-        // No source host known on this device (race: it was
-        // deleted between pull start and finish). Plain success
-        // toast — no Undo target available.
         toast.success(`Pulled ${syncRow.title} to this device`, {
           description: preview.host_label
             ? `From ${preview.host_label}.`
@@ -231,8 +204,6 @@ export function PullToDeviceDialog({ syncRow, onOpenChange }: Props) {
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      // Decode our structured-error prefixes so the toast is
-      // actionable rather than raw.
       let title = "Pull failed";
       let description = message;
       if (message.startsWith("host_not_configured:")) {
@@ -243,8 +214,6 @@ export function PullToDeviceDialog({ syncRow, onOpenChange }: Props) {
         description = message.replace(/^path_in_use:\s*/, "");
       }
       toast.error(title, { description });
-      // The footer's device indicator turns amber until the next
-      // transfer — a failed pull is otherwise gone with the toast.
       setTransferError(`Pull failed: ${syncRow.title}`);
     } finally {
       setSubmitting(false);
@@ -263,12 +232,6 @@ export function PullToDeviceDialog({ syncRow, onOpenChange }: Props) {
     hosts,
   ]);
 
-  // ── Open-existing-on-already-adopted short-circuit ────────────
-  //
-  // The user clicked Pull on a row that's already been adopted on
-  // this device (rare, e.g. if the page is stale). Open the
-  // existing workspace instead of confusingly trying to "adopt
-  // again".
   const alreadyAdopted = preview?.already_adopted_workspace_id ?? null;
 
   const handleOpenExisting = useCallback(() => {
@@ -278,16 +241,6 @@ export function PullToDeviceDialog({ syncRow, onOpenChange }: Props) {
     void activateWorkspaceInteraction(alreadyAdopted).catch(console.error);
   }, [alreadyAdopted, onOpenChange, setShowDevices]);
 
-  // ── Cross-machine same-branch-same-project guard ──────────────
-  //
-  // The user clicked Pull on a row whose `(project basename,
-  // git_branch)` matches a workspace already open on this device.
-  // That's the strong "you're already doing this work" signal — show
-  // the existing workspace and let them open it, rather than silently
-  // creating a parallel copy. Layered AFTER `alreadyAdopted` so an
-  // already-adopted row gets the simpler "Open it" copy; this block
-  // is for "you have a DIFFERENT local workspace that's logically
-  // the same."
   const sameBranchConflict =
     preview?.same_branch_project_exists_at ?? null;
 
@@ -386,8 +339,6 @@ export function PullToDeviceDialog({ syncRow, onOpenChange }: Props) {
     </Dialog>
   );
 }
-
-// ── Subviews ────────────────────────────────────────────────────
 
 function HostBackedAdoptionForm({
   syncRow,
@@ -578,11 +529,6 @@ function SameBranchProjectBlock({
 }: {
   onOpenExisting: () => void;
 }) {
-  // Quieter than PathInUseBlock (which is a destructive error
-  // state — "this path is occupied"), softer than AlreadyAdoptedBlock
-  // (which says "you literally pulled this same row before"). This
-  // is "you have a logically-equivalent workspace open — same
-  // branch of the same project — just at a different path."
   return (
     <div className="flex flex-col gap-2 text-body-sm leading-relaxed text-muted-foreground">
       <p className="text-foreground">
@@ -651,7 +597,6 @@ function SummaryRow({
   );
 }
 
-/** A note inside the dialog: the status symbol, then what to know. */
 function Notice({
   tone,
   children,

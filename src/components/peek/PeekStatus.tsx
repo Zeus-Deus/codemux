@@ -8,7 +8,6 @@ const statuses: Record<PeekStatusKind, { className: string; label: string }> = {
   error: { className: "bg-bad", label: "Error" },
 };
 
-/** A status dot with an accessible label; it never adds a row or visible text. */
 export function PeekStatus({ status, label }: { status: PeekStatusKind; label?: string }) {
   const dot = statuses[status];
   return <span role="img" aria-label={label ?? dot.label} title={label ?? dot.label}

@@ -36,10 +36,6 @@ import { cn } from "@/lib/utils";
 import { Spinner } from "@/components/ui/spinner";
 
 interface Props {
-  /** Active workspace's project root (or null when no project is
-   *  selected — e.g. user opened settings from Home). Project-scoped
-   *  skill discovery is skipped when this is null; user-wide and
-   *  plugin scopes still load. */
   projectRoot: string | null;
 }
 
@@ -67,15 +63,8 @@ export function SkillsSection({ projectRoot }: Props) {
   const disabledIds = useSkillsStore((s) => s.disabledIds);
   const setSkillsDisabled = useSkillsStore((s) => s.setSkillsDisabled);
 
-  // Settings is the authoritative refresh path: every section mount
-  // forces a fresh disk walk so users always see the current state of
-  // ~/.claude/skills/ etc, even if the popup hydrated from the TTL
-  // cache earlier in the session.
   useEffect(() => {
     void loadSkills(projectRoot, true);
-    // `includePlugins` change triggers re-load via cache-invalidation
-    // inside `setIncludePlugins`; including it as a dep ensures the
-    // re-load fires at the right moment.
   }, [projectRoot, includePlugins, loadSkills]);
 
   // File watcher: on Settings mount, start watching every enumerated
@@ -115,8 +104,6 @@ export function SkillsSection({ projectRoot }: Props) {
   const differing = entries.filter((entry) => entry.versions.length > 1).length;
   const [query, setQuery] = useState("");
   const [sourceFilter, setSourceFilter] = useState("all");
-  // A reload can drop the selected source (e.g. plugin skills turned off);
-  // fall back to All rather than hiding every row behind a hidden control.
   const activeSource = sources.includes(sourceFilter) ? sourceFilter : "all";
   const shownEntries = useMemo(
     () => filterEntries(entries, query, activeSource),
@@ -125,17 +112,10 @@ export function SkillsSection({ projectRoot }: Props) {
 
   const [pendingView, setPendingView] = useState<Skill | null>(null);
 
-  // Honor the user's configured default editor (Settings → Editor →
-  // Default IDE). The title-bar "Open in <editor>" button writes the
-  // same setting; falls back to the first detected editor when the
-  // preference is unset (matches the title-bar's behavior on first run).
   const preferredEditorId = useSyncedSettingsStore(selectDefaultEditor);
 
   const handleOpenFile = useCallback(
     async (skill: Skill) => {
-      // Diagnostic logging — visible in DevTools console to help
-      // diagnose silent no-op cases (editor not on PATH, sandbox
-      // stripping DISPLAY, etc.). Cheap and safe in production.
       console.info("[skills] open file requested", {
         skillId: skill.id,
         filePath: skill.filePath,
@@ -151,9 +131,6 @@ export function SkillsSection({ projectRoot }: Props) {
           });
           return;
         }
-        // Prefer the user's configured default; if it's unset or the
-        // editor was uninstalled since they picked it, fall back to the
-        // first detected editor so the button never silently no-ops.
         const editorId =
           (preferredEditorId &&
             editors.find((e) => e.id === preferredEditorId)?.id) ||
@@ -368,15 +345,10 @@ function filterEntries(
   });
 }
 
-/** True while any of `ids` is still enabled. The composer offers a name
- *  as long as one copy of it is enabled, so a row only reads as off once
- *  every copy is; switching it off then disables them all. */
 function anyEnabled(ids: string[], disabledIds: string[]): boolean {
   return ids.some((id) => !disabledIds.includes(id));
 }
 
-/** Preference ids that the row's switch controls. Invalid skills can't be
- *  enabled, so they're left out. */
 function preferenceIds(copies: Skill[]): string[] {
   return [
     ...new Set(

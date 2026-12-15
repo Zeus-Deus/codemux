@@ -3,7 +3,6 @@ import { cn } from "@/lib/utils";
 export interface ReviewTab {
   id: string;
   label: string;
-  /** Mono count rendered after the label (e.g. `Code 8`). */
   count?: number | null;
 }
 
@@ -11,29 +10,10 @@ interface Props {
   tabs: ReviewTab[];
   activeId: string;
   onSelect: (id: string) => void;
-  /**
-   * Right-hand slot, for a control that belongs to the active tab rather
-   * than to the strip — currently the Timeline's filter.
-   *
-   * It lives here rather than inside the tab body because the strip is
-   * the one row whose height is already fixed: putting the filter in the
-   * body would push the first entry of every other tab down by its
-   * height, or make the tabs change height between tabs.
-   */
   trailing?: React.ReactNode;
 }
 
-/**
- * Summary / Timeline / Code.
- *
- * Takes a tab list rather than hard-coding its three tabs so the later
- * ships can add Code and Timeline without the strip — or anything below
- * it — changing height. A single-tab strip still renders its underline,
- * which is why the panel's resting geometry is already final.
- */
 export function ReviewTabStrip({ tabs, activeId, onSelect, trailing }: Props) {
-  // Roving focus: Tab lands on the active tab, arrows (and Home/End)
-  // move between tabs and switch with them — a tab switch here is cheap.
   const onKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
     const index = tabs.findIndex((tab) => tab.id === activeId);
     const next =

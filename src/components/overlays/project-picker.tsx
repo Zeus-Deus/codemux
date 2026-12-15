@@ -35,8 +35,6 @@ interface RecentProject {
   name: string;
 }
 
-/** A project's tag in its own colour, read from the shared appearance
- *  store the sidebar uses. */
 function PickerProjectTag({ name, path }: { name: string; path: string }) {
   const appearance = useProjectAppearance(path);
   return <ProjectTag name={name} color={appearance.customColor} />;
@@ -48,13 +46,9 @@ export function ProjectPicker({ value, onChange }: ProjectPickerProps) {
 
   const workspaces = useAppStore((s) => s.appState?.workspaces ?? []);
   const homeDir = useHomeDir();
-  // Pass hosts so a project that exists both locally and on a remote
-  // host is disambiguated by host name (local stays clean, remote gets
-  // a " · <host>" suffix) — matching the sidebar's labels.
   const hosts = useHosts();
   const projectGroups = useProjectGroupedWorkspaces(workspaces, homeDir, hosts);
 
-  // Load recent projects when the popover opens.
   useEffect(() => {
     if (!open) return;
     let cancelled = false;

@@ -80,22 +80,14 @@ import {
 
 export { formatMoney, formatTokens } from "./usage-format";
 
-/** How often to re-poll while the page is open. The ledger only grows
- *  when an agent is mid-turn, so this is about keeping an open settings
- *  tab honest, not about being live. */
 const POLL_MS = 30_000;
 
-/** Entering Limits re-reads the providers when the last read is older
- *  than this; each read briefly spawns the Claude and Codex CLIs. */
 const QUOTA_REFRESH_AFTER_MS = 60_000;
 
-/** Countdown cadence on the Limits view. Minutes are the finest unit it
- *  shows, so a faster tick would repaint for nothing. */
 const LIMITS_TICK_MS = 30_000;
 
 type Metric = UsageMetric;
 
-/** One switch for what the page shows: spend, tokens, or plan limits. */
 type UsageMode = Metric | "limits";
 
 const MODE_OPTIONS: { value: UsageMode; label: string; key: string }[] = [
@@ -111,8 +103,6 @@ const PERIOD_OPTIONS: { value: UsagePeriod; label: string; key: string }[] = [
   { value: "90d", label: "90 days", key: "4" },
 ];
 
-/** Per provider, whichever reading is newer: the summary's snapshot of
- *  the session-fed store, or the last direct read. */
 function newestQuota(
   ...sources: (Record<string, ProviderQuota> | undefined)[]
 ): Record<string, ProviderQuota> {
@@ -128,7 +118,6 @@ function newestQuota(
   return merged;
 }
 
-/** Short name for each quota window, for the meter's row label. */
 const WINDOW_LABEL: Record<PlanWindowKind, string> = {
   five_hour: "5h",
   seven_day: "week",
@@ -138,14 +127,11 @@ const WINDOW_LABEL: Record<PlanWindowKind, string> = {
   other: "limit",
 };
 
-/** Meter fill by share used: neutral until the window is nearly spent,
- *  then the needs-you accent, because that is when the person must act. */
 export function meterTone(usedPct: number): string {
   if (usedPct >= 85) return "bg-needs-you";
   return "bg-muted-foreground";
 }
 
-/** "resets 16:40" in the viewer's local time; empty when unknown. */
 export function formatResetAt(resetsAtMs: number | null | undefined): string {
   if (resetsAtMs == null || !Number.isFinite(resetsAtMs)) return "";
   const when = new Date(resetsAtMs);
@@ -163,8 +149,6 @@ export function meterWindows(windows: PlanUsageWindow[]): PlanUsageWindow[] {
   const fiveHour = windows.find((w) => w.kind === "five_hour");
   const weekly =
     windows.find((w) => w.kind === "seven_day") ??
-    // No overall weekly? Fall back to whichever per-model one is highest,
-    // so the lane still shows the binding constraint.
     windows
       .filter(
         (w) => w.kind === "seven_day_opus" || w.kind === "seven_day_sonnet",
@@ -173,18 +157,6 @@ export function meterWindows(windows: PlanUsageWindow[]): PlanUsageWindow[] {
   return [fiveHour, weekly].filter(Boolean) as PlanUsageWindow[];
 }
 
-/**
- * "Usage" settings section — token and cost accounting per provider,
- * model, and session, read from each provider's local history.
- *
- * Cost is always an API/list-price equivalent. Subscription quota is shown
- * separately when a provider reports it; the page never guesses what was
- * actually billed.
- *
- * Also the body of the Usage page, which already titles itself — there
- * `showTitle` is off and only the range line and controls remain. Only the
- * page takes the single-key `shortcuts`; Settings has its own keys.
- */
 export function UsageSection({
   showTitle = true,
   shortcuts = false,
@@ -218,21 +190,16 @@ export function UsageSection({
 
   const [rawSummary, setRawSummary] = useState<UsageSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // One pointer for the whole page: a day, provider or model pointed at
-  // anywhere lights up in every chart and table that shows it.
   const [hovered, setHovered] = useState<number | null>(null);
   const [hoveredProvider, setHoveredProvider] = useState<string | null>(null);
   const [hoveredModel, setHoveredModel] = useState<FlatModelUsage | null>(null);
   const [exporting, setExporting] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [scanning, setScanning] = useState(false);
-  /// Whether the open-time provider-history scan has settled.
   const [scanned, setScanned] = useState(false);
 
-  // Plan limits read directly from the providers (see `usage_quota.rs`).
   const [directQuota, setDirectQuota] = useState<Record<string, ProviderQuota>>();
   const [quotaStatuses, setQuotaStatuses] = useState<QuotaProbeStatus[]>([]);
-  /// The refresh command itself failed, so no provider was read at all.
   const [quotaError, setQuotaError] = useState<string | null>(null);
   const [quotaLoading, setQuotaLoading] = useState(true);
   const lastQuotaRefresh = useRef(0);
@@ -269,7 +236,6 @@ export function UsageSection({
     }
   }, []);
 
-  /// Scan first, then refetch — the summary must see the imported rows.
   const scanThenRefresh = useCallback(async () => {
     await scan();
     await refresh();
@@ -282,8 +248,6 @@ export function UsageSection({
       const report = await usageRefreshQuota();
       setQuotaError(null);
       setDirectQuota(report.quota);
-      // A call that joined a read already in flight reports no statuses;
-      // keep the ones that read produced.
       if (report.statuses.length > 0) setQuotaStatuses(report.statuses);
     } catch (err) {
       setQuotaError(String(err));
@@ -293,16 +257,9 @@ export function UsageSection({
     }
   }, []);
 
-  // A scan on page open keeps provider history current. The scan is
-  // incremental, so unchanged sources are cheap. Limits are read alongside,
-  // so the lane meters and the Limits view do not wait for a session to
-  // report them.
-  //
-  // Deliberately mount-only: a period change cannot affect source data.
   useEffect(() => {
     void scan().finally(() => setScanned(true));
     void refreshQuota();
-    // Account names and emails for the per-account rows and limits.
     void useProviderAccounts.getState().load().catch(() => {});
     void usagePriceOverrides()
       .then(setOverrides)
@@ -310,17 +267,11 @@ export function UsageSection({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // The first fetch waits for that scan. Firing both at once would cost
-  // two round-trips on every open and briefly render pre-import figures
-  // that then jump — on this machine that is the difference between a
-  // hero reading millions and one reading billions.
   useEffect(() => {
     if (!scanned) return;
     refresh();
   }, [refresh, scanned]);
 
-  // Poll the histories too: without runtime accounting, refreshing only the
-  // summary would leave an open page stale while a provider app is active.
   useEffect(() => {
     const id = window.setInterval(() => {
       void scanThenRefresh();
@@ -328,8 +279,6 @@ export function UsageSection({
     return () => window.clearInterval(id);
   }, [scanThenRefresh]);
 
-  // Entering Limits with an old reading re-reads it; while Limits is open
-  // the countdowns advance on their own.
   useEffect(() => {
     if (view !== "limits") return;
     if (Date.now() - lastQuotaRefresh.current > QUOTA_REFRESH_AFTER_MS) {
@@ -387,8 +336,6 @@ export function UsageSection({
     () => quotaStatuses.filter((status) => !hiddenProviders.has(parseQuotaKey(status.provider).provider)),
     [quotaStatuses, hiddenProviders],
   );
-  // Every provider the page knows of, hidden ones included, so a hidden
-  // provider can always be brought back from the filter.
   const knownProviders = useMemo(() => {
     const ids = new Set<string>([
       ...(rawSummary?.providers.map((p) => p.provider) ?? []),
@@ -442,8 +389,6 @@ export function UsageSection({
   };
 
   const busy = view === "limits" ? quotaLoading : refreshing || scanning;
-  // The figures on screen belong to another period until the new one
-  // lands; they stay up, dimmed, rather than blanking the page.
   const stale = summary !== null && summary.period !== period;
   const newestReading = Math.max(
     0,
@@ -511,7 +456,6 @@ export function UsageSection({
             title="Export CSV"
           >
             <Download className="size-3.5" aria-hidden />
-            {/* Icon-only until the header has room for the words. */}
             <span className="hidden xl:inline">Export CSV</span>
           </Button>
         </div>
@@ -645,7 +589,6 @@ export function UsageSection({
   );
 }
 
-/** Adds "(key)" to each option's hover title when shortcuts are live. */
 function withShortcutTitle(enabled: boolean) {
   return <T extends string>(option: { value: T; label: string; key: string }) => ({
     value: option.value,
@@ -654,9 +597,6 @@ function withShortcutTitle(enabled: boolean) {
   });
 }
 
-/** Which providers the page counts. Hiding one removes it from every
- *  figure, chart, and table, and from Limits. The last visible provider
- *  cannot be hidden, so the page is never filtered down to nothing. */
 function ProviderFilter({
   providers,
   hidden,
@@ -686,7 +626,6 @@ function ProviderFilter({
           className={cn(visibleCount < providers.length && "text-foreground")}
         >
           <ListFilter className="size-3.5" aria-hidden />
-          {/* Narrow headers keep just the icon, plus a count when filtered. */}
           <span className="hidden xl:inline">{label}</span>
           {visibleCount < providers.length && (
             <span className="text-caption tabular-nums xl:hidden">
@@ -729,8 +668,6 @@ function ProviderFilter({
   );
 }
 
-/** The page's own shape while the first summary loads, so nothing jumps
- *  when it lands. */
 function UsageSkeleton() {
   return (
     <div className="flex flex-col gap-10" aria-busy aria-label="Loading usage">
@@ -756,10 +693,6 @@ function UsageSkeleton() {
   );
 }
 
-/** First bucket to last, in the backend's own words. "Past 24h" is a
- *  trailing 24-hour window rather than a calendar day, so it reads
- *  "Yesterday 13:00 – Today 12:00" — naming it "Today, 00:00 – now" would
- *  claim a range the chart does not show. */
 function rangeLabel(summary: UsageSummary): string {
   const first = summary.buckets[0];
   const last = summary.buckets[summary.buckets.length - 1];
@@ -774,9 +707,6 @@ const PERIOD_WORDS: Record<UsagePeriod, string> = {
   "90d": "last 90 days",
 };
 
-/** The value one bucket contributes for one provider, under the active
- *  metric. Shared by the chart and its readout so a hovered point and
- *  its numbers can never disagree. */
 function bucketValue(
   bucket: UsageBucket,
   provider: string,
@@ -791,8 +721,6 @@ function formatMetric(value: number, metric: Metric): string {
   return metric === "cost" ? formatMoney(value) : formatTokens(value);
 }
 
-/** Y-axis figures: whole dollars wherever cents add nothing ($0, $20,
- *  $1,500), so the axis gutter stays narrow. The readout keeps the cents. */
 function formatAxisValue(value: number, metric: Metric): string {
   if (metric === "tokens") return formatTokens(value);
   return value >= 100 || Number.isInteger(value)
@@ -804,9 +732,6 @@ function metricOf(item: { cost_usd: number; tokens: number }, metric: Metric): n
   return metric === "cost" ? item.cost_usd : item.tokens;
 }
 
-/** What one section's answer line and title look like: a quiet label,
- *  then the finding in plain words, so the chart below is the evidence
- *  rather than the puzzle. */
 function SectionHeading({
   title,
   answer,
@@ -815,7 +740,6 @@ function SectionHeading({
 }: {
   title: string;
   answer?: ReactNode;
-  /** How to read or use the section, under the answer. */
   hint?: ReactNode;
   children?: ReactNode;
 }) {
@@ -831,10 +755,6 @@ function SectionHeading({
   );
 }
 
-// ── headline ──
-
-/** The one number the page is about, what it is (and is not), and how
- *  much of it rests on known prices. */
 function HeadlineSection({
   summary,
   metric,
@@ -908,9 +828,6 @@ function HeadlineSection({
   );
 }
 
-/** Where the estimate's prices came from — so a reader can tell how much
- *  of the headline is the provider's own figure, Codemux's price list, or
- *  their own rates, and what was left out. */
 function PricingCoverage({ confidence }: { confidence: CostConfidence }) {
   const sources = [
     {
@@ -978,10 +895,6 @@ function PricingCoverage({ confidence }: { confidence: CostConfidence }) {
   );
 }
 
-// ── over time ──
-
-/** The chart flexes horizontally on its own; only the height needs
- *  stating. */
 const CHART_HEIGHT_PX = 232;
 
 const TIME_VIEW_OPTIONS: { value: UsageTimeView; label: string }[] = [
@@ -1008,12 +921,10 @@ function OverTimeSection({
   onHover: (index: number | null) => void;
   hoveredProvider: string | null;
   onHoverProvider: (provider: string | null) => void;
-  /** One model's part of each bucket, while that model is pointed at. */
   overlay: { model: string; values: number[] } | null;
 }) {
   const { providers, buckets, models } = summary;
   const hourly = summary.period === "today";
-  // Largest provider first, in the legend, the readout and the table.
   const order = useMemo(
     () => [...providers].sort((a, b) => metricOf(b, metric) - metricOf(a, metric)),
     [providers, metric],
@@ -1176,17 +1087,11 @@ function DayRows({
   onHover,
 }: {
   summary: UsageSummary;
-  /** Provider columns, largest first, like the chart legend. */
   order: string[];
   metric: Metric;
   hovered: number | null;
   onHover: (index: number | null) => void;
 }) {
-  // Derived from the buckets the chart already uses, so the two can
-  // never disagree. Newest first — the opposite of the chart's axis,
-  // because a table is read from the top. One column per provider under
-  // the active metric, so a spike can be traced to whoever caused it;
-  // the last column carries the other metric.
   const rows = summary.buckets
     .map((bucket, index) => {
       const providers = Object.values(bucket.providers);
@@ -1268,10 +1173,6 @@ function DayRows({
   );
 }
 
-// ── by tool and model ──
-
-/** Models ranked by the active metric. Unpriced models have no cost, so
- *  under Cost they sort after every priced one, by tokens. */
 export function sortModels(models: FlatModelUsage[], metric: Metric): FlatModelUsage[] {
   return [...models].sort((a, b) => {
     if (metric === "tokens") return b.tokens - a.tokens || a.model.localeCompare(b.model);
@@ -1280,12 +1181,9 @@ export function sortModels(models: FlatModelUsage[], metric: Metric): FlatModelU
   });
 }
 
-/** Models listed under each tool before "Show more". */
 const MODELS_SHOWN = 3;
 const STRIP_HEIGHT_PX = 26;
 
-/** Each tool, with its plan headroom and day-by-day rhythm, and the models
- *  that did its work nested underneath — one place per figure. */
 function ToolsSection({
   summary,
   quota,
@@ -1317,7 +1215,6 @@ function ToolsSection({
     [summary.providers, metric],
   );
   const topModel = sortModels(summary.models, metric)[0];
-  // One scale for every model bar on the page, so bars compare across tools.
   const modelPeak = Math.max(0, ...summary.models.map((m) => metricOf(m, metric)));
   const lead = lanes[0];
   const share = (value: number) => (total > 0 ? value / total : 0);
@@ -1414,13 +1311,11 @@ function ToolGroup({
 }: {
   provider: UsageProvider;
   models: FlatModelUsage[];
-  /** Live plan quota, when the provider reports any. */
   quota?: ProviderQuota;
   buckets: UsageBucket[];
   metric: Metric;
   pageTotal: number;
   pageTokens: number;
-  /** The largest model on the page, which every model bar is scaled to. */
   modelPeak: number;
   unit: "hour" | "day";
   hovered: number | null;
@@ -1449,8 +1344,6 @@ function ToolGroup({
       onPointerEnter={() => onHoverProvider(provider.provider)}
       onPointerLeave={() => onHoverProvider(null)}
     >
-      {/* Sized by the card, not the window: the sparkline and meters drop out
-          as it narrows so the tool name and its figures always fit. */}
       <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-6 gap-y-3 px-4 py-3.5 @xl:grid-cols-[minmax(10rem,13rem)_minmax(0,1fr)_auto] @2xl:grid-cols-[minmax(10rem,13rem)_11.5rem_minmax(0,1fr)_auto]">
         <span className="flex min-w-0 items-center gap-2.5">
           {isKnownProvider(provider.provider) ? (
@@ -1471,8 +1364,6 @@ function ToolGroup({
           </span>
         </span>
 
-        {/* Plan headroom in the same words as Limits: the bar is what is
-            LEFT, so a short bar always means "close to the cap". */}
         {bars.length > 0 ? (
           <button
             type="button"
@@ -1595,8 +1486,6 @@ function ToolGroup({
                     />
                   </span>
                   <span className="hidden text-right text-body-sm tabular-nums text-muted-foreground @xl:block">
-                    {/* An unpriced model has no cost share, so under Cost it
-                        shows its share of the page's tokens, marked "tok". */}
                     {metric === "cost" && !m.priced
                       ? `${formatPercent(pageTokens > 0 ? m.tokens / pageTokens : 0)} tok`
                       : formatPercent(pageTotal > 0 ? modelValue / pageTotal : 0)}
@@ -1645,8 +1534,6 @@ function Pill({ children }: { children: ReactNode }) {
   );
 }
 
-/** When each shown window frees up again, in words: "5h resets in 2h 13m",
- *  so the meters read without a trip to Limits. */
 function resetNotes(windows: PlanUsageWindow[], now: number): string[] {
   return windows.flatMap((window) => {
     const resetsIn = formatResetsIn(window, now);
@@ -1666,8 +1553,6 @@ const WINDOW_LONG_LABEL: Record<PlanWindowKind, string> = {
   overage: "Extra usage",
   other: "Limit",
 };
-
-// ── by token type ──
 
 function TokenTypesSection({ summary, metric }: { summary: UsageSummary; metric: Metric }) {
   const rows = tokenTypeRows(summary.composition, summary.category_cost);
@@ -1714,8 +1599,6 @@ function TokenTypesSection({ summary, metric }: { summary: UsageSummary; metric:
     </section>
   );
 }
-
-// ── provider-history footer ──
 
 function ProviderHistoryFooter({
   sessionCount,

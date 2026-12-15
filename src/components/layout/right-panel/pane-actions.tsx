@@ -26,9 +26,7 @@ export function PaneActionButton({
   active?: boolean;
   disabled?: boolean;
   testId?: string;
-  /** Titlebar controls match its 28px sidebar toggle; pane chrome stays dense. */
   size?: "pane" | "titlebar";
-  /** `keybind-registry` action id whose binding the tooltip shows. */
   shortcut?: string;
 }) {
   return (

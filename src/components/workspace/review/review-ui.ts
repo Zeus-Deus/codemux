@@ -1,63 +1,14 @@
-/**
- * Shared surface vocabulary for the review surfaces.
- *
- * One primary per surface is ink-filled; a secondary that must still read
- * as a button carries a 1px inset ring; everything else is quiet text with
- * a soft fill on hover. No tinted fills: the one hot colour means "needs
- * you", and green and red stay on words and symbols.
- */
-
-/**
- * The type scale for the review surfaces — one ladder, one place.
- *
- * The design canvas was drawn compact, and read literally it lands a
- * whole step below the rest of the app: the sidebar, automations and the
- * composer all sit on 11–13px with 12–12.5px doing the primary work.
- * These tokens raise the floor to that ladder while keeping the canvas's
- * *relative* order intact — eyebrow < meta < body < title, everywhere.
- *
- * Callers keep their own weight, colour and tracking; only the size (and
- * for code, the line-height it can't be read without) lives here.
- */
-
-/** Section labels and micro-labels. The floor — nothing below. */
 export const tzEyebrow = "text-label";
-/** Meta, captions, hints — the quiet line under a title. */
 export const tzMeta = "text-body-sm";
-/** Secondary meta and mono numbers, a hair up from {@link tzMeta}. */
 export const tzMetaNum = "text-body-sm";
-/** Buttons, body-small, bar sentences. */
 export const tzBody = "text-body";
-/** Body copy and row meta that has to be read, not scanned. */
 export const tzBodyLg = "text-body";
-/** List/row titles. */
 export const tzRowTitle = "text-body";
-/** Section and panel headers. */
 export const tzPanelHeader = "text-body-lg";
-/** The PR title in a panel. */
 export const tzPanelTitle = "text-lead";
-/** Check-log excerpts — mono, quieter than the diff it explains. */
 export const tzLog = "text-body-sm";
 
-/**
- * The side margins of a card drawn under a diff row (a thread, a pending
- * note, the composer). It starts at the code column, past the 72px
- * gutter; in a narrow Code tab that indent would leave a suggestion diff
- * a sliver of width, so below `@md` the card takes it back. Needs the
- * `@container` the Code tab root sets.
- */
 export const underRowInset = "ml-3 mr-3 @md:ml-[72px]";
-
-/*
- * Deliberately no token for the diff body.
- *
- * Code in this app is sized by the user, not by us: `.code-surface`
- * reads `--font-size-code` from settings, and a review that overrode it
- * would be the one place in Codemux where the diff didn't match the
- * editor. What review *does* change is the leading and the gutter, and
- * those live in the diff views behind their `flow` prop so the Changes
- * pane keeps its tighter density.
- */
 
 const BASE =
   "inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-control border-0 " +
@@ -67,58 +18,34 @@ const BASE =
 const RING = "shadow-[inset_0_0_0_1px_var(--color-line-strong)]";
 const INK = "bg-foreground font-semibold text-background hover:bg-foreground/90";
 
-/** Neutral secondary that still reads as a button: a 1px inset ring. */
 export const btnCard = `${BASE} ${RING} bg-transparent text-foreground hover:bg-sel`;
 
-/** Emphasized neutral (e.g. "Ready for review"). */
 export const btnCardStrong = `${BASE} ${RING} bg-transparent font-semibold text-foreground hover:bg-sel`;
 
-/** Agent handoffs ("Fix with agent") — the surface's primary. */
 export const btnEmber = `${BASE} ${INK}`;
 
-/** The one primary on a create/retry surface. */
 export const btnEmberSolid = `${BASE} ${INK}`;
 
-/** Approve. A verdict, not a merge: ringed, with the done ink. */
 export const btnGreenTint = `${BASE} ${RING} bg-transparent font-semibold text-ok hover:bg-ok-soft`;
 
-/** Merge, and only Merge — the action bar's primary. */
 export const btnGreenSolid = `${BASE} ${INK}`;
 
-/**
- * Merge while blocked. Same box as {@link btnGreenSolid} — same height,
- * same padding, same slot — because the reason it can't run lives in
- * words beside it, not in the button's geometry.
- */
 export const btnGreenMuted = `${BASE} ${RING} bg-transparent text-foreground hover:bg-sel`;
 
-/** Bare text action (the strategy dropdown trigger). */
 export const btnQuiet = `${BASE} bg-transparent text-muted-foreground hover:bg-sel hover:text-foreground`;
 
-/**
- * The in-slot progress ring for a button whose request is in flight.
- * It sits beside the changed label inside the same box, so the button
- * never resizes; under reduced motion it stays a still ring.
- */
 export const spinnerRing =
   "size-2.5 shrink-0 rounded-full border-[1.6px] border-current border-r-transparent motion-safe:animate-spin";
 
-/**
- * The small geometry, for actions inside a quoted thread, where a
- * full-size button would outweigh the comment it belongs to.
- */
 const BASE_XS =
   "inline-flex h-6 shrink-0 items-center justify-center gap-1 rounded-sm border-0 " +
   "px-2 text-body-sm font-medium transition-colors duration-100 outline-none " +
   "focus-visible:ring-2 focus-visible:ring-ring/60";
 
-/** "Send to agent": the thread's strongest action, in full ink. */
 export const btnEmberXs = `${BASE_XS} bg-transparent font-semibold text-foreground hover:bg-sel`;
 
-/** Reply and the other ordinary thread actions: quiet text. */
 export const btnCardXs = `${BASE_XS} bg-transparent text-muted-foreground hover:bg-sel hover:text-foreground`;
 
-/** Relative age in the panel's voice: "38m ago", "3d ago", "just now". */
 export function relativeAge(iso: string | null | undefined): string | null {
   if (!iso) return null;
   const then = Date.parse(iso);
@@ -134,7 +61,6 @@ export function relativeAge(iso: string | null | undefined): string | null {
   return new Date(then).toLocaleDateString();
 }
 
-/** Compact age without the "ago" — for "Showing data from 4m ago". */
 export function shortAge(ms: number): string {
   const seconds = Math.max(0, Math.round(ms / 1000));
   if (seconds < 60) return `${seconds}s`;
@@ -143,12 +69,10 @@ export function shortAge(ms: number): string {
   return `${Math.round(minutes / 60)}h`;
 }
 
-/** `1,180` — diff stats are read as magnitudes, so they get separators. */
 export function groupDigits(n: number): string {
   return n.toLocaleString("en-US");
 }
 
-/** A check's state in the three buckets this surface colours by. */
 export type CheckState = "pass" | "fail" | "running" | "neutral";
 
 export function checkState(conclusion: string | null, status: string): CheckState {
@@ -160,24 +84,10 @@ export function checkState(conclusion: string | null, status: string): CheckStat
   return "running";
 }
 
-/** Plural helper that keeps the sentences in the bar readable. */
 export function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
 }
 
-/**
- * Why this verdict can't be sent yet, or null when it can.
- *
- * The host requires a body on the two verdicts that are only words, and
- * the command layer refuses them before they get there
- * (`require_review_body`). The wording is that refusal's, said before the
- * click rather than after it — a control that fails on use teaches the
- * same thing at a worse moment. Approving stays wordless: the approval
- * *is* the statement.
- *
- * Line notes do not stand in for the body. They hang off the review;
- * they are not it, and the host rejects the call either way.
- */
 export function reviewBodyRequirement(verdict: string, body: string): string | null {
   if (body.trim() !== "" || verdict === "approve") return null;
   return verdict === "request-changes"

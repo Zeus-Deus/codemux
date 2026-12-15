@@ -86,11 +86,6 @@ beforeEach(() => {
 });
 
 describe("EmptyWorkspaceState — delete/close affordance", () => {
-  // Primary checkout / plain folder / Home: worktree_path is null. A
-  // destructive close would be refused by the backend guard, so the UI must
-  // issue a plain non-destructive close instead. A protected root has a
-  // worktree_path but must never be deleted like a disposable worktree — it
-  // falls through to the close path too.
   it.each([
     { name: "a workspace with no worktree of its own", ws: { worktree_path: null } },
     { name: "a protected repo root", ws: { worktree_path: "/home/user/project", protected: true } },
@@ -126,8 +121,6 @@ describe("EmptyWorkspaceState — delete/close affordance", () => {
     setActiveWorkspace({
       worktree_path: "/home/user/.codemux/worktrees/app/feature",
     });
-    // First (non-forced) attempt is refused with the /use force/i
-    // contract message; the retry (force=true) succeeds.
     mockCloseWorkspaceWithWorktree
       .mockRejectedValueOnce(
         new Error("Worktree has 1 uncommitted change(s). Use force to override."),
@@ -139,8 +132,6 @@ describe("EmptyWorkspaceState — delete/close affordance", () => {
       screen.getByRole("button", { name: /delete workspace/i }),
     );
 
-    // The non-forced attempt refused → an error toast with a "Force
-    // delete" action was raised.
     expect(mockCloseWorkspaceWithWorktree).toHaveBeenNthCalledWith(
       1,
       "ws-1",
@@ -155,7 +146,6 @@ describe("EmptyWorkspaceState — delete/close affordance", () => {
     )?.action;
     expect(action?.label).toBe("Force delete");
 
-    // Invoking the toast's "Force delete" action reissues with force=true.
     action?.onClick();
     expect(mockCloseWorkspaceWithWorktree).toHaveBeenNthCalledWith(
       2,

@@ -28,17 +28,14 @@ import {
 } from "@/stores/synced-settings-store";
 import { eyebrowVariants } from "@/components/ui/eyebrow";
 
-/** How long to wait for a keypress before showing the timeout hint */
 const RECORDING_TIMEOUT_MS = 4000;
 
-/** Shortcuts that should warn when being unbound via conflict override */
 const CRITICAL_IDS = new Set(["commandPalette", "openSettings", "closeOverlay"]);
 
 interface PendingConflict {
   combo: string;
   targetId: string;
   conflictIds: string[];
-  /** Owned by a native shortcut: can't be overridden, only cancelled. */
   reserved?: boolean;
 }
 
@@ -53,7 +50,6 @@ export function KeybindEditor() {
   const updateSetting = useSyncedSettingsStore((s) => s.updateSetting);
   const hasAnyOverrides = Object.keys(overrides).length > 0;
 
-  /** Read the latest overrides from the store (avoids stale closures). */
   const freshOverrides = () =>
     useSyncedSettingsStore.getState().settings.keyboard.shortcuts;
 
@@ -78,7 +74,6 @@ export function KeybindEditor() {
     updateSetting("keyboard", "shortcuts", {}).catch(console.error);
   }, [updateSetting]);
 
-  // ── Recording mode key capture ──
   useEffect(() => {
     if (!recordingId) return;
     setKeybindRecordingMode(true);
@@ -92,7 +87,6 @@ export function KeybindEditor() {
 
       if (isModifierOnly(e)) return;
 
-      // Escape cancels recording
       if (e.key === "Escape") {
         setRecordingId(null);
         setPendingConflict(null);
@@ -102,15 +96,12 @@ export function KeybindEditor() {
       const combo = normalizeKeyCombo(e);
       if (!combo) return;
 
-      // The desktop app consumes native shortcuts before the page sees them,
-      // so an action bound to one would never fire.
       const native = getNativeEntryForCombo(combo);
       if (native) {
         setPendingConflict({ combo, targetId: recordingId, conflictIds: [native.id], reserved: true });
         return;
       }
 
-      // Check for conflicts
       const existing = reverseMap.get(combo);
       const conflictIds = existing?.filter((id) => id !== recordingId) ?? [];
       if (conflictIds.length > 0) {
@@ -146,8 +137,6 @@ export function KeybindEditor() {
     setRecordingId(null);
   }, []);
 
-  // Filter by search query. Native shortcuts belong to the desktop window, so
-  // a browser on another device doesn't list them.
   const lowerSearch = search.toLowerCase();
   const remote = isRemoteClient();
   const filteredEntries = (category: KeybindCategory) =>
@@ -292,7 +281,6 @@ function KeybindRow({
           </p>
         )}
 
-        {/* Recording timeout hint */}
         {isRecording && recordingTimedOut && !pendingConflict && (
           <p className="mt-1 max-w-prose text-label leading-relaxed text-muted-foreground">
             Some shortcuts (e.g. Ctrl+W, Ctrl+T) are captured by the system and
@@ -300,7 +288,6 @@ function KeybindRow({
           </p>
         )}
 
-        {/* A native shortcut owns this combo: nothing to override. */}
         {pendingConflict?.reserved && (() => {
           const owner = keybindMap.get(pendingConflict.conflictIds[0]);
           return (
@@ -323,7 +310,6 @@ function KeybindRow({
           );
         })()}
 
-        {/* Conflict warning */}
         {pendingConflict && !pendingConflict.reserved && (() => {
           const affectsCritical = pendingConflict.conflictIds.some((id) => CRITICAL_IDS.has(id));
           return (
@@ -368,11 +354,7 @@ function KeybindRow({
         })()}
       </div>
 
-      {/* A key's own padding hangs past the column, so its text lines up
-          with the right edge of the controls above. The recording box is
-          drawn, so it stays inside. */}
       <div className={cn("flex shrink-0 items-center gap-1", !isRecording && "-mr-2")}>
-        {/* Reset button (only for customized bindings) */}
         {entry.isCustom && !isRecording && (
           <button
             type="button"
@@ -385,7 +367,6 @@ function KeybindRow({
           </button>
         )}
 
-        {/* Key combo. Native shortcuts are fixed, so theirs is inert. */}
         {entry.native ? (
           <span
             title="Handled by the desktop app, so it works even when the interface is frozen. Can't be changed."

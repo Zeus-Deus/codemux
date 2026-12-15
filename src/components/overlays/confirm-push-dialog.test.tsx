@@ -30,9 +30,7 @@ afterEach(() => {
   cleanup();
   try {
     localStorage.clear();
-  } catch {
-    /* test env may lack localStorage */
-  }
+  } catch {}
 });
 
 describe("ConfirmPushDialog", () => {
@@ -77,7 +75,6 @@ describe("ConfirmPushDialog", () => {
       expect(onOpenChange).toHaveBeenCalledWith(false);
       expect(localStorage.getItem(dontAskAgainKey(99))).toBe(ticked ? "1" : null);
       expect(shouldSkipPushConfirm(99)).toBe(ticked);
-      // Other hosts unaffected.
       expect(shouldSkipPushConfirm(100)).toBe(false);
     },
   );
@@ -120,7 +117,6 @@ describe("shouldSkipPushConfirm", () => {
     expect(shouldSkipPushConfirm(1)).toBe(false);
     localStorage.setItem(dontAskAgainKey(1), "1");
     expect(shouldSkipPushConfirm(1)).toBe(true);
-    // Other host ids unaffected.
     expect(shouldSkipPushConfirm(2)).toBe(false);
   });
 });

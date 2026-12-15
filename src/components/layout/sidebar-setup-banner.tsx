@@ -13,29 +13,19 @@ import {
 
 export function SidebarSetupBanner() {
   const { state } = useSidebar();
-  // Narrow subscriptions, not the whole snapshot: the banner only needs the
-  // active workspace's project root and the workspace list, and `appState`
-  // itself moves on every commit — which meant re-running the project-root
-  // derivation (and its effects' dependency checks) on every backend tick.
   const workspaces = useAppStore((s) => s.appState?.workspaces);
   const activeWorkspaceId = useAppStore((s) => selectActiveWorkspaceId(s));
   const homeDir = useHomeDir();
   const setShowSettings = useUIStore((s) => s.setShowSettings);
 
-  const [dismissed, setDismissed] = useState(true); // default hidden
-  const [hasScripts, setHasScripts] = useState(true); // default hidden
+  const [dismissed, setDismissed] = useState(true);
+  const [hasScripts, setHasScripts] = useState(true);
 
   const activeWorkspace = useMemo(() => {
     if (!workspaces) return null;
     return workspaces.find((w) => w.workspace_id === activeWorkspaceId);
   }, [workspaces, activeWorkspaceId]);
 
-  // A home-rooted workspace (`project_root === $HOME`) is the
-  // materialise target for a sidebar "New agent" chat that the user
-  // intentionally kept in the home directory. It is NOT a project, so
-  // any UI keyed on "this is a project" should treat it as project-less.
-  // Mirrors the same `(project_root ?? cwd) !== homeDir` distinction
-  // used by `useEnsureDraftWhenEmpty`.
   const rawProjectRoot = activeWorkspace?.project_root ?? null;
   const projectRoot =
     rawProjectRoot !== null && homeDir !== null && rawProjectRoot === homeDir
@@ -43,7 +33,6 @@ export function SidebarSetupBanner() {
       : rawProjectRoot;
   const projectName = projectRoot ? basename(projectRoot) || "project" : null;
 
-  // Check if there are any workspaces for this project
   const hasProjectWorkspaces = useMemo(() => {
     if (!workspaces || !projectRoot) return false;
     return workspaces.some(
@@ -51,7 +40,6 @@ export function SidebarSetupBanner() {
     );
   }, [workspaces, projectRoot]);
 
-  // Check dismiss state and scripts
   useEffect(() => {
     if (!projectRoot) return;
 
@@ -59,7 +47,6 @@ export function SidebarSetupBanner() {
       .then((val) => setDismissed(val === "true"))
       .catch(() => setDismissed(false));
 
-    // Only saved scripts run, so a repository file's scripts do not count.
     getProjectScripts(projectRoot)
       .then((saved) => {
         setHasScripts(
@@ -69,9 +56,6 @@ export function SidebarSetupBanner() {
       .catch(() => setHasScripts(true));
   }, [projectRoot]);
 
-  // Don't show if: collapsed to the icon rail (the banner is a wide,
-  // text-heavy card that has no place in a 52px rail), no project, already
-  // dismissed, already has scripts, or no workspaces.
   if (
     state === "collapsed" ||
     !projectRoot ||
@@ -93,8 +77,6 @@ export function SidebarSetupBanner() {
     setShowSettings(true, "projects");
   };
 
-  // One quiet row rather than a card: the tip is optional and stays until
-  // dismissed, so it must not take a slab of the rail from the workspaces.
   return (
     <div className="shrink-0 px-2 py-1">
       <div className="group/setup flex h-8 items-center rounded-control transition-colors duration-150 hover:bg-sel">

@@ -38,7 +38,6 @@ function SubRow({ label, cpu, memory, severity }: SubRowProps) {
   );
 }
 
-/** The "Codemux App" group: the app's own process tree, split by role. */
 export function AppResourceSection({ app, totalUsage }: AppResourceSectionProps) {
   const appSeverity = getUsageSeverity(app, totalUsage);
   const mainSeverity = getUsageSeverity(app.main, app);

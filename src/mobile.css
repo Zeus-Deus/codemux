@@ -18,10 +18,6 @@ html[data-mobile] .max-h-screen {
 html[data-mobile] :is(input, textarea, select, [contenteditable="true"]) {
   font-size: max(16px, 1rem) !important;
 }
-/* Touch ergonomics. Controls keep their drawn size; the finger gets a 44px
-   target from an invisible ::after centred on the control. Controls that already draw their
-   own ::after (checkbox, switch, tab underlines, ModeTab) keep it: those
-   either expand the hit area already or paint something real. */
 html[data-mobile] {
   -webkit-tap-highlight-color: transparent;
 }
@@ -40,8 +36,6 @@ html[data-mobile]
   ) {
   touch-action: manipulation;
 }
-/* Chrome, not content: a long press shouldn't select a label or raise the
-   iOS callout. Text and inputs stay selectable. */
 html[data-mobile]
   :is(
     button,
@@ -76,13 +70,9 @@ html[data-mobile]
   min-height: 44px;
   translate: -50% -50%;
 }
-/* Menu and list rows stack with no gap, so an overhanging ::after would
-   steal taps from the neighbouring row. Draw them taller instead. */
 html[data-mobile] :is([role="menuitem"], [role="option"]) {
   min-height: 40px;
 }
-/* The ::after needs a containing block. Leave already-positioned controls
-   alone so absolute close buttons and sticky rows don't jump. */
 html[data-mobile]
   :is(button, [role="button"], [role="tab"]):not(
       [class*="after:"],
@@ -97,8 +87,6 @@ html[data-mobile]
     ) {
   position: relative;
 }
-/* Now that controls are positioned, an unlayered sticky bar would paint
-   under them as they scroll past. */
 html[data-mobile] .sticky:not([class*="z-"]) {
   z-index: 1;
 }
@@ -122,7 +110,6 @@ html[data-mobile]
   ):active {
   opacity: 0.7;
 }
-/* Real 44px rows where the phone shell lays out its own controls. */
 html[data-mobile]
   :is(
     .mobile-header > button,
@@ -164,8 +151,6 @@ html[data-mobile] .mobile-primary:active {
   opacity: 0.85;
   scale: 0.98;
 }
-/* The composer row is sized around 44px attach/send circles (see the
-   composer rules further down); keep those real targets. */
 html[data-mobile] [data-testid="composer-controls-row"] button {
   min-height: 44px;
 }
@@ -174,9 +159,6 @@ html[data-mobile]
   button:has(> svg:only-child) {
   min-width: 44px;
 }
-/* Hover-revealed row actions have no hover on a phone: show them. Not the
-   absolutely placed ones: those overlay the row's own text on hover (PR
-   rows, sidebar rows) and would cover it for good. */
 @media (hover: none) {
   html[data-mobile]
     [class~="opacity-0"]:is(
@@ -211,7 +193,6 @@ html[data-mobile] [data-slot="dialog-content"] {
 }
 html[data-mobile]
   :is([data-slot="popover-content"], [data-slot="dropdown-menu-content"]) {
-  /* Popovers start at the trigger's 16px inset; match it on the far side. */
   max-width: calc(100vw - 32px);
   max-height: min(var(--radix-popper-available-height, 70dvh), 70dvh);
   overflow: auto;
@@ -285,8 +266,6 @@ html[data-mobile] [data-terminal-pane-actions] {
 .mobile-search:focus-within {
   outline: 2px solid var(--ring);
 }
-/* The block padding holds the chips' 44px touch targets inside the
-   scroller, so it never gains a few pixels of vertical scroll. */
 .mobile-filters {
   display: flex;
   overflow-x: auto;
@@ -295,7 +274,6 @@ html[data-mobile] [data-terminal-pane-actions] {
   padding-block: 5px;
   margin: -5px 0 11px;
 }
-/* Segmented-control height; the ::after still gives a 44px target. */
 .mobile-filters button {
   min-height: 34px;
   padding: 0 12px;
@@ -308,8 +286,6 @@ html[data-mobile] [data-terminal-pane-actions] {
   background: var(--secondary);
   color: var(--foreground);
 }
-/* Rows on hairlines, like the desktop rail, rather than a stack of
- * bordered cards. */
 .mobile-workspaces {
   display: flex;
   flex-direction: column;
@@ -347,7 +323,6 @@ html[data-mobile] [data-terminal-pane-actions] {
   font-size: 14px;
   font-weight: 600;
 }
-/* Status rides on the avatar so the eye finds "needs you" without reading. */
 .mobile-project-status {
   position: absolute;
   right: -3px;
@@ -384,7 +359,6 @@ html[data-keyboard="true"] .mobile-nav {
 .mobile-pane-picker {
   min-width: 0;
   max-width: 50%;
-  /* Keep the native chevron beside the label rather than at a fixed width. */
   field-sizing: content;
   min-height: 44px;
   background: var(--background);
@@ -459,7 +433,6 @@ html[data-mobile] [data-transcript-viewport] {
 .mobile-settle:disabled {
   opacity: 0.3;
 }
-/* Dense metadata is secondary on a phone, but remains available by scrolling. */
 html[data-mobile] [data-mobile-scope-strip] {
   flex-wrap: nowrap;
   overflow-x: auto;
@@ -479,8 +452,6 @@ html[data-mobile] .mobile-shell button:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: -2px;
 }
-/* One row: tool picker, the tool's own actions, then find/close. The shell
-   header's back arrow already returns to the conversation. */
 .mobile-panel-header {
   display: flex;
   align-items: center;
@@ -513,9 +484,6 @@ html[data-mobile] .mobile-shell button:focus-visible {
 .mobile-panel-actions > * {
   flex-shrink: 0;
 }
-/* One row, never wrapped: the composer's width ladder shortens labels to
-   fit, and a wrapped row would hide the overflow it measures. The padding
-   keeps the 44px attach/send circles inside the card's rounded corners. */
 html[data-mobile] [data-testid="composer-controls-row"] {
   height: auto;
   min-height: 56px;
@@ -603,8 +571,6 @@ html[data-mobile] [data-mobile-automations] :is(.grid-cols-2, .grid-cols-3) {
 html[data-mobile] [data-mobile-automations] form {
   min-width: 0;
 }
-/* The sheet is pinned near the top on desktop so switching tabs never
-   re-centres it; on a phone that pin sits under the keyboard's reach. */
 html[data-mobile] [data-mobile-add-project] {
   top: calc(var(--mobile-top, 0px) + 12px);
 }
@@ -651,7 +617,6 @@ html[data-mobile] [data-mobile-scope-strip]::-webkit-scrollbar {
   background: transparent;
 }
 
-/* Focused phone navigation: one header, content, composer. Tools stay in sheets. */
 .mobile-header {
   padding: 4px 8px;
   gap: 4px;
@@ -738,7 +703,6 @@ html[data-mobile] [data-slot="sheet-content"].mobile-bottom-sheet {
   color: var(--foreground);
   background: var(--accent);
 }
-/* Branch on the left, its status chips and Details on the right. */
 .mobile-workspace-context {
   display: flex;
   align-items: center;
@@ -824,8 +788,6 @@ html[data-mobile] [data-slot="sheet-content"].mobile-bottom-sheet {
   background: transparent;
 }
 
-/* Streamdown lists use list-inside, which wraps a long bullet under its own
-   marker. Phones wrap nearly every bullet, so hang the marker instead. */
 html[data-mobile] .chat-markdown :is(ul, ol) {
   list-style-position: outside;
   padding-left: 1.25rem;
@@ -833,14 +795,10 @@ html[data-mobile] .chat-markdown :is(ul, ol) {
 html[data-mobile] .chat-markdown li {
   padding-left: 0.25rem;
 }
-/* The phone shows one pane and never rewrites the desktop's split tree, so a
-   split made here would only hide the pane the reader was looking at. */
 html[data-mobile] [data-terminal-pane-actions] :is([aria-label="Split right"], [aria-label="Split down"]) {
   display: none;
 }
 
-/* Glanceable shortcuts above the composer (changed files, PR). Centered,
-   pill-shaped, and opted back into pointer events inside the docked region. */
 .mobile-composer-chips {
   pointer-events: auto;
   display: flex;
@@ -863,10 +821,6 @@ html[data-mobile] [data-terminal-pane-actions] :is([aria-label="Split right"], [
   font-size: 12px;
 }
 
-/* Devices: the desktop rows are one fixed 32px line. At phone width the
-   44px tap targets overflow it and the chips run into the branch, so each
-   row gets a second line for its actions, and a serving host's badge and
-   Connect wrap under its name instead of squeezing it to one letter. */
 html[data-mobile] [data-device-card-header="serving"] {
   flex-wrap: wrap;
 }
@@ -887,11 +841,6 @@ html[data-mobile] [data-device-sync-row] > :nth-child(4) {
   justify-self: start;
 }
 
-/* Under 640px, dialogs are bottom sheets: full
-   width, top-rounded, sliding up from the bottom of the visible viewport
-   and clearing the home indicator. Dialogs that pin themselves near the top
-   for the keyboard (command palette, search, new workspace, add project)
-   keep their own placement. */
 @media (max-width: 639px) {
   html[data-mobile]
     :is(
@@ -928,11 +877,9 @@ html[data-mobile] [data-device-sync-row] > :nth-child(4) {
     --tw-enter-translate-y: 100%;
     --tw-exit-translate-y: 100%;
   }
-  /* The keyboard covers the home indicator, so drop the safe-area gap. */
   html[data-keyboard="true"] {
     --sheet-pb: 16px;
   }
-  /* Full-width actions read as the sheet's buttons, not a toolbar. */
   html[data-mobile]
     :is([data-slot="dialog-footer"], [data-slot="alert-dialog-footer"])
     > :is(button, [data-slot="button"]) {
@@ -945,9 +892,6 @@ html[data-mobile] [data-chat-landing] h1 {
   text-wrap: balance;
 }
 
-/* Settings and the utility pages (Automations, Devices, Pull requests)
-   reserve 28px for a desktop drag strip the phone doesn't have. Line their
-   header up with the shell's: same height, back arrow on the same axis. */
 html[data-mobile] [data-mobile-page-header] {
   min-height: 53px;
   height: auto;
@@ -955,8 +899,6 @@ html[data-mobile] [data-mobile-page-header] {
   padding: 4px 8px 4px 16px;
 }
 
-/* Find and close sit at the panel header's far edge, like the shell
-   header's own actions. */
 .mobile-panel-header > select + button {
   margin-left: auto;
 }

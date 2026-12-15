@@ -2,9 +2,6 @@ import * as React from "react";
 
 import { cn } from "@/lib/utils";
 
-/** One keycap style for every shortcut hint: quiet mono text at the caption
- *  size, no chip. A key is a reminder of a gesture, so it never competes
- *  with the label it sits beside. */
 function Kbd({ className, ...props }: React.ComponentProps<"kbd">) {
   return (
     <kbd
@@ -28,8 +25,6 @@ function KbdGroup({ className, ...props }: React.ComponentProps<"kbd">) {
   );
 }
 
-/** `Ctrl+Shift+P` → `["Ctrl", "Shift", "P"]`; a trailing `+` key survives
- *  (`Ctrl++` → `["Ctrl", "+"]`). */
 export function splitKeyCombo(keys: string): string[] {
   if (keys.length <= 1 || !keys.includes("+")) return [keys];
   const plusKey = keys.endsWith("++");
@@ -37,8 +32,6 @@ export function splitKeyCombo(keys: string): string[] {
   return plusKey ? [...parts, "+"] : parts;
 }
 
-/** Draws `Ctrl+Shift+P` as one element per key joined by a quiet `+`, so
- *  screen readers and copied text read "Ctrl+Shift+P". */
 function KbdKeys({ keys, className }: { keys: string; className?: string }) {
   const parts = splitKeyCombo(keys);
   return (

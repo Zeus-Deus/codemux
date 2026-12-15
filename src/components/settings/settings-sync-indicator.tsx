@@ -4,12 +4,8 @@ import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import { useSyncedSettingsStore } from "@/stores/synced-settings-store";
 
-/** How long "Saved" stays at full strength before it fades out. */
 const SAVED_VISIBLE_MS = 2000;
 
-/** Where the last account-synced change ended up: saving, saved, kept on
- *  this machine until the server is reachable, or not saved at all.
- *  Silent until the first change, so opening Settings shows nothing. */
 export function SettingsSyncIndicator() {
   const isSyncing = useSyncedSettingsStore((s) => s.isSyncing);
   const syncIssue = useSyncedSettingsStore((s) => s.syncIssue);
@@ -62,8 +58,6 @@ export function SettingsSyncIndicator() {
   const quiet = !isSyncing && !syncIssue && !showSaved;
   return (
     <span aria-live="polite" className="flex">
-      {/* "Saved" stays mounted while it fades; once faded it is hidden
-          from assistive tech as well as from sight. */}
       <span
         aria-hidden={quiet || undefined}
         className={cn(

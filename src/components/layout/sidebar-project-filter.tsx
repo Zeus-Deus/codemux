@@ -13,21 +13,14 @@ import type { ProjectGroup } from "@/stores/app-store";
 import { useProjectActions } from "@/hooks/use-project-actions";
 import { useProjectAppearance } from "./use-project-appearance";
 
-/** A project's tag, resolving its customised colour. Kept as a per-item
- *  component so the appearance hook always runs unconditionally (each tag
- *  owns its own hook rather than looping hooks in the parent). */
 export function ProjectMiniAvatar({ name, path }: { name: string; path: string }) {
   const appearance = useProjectAppearance(path);
   return <ProjectTag name={name} color={appearance.customColor} />;
 }
 
-/** One row recipe for the whole menu: the pinned reset, the project list and
- *  the create actions share height, type size and icon column. */
 const FILTER_ROW = "h-7.5 gap-2.5 rounded-sm px-2 text-body-sm";
 const FILTER_ICON = "size-3.5 shrink-0 text-muted-foreground";
 
-/** A row's workspace count. Zero says nothing a missing number doesn't, so
- *  it is left out rather than printed down the whole column. */
 function FilterCount({ count }: { count: number }) {
   if (count <= 0) return null;
   return (
@@ -40,14 +33,11 @@ function FilterCount({ count }: { count: number }) {
 interface ProjectFilterItemProps {
   name: string;
   path: string;
-  /** Number of visible cards in this project, including pinned parked work. */
   count: number;
   active: boolean;
   onSelect: () => void;
 }
 
-/** One project row in the filter dropdown: mini avatar, name, and its active
- *  workspace count. */
 function ProjectFilterItem({
   name,
   path,
@@ -59,8 +49,6 @@ function ProjectFilterItem({
     <DropdownMenuItem
       onClick={onSelect}
       aria-label={name}
-      // A single-choice filter: the check marks the selected row, and the
-      // radio role is what tells assistive tech which one that is.
       role="menuitemradio"
       aria-checked={active}
       className={cn(FILTER_ROW, active && "font-medium text-foreground")}
@@ -75,9 +63,6 @@ function ProjectFilterItem({
   );
 }
 
-/** Active (unparked) workspace count per project plus the grand total, as the
- *  filter menu shows them. Parking is the only thing that decrements a count;
- *  a pinned workspace always counts. */
 export function computeProjectCounts(
   projectGroups: ProjectGroup[],
   settledIds: ReadonlySet<string>,
@@ -104,14 +89,11 @@ export function computeProjectCounts(
 interface SidebarProjectFilterProps {
   projectGroups: ProjectGroup[];
   counts: { map: Map<string, number>; total: number };
-  /** Active filter (project path) or null for "All projects". */
   filter: string | null;
   filterName: string | null;
   setFilter: (projectPath: string | null) => void;
 }
 
-/** The "All projects" dropdown at the start of the sidebar header row. Shared
- *  by the Activity and Projects views so both scope by the same filter. */
 export function SidebarProjectFilter({
   projectGroups,
   counts,
@@ -120,7 +102,6 @@ export function SidebarProjectFilter({
   setFilter,
 }: SidebarProjectFilterProps) {
   const { openProject, openAddProject } = useProjectActions();
-  // Whether the dropdown is open — drives the trigger chevron rotation.
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
 
   return (
@@ -131,10 +112,6 @@ export function SidebarProjectFilter({
           aria-label="Filter by project"
           data-project-filter
           className={cn(
-            // Sized to its label, so the actions after it keep their place
-            // and the margin pushes them to the row's end.
-            // The negative margin keeps the label on the rows' text edge
-            // while the hover fill gets its own inner padding.
             "mr-auto -ml-1.5 flex h-7 min-w-0 shrink items-center gap-1.5 rounded-sm px-1.5",
             "bg-transparent text-body font-semibold text-foreground",
             "transition-colors duration-150 hover:bg-sel data-[state=open]:bg-sel",
@@ -154,20 +131,11 @@ export function SidebarProjectFilter({
           />
         </button>
       </DropdownMenuTrigger>
-      {/* Capped at a menu-sized panel rather than growing with the
-          project count: past a dozen or so projects an uncapped menu
-          stretches to the window edge and reads as clipped. The cap is
-          whichever is smaller — a comfortable ~9 rows, or whatever room
-          Radix actually has — so the same panel behaves in a short
-          window. */}
       <DropdownMenuContent
         side="bottom"
         align="start"
         className="flex max-h-[min(21rem,var(--radix-dropdown-menu-content-available-height))] w-[248px] flex-col overflow-y-hidden p-0"
       >
-        {/* "All projects" is the reset, so it stays pinned above the
-            scroll area — scrolling to the top to clear a filter is the
-            kind of small tax that makes a long list feel like work. */}
         <div className="shrink-0 px-1.5 pt-1.5">
           <DropdownMenuItem
             onClick={() => setFilter(null)}
@@ -196,10 +164,6 @@ export function SidebarProjectFilter({
             />
           ))}
         </div>
-        {/* Project creation is pinned under the list, mirroring the
-            pinned reset above it. Single-line rows sized like the
-            project rows; the labels themselves carry the difference
-            (adopt what's on disk vs start or clone a new repo). */}
         <div className="shrink-0 px-1.5 pt-1 pb-1.5">
           <DropdownMenuItem
             onClick={() => openProject()}

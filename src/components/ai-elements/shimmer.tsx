@@ -6,7 +6,6 @@ import { memo, useMemo } from "react";
 
 type MotionHTMLProps = MotionProps & Record<string, unknown>;
 
-// Cache motion components at module level to avoid creating during render
 const motionComponentCache = new Map<
   keyof JSX.IntrinsicElements,
   React.ComponentType<MotionHTMLProps>
@@ -45,8 +44,6 @@ const ShimmerComponent = ({
     [children, spread]
   );
 
-  // MotionConfig's reducedMotion only skips transforms, and this sweep is a
-  // background-position loop, so honour the preference here directly.
   const reduceMotion = useReducedMotionConfig();
   if (reduceMotion) {
     return (

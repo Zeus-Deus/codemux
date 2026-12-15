@@ -13,17 +13,6 @@ import {
 } from "./review-ui";
 import type { ProviderPresentation } from "@/lib/source-control";
 
-/**
- * Five different nothings.
- *
- * The pane already gates on auth and repo before it renders anything, so
- * these are refinements of a gate that exists — but each one is a
- * different sentence and a different next step, and none of them is an
- * empty panel. Every action here does real work; a state whose next step
- * we can't perform gets a sentence and the browser, never a dead button
- * (binding rule 5).
- */
-
 interface EmptyStateProps {
   title: string;
   body: ReactNode;
@@ -31,8 +20,6 @@ interface EmptyStateProps {
   testId: string;
 }
 
-/** The shared `Empty` primitive at the review pane's density: left-aligned
- *  in a narrow column, on the review type tokens. */
 function EmptyState({ title, body, actions, testId }: EmptyStateProps) {
   return (
     <Empty align="start" className="gap-2 py-5 pr-4 pl-4.5" data-testid={testId}>
@@ -49,7 +36,6 @@ const Mono = ({ children }: { children: ReactNode }) => (
   <span className={cn("font-mono", tzMetaNum)}>{children}</span>
 );
 
-/** No PR for a branch that is already pushed. */
 export function NoPullRequestState({
   branch,
   baseBranch,
@@ -95,7 +81,6 @@ export function NoPullRequestState({
   );
 }
 
-/** The branch exists only on this machine. */
 export function BranchLocalOnlyState({
   changedFiles,
   onCommitAndPush,
@@ -106,10 +91,7 @@ export function BranchLocalOnlyState({
   changedFiles: number;
   onCommitAndPush: () => void;
   onOpenChanges: () => void;
-  /** Nothing to commit — the branch just needs pushing, so the primary
-   *  says so instead of sending you to a Changes pane with no work. */
   pushOnly: boolean;
-  /** The push is in flight; the button shows it and takes no second click. */
   pushing?: boolean;
 }) {
   return (
@@ -150,11 +132,6 @@ export function BranchLocalOnlyState({
   );
 }
 
-/**
- * The fallback for a fix that happens outside Codemux. The pane re-checks
- * on its own for a while, but a person who has just finished in a
- * terminal should not have to wait for the next tick.
- */
 function CheckAgainButton({ onRecheck }: { onRecheck?: () => void }) {
   if (!onRecheck) return null;
   return (
@@ -164,7 +141,6 @@ function CheckAgainButton({ onRecheck }: { onRecheck?: () => void }) {
   );
 }
 
-/** The host CLI is installed but signed out. */
 export function SignedOutState({
   provider,
   onRecheck,
@@ -191,8 +167,6 @@ export function SignedOutState({
       body="Reviewing needs a signed-in host. Everything else in this workspace keeps working."
       actions={
         <>
-          {/* Signing in happens in a terminal, so the button hands you
-              the command rather than pretending to open a dialog. */}
           {command && (
             <button type="button" className={btnEmberSolid} onClick={copyCommand}>
               Sign in
@@ -206,7 +180,6 @@ export function SignedOutState({
   );
 }
 
-/** The CLI is missing entirely. */
 export function CliMissingState({
   provider,
   onRecheck,
@@ -231,8 +204,6 @@ export function CliMissingState({
               type="button"
               className={btnEmberSolid}
               onClick={() => {
-                // `installUrl` is stored without a scheme so it reads as
-                // prose next to the CLI name.
                 const url = /^https?:\/\//.test(provider.installUrl!)
                   ? provider.installUrl!
                   : `https://${provider.installUrl}`;
@@ -249,12 +220,6 @@ export function CliMissingState({
   );
 }
 
-/**
- * A git repository with no remote at all.
- *
- * Not an unsupported host: nothing is hosted anywhere yet, so the next
- * step is adding a remote, and local review still works in the meantime.
- */
 export function NoRemoteState({
   onOpenChanges,
   onRecheck,
@@ -280,7 +245,6 @@ export function NoRemoteState({
   );
 }
 
-/** Authenticated, but this repository can't be seen. */
 export function RepoUnreachableState({
   repoSlug,
   provider,
@@ -343,8 +307,6 @@ export function UnsupportedHostState({
           : "Codemux reviews and merges on GitHub and GitLab. Everything else in this workspace keeps working."
       }
       actions={
-        // Unsupported is a sentence and an offer of the browser — never
-        // a disabled control (binding rule 5).
         url ? (
           <button
             type="button"

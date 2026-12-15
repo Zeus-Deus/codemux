@@ -24,8 +24,6 @@ import {
   useUIStore,
 } from "@/stores/ui-store";
 
-// ── Mocks ──
-// Sub-panels are irrelevant to deck wiring — stub them out.
 vi.mock("@/components/workspace/file-tree-panel", () => ({
   FileTreePanel: () => {
     mocks.fileTreeRenders += 1;
@@ -67,9 +65,6 @@ vi.mock("@/components/diff/DiffPane", () => ({
     <div data-testid="diff-pane-stub">{props.headerActions}</div>
   ),
 }));
-// The browser pane's body is a WebSocket screencast onto a canvas — not
-// jsdom-testable. Stub it to a sentinel so the deck wiring (which session
-// the pane is mounted against) is what's asserted.
 vi.mock("@/components/browser/BrowserPane", () => ({
   BrowserPane: (props: Record<string, unknown>) => (
     <div
@@ -84,12 +79,7 @@ const mocks = vi.hoisted(() => ({
   workflow: { run: null as WorkflowRunItem | null, threadId: null as string | null },
   tasks: null as TasksSnapshot | null,
   tasksProvider: "claude" as AgentChatProviderKind,
-  // Whether the focused chat thread is mid-run. Feeds the status foot's
-  // "agents working" count.
   tasksStreaming: true,
-  // `titlebarOverlay` = "TitleBar renders the floating overlay, not the
-  // in-flow legacy h-9 bar"; `remote` = the web remote client, which has no
-  // native window controls and (therefore) no overlay drag layer either.
   titlebarOverlay: true,
   remote: false,
   dock: vi.fn().mockResolvedValue(undefined),
@@ -220,7 +210,6 @@ function makeBrowserSession(
   };
 }
 
-/** Put the browser tab in the deck, the way opening it from `+` would. */
 function openBrowserPane() {
   useUIStore.setState({
     rightPanelPanes: { "ws-1": [...DEFAULT_RIGHT_PANEL_PANES, "browser"] },
@@ -275,11 +264,6 @@ afterEach(() => {
   mocks.createTab.mockClear();
 });
 
-// The tab row used to reserve a blank `mt-10` strip for the floating
-// titlebar and start below it: a 40px empty header over the panel, with the
-// panel toggle stranded at its far left. The row now *is* that band — 40px
-// tall, flush with the window's top edge, padded only on the right for the
-// fixed cluster and the native window buttons above it.
 describe("RightPanel titlebar band", () => {
   it("renders the tab row as the window band, with no blank strip above it", () => {
     renderDeck();
@@ -287,15 +271,9 @@ describe("RightPanel titlebar band", () => {
     expect(header).not.toHaveClass("mt-10");
     expect(header).toHaveClass("h-10");
     expect(header).toHaveAttribute("data-in-titlebar", "true");
-    // Clears the fixed cluster (monitor, details, expand, panel: 124 + 4)
-    // and the window buttons (100 + 2).
     expect(header.style.paddingRight).toBe("230px");
   });
 
-  // The titlebar is frameless: no cluster paints a surface of its own, and
-  // the sidebar / workspace / panel all reach the physical top edge. A
-  // `bg-card` fill here drew a lighter grey slab across the panel's half of
-  // the band, with a visible seam where the workspace's half ended.
   it.each([true, false])(
     "paints no surface, draws no rule and no status strip (overlay titlebar: %s)",
     (overlay) => {
@@ -304,16 +282,11 @@ describe("RightPanel titlebar band", () => {
       const header = screen.getByTestId("right-panel-tabs-header");
       expect(header).toHaveClass("bg-transparent");
       expect(header).not.toHaveClass("bg-card");
-      // Space and type separate the row from the pane, not a hairline.
       expect(header).not.toHaveClass("border-b");
-      // The panel is one surface from the tab row down.
       expect(screen.queryByTestId("right-panel-status-foot")).toBeNull();
     },
   );
 
-  // The web client renders no window controls, so the reserve shrinks to the
-  // cluster alone. Safe only because the overlay also drops its drag layer
-  // there — see the `titlebar-drag-layer` coverage in `title-bar.test.tsx`.
   it("reserves only the cluster on the web client, which has no window buttons", () => {
     mocks.remote = true;
     renderDeck();
@@ -322,10 +295,6 @@ describe("RightPanel titlebar band", () => {
     ).toBe("134px");
   });
 
-  // With the GUI flag off the in-flow legacy `h-9` bar already occupies the
-  // top of the window, so the panel's row is an ordinary 36px strip below it
-  // and keeps the panel controls it can't delegate to a cluster that isn't
-  // rendered.
   it("stays an ordinary 36px row under the in-flow legacy bar", () => {
     mocks.titlebarOverlay = false;
     renderDeck();
@@ -338,9 +307,6 @@ describe("RightPanel titlebar band", () => {
     ).toBe(true);
   });
 
-  // The titlebar's own drag layer stops at the panel's left edge so it can't
-  // swallow these tabs, which makes the gap after them the panel's only
-  // window-drag surface.
   it("keeps a drag surface in the row on desktop and drops it on the web", () => {
     renderDeck();
     expect(screen.getByTestId("right-panel-drag-gap")).toHaveAttribute(
@@ -360,14 +326,11 @@ describe("RightPanel deck", () => {
     renderDeck();
     expect(screen.getByTestId("changes-tab")).toBeInTheDocument();
     expect(screen.getByTestId("review-tab")).toBeInTheDocument();
-    // One tab row for the whole deck, not one per pane, and no breadcrumb.
     expect(screen.getAllByTestId("right-panel-tabs-header")).toHaveLength(1);
     expect(screen.queryByTestId("right-panel-crumb")).toBeNull();
     expect(screen.queryByTestId("right-panel-status-foot")).toBeNull();
   });
 
-  // The tab row holds tabs; the active pane's controls sit in that pane's
-  // own bar under it, so they never have to fold away to fit beside tabs.
   it("renders the active pane's actions in its bar under the tab row", () => {
     renderDeck({ activeTab: "files" });
     const row = screen.getByTestId("right-panel-tabs-header");
@@ -375,19 +338,11 @@ describe("RightPanel deck", () => {
     expect(bar.contains(screen.getByTestId("files-refresh"))).toBe(true);
     expect(bar.contains(screen.getByTestId("files-hidden-toggle"))).toBe(true);
     expect(row.contains(screen.getByTestId("files-refresh"))).toBe(false);
-    // Files leads its bar with the file search, which opens the dialog.
     expect(bar).toContainElement(screen.getByTestId("files-search"));
-    // The panel-level controls are *not* here in GUI chrome — they belong to
-    // the titlebar's fixed cluster, which is what stops them sliding across
-    // the window every time the panel opens.
     expect(screen.queryByRole("button", { name: "Close panel" })).toBeNull();
-    // Nothing repeats the workspace name next to the pane name.
     expect(row).not.toHaveTextContent("demo ›");
   });
 
-  // Actions swap in place, so the slot has to belong to the active pane and
-  // nobody else — a stale Refresh from the tree while Changes is on screen
-  // is exactly the confusion the merge was meant to remove.
   it("swaps the action slot when the active pane changes", () => {
     const workspace = makeWorkspace({ git_additions: 130, git_deletions: 12 });
     const view = renderDeck({ workspace, activeTab: "files" });
@@ -401,17 +356,12 @@ describe("RightPanel deck", () => {
     );
 
     expect(screen.queryByTestId("files-refresh")).toBeNull();
-    // Changes draws its own summary bar, which carries the deck's controls
-    // beside the +N/−N totals.
     const summary = screen.getByTestId("changes-summary");
     expect(summary.contains(screen.getByTestId("changes-filter"))).toBe(true);
     expect(summary.contains(screen.getByTestId("changes-refresh"))).toBe(true);
     expect(screen.queryByTestId("right-panel-pane-bar")).toBeNull();
   });
 
-  // Picking a file in Changes shows its diff inline under the list and
-  // keeps the person on the Changes pane; the diff can still be handed to
-  // a main-area tab.
   it("shows the picked file's diff inline in Changes and can open it as a tab", async () => {
     const user = userEvent.setup();
     renderDeck({ activeTab: "changes" });
@@ -444,8 +394,6 @@ describe("RightPanel deck", () => {
     expect(screen.queryByRole("button", { name: "Copy file" })).toBeNull();
   });
 
-  // Tabs carry their state as a fill, not a box. A border on the active tab
-  // was the single heaviest thing in the panel.
   it("keeps the tabs light — filled active tab, muted inactive, no border", () => {
     renderDeck({ activeTab: "files" });
     const changes = screen.getByTestId("changes-tab");
@@ -542,8 +490,6 @@ describe("RightPanel deck", () => {
     expect(useUIStore.getState().getRightPanelPanes("ws-1")).toContain(paneId);
   });
 
-  // Closing the pane you're looking at must land somewhere, not on a blank
-  // body — the neighbour takes focus.
   it("hands focus to a neighbour when the active pane is closed", async () => {
     const user = userEvent.setup();
     renderDeck({ activeTab: "files" });
@@ -551,11 +497,6 @@ describe("RightPanel deck", () => {
     expect(useUIStore.getState().rightPanelTabs["ws-1"]).toBe("changes");
   });
 
-  // `null` has always meant "panel collapsed"; the last close keeps that
-  // contract instead of leaving an empty strip stranded on screen.
-  // Closing a tab and dismissing the column it lives in are different
-  // requests. The last close lands on the surface picker; the titlebar's
-  // panel toggle is still the way to collapse the panel entirely.
   it("lands on the surface picker when the last pane is closed", async () => {
     const user = userEvent.setup();
     useUIStore.setState({ rightPanelPanes: { "ws-1": ["files"] } });
@@ -571,7 +512,6 @@ describe("RightPanel deck", () => {
 
     const picker = screen.getByTestId("right-panel-picker");
     expect(picker).toHaveTextContent("Open a surface");
-    // Each row carries its one-line description from the registry.
     expect(screen.getByTestId("right-panel-picker-files")).toHaveTextContent(
       "Browse and read the workspace tree.",
     );
@@ -637,9 +577,6 @@ describe("RightPanel deck", () => {
     expect(useUIStore.getState().rightPanelTabs["ws-1"]).toBe(RIGHT_PANEL_EMPTY);
   });
 
-  // Terminal is a *workspace* pane, so its card must route to the same
-  // backend action the `+` menu's Terminal item uses rather than inventing a
-  // deck pane that doesn't exist.
   it("routes the picker's Terminal card to a real workspace terminal", async () => {
     const user = userEvent.setup();
     useUIStore.setState({ rightPanelPanes: { "ws-1": [] } });
@@ -679,11 +616,6 @@ describe("RightPanel Tasks pane", () => {
     expect(screen.getByTestId("tasks-panel")).toBeInTheDocument();
   });
 
-  // The strip's live affordance is the badge, not a blinking dot: the
-  // count is tinted with the theme accent while the pane is the one
-  // you're looking at. Nothing in the strip animates any more.
-  // The accent means "needs you" and nothing else, so a progress count
-  // stays in quiet ink whether or not its pane is in front.
   it("draws the tasks badge in quiet ink, active or not, with nothing blinking", () => {
     mocks.tasks = {
       tasks: [{ task_id: "1", title: "Working", status: "in_progress", blocked_by: [] }],
@@ -705,8 +637,6 @@ describe("RightPanel Tasks pane", () => {
     ).toBeNull();
   });
 
-  // The tasks pane's Copy button sits in the task list's own status row,
-  // without the old "updates live" caption, so the pane needs no bar.
   it("puts the tasks pane's Copy action in its status row, without the caption", () => {
     mocks.tasks = {
       tasks: [{ task_id: "1", title: "Working", status: "in_progress", blocked_by: [] }],
@@ -721,8 +651,6 @@ describe("RightPanel Tasks pane", () => {
 });
 
 describe("RightPanel Orchestration pane", () => {
-  // The in-thread approval card owns the pending_approval state; the panel
-  // only appears once the run is approved.
   it.each([
     ["has no workflow run", null],
     ["has a run pending approval", "pending_approval"],
@@ -741,8 +669,6 @@ describe("RightPanel Orchestration pane", () => {
     expect(screen.getByTestId("orchestration-panel-stub")).toBeInTheDocument();
   });
 
-  // Once closed, an availability-gated pane must stay closed — otherwise
-  // the auto-open effect would put it straight back on the next render.
   it("does not re-open a conditional pane the user closed", async () => {
     const user = userEvent.setup();
     mocks.workflow = { run: makeRun({ status: "running" }), threadId: "thread-1" };
@@ -752,10 +678,6 @@ describe("RightPanel Orchestration pane", () => {
   });
 });
 
-// The browser is a deck pane now, not a jump-out that splits the main area.
-// What makes it correct is identity: the pane must mount against the
-// workspace's ONE agent browser session (`cli_session_name` — the daemon key
-// every `codemux browser` call resolves to), never a browser of its own.
 describe("RightPanel browser pane", () => {
   it("offers Browser in the + menu and docks the workspace session on open", async () => {
     seedBrowserSession(makeBrowserSession());
@@ -776,8 +698,6 @@ describe("RightPanel browser pane", () => {
     const stub = screen.getByTestId("browser-pane-stub");
     expect(stub).toHaveAttribute("data-browser-id", "ws-demo-abc123");
     expect(stub).toHaveAttribute("data-workspace-id", "ws-1");
-    // The pane's bar carries the address (scheme stripped) and the
-    // back/forward/reload controls; the tab row carries neither.
     const row = screen.getByTestId("right-panel-tabs-header");
     const bar = screen.getByTestId("right-panel-pane-bar");
     expect(bar.contains(screen.getByTestId("browser-pane-reload"))).toBe(true);
@@ -810,11 +730,6 @@ describe("RightPanel browser pane", () => {
     );
   });
 
-  // A collapsed panel is not a surface — leaving the session docked would
-  // hide the browser from the agent's pane gate AND from the background chip.
-  // Legacy chrome keeps this button in the panel's own row; in GUI chrome the
-  // titlebar cluster owns it and carries the same rule (see
-  // `title-bar.test.tsx`).
   it("undocks without dismissing when the whole panel is collapsed", async () => {
     mocks.titlebarOverlay = false;
     seedBrowserSession(makeBrowserSession({ right_panel_docked: true }));
@@ -824,16 +739,10 @@ describe("RightPanel browser pane", () => {
     await userEvent.click(screen.getByRole("button", { name: "Close panel" }));
 
     expect(mocks.undock).toHaveBeenCalledWith("ws-1", false);
-    // The tab is still in the deck, so re-opening the panel brings it back.
     expect(useUIStore.getState().getRightPanelPanes("ws-1")).toContain("browser");
   });
 
-  // Docking is a round trip (it allocates a port). Anything the user does to
-  // the deck while it is in flight lands on a session that isn't docked yet,
-  // so their undock no-ops on the backend — and the dock's reply would then
-  // mark the session surfaced with nothing hosting it.
   describe("dock/close race", () => {
-    /** Start a dock the test can resolve by hand. */
     function deferDock() {
       let resolve = () => {};
       mocks.dock.mockReturnValueOnce(
@@ -845,7 +754,6 @@ describe("RightPanel browser pane", () => {
     }
 
     it("hands the session back when the panel collapses mid-dock", async () => {
-      // Legacy chrome keeps the collapse button inside the panel's own row.
       mocks.titlebarOverlay = false;
       seedBrowserSession(makeBrowserSession({ right_panel_docked: false }));
       openBrowserPane();
@@ -854,8 +762,6 @@ describe("RightPanel browser pane", () => {
       expect(mocks.dock).toHaveBeenCalledWith("ws-1");
 
       await userEvent.click(screen.getByRole("button", { name: "Close panel" }));
-      // Nothing was sent: the session isn't docked yet, so the collapse had
-      // no browser to release. This is the window the fix closes.
       expect(mocks.undock).not.toHaveBeenCalled();
 
       finishDock();
@@ -873,12 +779,10 @@ describe("RightPanel browser pane", () => {
       await userEvent.click(
         screen.getByRole("button", { name: "Close Browser" }),
       );
-      // The user's own undock reached the backend first and no-opped there.
       expect(mocks.undock).toHaveBeenCalledWith("ws-1", true);
       mocks.undock.mockClear();
 
       finishDock();
-      // Closing the tab is an explicit dismissal, so the repair carries it.
       await vi.waitFor(() => {
         expect(mocks.undock).toHaveBeenCalledWith("ws-1", true);
       });
@@ -902,9 +806,6 @@ describe("RightPanel browser pane", () => {
     const view = renderDeck({ activeTab: "browser" });
     expect(screen.getByTestId("browser-pane-stub")).toBeInTheDocument();
 
-    // Someone opened a browser from the workspace tab strip, which
-    // re-attaches this session to a pane-tree node. One session, one
-    // surface — the deck must let go rather than mirror it.
     seedBrowserSession(
       makeBrowserSession({ right_panel_docked: false, pane_id: "pane-9" }),
     );
@@ -919,14 +820,9 @@ describe("RightPanel browser pane", () => {
         "browser",
       );
     });
-    // Crucially it did NOT re-dock and fight the pane for the session.
     expect(mocks.dock).not.toHaveBeenCalled();
   });
 
-  // The panel is one un-keyed component instance that every workspace flows
-  // through, so "the deck has held this session" has to be recorded per
-  // workspace. Sharing one boolean let workspace A's answer decide workspace
-  // B's branch on a switch — and close B's Browser tab.
   it("does not carry one workspace's browser state into the next", async () => {
     seedBrowserSession(makeBrowserSession({ right_panel_docked: true }));
     openBrowserPane();
@@ -934,8 +830,6 @@ describe("RightPanel browser pane", () => {
     expect(screen.getByTestId("browser-pane-stub")).toBeInTheDocument();
     mocks.dock.mockClear();
 
-    // Switch to a workspace whose deck also has the Browser tab open, but
-    // whose session currently sits in a main-area pane.
     useUIStore.setState({
       rightPanelPanes: {
         "ws-1": [...DEFAULT_RIGHT_PANEL_PANES, "browser"],
@@ -959,9 +853,6 @@ describe("RightPanel browser pane", () => {
       </TooltipProvider>,
     );
 
-    // ws-2 gets the first-open treatment — dock, which adopts the existing
-    // main-area pane — instead of inheriting ws-1's "we already held it" and
-    // closing a tab ws-2 never yielded.
     await vi.waitFor(() => expect(mocks.dock).toHaveBeenCalledWith("ws-2"));
     expect(useUIStore.getState().getRightPanelPanes("ws-2")).toContain(
       "browser",
@@ -1013,14 +904,10 @@ describe("RightPanel while the chat streams", () => {
     expect(ui.getRightPanelPanes("ws-2")).toEqual(["subagent:other:child"]);
   });
 
-  // The token total moved to the workspace details card; the deck keeps no
-  // copy of it, and a provider switch still drops the old provider's total
-  // from the thread it reads.
   it.each(["live", "replay"])("drops the old provider's lifetime total on a %s switch to Antigravity", (mode) => {
     const id = "thread-1";
     const events: ProviderRuntimeEvent[] = [
       { type: "context_usage_updated", thread_id: id, usage: { used_tokens: 5_000, total_processed_tokens: 40_000 } },
-      // Startup publishes before the switch divider.
       { type: "context_usage_updated", thread_id: id, usage: { provider: "antigravity", used_tokens: 9_000 } },
       {
         type: "provider_switched", thread_id: id, from_provider: "claude",

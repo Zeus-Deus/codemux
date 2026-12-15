@@ -25,7 +25,6 @@ export function displayDate(value: string): string {
   return Number.isNaN(date.getTime()) ? "Unknown" : date.toLocaleString();
 }
 
-/** A copyable value on a line of its own. */
 export function CopySetup({ value, label }: { value: string; label: string }) {
   return (
     <div className="flex items-center gap-2">
@@ -35,17 +34,14 @@ export function CopySetup({ value, label }: { value: string; label: string }) {
   );
 }
 
-/** One always-open row per local client: name, command, copy. */
 export function LocalSetupList({ rows }: { rows: LocalSetupRow[] }) {
   return (
     <SettingsCard className="p-0">
       <ul className="py-1">
         {rows.map((row) => (
-          // Narrow screens put the name above the command so the command keeps the width.
           <li key={row.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 px-4 py-2 sm:grid-cols-[6rem_minmax(0,1fr)_auto]">
             <span className="col-span-2 text-body-sm font-medium text-foreground sm:col-span-1">{row.label}</span>
             <code className="select-text font-mono text-label wrap-anywhere text-foreground">{row.command}</code>
-            {/* Keyed by the command so a changed command never shows the old copy's check mark. */}
             <CopyButton key={row.command} text={row.command} label={row.copyLabel} />
           </li>
         ))}
@@ -56,7 +52,6 @@ export function LocalSetupList({ rows }: { rows: LocalSetupRow[] }) {
 
 export function PendingConnection({ request, publicOrigin, locked, canApprove, onApprove, onDeny }: {
   request: AgentConnectorPending;
-  /** The saved HTTPS origin: any device that can reach it can start a sign-in. */
   publicOrigin: string | null;
   locked: boolean; canApprove: boolean;
   onApprove: (access: AgentConnectorAccess) => void; onDeny: () => void;
@@ -133,7 +128,6 @@ export function GrantedConnection({ client, locked, onRevoke }: {
   );
 }
 
-/** Two-step "Revoke all", inline like a single revoke. */
 export function RevokeAll({ locked, onRevokeAll }: { locked: boolean; onRevokeAll: () => void }) {
   const [confirm, setConfirm] = useState(false);
   if (!confirm) return <Button variant="ghost" size="xs" className="text-muted-foreground" disabled={locked} onClick={() => setConfirm(true)}>Revoke all</Button>;
@@ -166,11 +160,7 @@ export function TokenForm({ label, access, locked, onLabelChange, onAccessChange
   );
 }
 
-/** Shown once, right after a token is created. The token lives only in the
- *  section's state; this card never puts it in a label, title or toast. */
 export function IssuedTokenCard({ issued, onDone }: { issued: AgentConnectorIssuedToken; onDone: () => void }) {
-  // The token is bound to its issuer: the saved origin when there is one,
-  // else the loopback address, which is the only one that carries the port.
   const publicAddress = issued.mcpUrl !== issued.localUrl;
   return (
     <SettingsCard role="status" className="space-y-2 p-3">

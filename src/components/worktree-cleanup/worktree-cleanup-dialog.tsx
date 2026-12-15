@@ -38,7 +38,6 @@ function WorktreeRow({
   onCheckedChange,
 }: {
   worktree: StaleWorktree;
-  /** Undefined for a kept worktree, which can't be selected. */
   checked?: boolean;
   onCheckedChange?: (checked: boolean) => void;
 }) {
@@ -90,11 +89,6 @@ function WorktreeRow({
   );
 }
 
-/**
- * Review for stale worktrees: what would be removed and why, plus the stale
- * ones that stay because they hold work. Nothing is removed until the user
- * confirms; the backend re-checks each worktree right before removing it.
- */
 export function WorktreeCleanupDialog() {
   const open = useWorktreeCleanupStore((s) => s.open);
   const [scan, setScan] = useState<Scan>({ state: "loading" });

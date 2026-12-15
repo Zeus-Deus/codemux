@@ -42,14 +42,11 @@ interface Props {
   currentUrl: string;
   onUrlChange: (url: string) => void;
   onPendingConfirmation?: (sessionId: string, details: BrowserPendingConfirmation) => void;
-  /** The stream itself is still coming up — there is no page to act on. */
   loading: boolean;
   inspectorActive: boolean;
   onInspectorToggle: () => void;
-  /** Lets the pane focus the address bar for Ctrl+L. */
   urlInputRef?: RefObject<HTMLInputElement | null>;
   viewportPreset?: BrowserViewportPresetId;
-  /** Omitted when the viewer must not resize the shared browser. */
   onViewportPresetChange?: (preset: BrowserViewportPresetId) => void;
 }
 
@@ -82,12 +79,7 @@ export function BrowserToolbar({
   const [urlInput, setUrlInput] = useState(currentUrl);
   const [navigating, setNavigating] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // Bumped by each new navigation so a stale `open` that resolves late
-  // cannot clear a newer spinner or overwrite the URL.
   const navTokenRef = useRef(0);
-  // The navigation Stop was pressed on. Agent-browser may run commands
-  // one at a time, so `window.stop()` can land after `open` finished: the
-  // page still arrives then, and the address has to follow it.
   const stoppedTokenRef = useRef(-1);
   const errorId = useId();
   const portsListId = useId();
@@ -102,7 +94,6 @@ export function BrowserToolbar({
     return [...ports].sort((a, b) => a - b).map((port) => `http://localhost:${port}`);
   }, [detectedPorts, activeWorkspaceId]);
 
-  // Sync URL bar when currentUrl prop changes (e.g., agent navigation).
   useEffect(() => {
     setUrlInput(currentUrl);
   }, [currentUrl]);
@@ -127,7 +118,6 @@ export function BrowserToolbar({
       onUrlChange(normalized);
       setUrlInput(normalized);
     } catch (err) {
-      // An abort after Stop is what the user asked for, not a failure.
       if (token !== navTokenRef.current || token === stoppedTokenRef.current) return;
       setError(`Couldn't open ${normalized}: ${String(err)}`);
     } finally {
@@ -158,8 +148,6 @@ export function BrowserToolbar({
     });
   };
 
-  // A remote viewer's system browser runs on another machine, where a
-  // localhost URL points somewhere else entirely.
   const canOpenInSystemBrowser = !isRemoteClient();
   const showOverflow = canOpenInSystemBrowser || !!onViewportPresetChange;
 

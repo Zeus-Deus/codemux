@@ -141,7 +141,6 @@ describe("LoginScreen", () => {
 
     expect(screen.getByText("Waiting for GitHub")).toBeInTheDocument();
     expect(screen.queryByPlaceholderText("Email")).not.toBeInTheDocument();
-    // The live region announces the message, not the action labels.
     const status = screen.getByRole("status");
     expect(status).toHaveTextContent("Waiting for GitHub");
     expect(status).not.toHaveTextContent(/reopen browser|cancel/i);
@@ -230,7 +229,6 @@ describe("LoginScreen", () => {
       name: /resend email in \d+s/i,
     });
     expect(button).toBeDisabled();
-    // Longer than the success cooldown, matching "wait a minute" in the copy.
     const seconds = Number(button.textContent?.match(/(\d+)s/)?.[1]);
     expect(seconds).toBeGreaterThan(RESEND_COOLDOWN_SECONDS);
     expect(seconds).toBeLessThanOrEqual(RESEND_RATE_LIMIT_COOLDOWN_SECONDS);

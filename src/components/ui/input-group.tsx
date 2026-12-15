@@ -69,8 +69,6 @@ const inputGroupButtonVariants = cva(
   {
     variants: {
       size: {
-        // Radii sit concentric with the group's corner: a 24px button 3px in
-        // from a 10px corner wants a 6-7px radius, not the control radius.
         xs: "h-6 gap-1 rounded-sm px-1.5 [&>svg:not([class*='size-'])]:size-3.5",
         sm: "",
         "icon-xs":

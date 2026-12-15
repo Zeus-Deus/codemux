@@ -7,12 +7,6 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 
-/**
- * The status vocabulary. Every surface that reports what an agent, a check
- * or a run is doing uses these six words, each with its own symbol, so a
- * state reads the same in the sidebar, a tab, a card or a page — and never
- * by colour alone.
- */
 export type StatusKind =
   | "needs-you"
   | "working"
@@ -21,7 +15,6 @@ export type StatusKind =
   | "idle"
   | "failed";
 
-/** What callers may pass: the vocabulary itself, or a pane status. */
 export type StatusIndicatorStatus = StatusKind | ActivePaneStatus;
 
 const PANE_STATUS_KIND: Record<ActivePaneStatus, StatusKind> = {
@@ -31,7 +24,6 @@ const PANE_STATUS_KIND: Record<ActivePaneStatus, StatusKind> = {
   review: "done",
 };
 
-/** The vocabulary word for a pane status or a status kind. */
 export function statusKind(status: StatusIndicatorStatus): StatusKind {
   return status in PANE_STATUS_KIND
     ? PANE_STATUS_KIND[status as ActivePaneStatus]
@@ -40,11 +32,8 @@ export function statusKind(status: StatusIndicatorStatus): StatusKind {
 
 interface StatusDefinition {
   word: string;
-  /** Longer wording for the tooltip of a symbol shown without its word. */
   description: string;
-  /** Ink for the symbol and the word. */
   tone: string;
-  /** Weight of the word: "needs you" is the one state that is bold. */
   weight: string;
   glyph: ReactNode;
 }
@@ -113,7 +102,6 @@ export const STATUS_VOCABULARY: Record<StatusKind, StatusDefinition> = {
   },
 };
 
-/** Hand-drawn glyphs, not lucide icons, so each carries its own weight. */
 const SYMBOL_STROKE: Record<StatusKind, string> = {
   "needs-you": "[stroke-width:1.75]",
   working: "[stroke-width:2]",
@@ -132,14 +120,9 @@ interface StatusSymbolProps {
   status: StatusIndicatorStatus;
   size?: keyof typeof SYMBOL_SIZE;
   className?: string;
-  /** Name the symbol for assistive tech. Off when a visible word sits beside it. */
   labelled?: boolean;
 }
 
-/**
- * Just the symbol, in its tone. Working spins (`cm-status-spin`, which
- * breathes instead under reduced motion); nothing else moves.
- */
 export function StatusSymbol({
   status,
   size = "default",
@@ -177,28 +160,12 @@ export function StatusSymbol({
 interface StatusIndicatorProps {
   status: StatusIndicatorStatus;
   className?: string;
-  /**
-   * When false, renders without the Tooltip wrapper. Used where an ancestor
-   * already owns the hover affordance — e.g. the collapsed sidebar rail's
-   * project avatars, which open a HoverCard flyout on hover, so a competing
-   * tooltip would fight it. A symbol shown with its word never gets one.
-   */
   withTooltip?: boolean;
-  /** Show the vocabulary word beside the symbol ("symbol + word"). */
   showLabel?: boolean;
-  /**
-   * Replace the word while keeping the status's symbol and tone, for a
-   * state that needs a more specific phrase ("Done · review").
-   */
   label?: string;
   size?: keyof typeof SYMBOL_SIZE;
 }
 
-/**
- * Status as a symbol, and where the caller asks for it, the word: Needs you,
- * Working, Monitoring, Done, Idle, Failed. Accepts either a vocabulary kind
- * or a pane status (`permission` → Needs you, `review` → Done).
- */
 export function StatusIndicator({
   status,
   className,

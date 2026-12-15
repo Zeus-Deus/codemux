@@ -13,8 +13,6 @@ import {
 import type { PrRow } from "@/lib/pr-overview";
 import type { PullRequestInfo, WorkspaceSnapshot } from "@/tauri/types";
 
-// Keep the actual column, panel, nested ReviewDetail and query observers.
-// Only the native/network boundary is replaced; no source-string checks.
 const rpc = vi.hoisted(() => ({
   refresh: vi.fn(), detail: vi.fn(), branchDetail: vi.fn(), checks: vi.fn(),
   reviews: vi.fn(), inline: vi.fn(), threads: vi.fn(), diff: vi.fn(),
@@ -236,7 +234,6 @@ describe.each(["page", "panel"] as const)("%s manual refresh", (surface) => {
     const detail = surface === "page" ? rpc.detail : rpc.branchDetail;
     expect(detail).toHaveBeenCalledTimes(2);
     await act(async () => { pending.resolve(); });
-    // Drain scheduled observer updates, not a timeout-based race guess.
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
     expect(detail).toHaveBeenCalledTimes(2);
     expect(screen.getByText("Pull request 42")).toBeInTheDocument();

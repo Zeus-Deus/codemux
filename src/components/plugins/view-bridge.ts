@@ -1,15 +1,3 @@
-/**
- * A platform plugin view is one HTML document served by the plugin host,
- * shown in a sandboxed frame with an opaque origin (`allow-scripts` only). It
- * holds no credentials and reaches Codemux only through this bridge, which can
- * call the view's own `view:<viewId>:<name>` handlers on the installation
- * generation that served it, and ask for local intents on this client.
- *
- * Handshake: the bridge script (first in the document, before author code)
- * makes a MessageChannel and hands the host one port with a per-document
- * token. Nothing is ever posted to the frame's window, so a page the frame
- * navigates to reads neither pending answers nor context.
- */
 import type { PluginClientIntent, PluginConversationCard, PluginFailure, PluginInvokeResult } from "./contract";
 import { decodePluginIntent, pluginUnsupportedIntentCount } from "./intents";
 import { isPluginViewHandlerName, pluginFailure } from "./model";
@@ -19,26 +7,19 @@ const MAX_MESSAGE_BYTES = 256 * 1024;
 const MAX_PENDING_REQUESTS = 8;
 const encoder = new TextEncoder();
 
-/**
- * What this client's bridge adds beyond `ready`, `context`, `invoke` and
- * `onContext`. A view checks `codemux.features` and keeps a fallback.
- */
 export type PluginViewBridgeFeature = "changes" | "local-intents" | "resize" | "card-context";
 
 export interface PluginViewContext {
   readonly theme: "light" | "dark";
-  /** CSS custom properties applied to the document's root element. */
   readonly styles: Readonly<Record<string, string>>;
   readonly platform: "web" | "desktop" | "mobile";
   readonly placement: "page" | "side-panel" | "conversation";
   readonly view: { readonly installationId: string; readonly viewId: string };
   readonly thread: { readonly threadId: string; readonly projectId: string | null } | null;
   readonly features?: ReadonlyArray<PluginViewBridgeFeature>;
-  /** The card this conversation view renders, as recorded. Presentation only: it authorizes nothing. */
   readonly card?: PluginConversationCard;
 }
 
-/** Local intents need only this client; change signals need the host's; cards size to content. */
 export function pluginViewBridgeFeatures(input: {
   readonly placement: PluginViewContext["placement"];
   readonly changes: boolean;
@@ -50,31 +31,23 @@ export function pluginViewBridgeFeatures(input: {
   ];
 }
 
-/** Tallest a card may ask to be; taller content scrolls inside it. */
 export const MAX_PLUGIN_CARD_HEIGHT = 720;
 
 export interface PluginViewHostOptions<Origin> {
-  /** Random per document, baked into its bridge. */
   readonly token: string;
   readonly post: (message: unknown) => void;
   readonly context: () => PluginViewContext;
-  /** Where the user is when the view asks; intents in the answer are judged against it. */
   readonly captureOrigin: () => Origin;
-  /** Calls `view:<viewId>:<name>`; the client fixes installation, generation and view. */
   readonly invoke: (name: string, input: unknown, origin: Origin) => Promise<PluginInvokeResult>;
-  /** Intents go to the client that shows the view, never back into the frame. */
   readonly onIntents: (intents: ReadonlyArray<PluginClientIntent>, origin: Origin, unsupported: number) => void;
   /** Must match the list baked into the document by `buildPluginViewDocument`. */
   readonly features?: ReadonlyArray<PluginViewBridgeFeature>;
-  /** The height the view asked for, clamped; only with the `resize` feature. */
   readonly onResize?: (height: number) => void;
 }
 
 export interface PluginViewHost {
-  /** One message from the frame's port. */
   readonly receive: (data: unknown) => void;
   readonly sendContext: () => void;
-  /** Tells the view a topic it may care about changed; it decides whether to fetch again. */
   readonly changed: (topic: string) => void;
   readonly dispose: () => void;
 }
@@ -138,7 +111,6 @@ export function makePluginViewHost<Origin>(options: PluginViewHostOptions<Origin
           fail(data.id, "unsupported", "This app cannot do that request.");
           return;
         }
-        // Judged like a result's intents, against where the user is right now.
         options.onIntents([intent], options.captureOrigin(), 0);
         post({ kind: "result", id: data.id, ok: true, value: {} });
         return;
@@ -194,11 +166,6 @@ export function makePluginViewHost<Origin>(options: PluginViewHostOptions<Origin
   };
 }
 
-/**
- * The view may load nothing from the network: data comes through the bridge,
- * and the plugin's backend owns any outside calls. Combined with the frame
- * sandbox (scripts only: no same-origin, popups, forms or top navigation).
- */
 export const PLUGIN_VIEW_CONTENT_SECURITY_POLICY = [
   "default-src 'none'",
   "script-src 'unsafe-inline'",
@@ -214,9 +181,6 @@ export const PLUGIN_VIEW_CONTENT_SECURITY_POLICY = [
   "base-uri 'none'",
 ].join("; ");
 
-// The author-facing API, in ES5 so it runs before any author code on every
-// engine. `window.codemux` is the API; `window.t3` aliases it so views written
-// for the same v1 vocabulary run unchanged.
 const bridgeScript = (token: string, features: ReadonlyArray<PluginViewBridgeFeature>) => `(function(){"use strict";
 var token=${JSON.stringify(token).replace(/</g, "\\u003c")},features=Object.freeze(${JSON.stringify(features)}),
 channel=new MessageChannel(),port=channel.port1,
@@ -250,11 +214,6 @@ Object.defineProperty(window,"t3",{value:frozen,writable:false,configurable:fals
 window.parent.postMessage({codemuxPlugin:1,token:token,kind:"connect"},"*",[channel.port2]);
 send({kind:"ready"});})();`;
 
-/**
- * Puts the policy and bridge ahead of everything the author wrote, without
- * looking for the author's `<head>`: one hidden in a comment or after body
- * content would leave the policy where the browser ignores it.
- */
 export function buildPluginViewDocument(
   html: string,
   token: string,
@@ -265,7 +224,6 @@ export function buildPluginViewDocument(
   return `<!doctype html><html><head>${preamble}</head>${body}`;
 }
 
-/** The port a view's bridge hands over, if `data` is that hand-over for this document. */
 export function acceptPluginViewPort(
   data: unknown,
   ports: ReadonlyArray<MessagePort>,
@@ -280,11 +238,6 @@ export function acceptPluginViewPort(
     : null;
 }
 
-/**
- * Talks to one view document over the port its bridge created. Only a
- * hand-over from the frame's own window with this document's token is
- * accepted, and only the first one.
- */
 export function bindPluginViewChannel(input: {
   readonly token: string;
   readonly source: () => Window | null;
@@ -310,6 +263,5 @@ export function bindPluginViewChannel(input: {
   };
 }
 
-/** A random per-document token. */
 export const newPluginViewToken = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");

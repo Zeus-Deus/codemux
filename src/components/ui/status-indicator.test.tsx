@@ -33,7 +33,6 @@ describe("StatusIndicator", () => {
     expect(new Set(glyphs).size).toBe(KINDS.length);
     const { container } = render(<StatusIndicator status="permission" withTooltip={false} />);
     expect(container.querySelector(".rounded-full")).toBeNull();
-    // A symbol shown without its word is named.
     expect(screen.getByRole("img", { name: "Needs you" })).toBeInTheDocument();
   });
 
@@ -41,7 +40,6 @@ describe("StatusIndicator", () => {
     render(<StatusIndicator status={kind} showLabel />);
     const word = STATUS_VOCABULARY[kind].word;
     expect(screen.getByText(word)).toBeInTheDocument();
-    // The word carries the meaning, so the symbol beside it stays silent.
     expect(screen.queryByRole("img")).toBeNull();
   });
 

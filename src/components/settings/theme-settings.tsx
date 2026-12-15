@@ -9,15 +9,6 @@ import { ThemeCoins, ThemeSchemeBadge } from "./theme-swatches";
 
 const EMPTY_THEME_PAYLOADS: unknown[] = [];
 
-/**
- * Settings ▸ Appearance's theme row.
- *
- * The grid of theme cards that used to live here is gone: picking a theme
- * belongs in the command palette, where the whole app repaints behind the list
- * as you arrow through it. What is left states what is on and gets out of the
- * way — Change reopens the palette on the theme query, Customize opens the
- * studio on the current theme.
- */
 export function ThemeSettings() {
   const { theme: activeTheme, source, omarchy } = useAppTheme();
   const customPayloads = useSyncedSettingsStore(

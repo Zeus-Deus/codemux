@@ -20,9 +20,6 @@ export function ImageViewer({ filePath }: Props) {
   const src = convertFileSrc(filePath);
 
   if (errored) {
-    // Mirror VideoViewer's failure card, and always show the resolved
-    // path: "failed to load" without it is undiagnosable, and the most
-    // common cause is a chat link that resolved somewhere the file isn't.
     return (
       <div className="flex flex-1 items-center justify-center bg-[var(--background)] px-6 text-center text-muted-foreground">
         <div className="flex max-w-[320px] flex-col items-center">
@@ -48,8 +45,6 @@ export function ImageViewer({ filePath }: Props) {
 
   return (
     <div className="flex flex-1 min-h-0 items-center justify-center overflow-auto bg-[var(--background)] p-4">
-      {/* Fade in once decoded, like VideoViewer, so a large image never
-          paints in top-down strips. */}
       <img
         src={src}
         alt={filePath}

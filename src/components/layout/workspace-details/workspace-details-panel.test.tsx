@@ -94,7 +94,6 @@ const CHAT_TAB: WorkspaceSnapshot["tabs"][number] = {
   icon: null,
 };
 
-/** Editor and diff tabs have no surface of their own. */
 const EDITOR_TAB: WorkspaceSnapshot["tabs"][number] = {
   tab_id: "tab-editor",
   kind: "editor",
@@ -140,8 +139,6 @@ function makeWorkspace(overrides: Partial<WorkspaceSnapshot> = {}): WorkspaceSna
   };
 }
 
-/** Toggle + host as the title bar mounts them. 1600px leaves room to pin
- *  the card beside the 760px chat column; 900px does not. */
 function renderToggle({ columnWidth = 1600 }: { columnWidth?: number } = {}) {
   return render(
     <TooltipProvider delayDuration={0}>
@@ -207,7 +204,6 @@ it("shows plugin contributions in Live without a browser and follows the focused
 });
 
 it("leaves Live out while every plugin chip is idle and shows it once one turns active", () => {
-  // A chip that renders nothing until a session starts, as computer use does.
   let active = false;
   const listeners = new Set<() => void>();
   const status = {
@@ -269,7 +265,6 @@ describe("resolveDetailsCardPlacement", () => {
   const base = { edgeGap: 4, viewportHeight: 900, remPx: 16, soleChat: true };
 
   it("pins while a readable chat lane is left beside the card", () => {
-    // 1400 − 4 gap − 280 card leaves a 1116px lane.
     expect(resolveDetailsCardPlacement({ ...base, columnWidth: 1400 })).toEqual({
       top: 44,
       width: 280,
@@ -278,11 +273,9 @@ describe("resolveDetailsCardPlacement", () => {
   });
 
   it("scales the card and its corner with the interface size", () => {
-    // 22px root: 47.5rem = 1045px chat, 17.5rem = 385px card.
     expect(
       resolveDetailsCardPlacement({ ...base, remPx: 22, columnWidth: 1900 }),
     ).toEqual({ top: 60.5, width: 385, maxHeight: 900 - 60.5 - 16.5 });
-    // 1150 − 4 − 385 = 761px, short of the 39rem (858px) lane.
     expect(resolveDetailsCardPlacement({ ...base, remPx: 22, columnWidth: 1150 })).toBeNull();
   });
 
@@ -293,9 +286,7 @@ describe("resolveDetailsCardPlacement", () => {
   });
 
   it.each([
-    // 1440 − 288 sidebar: the chat lane gives up the card's width.
     ["pins beside the chat in a 1440px window with the sidebar open", 1152, 900, true],
-    // 900 − 4 − 280 = 616px, short of the 39rem (624px) lane.
     ["falls back to the popover when the card would crowd the chat", 900, 900, false],
     ["falls back to the popover in a window too short for the card", 1600, 200, false],
   ])("%s", (_label, columnWidth, viewportHeight, pins) => {
@@ -346,7 +337,6 @@ describe("WorkspaceDetailsToggle — pinned", () => {
     expect(card).toHaveTextContent("ai-node");
     expect(card).toHaveTextContent("Worktree");
     expect(screen.getByText("Open in Cursor")).toBeInTheDocument();
-    // Run lives in the title bar now, not in the card.
     expect(within(card).queryByRole("button", { name: /^Run$|Set run command/ })).toBeNull();
     expect(screen.getByText("feat/x")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Pull request #172, Open" })).toBeInTheDocument();
@@ -442,8 +432,6 @@ describe("WorkspaceDetailsToggle — popover (narrow column)", () => {
 describe("WorkspaceDetailsToggle — non-chat surfaces", () => {
   it.each([
     ["a terminal surface, however wide the column", { surfaces: [TERMINAL_SURFACE] }, 2400],
-    // Regression: selecting an editor/diff tab leaves `active_surface_id` on
-    // the chat.
     ["an editor tab selected after a chat tab", { active_tab_id: "tab-editor" }, 1600],
   ])("does not pin over %s", async (_label, overrides, columnWidth) => {
     mocks.workspace = makeWorkspace(overrides);
@@ -595,7 +583,6 @@ describe("WorkspaceDetailsToggle — round-2 regressions", () => {
     await flush();
     await userEvent.click(screen.getByText("Publish branch"));
 
-    // Switch to another unpublished branch while the first publish runs.
     mocks.workspace = makeWorkspace({ ...clean, git_branch: "feat/other" });
     view.rerender(hostTree());
     await flush();
@@ -618,7 +605,6 @@ describe("WorkspaceDetailsToggle — Mario review regressions", () => {
     await flush();
     expect(screen.queryByRole("button", { name: "Git actions" })).toBeNull();
     expect(screen.queryByText("Commit")).toBeNull();
-    // Branch and Changes still describe it.
     expect(screen.getByText("feat/x")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Changes/ })).toBeInTheDocument();
   });

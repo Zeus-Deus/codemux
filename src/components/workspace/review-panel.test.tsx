@@ -4,14 +4,11 @@ import { render, screen, act, cleanup, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
-// Polyfill ResizeObserver for ScrollArea (not available in jsdom)
 globalThis.ResizeObserver = class {
   observe() {}
   unobserve() {}
   disconnect() {}
 } as unknown as typeof ResizeObserver;
-
-// ── Mock Tauri commands ──
 
 const mockCheckProviderAuth = vi.fn().mockResolvedValue({
   kind: "github",
@@ -30,9 +27,6 @@ const mockGetPrInlineComments = vi.fn().mockResolvedValue([]);
 const mockListBranches = vi.fn().mockResolvedValue([]);
 const mockCreatePullRequest = vi.fn().mockResolvedValue(undefined);
 const mockGetDefaultBranch = vi.fn().mockResolvedValue("main");
-// The two no-PR empty states differ by whether the branch is on the
-// remote at all, so the panel asks. Default to "pushed" — a branch with
-// commits and no PR is the ordinary case.
 const mockGetGitBranchInfo = vi
   .fn()
   .mockResolvedValue({ branch: "feat/my-feature", ahead: 2, behind: 0, has_upstream: true });
@@ -53,8 +47,6 @@ vi.mock("@/tauri/commands", () => ({
   gitPushChanges: (...args: unknown[]) => mockGitPushChanges(...args),
 }));
 
-// Mock sub-components to keep these tests about ReviewPanel's gate.
-// The detail surface has its own test file.
 vi.mock("./review/review-detail", () => ({
   ReviewDetail: () => <div data-testid="pr-header" />,
 }));
@@ -64,12 +56,10 @@ vi.mock("./review/incoming-prs-view", () => ({ IncomingPrsView: () => <div data-
 import { ReviewPanel } from "./review-panel";
 import { _resetRateLimitGate } from "@/lib/pr-rate-limit";
 import type { WorkspaceSnapshot, PullRequestInfo } from "@/tauri/types";
-// Access the cache helpers exported at module level for cache TTL tests
 import {
   getCachedRepoCheck,
   setCachedRepoCheck,
   CACHE_TTL_MS,
-  // For direct mutation in tests:
   _resetCaches,
 } from "./review-panel";
 
@@ -77,8 +67,6 @@ function flushPromises() {
   return act(() => new Promise((r) => setTimeout(r, 0)));
 }
 
-// Each test gets a fresh QueryClient. Queries with an explicit retry policy
-// exercise it without waiting for the production retry delay.
 function renderPanel(node: ReactNode) {
   const client = new QueryClient({
     defaultOptions: {
@@ -219,8 +207,6 @@ describe("review polling", () => {
     renderPanel(<ReviewPanel workspace={makeWorkspace({ pr_number: 42 })} />);
     await advance(10);
     expect(mockGetPrReviewComments).toHaveBeenCalledTimes(1);
-    // Auth initialization enables the queries at the end of the first act;
-    // drain React Query's scheduled error notification before asserting the gate.
     await advance(1);
     expect(mockGithubRateLimit).toHaveBeenCalledTimes(1);
     const checks = mockGetPullRequestChecks.mock.calls.length;
@@ -232,11 +218,7 @@ describe("review polling", () => {
   });
 });
 
-// ── Bug 2: Cache TTL expiry ──
-
 describe("cache TTL", () => {
-  // The auth cache's own TTL and never-cache-a-failure rules are covered
-  // where it lives, in `src/lib/provider-auth.test.ts`.
 
   it("repoCheckCache entries are independent per cwd", () => {
     vi.useFakeTimers();
@@ -245,7 +227,6 @@ describe("cache TTL", () => {
     vi.advanceTimersByTime(CACHE_TTL_MS / 2);
     setCachedRepoCheck("/path/b", true);
 
-    // Expire only the first entry; false values are never cached.
     setCachedRepoCheck("/path/x", false);
     expect(getCachedRepoCheck("/path/x")).toBeUndefined();
     vi.advanceTimersByTime(CACHE_TTL_MS / 2 + 1);
@@ -254,8 +235,6 @@ describe("cache TTL", () => {
   });
 
   it("warm caches skip the auth + repo init calls", async () => {
-    // One render populates both caches; the second must reach neither
-    // backend command.
     const { unmount } = renderPanel(<ReviewPanel workspace={makeWorkspace()} />);
     await flushPromises();
     unmount();
@@ -268,13 +247,9 @@ describe("cache TTL", () => {
     expect(mockCheckGithubRepo).not.toHaveBeenCalled();
   });
 
-  /// The auth slot is keyed by path as well as product: two checkouts on
-  /// two self-hosted instances of the same product are two separate
-  /// logins, and one must never answer for the other.
   it("does not reuse one checkout's auth verdict for another path", async () => {
     const { unmount } = renderPanel(<ReviewPanel workspace={makeWorkspace()} />);
     await flushPromises();
-    // The probe asks about the checkout in front of it, not a global login.
     expect(mockCheckProviderAuth).toHaveBeenCalledWith("/home/user/project");
     unmount();
     vi.clearAllMocks();
@@ -287,9 +262,6 @@ describe("cache TTL", () => {
   });
 
   it("failures are not cached — recovery is immediate, no TTL wait", async () => {
-    // First render: checkGithubRepo returns false. The buggy old behavior
-    // cached this for 60s; the fix drops failure caching entirely so the
-    // user sees the recovery on the very next render.
     mockCheckGithubRepo.mockResolvedValue(false);
 
     const { unmount } = renderPanel(<ReviewPanel workspace={makeWorkspace()} />);
@@ -300,7 +272,6 @@ describe("cache TTL", () => {
 
     unmount();
 
-    // No TTL advance — fix the underlying issue and re-render immediately.
     mockCheckGithubRepo.mockResolvedValue(true);
 
     renderPanel(<ReviewPanel workspace={makeWorkspace()} />);
@@ -311,8 +282,6 @@ describe("cache TTL", () => {
 
 });
 
-// ── Bug 3: Error state display ──
-
 describe("error state", () => {
   it("shows error when fetchDetails fails", async () => {
     mockGetBranchPullRequest.mockRejectedValue(new Error("gh CLI error"));
@@ -320,16 +289,12 @@ describe("error state", () => {
     renderPanel(<ReviewPanel workspace={makeWorkspace({ pr_number: 42, pr_state: "OPEN" })} />);
     await flushPromises();
 
-    // Never a blank panel: a PR that has never loaded and whose fetch
-    // fails is a reachability state with a way out, not an error dump.
     await waitFor(() => {
       expect(screen.getByTestId("empty-unreachable")).toBeInTheDocument();
     });
   });
 
 });
-
-// ── Base branch detection → IncomingPrsView ──
 
 describe("incoming PRs on base branch", () => {
   it("renders IncomingPrsView when on default branch with no PR", async () => {
@@ -356,7 +321,6 @@ describe("incoming PRs on base branch", () => {
       expect(screen.getByTestId("empty-no-pr")).toBeInTheDocument();
     });
     expect(screen.queryByTestId("incoming-prs-view")).not.toBeInTheDocument();
-    // No error banner on a genuine no-PR state.
     expect(screen.queryByText(/Failed/)).not.toBeInTheDocument();
     expect(screen.queryByText(/error/i)).not.toBeInTheDocument();
   });
@@ -374,13 +338,6 @@ describe("incoming PRs on base branch", () => {
     expect(screen.queryByTestId("incoming-prs-view")).not.toBeInTheDocument();
   });
 });
-
-// ── Provider-aware copy ──
-//
-// Two properties matter here, and they pull in opposite directions:
-// a GitHub workspace must render byte-identical copy to what it rendered
-// before detection existed, and a GitLab workspace must not borrow
-// GitHub's nouns, CLI, or install URL.
 
 describe("provider-aware copy", () => {
   function auth(over: Record<string, unknown> = {}) {
@@ -452,11 +409,6 @@ describe("provider-aware copy", () => {
     expect(screen.getByRole("button", { name: button })).toBeInTheDocument();
   });
 
-  /// A host Codemux cannot serve is not a missing-CLI problem: `gh` may
-  /// well be installed and working. Sending that user to cli.github.com
-  /// to fix nothing was the pre-fix behavior — the empty state must say
-  /// what is actually true, that this checkout is not one Codemux acts
-  /// on.
   it("does not blame a missing CLI for a host it cannot serve", async () => {
     mockCheckProviderAuth.mockResolvedValue(
       auth({ supported: false, installed: true, authenticated: true }),
@@ -494,8 +446,6 @@ describe("provider-aware copy", () => {
     expect(screen.queryByText(/isn't installed/)).not.toBeInTheDocument();
   });
 
-  /// No remote is not an unsupported host: nothing is hosted yet, and
-  /// local review still works.
   it("offers local review instead of a dead end when there is no remote", async () => {
     mockCheckProviderAuth.mockResolvedValue(
       auth({

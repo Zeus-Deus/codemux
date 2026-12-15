@@ -1,7 +1,3 @@
-/**
- * Small building blocks shared by the Providers page and the provider
- * detail panels (built-in agents, Hermes, custom ACP agents).
- */
 import { Circle, CircleAlert, CircleDashed, Copy, KeyRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -17,9 +13,6 @@ export interface ProviderStatus {
   label: string;
 }
 
-/** The symbol for a status: the shared vocabulary where it has a word for
- *  it (Ready is Done, Checking is Working, Not working is Failed), and a
- *  plain mark for the states it does not cover. */
 function StatusMark({ status }: { status: ProviderStatus }) {
   switch (status.tone) {
     case "ok":
@@ -51,8 +44,6 @@ const TONE: Record<StatusTone, string> = {
   off: "text-subtle-foreground",
 };
 
-/** A status as symbol plus words: the first phrase ("Ready") in the
- *  status's tone, any detail after it ("Claude Max") quiet. */
 export function StatusLine({ status, className }: { status: ProviderStatus; className?: string }) {
   const [word, ...rest] = status.label.split(" · ");
   const detail = rest.join(" · ");
@@ -73,8 +64,6 @@ export function StatusLine({ status, className }: { status: ProviderStatus; clas
   );
 }
 
-/** One block of a provider's detail panel: a quiet heading, an optional
- *  action on the right, then its content. */
 export function DetailSection({
   title,
   description,
@@ -98,8 +87,6 @@ export function DetailSection({
   );
 }
 
-/** A row inside a detail section: an account, a profile, an agent
- *  setting. */
 export function DetailRow({ children, className }: { children: React.ReactNode; className?: string }) {
   return (
     <div className={cn("flex min-h-11 items-center gap-3 py-1", className)}>
@@ -108,7 +95,6 @@ export function DetailRow({ children, className }: { children: React.ReactNode; 
   );
 }
 
-/** A command the user runs themselves (sign in, install), with Copy. */
 export function CommandRow({ command }: { command: string }) {
   return (
     <div className="flex min-h-9 items-center gap-3 rounded-md bg-popover py-1 pr-1.5 pl-3">
@@ -130,7 +116,6 @@ export function CommandRow({ command }: { command: string }) {
   );
 }
 
-/** Header shared by every provider's detail panel. */
 export function DetailHeader({
   logo,
   name,

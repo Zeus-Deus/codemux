@@ -8,20 +8,12 @@ import { WINDOW_CONTROLS_RESERVE } from "@/lib/titlebar-geometry";
 import { WindowChrome } from "./window-chrome";
 import { useTitlebarActionsWidth } from "@/contrib/react/titlebar-actions";
 
-/**
- * True when a utility page has the whole window to itself: on mobile, and
- * when there is no workspace for the sidebar to show. The page then draws
- * its own window chrome and back arrow, since there is no sidebar footer
- * to hold the Back button.
- */
 export const UtilityPageStandaloneContext = createContext(false);
 
 interface UtilityPageProps {
   title: ReactNode;
-  /** Accessible name of the standalone back arrow, e.g. "Close devices". */
   backLabel: string;
   onBack: () => void;
-  /** Right-aligned header content. */
   actions?: ReactNode;
   children: ReactNode;
 }
@@ -43,8 +35,6 @@ export function UtilityPage({ title, backLabel, onBack, actions, children }: Uti
     return (
       <div className="relative flex h-screen flex-col bg-background">
         <WindowChrome />
-        {/* `mt-7` (= the 28px WindowChrome drag strip) keeps the back
-            button's hit area entirely below the drag region. */}
         <div data-mobile-page-header className="flex h-11 shrink-0 items-center gap-1.5 pl-4 pr-6 mt-7">
           <Button
             variant="ghost"
@@ -64,8 +54,6 @@ export function UtilityPage({ title, backLabel, onBack, actions, children }: Uti
     );
   }
 
-  // The floating titlebar keeps the native window buttons in the top-right
-  // corner over this header, so the header stops short of them.
   const rightReserve = overlay && !isRemoteClient() ? WINDOW_CONTROLS_RESERVE + 6 : 12;
 
   return (

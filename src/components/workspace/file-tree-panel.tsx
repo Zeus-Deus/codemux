@@ -1,15 +1,3 @@
-/**
- * The workspace file tree.
- *
- * Deliberately quiet: 22px rows, an 11px indent per depth level, and text
- * that fades from folders to files so the *shape* of the tree is what you
- * read first. It carries no per-file size column — the right-aligned
- * `290b / 17K / 4K` numbers were the noisiest thing on the surface and
- * answered a question nobody was asking of a navigation list.
- *
- * It has no header either. Refresh and show-hidden-files live in the
- * right-panel deck's single row of chrome (`right-panel/pane-actions.tsx`).
- */
 import { memo, useState, useEffect, useCallback, useMemo, useRef, useId, type KeyboardEvent } from "react";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { ChevronRight, Folder } from "lucide-react";
@@ -22,8 +10,6 @@ import { useSyncedSettingsStore, selectShowHiddenFiles } from "@/stores/synced-s
 import type { WorkspaceSnapshot, FileEntry } from "@/tauri/types";
 import { Spinner } from "@/components/ui/spinner";
 
-/** Row geometry, in one place because the "empty" caption has to line up
- *  with the children it stands in for. */
 const ROW_PAD_LEFT = 8;
 const INDENT = 14;
 
@@ -42,25 +28,11 @@ interface VisibleNode {
 
 interface Props {
   workspace: WorkspaceSnapshot;
-  /** Where a file click lands. Defaults to a main-area editor tab; the
-   *  right-panel deck passes its own handler so a click opens a doc pane
-   *  in the panel instead of yanking the user to another surface. */
   onOpenFile?: (filePath: string) => void;
-  /** Bumped by the deck's Refresh action — the tree's controls live in the
-   *  deck's tab row now, not in a header of its own. */
   refreshKey?: number;
-  /** The file to draw as selected. With no header and no size column, this
-   *  is the only thing tying the tree to the pane it opened. */
   selectedPath?: string | null;
 }
 
-// `TreeNode` is recursive and the file-tree panel sits in the always-
-// visible right sidebar — every app-state-changed event would otherwise
-// re-render every node in every expanded subtree. The expansion sets
-// and child caches are passed through Sets/Maps that we update via
-// `new Set(prev).add(...)` so reference equality on those props is a
-// reliable changed-vs-unchanged signal. `entry` itself is a stable ref
-// inside `dirContents`, so the default comparator is enough.
 const TreeNode = memo(function TreeNode({
   entry,
   depth,
@@ -108,8 +80,6 @@ const TreeNode = memo(function TreeNode({
       aria-selected={entry.is_dir ? undefined : selected}
       aria-busy={entry.is_dir && isLoading ? true : undefined}
       onClick={(event) => {
-        // Assistive technology can activate the treeitem itself. Row
-        // clicks are handled below; descendant items handle their own.
         if (event.target === event.currentTarget) activate();
       }}
     >
@@ -215,8 +185,6 @@ export function FileTreePanel({
     visit(rootEntries, []);
     return nodes;
   }, [rootEntries, expandedDirs, dirContents]);
-  // Keep a surviving active item, or its closest visible ancestor after
-  // collapse/reload. Selection belongs to the opened file, not arrow focus.
   const activeNode = useMemo(() => {
     for (let i = focusTrail.length - 1; i >= 0; i--) {
       const node = visibleNodes.find(({ entry }) => entry.path === focusTrail[i]);
@@ -227,8 +195,6 @@ export function FileTreePanel({
   const activePath = activeNode?.entry.path ?? null;
   const activeId = activePath === null ? undefined : itemId(treeId, activePath);
   useEffect(() => {
-    // Commit the fallback so reopening a folder cannot jump to its former
-    // descendant. DOM focus stays on the tree even when an item disappears.
     if ((focusTrail[focusTrail.length - 1] ?? null) !== activePath) {
       setFocusTrail(activeNode ? [...activeNode.ancestors, activeNode.entry.path] : []);
     }
@@ -240,12 +206,9 @@ export function FileTreePanel({
       document.getElementById(id)?.firstElementChild?.scrollIntoView({ block: "nearest" });
     }
   }, []);
-  // Newly loaded children can move an active sibling without changing its ID.
   useEffect(scrollActiveIntoView, [scrollActiveIntoView, activeId, visibleNodes]);
   const scheduleReveal = useCallback(() => {
     if (revealFrame.current !== null) cancelAnimationFrame(revealFrame.current);
-    // Wait for click activation to commit its new active descendant before
-    // revealing it. Cancellation/padding releases still replay skipped work.
     revealFrame.current = requestAnimationFrame(() => {
       revealFrame.current = null;
       scrollActiveIntoView();
@@ -257,7 +220,6 @@ export function FileTreePanel({
       pointerFocus.current = false;
       scheduleReveal();
     };
-    // A press can finish outside the tree without moving DOM focus.
     document.addEventListener("pointerup", finishPointer, true);
     document.addEventListener("pointercancel", finishPointer, true);
     return () => {
@@ -269,23 +231,17 @@ export function FileTreePanel({
   const focusItem = useCallback((path: string) => {
     const node = visibleNodes.find(({ entry }) => entry.path === path);
     if (node) setFocusTrail([...node.ancestors, path]);
-    // Pointer focus precedes click. Scrolling the previous active item
-    // during that focus can move the pressed row out from under the mouse.
     pointerFocus.current = true;
     treeRef.current?.focus({ preventScroll: true });
     pointerFocus.current = false;
     scheduleReveal();
   }, [visibleNodes, scheduleReveal]);
-  // Load root on mount, when showHidden changes, or when the pane bar's
-  // Refresh bumps `refreshKey`.
   useEffect(() => {
     const generation = ++loadGeneration.current;
     pendingDirs.current.clear();
     setDirContents(new Map());
     setExpandedDirs(new Set());
     setLoadingDirs(new Set());
-    // Keep current-root rows during reload so Refresh/show-hidden cannot
-    // flash "No files". A different root must not show the old root's rows.
     if (rootCwd.current !== cwd) {
       rootCwd.current = cwd;
       setRootEntries([]);
@@ -299,8 +255,6 @@ export function FileTreePanel({
           if (loadGeneration.current === generation) setRootEntries([]);
         });
     }
-    // Directory reads cannot be aborted. Ignore replies from a previous
-    // workspace, hidden-files setting, refresh, or unmounted tree.
     return () => { loadGeneration.current++; };
   }, [cwd, showHidden, refreshKey]);
 
@@ -313,7 +267,6 @@ export function FileTreePanel({
         return;
       }
 
-      // Expand and fetch if not cached
       next.add(path);
       setExpandedDirs(next);
 
@@ -395,7 +348,6 @@ export function FileTreePanel({
     event.preventDefault();
     event.stopPropagation();
     if (target) setFocusTrail([...target.ancestors, target.entry.path]);
-    // Boundary keys still reveal focus after the user wheel-scrolls away.
     if (!target || target.entry.path === activePath) scrollActiveIntoView();
   };
 
@@ -405,8 +357,6 @@ export function FileTreePanel({
   return (
     <div className="flex h-full flex-col">
       <ScrollArea className="flex-1">
-        {/* The body sits flush under the deck's one hairline; this small
-            inset is what lets the rounded rows breathe, not a gap. */}
         <div
           ref={treeRef}
           role="tree"

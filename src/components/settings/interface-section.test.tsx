@@ -38,15 +38,11 @@ function resetStore(enabled: boolean) {
 describe("InterfaceSection", () => {
   beforeEach(() => {
     invokeMock.mockReset();
-    // Default: every invoke resolves cleanly (each test that needs a
-    // specific sequence overrides via `mockResolvedValueOnce` etc.).
     invokeMock.mockResolvedValue(undefined);
     vi.mocked(toast.success).mockReset();
     vi.mocked(toast.error).mockReset();
     vi.mocked(toast.failure).mockReset();
     vi.mocked(toast.warning).mockReset();
-    // GUI is the default interface — tests start from the default-on
-    // state unless they opt out explicitly.
     resetStore(true);
   });
 
@@ -59,9 +55,7 @@ describe("InterfaceSection", () => {
 
     expect(screen.getByText("Chat interface")).toBeInTheDocument();
     expect(screen.getByText("Agent Chat GUI")).toBeInTheDocument();
-    // The GUI is a promoted default, not a preview surface.
     expect(screen.queryByText(/beta/i)).toBeNull();
-    // Description copy explains the way back to the CLI view.
     expect(screen.getByText(/classic terminal-first/i)).toBeInTheDocument();
     expect(screen.getByRole("switch")).toHaveAttribute("data-state", state);
   });
@@ -125,10 +119,6 @@ describe("InterfaceSection", () => {
         expect.anything(),
       ),
     );
-    // No quit_app call should fire even after the 600ms window
-    // passes — only the failed set_agent_chat_enabled is in the log.
-    // (Quitting after a failed persist would lose the user's intent
-    // without persisting it.)
     await new Promise((resolve) => setTimeout(resolve, 800));
     expect(invokeMock).not.toHaveBeenCalledWith("quit_app");
   });
@@ -136,8 +126,6 @@ describe("InterfaceSection", () => {
   it("surfaces a fallback toast if quit_app itself fails", async () => {
     const user = userEvent.setup();
     invokeMock.mockReset();
-    // First call (set_agent_chat_enabled) succeeds; second call
-    // (quit_app) rejects.
     invokeMock.mockImplementation((cmd: string) => {
       if (cmd === "quit_app") {
         return Promise.reject(new Error("app handle gone"));

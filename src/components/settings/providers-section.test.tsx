@@ -18,7 +18,6 @@ import { useSettingsStore } from "@/stores/settings-store";
 const saved: AcpAgent = { id: "agent-1", name: "Kimi", executable: "/bin/kimi", args: ["--acp"], environment: { KEY: null }, auth_method: null, enabled: true, revision: "r1" };
 let agents: AcpAgent[];
 let saves: AcpAgentInput[];
-/** Holds each save until the test releases it, like a slow backend. */
 let release: Array<() => void>;
 
 beforeEach(() => {
@@ -34,7 +33,6 @@ beforeEach(() => {
     if (cmd === "acp_save_agent") {
       saves.push(payload!.input);
       await new Promise<void>((r) => release.push(r));
-      // The backend replaces the whole definition.
       agents = [{ ...saved, ...payload!.input, id: saved.id, revision: `r${saves.length + 1}`, environment: Object.fromEntries(Object.keys(payload!.input.environment).map((k) => [k, null])) }];
       return agents[0];
     }
@@ -62,7 +60,6 @@ it("a pending list toggle blocks Edit and Save until it settles", async () => {
   await waitFor(() => expect(saves).toHaveLength(1));
   expect(saves[0].enabled).toBe(false);
 
-  // Everything that writes this agent waits for the toggle.
   expect(screen.getByRole("button", { name: "Edit Kimi" })).toBeDisabled();
   const panel = screen.getByRole("region", { name: "Kimi" });
   expect(within(panel).getByRole("switch", { name: "Use Kimi" })).toBeDisabled();
@@ -71,8 +68,6 @@ it("a pending list toggle blocks Edit and Save until it settles", async () => {
   await act(async () => { release.shift()!(); });
   await waitFor(() => expect(screen.getByRole("button", { name: "Edit Kimi" })).toBeEnabled());
 
-  // The editor now starts from the saved (disabled) definition, so saving
-  // it cannot turn the agent back on.
   fireEvent.click(screen.getByRole("button", { name: "Edit Kimi" }));
   fireEvent.change(screen.getByLabelText("Executable"), { target: { value: "/bin/kimi2" } });
   fireEvent.click(screen.getByRole("button", { name: "Save agent" }));
@@ -84,7 +79,6 @@ it("a pending list toggle blocks Edit and Save until it settles", async () => {
 it("a pending editor save keeps the list switch locked after navigating away", async () => {
   await openAgent();
   fireEvent.click(screen.getByRole("button", { name: "Edit Kimi" }));
-  // While editing, the list switch cannot save over the editor.
   expect(listSwitch()).toBeDisabled();
   fireEvent.change(screen.getByLabelText("Executable"), { target: { value: "/bin/kimi2" } });
   fireEvent.click(screen.getByRole("button", { name: "Add environment variable" }));
@@ -93,7 +87,6 @@ it("a pending editor save keeps the list switch locked after navigating away", a
   fireEvent.click(screen.getByRole("button", { name: "Save agent" }));
   await waitFor(() => expect(saves).toHaveLength(1));
 
-  // Leave the agent's panel while its save is still in flight.
   fireEvent.click(within(nav()).getByRole("button", { name: /^Claude/ }));
   await screen.findByRole("heading", { name: "Claude" });
   expect(listSwitch()).toBeDisabled();

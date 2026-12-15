@@ -1,8 +1,3 @@
-// Severity heuristics for the resource monitor. A row is "elevated" or
-// "high" either on its own absolute usage or on its share of a parent
-// group that is itself under pressure — so a 200 MB pane looks calm when
-// the app is idle but stands out when it dominates a busy workspace.
-
 import type { UsageSeverity, UsageValues } from "../types";
 
 const KB = 1024;
@@ -60,7 +55,6 @@ export function getDiskSeverity(
   return availableBytes < warnBelow ? "elevated" : "normal";
 }
 
-/** Severity of Codemux's share of total system RAM. */
 export function getTrackedHostMemorySeverity(
   trackedMemorySharePercent: number,
 ): UsageSeverity {

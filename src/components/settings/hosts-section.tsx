@@ -75,8 +75,6 @@ import { describeError } from "@/lib/describe-error";
  * level via the user's `~/.ssh/config`, agent, and known_hosts.
  */
 
-/** A connection test run from this page, and the poller row it was taken
- *  against. */
 interface DeviceTest {
   result: HostTestResult;
   observed: HostStatusView | undefined;
@@ -104,11 +102,6 @@ function isReady(result: HostTestResult): boolean {
   return result.ok && !result.needs_install;
 }
 
-/**
- * How a row reads. The background poller only visits devices that have
- * synced to the account, and a test run here is not folded into its store,
- * so the latest test stands in until the poller reports something newer.
- */
 function deviceStatus(
   status: HostStatusView | undefined,
   test: DeviceTest | undefined,
@@ -124,7 +117,6 @@ function deviceStatus(
   return { tone: summary.tone, detail: summary.detail };
 }
 
-/** Re-read both device stores after a change, so every surface sees it. */
 function refreshDevices(): Promise<unknown> {
   return Promise.all([
     useHostsStore.getState().refresh(),
@@ -132,8 +124,6 @@ function refreshDevices(): Promise<unknown> {
   ]);
 }
 
-/** The name a device gets when the user leaves Name empty:
- *  `deus@zeus.local` → `zeus`. IP addresses stay whole. */
 export function defaultDeviceName(sshTarget: string): string {
   const trimmed = sshTarget.trim();
   const host = trimmed.slice(trimmed.lastIndexOf("@") + 1);
@@ -189,10 +179,6 @@ export function HostsSection() {
     }
   };
 
-  // Probe first. A missing, broken or out-of-date helper is installed over
-  // in place (the probe's uname picks the binary), which leaves the
-  // device's running terminals alone. A forced reinstall does the same,
-  // and is the fallback when no uname is available or the device is ready.
   const setUpAgain = async (host: HostView) => {
     setHostBusy(host.id, "setup");
     try {
@@ -428,8 +414,6 @@ function DeviceRow({
   );
 }
 
-// ── Add device ──────────────────────────────────────────────────
-
 type StepId = "save" | "ssh" | "install" | "ready";
 type StepState = "pending" | "running" | "done" | "skipped" | "failed";
 
@@ -447,8 +431,6 @@ const PENDING_STEPS: Record<StepId, StepState> = {
   ready: "pending",
 };
 
-/** Bound to the shared store so the composer's device picker can open it
- *  straight from "Add device…". */
 function AddDeviceDialog({
   hosts,
   onTested,
@@ -467,10 +449,6 @@ function AddDeviceDialog({
   );
 }
 
-/**
- * Lives inside the dialog content, so it unmounts on close and every open
- * starts fresh. Clicking Connect is the consent to install the helper.
- */
 function AddDeviceForm({
   hosts,
   onTested,
@@ -488,12 +466,8 @@ function AddDeviceForm({
     null,
   );
   const [running, setRunning] = useState(false);
-  // Kept after a failed attempt so Retry reuses the device instead of
-  // adding it twice.
   const [saved, setSaved] = useState<HostView | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  // The flow spans several awaits; once this form unmounts (the dialog
-  // closed) it must not start another step or close a newly opened dialog.
   const alive = useRef(true);
 
   useEffect(() => {
@@ -509,18 +483,13 @@ function AddDeviceForm({
       .then((list) => {
         if (!cancelled) setSuggestions(list);
       })
-      .catch(() => {
-        // Suggestions are a convenience; typing a target still works.
-      });
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
   }, []);
 
   const sshTarget = target.trim();
-  // Targets are compared exactly: the SSH user is a case-sensitive account
-  // name and a config alias is matched as written, so `Alice@server` is a
-  // different device from `alice@server`. Only the chip search ignores case.
   const query = sshTarget.toLowerCase();
   const taken = new Set(hosts.map((h) => h.ssh_target.trim()));
   const matches = suggestions
@@ -548,13 +517,9 @@ function AddDeviceForm({
     setFailure(null);
     try {
       mark("save", "running");
-      // A device already saved for this target (say, from an attempt the
-      // dialog was closed on) continues setup instead of being added twice.
-      // Same exact match the suggestion chips use.
       const existing = hosts.find((h) => h.ssh_target.trim() === sshTarget);
       let host: HostView;
       if (existing) {
-        // Its name only changes when one is typed.
         const wanted = name.trim() || existing.name;
         host =
           wanted === existing.name
@@ -563,12 +528,10 @@ function AddDeviceForm({
       } else if (!saved) {
         host = await hostsAdd(deviceName, sshTarget);
       } else if (saved.ssh_target !== sshTarget || saved.name !== deviceName) {
-        // A retry after fixing a typo updates the device it already saved.
         host = await hostsUpdate(saved.id, deviceName, sshTarget);
       } else {
         host = saved;
       }
-      // Only a device this dialog added is rewritten on a later retry.
       if (alive.current && !existing) setSaved(host);
       void refreshDevices();
       mark("save", "done");
@@ -603,8 +566,6 @@ function AddDeviceForm({
       if (!isReady(check)) return fail(check.message);
       mark("ready", "done");
       toast.success(`${host.name} is ready`);
-      // `onDone` closes whichever dialog is open now, which may be a new
-      // one opened after this one was closed mid-run.
       if (alive.current) onDone();
     } catch (err) {
       fail(describeError(err));

@@ -41,8 +41,6 @@ interface CacheEntry { value: IncomingPrItem[]; ts: number; }
 const incomingCache = new Map<CacheKey, CacheEntry>();
 const cacheKey = (cwd: string, base: string): CacheKey => `${cwd}\0${base}`;
 
-/** Reset the module-level cache. For tests only — mirrors the
- * `_resetCaches` hook used by `review-panel.tsx`. */
 export function _resetIncomingPrsCache(): void {
   incomingCache.clear();
 }
@@ -83,15 +81,7 @@ const REVIEW_LABELS: Record<string, { label: string; cls: string }> = {
 interface RowProps {
   pr: IncomingPrItem;
   projectRoot: string;
-  // Resolved at the parent so the row doesn't subscribe to the entire
-  // workspaces array. Without this, every store update (background
-  // git/PR poll, terminal output, etc.) re-runs `workspaces.find` for
-  // each of the 50 rows — a real cost when the user has many open
-  // workspaces. `existingWs` is null when no checked-out worktree
-  // matches this PR's head branch.
   existingWs: WorkspaceSnapshot | null;
-  /** Resolved once at the parent — a stable singleton, so passing it
-   *  down does not break the row's memoization. */
   provider: ProviderPresentation;
 }
 
@@ -104,8 +94,6 @@ function IncomingPrRowImpl({ pr, projectRoot, existingWs, provider }: RowProps) 
   const handleCheckout = async (e: React.MouseEvent) => {
     e.stopPropagation();
     try {
-      // Same helper the Pull Requests page's rows use, so "Switch"
-      // means the same thing on both surfaces.
       await checkOutPr({
         projectRoot,
         headBranch: pr.head_branch,
@@ -118,15 +106,6 @@ function IncomingPrRowImpl({ pr, projectRoot, existingWs, provider }: RowProps) 
     }
   };
 
-  /**
-   * Clicking a row opens it on the Pull Requests page.
-   *
-   * It used to switch workspaces when one happened to exist and do
-   * nothing at all when one didn't — so the same gesture meant two
-   * different things depending on state the user can't see. Reading is
-   * what a click means on the page, and now it means that here too;
-   * checking out stays an explicit button.
-   */
   const openOnPage = () => {
     useUIStore.getState().setShowPullRequests(true, {
       projectRoot,
@@ -168,11 +147,6 @@ function IncomingPrRowImpl({ pr, projectRoot, existingWs, provider }: RowProps) 
         )}
       </div>
 
-      {/* The trailing slot is a fixed box that holds both states at
-          once: the stats at rest, the buttons on hover, the buttons
-          stacked over the stats rather than replacing them in the flow.
-          Swapping them inline made the wider hover state re-truncate the
-          branch name beside it, so every row you passed over twitched. */}
       <div className="flex items-center gap-1.5 mt-1 min-w-0 h-5.5">
         <span className={cn("text-subtle-foreground shrink-0", tzMeta)}>{pr.author}</span>
         {pr.head_branch && (
@@ -238,18 +212,12 @@ function IncomingPrRowImpl({ pr, projectRoot, existingWs, provider }: RowProps) 
   );
 }
 
-// Memoize so a re-render of the parent (e.g. after a polling fetch
-// resolves with the same data) doesn't walk all 50 rows. With the
-// `existingWs` lookup hoisted to the parent, prop equality is now
-// stable across store updates that don't actually change this row.
 const IncomingPrRow = memo(IncomingPrRowImpl);
 
 interface Props {
   cwd: string;
   baseBranch: string;
   projectRoot: string;
-  /** Raw `provider_kind` off the workspace snapshot; absent means
-   *  GitHub, matching the rest of the app. */
   providerKind?: string | null;
   refreshKey: number;
 }
@@ -262,18 +230,12 @@ export function IncomingPrsView({
   refreshKey,
 }: Props) {
   const provider = resolveProvider(providerKind);
-  // Seed from the cache so a re-mount within the TTL paints instantly
-  // instead of flashing the skeleton while the fetch is in flight.
   const cached = incomingCache.get(cacheKey(cwd, baseBranch));
   const cacheFresh = cached != null && Date.now() - cached.ts < INCOMING_CACHE_TTL_MS;
   const [prs, setPrs] = useState<IncomingPrItem[]>(cacheFresh ? cached!.value : []);
   const [loading, setLoading] = useState(!cacheFresh);
   const [error, setError] = useState<string | null>(null);
 
-  // Resolve PR → existing-workspace once at the parent. Subscribing
-  // here (instead of inside each row) collapses the per-row store
-  // dependency to a single subscription and replaces 50 linear scans
-  // with one Map lookup per row.
   const workspaces = useAppStore((s) => s.appState?.workspaces);
   const wsByBranch = useMemo(() => {
     const m = new Map<string, WorkspaceSnapshot>();

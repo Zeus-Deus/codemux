@@ -10,8 +10,6 @@ import {
 } from "@/components/ui/alert-dialog";
 import { useCloseGuardStore } from "@/lib/close-guard";
 
-/** Asks before a tab or pane close would interrupt a working agent or a
- *  running process. Radix focuses Cancel, so Enter keeps the work alive. */
 export function CloseGuardDialog() {
   const prompt = useCloseGuardStore((s) => s.prompt);
 

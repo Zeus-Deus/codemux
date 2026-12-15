@@ -6,7 +6,6 @@ import type { PrWatchStatus, WorkspaceSnapshot } from "@/tauri/types";
 
 const mocks = vi.hoisted(() => ({
   status: null as PrWatchStatus | null,
-  /** Watches of chats other than thread-1. */
   others: {} as Record<string, PrWatchStatus>,
   start: vi.fn(),
   stop: vi.fn(),
@@ -14,10 +13,8 @@ const mocks = vi.hoisted(() => ({
   failure: vi.fn(),
   focused: "thread-1",
   epoch: 0,
-  /** Set to hold `prWatchStatus` until the test resolves it. */
   deferred: null as null | { resolve: (s: PrWatchStatus | null) => void },
   readFails: false,
-  /** Set to hold listener registration until the test releases it. */
   registration: null as null | { release: () => void },
 }));
 
@@ -126,7 +123,6 @@ describe("PrWatchRow", () => {
     render(<PrWatchRow workspace={split} />);
     const other = await screen.findByTestId("workspace-details-pr-watch-other");
     expect(other).toHaveTextContent("#99 · other chat");
-    // The focused chat's own row is still there to start a watch.
     expect(screen.getByTestId("workspace-details-pr-watch")).toHaveTextContent("Off");
     fireEvent.click(other);
     await waitFor(() => expect(mocks.stop).toHaveBeenCalledWith("thread-2"));
@@ -207,7 +203,6 @@ describe("PrWatchRow", () => {
     const row = await screen.findByTestId("workspace-details-pr-watch");
     await waitFor(() => expect(row).toHaveTextContent("On"));
 
-    // Stopped elsewhere while this client was away: no event arrives.
     mocks.status = watch({ status: "exhausted" });
     mocks.epoch = 1;
     rerender(<PrWatchRow workspace={workspace({ title: "reconnected" })} />);
@@ -233,7 +228,6 @@ describe("PrWatchRow", () => {
     const row = await screen.findByTestId("workspace-details-pr-watch");
     await waitFor(() => expect(row).toHaveTextContent("On"));
     fireEvent.click(row);
-    // Another client re-arms before this stop's reply lands.
     act(() => mocks.listener?.({ thread_id: "thread-1", watch: watch({ attempts: 1 }) }));
     await act(async () => finish());
     expect(row).toHaveTextContent("On · 1/3");
