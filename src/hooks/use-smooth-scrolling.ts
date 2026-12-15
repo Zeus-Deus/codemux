@@ -1,6 +1,5 @@
-/** Default short wheel glides in the Linux desktop webview. */
 import { useLayoutEffect } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { getPreciseWheelAvailable } from "@/tauri/desktop";
 import { isRemoteClient } from "@/components/remote/is-remote-client";
 import { isLinuxWebKitGtk } from "@/lib/webkit";
 import { installWheelScrolling } from "@/lib/wheel-scrolling";
@@ -16,10 +15,9 @@ export function useSmoothScrollingInit(): void {
     let live = true;
     let precise = false;
     const stop = installWheelScrolling(document, () => precise);
-    void invoke<boolean>("get_precise_wheel_available").then((available) => {
+    void getPreciseWheelAvailable().then((available) => {
       if (live) precise = available === true;
     }).catch(() => { /* Older backends and the dev mock keep the baseline. */ });
-    // Cancel an active glide before painting the reduced-motion state.
     return () => { live = false; stop(); };
   }, [reduceMotion]);
 }

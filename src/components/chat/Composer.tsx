@@ -3,7 +3,7 @@ import { COMPOSER_CARD } from "./composer-surface";
 import { useWorkflowSettings } from "@/lib/workflows/workflow-settings";
 import { usePopupArrowNavigation } from "./use-popup-arrow-navigation";
 import { useRemoteConnectionStore } from "@/remote/remote-connection-store";
-import { MESSAGE_DELIVERY_OPTIONS, parseMessageDelivery, STEERING_UNAVAILABLE, withMessageDelivery } from "@/lib/agent-chat/message-delivery";
+import { deliveryForTurn, MESSAGE_DELIVERY_OPTIONS, parseMessageDelivery, STEERING_UNAVAILABLE, withMessageDelivery } from "@/lib/agent-chat/message-delivery";
 import { usePluginComposerActions, usePluginComposerBinding } from "@/contrib/react/composer-plugins";
 import { Slot } from "@/contrib/react/slot";
 import { COMPOSER_ACCESSORY_AREA, COMPOSER_FOOTER_AREA } from "@/sdk/areas";
@@ -195,6 +195,7 @@ interface Props {
   ultrathinkInBodyText: boolean;
   streaming: boolean;
   supportsSteering?: boolean;
+  autoQueue?: boolean;
   sending?: boolean;
   interrupted?: boolean;
   onContinueRun?: () => void;
@@ -350,6 +351,7 @@ export function Composer({
   ultrathinkInBodyText,
   streaming,
   supportsSteering = false,
+  autoQueue = false,
   sending = false,
   interrupted = false,
   onContinueRun,
@@ -639,7 +641,7 @@ export function Composer({
       "help", "skills", "settings", "usage",
       "workflow",
       "btw",
-      "queue", "steer", "interrupt",
+      ...MESSAGE_DELIVERY_OPTIONS.map((option) => option.value),
     ]);
     if (provider === "codex") names.add("hooks");
     return names;
@@ -2245,12 +2247,16 @@ export function Composer({
   const steeringUnavailable = streaming && delivery.delivery === "steer" && !supportsSteering;
   const discoveringCommands = draftLeadsWithSlash && providerCommandsEntry.loading && !providerCommandsEntry.loaded;
   const canSubmit = !remoteDisconnected && !imageUnavailable && (provider !== "acp" || (acp.ready && !acp.busy && customAgentsAllowed && !unsupportedAcpImages)) && sessionReady && !sending && !discoveringCommands && (delivery.text.length > 0 || submitWhenEmpty) && !steeringUnavailable;
-  const showQueueHint = streaming && draft.trim().length > 0;
-  const queueHint = steeringUnavailable
+  const requested = deliveryForTurn(delivery, mode);
+  const reportsRunningTurns = provider !== "opencode";
+  const canAutoSteer = supportsSteering && !autoQueue && reportsRunningTurns;
+  const sendAction = requested === "auto" ? (canAutoSteer ? "steer" : "queue") : requested;
+  const showDeliveryHint = streaming && draft.trim().length > 0;
+  const deliveryHint = steeringUnavailable
     ? "Steer unavailable"
     : mobileLayout || softwareKeyboardOpen
       ? null
-      : `Enter to ${delivery.delivery}`;
+      : `Enter to ${sendAction}`;
 
   const footerKey = [
     provider,
@@ -2261,6 +2267,7 @@ export function Composer({
     permissionMode,
     busy,
     delivery.delivery,
+    sendAction,
     streaming && draft.trim().length > 0,
     contextReadoutText(contextUsage, contextUsageSeedMaxTokens, mobileLayout) ?? "",
   ].join("|");
@@ -3019,6 +3026,7 @@ export function Composer({
               {...footerExtras}
               streaming={busy}
               delivery={delivery.delivery}
+              sendAction={sendAction}
               supportsSteering={supportsSteering}
               // Queue / steer / interrupt only matters once there is
               // something to send, so the resting toolbar stays quiet.
@@ -3042,9 +3050,9 @@ export function Composer({
                   <span className="truncate text-label leading-none text-subtle-foreground">
                     Enter to save the queued message · Esc to cancel
                   </span>
-                ) : showQueueHint && queueHint ? (
+                ) : showDeliveryHint && deliveryHint ? (
                   <span className="truncate text-label leading-none text-subtle-foreground">
-                    {queueHint}
+                    {deliveryHint}
                   </span>
                 ) : null
               }

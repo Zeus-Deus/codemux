@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { Bell, ChevronRight, Download, Share, SquarePlus, X } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
 import { getInstallState, promptInstall, subscribeInstall } from "@/remote/pwa";
@@ -9,9 +8,11 @@ import {
   defaultCategories,
   disablePush,
   enablePush,
+  getPushStatus,
   isAppleMobile,
   isStandalone,
   pushUnavailableReason,
+  testPushNotification,
   updatePushCategories,
   type PushCategories,
 } from "@/remote/push";
@@ -134,7 +135,7 @@ function NotificationSettings() {
       }
       void Promise.all([
         currentSubscription(),
-        invoke<{ categories?: PushCategories }>("web_push_status"),
+        getPushStatus(),
       ]).then(([subscription, status]) => {
         if (version.current !== request) return;
         setUnreachable(false);
@@ -224,7 +225,7 @@ function NotificationSettings() {
                 className="mobile-primary"
                 disabled={busy}
                 onClick={() => void update("test", async () => {
-                  await invoke("web_push_test");
+                  await testPushNotification();
                   setMessage("Test notification sent.");
                 })}
               >

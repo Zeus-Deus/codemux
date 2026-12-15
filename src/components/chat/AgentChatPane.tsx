@@ -5,7 +5,7 @@ import { resolveServiceTier } from "@/lib/agent-chat/model-resolution";
 import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { isTouchScreen } from "@/lib/focus-return";
 import { isAutomaticNewChatProvider, resolveNewChatModelDefaults } from "@/lib/agent-chat/new-chat-defaults";
-import { parseMessageDelivery, STEERING_UNAVAILABLE } from "@/lib/agent-chat/message-delivery";
+import { deliveryForTurn, parseMessageDelivery, STEERING_UNAVAILABLE } from "@/lib/agent-chat/message-delivery";
 import { AsyncQuestionPanel } from "./AsyncQuestionPanel";
 import { useNativeCapabilities } from "./use-native-capabilities";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -1473,7 +1473,7 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
       const imageRefs = buildImageRefs(freshAttachments);
       const input = {
         thread_id: threadId,
-        delivery: delivery.delivery,
+        delivery: deliveryForTurn(delivery, mode),
         text: sdkText,
         display_text: rawText,
         skill_ids: skillSelection.skillIds,
@@ -1502,7 +1502,10 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
           setIsSending(false);
           clearSendAnchor(clientNonce);
         }
-        if (result.steered) toast.success("Guidance accepted", { description: "The agent will use it at its next safe opportunity." });
+        const explicitlySteered = result.steered && delivery.delivery === "steer";
+        if (explicitlySteered) {
+          toast.success("Guidance accepted", { description: "The agent will use it at its next safe opportunity." });
+        }
         void useProviderHealth.getState().noteProviderSuccess(provider);
       } catch (err) {
         removeUserMessageByNonce(threadId, clientNonce, preSendInterrupted);
@@ -3473,6 +3476,7 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
       ultrathinkInBodyText={ultrathinkInBodyText}
       streaming={streaming}
       supportsSteering={capabilities?.supports_steering ?? false}
+      autoQueue={compacting || !!pendingApprovalOccupant}
       sending={isSending}
       interrupted={resumableInterrupted}
       onContinueRun={handleContinueRun}

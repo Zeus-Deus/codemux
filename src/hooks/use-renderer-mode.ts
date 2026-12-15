@@ -21,7 +21,7 @@
  * simply stands there.
  */
 import { useEffect } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { getRendererMode } from "@/tauri/desktop";
 
 import { setRendererMode } from "@/components/chat/transcript-fade";
 import { isRemoteClient } from "@/components/remote/is-remote-client";
@@ -33,15 +33,12 @@ import { isRemoteClient } from "@/components/remote/is-remote-client";
  */
 export async function loadRendererMode(): Promise<void> {
   try {
-    const mode = await invoke<string>("get_renderer_mode");
+    const mode = await getRendererMode();
     setRendererMode(mode === "compatibility" ? "compatibility" : "accelerated");
   } catch {
-    // No handler (dev mock) — the accelerated default already applies.
   }
 }
 
-/** Boot hook: run the probe once per app session. Desktop only — a remote
- *  client's browser is composited regardless of what the host reports. */
 export function useRendererModeInit(): void {
   useEffect(() => {
     if (isRemoteClient()) return;
