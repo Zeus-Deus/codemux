@@ -364,7 +364,7 @@ function TypographySurfaceCard({
   return (
     <div>
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 pb-3">
-        <div className="flex min-w-55 flex-1 items-start gap-2.5">
+        <div className="flex min-w-[min(100%,13.75rem)] flex-1 items-start gap-2.5">
           <Icon className="mt-0.75 size-3.5 shrink-0 text-subtle-foreground" aria-hidden />
           <div className="min-w-0">
             <div className="flex flex-wrap items-baseline gap-x-2">

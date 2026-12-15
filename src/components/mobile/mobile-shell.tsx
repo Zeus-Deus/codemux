@@ -1,64 +1,53 @@
 import { useMobileNavigationStore } from "@/stores/mobile-navigation-store";
+import { parentTool } from "./mobile-back";
+import { MobileWorkspaceList } from "./mobile-workspace-list";
+import { MobileKeyboardDismiss } from "./mobile-keyboard-dismiss";
 import { MobileWorkspaceActions } from "./mobile-workspace-actions";
 import { BrowserPeekOverlay } from "@/components/browser/BrowserPeekOverlay";
 import { useBrowserPeekStore } from "@/stores/browser-peek-store";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ArrowLeft,
   Bell,
   Check,
-  CheckCheck,
   CalendarClock,
+  ChartColumn,
   ChevronDown,
+  ChevronRight,
   MessageSquare,
   Globe,
   ListTodo,
   History,
   Users,
-  Code2,
   Folder,
   FolderPlus,
+  FileSearch,
   GitBranch,
   GitFork,
   GitPullRequest,
-  Keyboard,
   MonitorSmartphone,
   MoreHorizontal,
   Plus,
   Search,
   Settings,
-  Undo2,
 } from "lucide-react";
-import { useActiveWorkspace, useAppStore } from "@/stores/app-store";
+import { useActiveWorkspace } from "@/stores/app-store";
 import { useUIStore, type RightPanelTab } from "@/stores/ui-store";
-import { useSidebarInboxStore } from "@/stores/sidebar-inbox-store";
+import { InboxLifecycle } from "@/components/layout/use-inbox-lifecycle";
 import { useChatDraftStore } from "@/stores/chat-draft-store";
 import { activateWorkspaceInteraction } from "@/lib/perf/instrumented-activate";
-import {
-  getWorkspaceStatus,
-  STATUS_DOT_CLASS,
-  STATUS_LABEL,
-  STATUS_TEXT_CLASS,
-} from "@/lib/pane-status";
 import { cn } from "@/lib/utils";
 import type { WorkspaceSnapshot } from "@/tauri/types";
 import { WorkspaceMain } from "@/components/layout/workspace-main";
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-} from "@/components/ui/dialog";
-import { useRemoteConnectionStore } from "@/remote/remote-connection-store";
+import { RemoteConnectionBanner } from "@/components/remote/remote-connection-indicator";
 import { toast } from "@/lib/toast";
 import { MobileHistorySheet } from "./mobile-history-sheet";
 import { MobileInstall } from "./mobile-install";
 import { MobileSessionSheet } from "./mobile-session-sheet";
 import { WorkspaceStatusCluster } from "@/components/chat/WorkspaceStatusCluster";
+import { MobilePickerContent, MobileSheetContent } from "./mobile-sheet";
 import {
   Sheet,
-  SheetContent,
   SheetHeader,
   SheetTitle,
   SheetDescription,
@@ -68,8 +57,7 @@ export function MobileShell({ overlays }: { overlays: ReactNode }) {
   const workspace = useActiveWorkspace();
   const newWorkspaceOpen = useUIStore((s) => s.showNewWorkspaceDialog);
   const newWorkspaceProjectDir = useUIStore((s) => s.newWorkspaceProjectDir);
-  const peek = useBrowserPeekStore((s) => s.openWorkspaceId);
-  const snapshot = useAppStore((s) => s.appState);
+  const peek = useBrowserPeekStore((s) => !!(s.openWorkspaceId || s.pluginPeek));
   const draft = useChatDraftStore((s) => s.activeDraftId);
   const home = useMobileNavigationStore((s) => s.home);
   const [openedWorkspace, setOpenedWorkspace] = useState(!home || !!draft);
@@ -77,37 +65,18 @@ export function MobileShell({ overlays }: { overlays: ReactNode }) {
     if (!home || draft) setOpenedWorkspace(true);
   }, [home, draft]);
   const setHome = useMobileNavigationStore((s) => s.setHome);
-  const [filter, setFilter] = useState("all");
-  const [search, setSearch] = useState("");
-  const [more, setMore] = useState(false);
-  const [install, setInstall] = useState(false);
-  const [sessions, setSessions] = useState(false);
-  const [history, setHistory] = useState(false);
+  const sheet = useMobileNavigationStore((s) => s.sheet);
+  const setSheet = useMobileNavigationStore((s) => s.setSheet);
+  useEffect(() => {
+    if (peek) setSheet(null);
+  }, [peek, setSheet]);
   const toolsButton = useRef<HTMLButtonElement>(null);
   const sessionButton = useRef<HTMLButtonElement>(null);
-  const settled = useSidebarInboxStore((s) => s.settled);
-  const inboxLoaded = useSidebarInboxStore((s) => s.loaded);
-  const connection = useRemoteConnectionStore((s) => s.status);
   const panel = useUIStore((s) =>
     workspace ? s.rightPanelTabs[workspace.workspace_id] : null,
   );
+  const parent = parentTool(panel);
   const ui = useUIStore.getState;
-  useEffect(() => {
-    void useSidebarInboxStore.getState().load();
-  }, []);
-  useEffect(() => {
-    if (!inboxLoaded || !snapshot) return;
-    for (const entry of settled) {
-      const workspace = snapshot.workspaces.find(
-        (w) => w.workspace_id === entry.id,
-      );
-      const status =
-        workspace &&
-        getWorkspaceStatus(workspace.surfaces, snapshot.pane_statuses);
-      if (status === "working" || status === "permission")
-        useSidebarInboxStore.getState().unsettle(entry.id, "activity");
-    }
-  }, [inboxLoaded, snapshot, settled]);
   const startChat = (projectDir?: string | null) => {
     const store = useChatDraftStore.getState();
     const next = projectDir
@@ -115,7 +84,6 @@ export function MobileShell({ overlays }: { overlays: ReactNode }) {
       : store.getOrCreateHomeDraft({ lockedToHome: true });
     store.setActiveDraft(next.draftId);
     setHome(false);
-    setMore(false);
   };
   // Shared commands and project actions also enter the GUI flow on mobile.
   useEffect(() => {
@@ -123,47 +91,16 @@ export function MobileShell({ overlays }: { overlays: ReactNode }) {
     startChat(newWorkspaceProjectDir);
     ui().setShowNewWorkspaceDialog(false);
   }, [newWorkspaceOpen, newWorkspaceProjectDir]);
-  // Creating a workspace or following a notification should enter its content.
-  useEffect(() => {
-    if (draft) setHome(false);
-  }, [draft]);
-  const openWorkspace = async (id: string) => {
+  const openWorkspace = useCallback(async (id: string) => {
     try {
       await activateWorkspaceInteraction(id);
-      setHome(false);
     } catch (error) {
       toast.error("Could not open workspace", { description: String(error) });
     }
-  };
+  }, []);
   const selectPanel = (tab: RightPanelTab | null) => {
     if (workspace) ui().setRightPanelTab(workspace.workspace_id, tab);
   };
-  const workspaces = (snapshot?.workspaces ?? []).filter((w) => {
-    const status = getWorkspaceStatus(
-      w.surfaces,
-      snapshot?.pane_statuses ?? {},
-    );
-    const isSettled = settled.some((s) => s.id === w.workspace_id);
-    return (
-      `${w.title} ${w.project_root ?? w.cwd}`
-        .toLowerCase()
-        .includes(search.toLowerCase()) &&
-      (filter === "all" ||
-        (filter === "attention" &&
-          (status === "permission" || status === "review")) ||
-        (filter === "working" &&
-          (status === "working" || status === "monitoring")) ||
-        (filter === "settled" && isSettled))
-    );
-  });
-  // Attention first, as the desktop rail does: blocked work, then work waiting
-  // for review, then everything else in its existing order. A stable sort on
-  // a coarse rank (no clocks), so rows only move when their state changes.
-  const attentionRank = (w: (typeof workspaces)[number]) => {
-    const status = getWorkspaceStatus(w.surfaces, snapshot?.pane_statuses ?? {});
-    return status === "permission" ? 0 : status === "review" ? 1 : 2;
-  };
-  workspaces.sort((a, b) => attentionRank(a) - attentionRank(b));
   const appAction = (
     label: string,
     Icon: typeof Search,
@@ -172,7 +109,7 @@ export function MobileShell({ overlays }: { overlays: ReactNode }) {
     <button
       key={label}
       onClick={() => {
-        setMore(false);
+        setSheet(null);
         run();
       }}
     >
@@ -183,6 +120,7 @@ export function MobileShell({ overlays }: { overlays: ReactNode }) {
   const appActions = (
     <div className="mobile-actions">
       {appAction("All commands", Search, () => ui().setShowCommandPalette(true))}
+      {workspace && !draft && !home && appAction("Search in files", FileSearch, () => ui().setShowContentSearch(true))}
       {appAction("New workspace", Plus, () => startChat())}
       {appAction("New project", FolderPlus, () => ui().setAddProjectSheet("new"))}
       {appAction("Clone repository", GitFork, () => ui().setAddProjectSheet("clone"))}
@@ -190,26 +128,28 @@ export function MobileShell({ overlays }: { overlays: ReactNode }) {
         <MobileWorkspaceActions
           key={workspace.workspace_id}
           workspace={workspace}
-          onDone={() => setMore(false)}
+          onDone={() => setSheet(null)}
         />
       )}
       {appAction("Settings", Settings, () => ui().setShowSettings(true))}
       {appAction("Automations", CalendarClock, () => ui().setShowAutomations(true))}
       {appAction("Devices", MonitorSmartphone, () => ui().setShowDevices(true))}
       {appAction("All pull requests", GitPullRequest, () => ui().setShowPullRequests(true))}
-      {appAction("Install and notifications", Bell, () => setInstall(true))}
+      {appAction("Usage", ChartColumn, () => ui().setShowUsage(true))}
+      {appAction("Install and notifications", Bell, () => setSheet("install"))}
     </div>
   );
   return (
     <div className="mobile-shell">
-      <header className="mobile-header">
+      <InboxLifecycle />
+      <header className={cn("mobile-header", home && "mobile-home-header")}>
         {!home && (
           <button
             aria-label={
-              panel && !draft ? "Back to conversation" : "All workspaces"
+              !panel || draft ? "All workspaces" : parent ? `Back to ${parent}` : "Back to conversation"
             }
             onClick={() =>
-              panel && !draft ? selectPanel(null) : setHome(true)
+              panel && !draft ? selectPanel(parent) : setHome(true)
             }
           >
             <ArrowLeft size={20} />
@@ -221,19 +161,15 @@ export function MobileShell({ overlays }: { overlays: ReactNode }) {
             className="mobile-title"
             aria-label="Switch session"
             aria-haspopup="dialog"
-            aria-expanded={sessions}
-            onClick={() => setSessions(true)}
+            aria-expanded={sheet === "sessions"}
+            onClick={() => setSheet("sessions")}
           >
             <span className="min-w-0">
               <span className="block truncate font-semibold">
                 {workspace.title}
               </span>
               <span className="block truncate text-label text-muted-foreground">
-                {connection === "reconnecting"
-                  ? "Reconnecting…"
-                  : connection === "offline"
-                    ? "Disconnected"
-                    : sessionSubtitle(workspace)}
+                {sessionSubtitle(workspace)}
               </span>
             </span>
             <ChevronDown size={14} className="shrink-0 text-muted-foreground" />
@@ -255,144 +191,31 @@ export function MobileShell({ overlays }: { overlays: ReactNode }) {
         {home && (
           <button
             aria-label="Install and notifications"
-            onClick={() => setInstall(true)}
+            onClick={() => setSheet("install")}
           >
             <Bell size={20} />
           </button>
         )}
-        {!home && (
-          <button
-            className="mobile-keyboard-dismiss"
-            aria-label="Hide keyboard"
-            onClick={() => (document.activeElement as HTMLElement)?.blur()}
-          >
-            <Keyboard size={19} />
-          </button>
-        )}
+        <MobileKeyboardDismiss />
         <button
           ref={toolsButton}
           className="mobile-tools-trigger"
           aria-label={home ? "Actions" : "Workspace tools"}
           aria-haspopup="dialog"
-          aria-expanded={more}
-          onClick={() => setMore(true)}
+          aria-expanded={sheet === "tools"}
+          onClick={() => setSheet("tools")}
         >
           <MoreHorizontal size={20} />
         </button>
       </header>
-      {home ? (
-        <main className="mobile-home">
-          <label className="mobile-search">
-            <Search size={18} />
-            <input
-              aria-label="Search workspaces"
-              placeholder="Find a workspace…"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          </label>
-          <div className="mobile-filters" aria-label="Filter workspaces">
-            {[
-              ["all", "All"],
-              ["attention", "Needs you"],
-              ["working", "Working"],
-              ["settled", "Settled"],
-            ].map(([id, label]) => (
-              <button
-                key={id}
-                aria-pressed={filter === id}
-                onClick={() => setFilter(id)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          <div className="mobile-workspaces">
-            {workspaces.map((w) => {
-              const liveStatus = getWorkspaceStatus(
-                w.surfaces,
-                snapshot?.pane_statuses ?? {},
-              );
-              const isSettled = settled.some((s) => s.id === w.workspace_id);
-              // A settled workspace's leftover "Done · review" is old news:
-              // show it as Settled. Live work (working / needs you) still wins.
-              const status =
-                isSettled && liveStatus === "review" ? null : liveStatus;
-              const project = (w.project_root ?? w.cwd).split(/[\\/]/).pop();
-              return (
-                <article key={w.workspace_id} className="mobile-workspace">
-                  <button
-                    className="mobile-workspace-open"
-                    onClick={() => void openWorkspace(w.workspace_id)}
-                  >
-                    <span className="mobile-project-icon" aria-hidden>
-                      {project?.charAt(0).toUpperCase() || (
-                        <Code2 className="size-4" />
-                      )}
-                      {status && (
-                        <span
-                          className={cn(
-                            "mobile-project-status",
-                            STATUS_DOT_CLASS[status],
-                          )}
-                        />
-                      )}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate font-medium">
-                        {w.title}
-                      </span>
-                      <span className="mt-0.5 block truncate text-label text-muted-foreground">
-                        {project} ·{" "}
-                        <span className={status ? STATUS_TEXT_CLASS[status] : undefined}>
-                          {status
-                            ? STATUS_LABEL[status]
-                            : isSettled
-                              ? "Settled"
-                              : "Ready"}
-                        </span>
-                        {w.git_changed_files > 0 && (
-                          <>
-                            {" · "}
-                            {w.git_changed_files}{" "}
-                            {w.git_changed_files === 1 ? "file" : "files"}
-                          </>
-                        )}
-                      </span>
-                    </span>
-                  </button>
-                  {/* Live work can't be settled yet, so no button is drawn
-                      (a faint disabled ✓ read as "almost done"); the empty
-                      44px column keeps every row's text the same width. */}
-                  {!isSettled &&
-                  (liveStatus === "working" || liveStatus === "permission" || liveStatus === "monitoring") ? (
-                    <span className="mobile-settle w-11 shrink-0" aria-hidden="true" />
-                  ) : (
-                    <button
-                      className="mobile-settle"
-                      title={isSettled ? "Unsettle" : "Settle"}
-                      aria-label={`${isSettled ? "Unsettle" : "Settle"} ${w.title}`}
-                      onClick={() =>
-                        isSettled
-                          ? useSidebarInboxStore.getState().unsettle(w.workspace_id, "user")
-                          : useSidebarInboxStore.getState().settle(w.workspace_id)
-                      }
-                    >
-                      {isSettled ? <Undo2 size={16} /> : <CheckCheck size={16} />}
-                    </button>
-                  )}
-                </article>
-              );
-            })}
-            {workspaces.length === 0 && (
-              <p className="py-12 text-center text-muted-foreground">
-                No workspaces here yet.
-              </p>
-            )}
-          </div>
-          <MobileInstall compact />
-        </main>
-      ) : null}
+      <RemoteConnectionBanner inline />
+      {home && (
+        <MobileWorkspaceList
+          onOpen={openWorkspace}
+          onCreate={() => startChat()}
+          onInstall={() => setSheet("install")}
+        />
+      )}
       {openedWorkspace && (
         <div
           className="mobile-content min-h-0 flex-1 flex flex-col"
@@ -405,140 +228,134 @@ export function MobileShell({ overlays }: { overlays: ReactNode }) {
       {workspace && !draft && (
         <MobileSessionSheet
           workspace={workspace}
-          open={sessions}
-          onOpenChange={setSessions}
+          open={sheet === "sessions"}
+          onOpenChange={(open) => setSheet(open ? "sessions" : null)}
           returnFocusRef={sessionButton}
         />
       )}
-      {history && workspace && !draft && (
+      {sheet === "history" && workspace && !draft && (
         <MobileHistorySheet
           key={workspace.workspace_id}
           workspaceId={workspace.workspace_id}
-          onClose={() => setHistory(false)}
+          onClose={() => setSheet(null)}
           returnFocusRef={toolsButton}
         />
       )}
-      <Sheet open={more} onOpenChange={setMore}>
-        <SheetContent
-          side="bottom"
-          className="mobile-bottom-sheet mobile-tools-sheet"
+      <Sheet open={sheet === "tools"} onOpenChange={(open) => setSheet(open ? "tools" : null)}>
+        <MobileSheetContent
+          onDismiss={() => setSheet(null)}
+          className="mobile-tools-sheet"
           onCloseAutoFocus={(event) => {
             event.preventDefault();
-            if (!sessions && !history) toolsButton.current?.focus();
+            if (!document.querySelector('[role="dialog"][data-state="open"]')) {
+              toolsButton.current?.focus({ preventScroll: true });
+            }
           }}
         >
           <SheetHeader>
             <SheetTitle>
               {home || draft ? "Codemux" : "Workspace tools"}
             </SheetTitle>
-            <SheetDescription>
+            {workspace && !draft && !home && (
+              <button
+                className="mobile-all-tools"
+                onClick={() => {
+                  ui().openRightPanelPicker(workspace.workspace_id);
+                  setSheet(null);
+                }}
+              >
+                All tools
+                <ChevronRight size={16} aria-hidden />
+              </button>
+            )}
+            <SheetDescription className="truncate">
               {!home && !draft && workspace
                 ? workspace.title
                 : "Projects, preferences and your desktop."}
             </SheetDescription>
           </SheetHeader>
-          {workspace && !draft && !home && (
-            <>
-              <div className="mobile-tool-grid">
-                <button
-                  onClick={() => {
-                    selectPanel(null);
-                    setMore(false);
-                    setHistory(true);
-                  }}
-                >
-                  <History size={20} />
-                  <span>History</span>
-                </button>
-                {[
-                  { tab: "files" as const, label: "Files", icon: Folder },
-                  {
-                    tab: "changes" as const,
-                    label: "Changes",
-                    icon: GitBranch,
-                  },
-                  { tab: "review" as const, label: "Review", icon: Check },
-                  { tab: "tasks" as const, label: "Tasks", icon: ListTodo },
-                  {
-                    tab: "subagents" as const,
-                    label: "Subagents",
-                    icon: Users,
-                  },
-                  { tab: "browser" as const, label: "Browser", icon: Globe },
-                ].map(({ tab, label, icon: Icon }) => (
+          <div className="mobile-sheet-body">
+            {workspace && !draft && !home && (
+              <>
+                <div className="mobile-tool-grid">
                   <button
-                    key={label}
-                    aria-current={
-                      panel === tab || (!panel && tab === null)
-                        ? "page"
-                        : undefined
-                    }
                     onClick={() => {
-                      selectPanel(tab);
-                      setMore(false);
+                      selectPanel(null);
+                      setSheet("history");
                     }}
                   >
-                    <Icon size={20} />
-                    <span>{label}</span>
+                    <History size={20} />
+                    <span>History</span>
                   </button>
-                ))}
-                <button
-                  onClick={() => {
-                    setMore(false);
-                    setSessions(true);
-                  }}
-                >
-                  <MessageSquare size={20} />
-                  <span>Sessions</span>
-                </button>
-              </div>
-              <div className="mobile-workspace-context">
-                <span className="text-label text-muted-foreground">
-                  {workspace.git_branch ?? workspace.cwd}
-                </span>
-                <WorkspaceStatusCluster />
-              </div>
-            </>
-          )}
-          {workspace && !draft && !home ? (
-            <details className="mobile-more-actions">
-              <summary>Workspace and app actions</summary>
-              {appActions}
-            </details>
-          ) : (
-            appActions
-          )}
-        </SheetContent>
-      </Sheet>
-      <Dialog open={install} onOpenChange={setInstall}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Codemux on your phone</DialogTitle>
-            <DialogDescription>
-              Install the web app and choose your notifications.
-            </DialogDescription>
-          </DialogHeader>
-          <MobileInstall />
-        </DialogContent>
-      </Dialog>
-      <Dialog
-        open={!!peek}
-        onOpenChange={(open) => {
-          if (!open) useBrowserPeekStore.getState().closeAll();
-        }}
-      >
-        <DialogContent className="mobile-browser-dialog">
-          <DialogHeader>
-            <DialogTitle>Browser preview</DialogTitle>
-            <DialogDescription>
-              The browser running on your desktop.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="min-h-0 flex-1 relative">
-            <BrowserPeekOverlay />
+                  {[
+                    { tab: "files" as const, label: "Files", icon: Folder },
+                    {
+                      tab: "changes" as const,
+                      label: "Changes",
+                      icon: GitBranch,
+                    },
+                    { tab: "review" as const, label: "Review", icon: Check },
+                    { tab: "tasks" as const, label: "Tasks", icon: ListTodo },
+                    {
+                      tab: "subagents" as const,
+                      label: "Subagents",
+                      icon: Users,
+                    },
+                    { tab: "browser" as const, label: "Browser", icon: Globe },
+                  ].map(({ tab, label, icon: Icon }) => (
+                    <button
+                      key={label}
+                      aria-current={panel === tab ? "page" : undefined}
+                      onClick={() => {
+                        selectPanel(tab);
+                        setSheet(null);
+                      }}
+                    >
+                      <Icon size={20} />
+                      <span>{label}</span>
+                    </button>
+                  ))}
+                  <button
+                    onClick={() => setSheet("sessions")}
+                  >
+                    <MessageSquare size={20} />
+                    <span>Sessions</span>
+                  </button>
+                </div>
+                <div className="mobile-workspace-context">
+                  <span className="flex min-w-0 items-center gap-2 text-muted-foreground">
+                    {workspace.git_branch && <GitBranch size={16} aria-hidden className="shrink-0" />}
+                    <span className="truncate font-mono">{workspace.git_branch ?? workspace.cwd}</span>
+                  </span>
+                  <WorkspaceStatusCluster />
+                </div>
+              </>
+            )}
+            {workspace && !draft && !home ? (
+              <details
+                className="mobile-more-actions"
+                onToggle={(e) => {
+                  if (e.currentTarget.open) e.currentTarget.scrollIntoView({ block: "start" });
+                }}
+              >
+                <summary>
+                  Workspace and app actions
+                  <ChevronDown size={18} aria-hidden />
+                </summary>
+                {appActions}
+              </details>
+            ) : (
+              appActions
+            )}
           </div>
-        </DialogContent>
-      </Dialog>
+        </MobileSheetContent>
+      </Sheet>
+      <Sheet open={sheet === "install"} onOpenChange={(open) => setSheet(open ? "install" : null)}>
+        <MobilePickerContent title="Install and notifications" onDismiss={() => setSheet(null)}>
+          <MobileInstall />
+        </MobilePickerContent>
+      </Sheet>
+      {peek && <BrowserPeekOverlay />}
       {overlays}
     </div>
   );

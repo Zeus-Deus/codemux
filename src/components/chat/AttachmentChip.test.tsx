@@ -1,8 +1,10 @@
 /// <reference types="@testing-library/jest-dom/vitest" />
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render as rtlRender } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as rtlRender } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { mockMobileLayout } from "@/components/mobile/test-layout";
+import { useRemoteConnectionStore } from "@/remote/remote-connection-store";
 
 import { AttachmentChip } from "./AttachmentChip";
 import type { Attachment } from "@/stores/agent-chat-store";
@@ -10,7 +12,10 @@ import type { Attachment } from "@/stores/agent-chat-store";
 // The app mounts one TooltipProvider at the root; tests supply it the same way.
 const render = (ui: ReactElement) => rtlRender(ui, { wrapper: TooltipProvider });
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 function makeAttachment(overrides: Partial<Attachment> = {}): Attachment {
   return {
@@ -26,6 +31,34 @@ const renderChip = (attachment: Attachment, onRemove = vi.fn()) =>
   render(<AttachmentChip attachment={attachment} onRemove={onRemove} />);
 
 describe("AttachmentChip", () => {
+  it("explains an upload failure on tap and lets the user retry after reconnecting", () => {
+    mockMobileLayout();
+    const connection = useRemoteConnectionStore.getState();
+    const onRetry = vi.fn();
+    const onRemove = vi.fn();
+    const attachment = makeAttachment({
+      kind: "image",
+      metadata: { label: "photo.png", error: "Failed to stage image: Connection lost" },
+    });
+    connection.setReconnecting("Desktop");
+    try {
+      const { getByRole, getByText, queryByTestId } = render(
+        <AttachmentChip attachment={attachment} onRemove={onRemove} onRetryUpload={onRetry} />,
+      );
+      fireEvent.click(getByRole("button", { name: "Attachment error for photo.png" }));
+      expect(getByRole("dialog", { name: "Upload failed" })).toBeVisible();
+      expect(getByText("Connection lost")).toBeInTheDocument();
+      expect(getByRole("button", { name: "Reconnect to retry" })).toBeDisabled();
+      expect(queryByTestId("attachment-chip-tooltip")).toBeNull();
+      act(() => connection.setConnected("Desktop"));
+      fireEvent.click(getByRole("button", { name: "Retry upload" }));
+      expect(onRetry).toHaveBeenCalledOnce();
+      expect(onRemove).not.toHaveBeenCalled();
+    } finally {
+      act(() => useRemoteConnectionStore.setState(connection, true));
+    }
+  });
+
   describe("session handoff kind", () => {
     it("renders a compact provider-neutral conversation chip", () => {
       const attachment = makeAttachment({

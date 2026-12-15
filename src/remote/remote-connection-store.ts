@@ -10,7 +10,7 @@ import { create } from "zustand";
  *
  *   - `connected`   → a quiet chip in the title bar's right cluster (the
  *                     slot freed by the hidden native window controls).
- *   - `reconnecting`/`offline` → a loud, centered banner overlay.
+ *   - `reconnecting`/`offline` → a banner below the app bar.
  *
  * `null` is the desktop / pre-connection default: nothing to show. Desktop
  * never runs the bootstrap, so the store stays `null` there and both

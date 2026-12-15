@@ -92,7 +92,10 @@ function renderControlled(
   );
 }
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 // JSDOM's File doesn't implement arrayBuffer in older environments.
 // Force a stable polyfill so the Composer's await file.arrayBuffer()
@@ -116,6 +119,42 @@ function pngFile(name = "screenshot.png"): File {
 
 describe("Composer image attach (Step 8 Stage 6)", () => {
   describe("paste handler", () => {
+    it("keeps a remote paste on the device, including a clipboard with files but no items", () => {
+      vi.stubGlobal("__CODEMUX_REMOTE__", true);
+      pasteClipboardImageMock.mockClear();
+      const onAttachImage = vi.fn();
+      const { getByRole } = renderControlled({ onAttachImage });
+      const textarea = getByRole("textbox");
+      const file = pngFile();
+
+      expect(fireEvent.paste(textarea, {
+        clipboardData: { files: [], items: [], types: ["text/plain"] },
+      })).toBe(true);
+      expect(onAttachImage).not.toHaveBeenCalled();
+      expect(fireEvent.paste(textarea, {
+        clipboardData: { files: [file], items: [] },
+      })).toBe(false);
+      expect(onAttachImage).toHaveBeenCalledExactlyOnceWith(file);
+      expect(pasteClipboardImageMock).not.toHaveBeenCalled();
+    });
+
+    it("reads every image item before the browser revokes clipboard access", async () => {
+      const onAttachImage = vi.fn();
+      const { getByRole } = renderControlled({ onAttachImage });
+      const files = [pngFile("a.png"), pngFile("b.png")];
+      let readable = true;
+      const items = files.map((file) => ({
+        kind: "file",
+        type: file.type,
+        getAsFile: () => readable ? file : null,
+      }));
+      fireEvent.paste(getByRole("textbox"), { clipboardData: { items, files: [] } });
+      readable = false;
+      await Promise.resolve();
+      expect(onAttachImage).toHaveBeenCalledTimes(2);
+      expect(onAttachImage.mock.calls[1]?.[0]).toBe(files[1]);
+    });
+
     it("forwards every pasted image verbatim, in order, without the Rust fallback", async () => {
       // Type validation (e.g. rejecting SVG) lives in the parent's
       // handleAttachImage; Composer just hands each File over. The

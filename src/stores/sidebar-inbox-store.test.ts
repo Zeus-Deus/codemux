@@ -62,6 +62,26 @@ describe("sidebar-inbox-store", () => {
     expect(useSidebarInboxStore.getState().settled).toEqual([]);
   });
 
+  it("writes one complete browser snapshot for a whole inbox sweep", async () => {
+    vi.stubGlobal("__CODEMUX_REMOTE__", true);
+    try {
+      const store = useSidebarInboxStore.getState();
+      for (let i = 0; i < 270; i++) store.noteActivity(`ws-${i}`, 1000 + i);
+      store.settle("ws-1");
+      store.snooze("ws-2", Date.now() + 60_000);
+      await Promise.resolve();
+      expect(mockDbSetUiState).toHaveBeenCalledTimes(1);
+      const saved = lastPersistedBlob();
+      expect(Object.keys(saved.activity)).toHaveLength(270);
+      expect(saved.settled[0].id).toBe("ws-1");
+      expect(saved.snoozed[0].id).toBe("ws-2");
+      store.unsettle("ws-1", "user");
+      await Promise.resolve();
+      expect(mockDbSetUiState).toHaveBeenCalledTimes(2);
+      expect(lastPersistedBlob().keepActive).toEqual(["ws-1"]);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it("load() drops malformed entries", async () => {
     mockDbGetUiState.mockResolvedValue(
       JSON.stringify([{ id: "ok", at: 1 }, { id: 42 }, "nope", null]),

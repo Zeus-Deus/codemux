@@ -55,6 +55,14 @@ afterEach(() => {
 });
 
 describe("UpdateToast", () => {
+  it("lets a paired phone dismiss the notice without offering to restart the computer", async () => {
+    renderToast({ isRemote: true, requestDesktopUpdate: null });
+    expect(await screen.findByText("Desktop update available")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /restart desktop/i })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(checker.dismiss).toHaveBeenCalledOnce();
+  });
+
   it("stays up on a failed download and says why", async () => {
     renderToast({
       state: "error",

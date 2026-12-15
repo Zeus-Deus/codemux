@@ -171,7 +171,29 @@ it("shows an offline screen without caching workspace data and leaves API reques
   // Themed from the app's stored palette and clear of the notch.
   expect(html).toContain("codemux:appearance-theme:v1");
   expect(html).toContain("env(safe-area-inset-top)");
+  expect(html).toContain('addEventListener("online"');
+  expect(html).toContain("codemux:notification-click");
   const respondWith = vi.fn();
   handlers.fetch({ request: { mode: "cors" }, respondWith });
   expect(respondWith).not.toHaveBeenCalled();
+});
+
+it("reuses the requested desktop before the frontmost window and recovers if it was discarded", async () => {
+  const front = { url: "https://app.codemux.org/?device=a", focused: true, focus: vi.fn() };
+  const target = {
+    url: "https://app.codemux.org/?device=b",
+    focus: vi.fn(),
+    postMessage: vi.fn(() => { throw new Error("Discarded"); }),
+  };
+  worker.clients.matchAll.mockResolvedValue([front, target]);
+  const url = "https://app.codemux.org/?device=b&workspace=chat";
+  let done: Promise<unknown> | undefined;
+  handlers.notificationclick({
+    notification: { close: vi.fn(), data: { url } },
+    waitUntil: (promise: Promise<unknown>) => { done = promise; },
+  });
+  await done;
+  expect(front.focus).not.toHaveBeenCalled();
+  expect(target.focus).toHaveBeenCalledOnce();
+  expect(worker.clients.openWindow).toHaveBeenCalledWith(url);
 });

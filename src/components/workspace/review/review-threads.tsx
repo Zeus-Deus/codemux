@@ -21,6 +21,8 @@ import type { AnchorSide } from "@/lib/pr-anchor";
 import { hasSuggestion } from "@/lib/pr-suggestion";
 import { modEnterLabel } from "@/lib/keybind-utils";
 import { toast } from "@/lib/toast";
+import { copyToClipboard, COPY_FAILED_MESSAGE } from "@/lib/clipboard";
+import { useThreadReplyDraft, type DraftKey } from "./pr-drafts";
 import { cn } from "@/lib/utils";
 import { CollapsibleSection } from "./collapsible-section";
 import { CommentBody, type SuggestionTarget } from "./review-comment-body";
@@ -76,8 +78,11 @@ function formatDate(dateStr: string): string {
 function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
 
-  const handleCopy = () => {
-    navigator.clipboard.writeText(text);
+  const handleCopy = async () => {
+    if (!(await copyToClipboard(text))) {
+      toast.error(COPY_FAILED_MESSAGE);
+      return;
+    }
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
   };
@@ -89,6 +94,7 @@ function CopyButton({ text }: { text: string }) {
       className="opacity-0 group-hover/comment:opacity-100 transition-opacity duration-150"
       onClick={handleCopy}
       title="Copy comment"
+      aria-label={copied ? "Copied" : "Copy comment"}
     >
       {copied ? (
         <span className={cn("text-ok", tzEyebrow)}>ok</span>
@@ -208,15 +214,15 @@ function SendToAgentButton({ onSend }: { onSend: () => Promise<unknown> }) {
  * Escape blurs rather than discards, for the same reason.
  */
 function ThreadReplyBox({
+  draftKey,
   threadId,
   onReply,
 }: {
+  draftKey: DraftKey;
   threadId: string;
   onReply: (body: string) => Promise<unknown>;
 }) {
-  const [body, setBody] = useState("");
-  const [sending, setSending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [{ body, sending, error }, update] = useThreadReplyDraft(draftKey, threadId);
   const ref = useRef<HTMLTextAreaElement>(null);
 
   /**
@@ -237,12 +243,15 @@ function ThreadReplyBox({
   const send = () => {
     const text = body.trim();
     if (!text || sending) return;
-    setSending(true);
-    setError(null);
+    update((current) => ({ ...current, sending: true, error: null }));
     onReply(text)
-      .then(() => setBody(""))
-      .catch((err) => setError(String(err)))
-      .finally(() => setSending(false));
+      .then(() => update((current) => ({
+        // A slow reply must not erase a newer edit, even after remount.
+        body: current.body === body ? "" : current.body,
+        sending: false,
+        error: null,
+      })))
+      .catch((err) => update((current) => ({ ...current, sending: false, error: String(err) })));
   };
 
   return (
@@ -254,7 +263,7 @@ function ThreadReplyBox({
         placeholder="Reply…"
         // Never disabled while in flight: a request in progress is no
         // reason to stop someone typing the next sentence.
-        onChange={(e) => setBody(e.target.value)}
+        onChange={(e) => update((current) => ({ ...current, body: e.target.value }))}
         onKeyDown={(e) => {
           if (e.key === "Escape") {
             e.preventDefault();
@@ -361,6 +370,7 @@ function ThreadComment({
 }
 
 export interface ThreadProps {
+  draftKey: DraftKey;
   thread: PrReviewThread;
   resolved: boolean;
   onSendToAgent?: (task: ReviewThreadTask) => Promise<unknown>;
@@ -460,6 +470,7 @@ function ThreadBody(props: ThreadProps) {
       {onReply && (
         <div className="pl-7">
           <ThreadReplyBox
+            draftKey={props.draftKey}
             threadId={thread.id}
             onReply={(body) => onReply(thread, body)}
           />
@@ -704,6 +715,7 @@ export function useOptimisticResolve(
 }
 
 interface Props {
+  draftKey: DraftKey;
   reviews: ReviewComment[];
   inlineComments: InlineReviewComment[];
   /**
@@ -730,6 +742,7 @@ interface GroupedReview {
 }
 
 export function ReviewThreads({
+  draftKey,
   reviews,
   inlineComments,
   threads = [],
@@ -833,6 +846,7 @@ export function ReviewThreads({
   const totalCount = threads.length + legacyCount;
 
   const threadProps = (thread: PrReviewThread): ThreadProps => ({
+    draftKey,
     thread,
     resolved: resolvedOf(thread),
     onSendToAgent,

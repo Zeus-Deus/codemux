@@ -1,221 +1,262 @@
-import { Checkbox } from "@/components/ui/checkbox";
-import { useEffect, useState } from "react";
-import { Download, X } from "lucide-react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Bell, ChevronRight, Download, Share, SquarePlus, X } from "lucide-react";
+import { Switch } from "@/components/ui/switch";
+import { getInstallState, promptInstall, subscribeInstall } from "@/remote/pwa";
+import { useRemoteReconnectEpoch } from "@/remote/remote-connection-store";
 import {
   currentSubscription,
   defaultCategories,
   disablePush,
   enablePush,
   getPushStatus,
-  testPushNotification,
   isAppleMobile,
   isStandalone,
   pushUnavailableReason,
+  testPushNotification,
   updatePushCategories,
   type PushCategories,
 } from "@/remote/push";
-import {
-  pendingInstallPrompt,
-  clearInstallPrompt,
-  type InstallPrompt,
-} from "@/remote/pwa";
-export function MobileInstall({ compact = false }: { compact?: boolean }) {
-  const [standalone, setStandalone] = useState(isStandalone);
+
+const dismissalKey = "codemux.install.dismissed";
+
+function InstallTip({ onOpen }: { onOpen: () => void }) {
   const [dismissed, setDismissed] = useState(() => {
     try {
-      return localStorage.getItem("codemux.install.dismissed") === "true";
+      return localStorage.getItem(dismissalKey) === "true";
     } catch {
       return false;
     }
   });
-  const [prompt, setPrompt] = useState<InstallPrompt | null>(
-    pendingInstallPrompt,
+  if (dismissed) return null;
+  return (
+    <div className="mobile-install-tip">
+      <button onClick={onOpen}>
+        <Download size={18} aria-hidden />
+        <span>Add to Home Screen</span>
+        <ChevronRight size={16} aria-hidden />
+      </button>
+      <button
+        aria-label="Dismiss installation tip"
+        onClick={() => {
+          setDismissed(true);
+          try {
+            localStorage.setItem(dismissalKey, "true");
+          } catch {
+            // The hint stays dismissed for this visit in private browsing.
+          }
+        }}
+      >
+        <X size={16} aria-hidden />
+      </button>
+    </div>
   );
-  const [enabled, setEnabled] = useState(false);
-  const [busy, setBusy] = useState(false);
+}
+
+export function MobileInstall({ onOpen }: { onOpen?: () => void }) {
+  const { installed, prompt } = useSyncExternalStore(subscribeInstall, getInstallState);
+  const [installMessage, setInstallMessage] = useState("");
+  const canInstall = window.isSecureContext && !isStandalone() && !installed;
+  // The home hint never needs to contact the host or inspect push permissions.
+  if (onOpen) return canInstall ? <InstallTip onOpen={onOpen} /> : null;
+
+  return (
+    <div className="mobile-install">
+      {canInstall && !installMessage && (
+        <section>
+          <h3><Download size={18} aria-hidden />Add to Home Screen</h3>
+          {isAppleMobile() ? (
+            <ol>
+              <li><Share aria-hidden /><span>Open the <strong>Share</strong> menu in Safari.</span></li>
+              <li><SquarePlus aria-hidden /><span>Choose <strong>Add to Home Screen</strong>. If you see <strong>Open as Web App</strong>, leave it on.</span></li>
+              <li><img src="/icons/apple-touch-icon-180.png" alt="" /><span>Tap <strong>Add</strong>, then open Codemux from its new icon.</span></li>
+            </ol>
+          ) : prompt ? (
+            <button
+              className="mobile-primary"
+              onClick={async () => {
+                try {
+                  const outcome = await promptInstall();
+                  if (outcome === "accepted") setInstallMessage("Open Codemux from its new icon.");
+                } catch {
+                  setInstallMessage("The install prompt couldn’t open. Use your browser menu instead.");
+                }
+              }}
+            >
+              Install Codemux
+            </button>
+          ) : (
+            <p>In your browser menu, choose <strong>Install app</strong> or <strong>Add to Home screen</strong>. Open Codemux from its new icon.</p>
+          )}
+        </section>
+      )}
+      {installMessage && <p role="status">{installMessage}</p>}
+      <NotificationSettings />
+    </div>
+  );
+}
+
+const alerts = [
+  ["attention", "Questions and approvals"],
+  ["complete", "Ready for review"],
+  ["failure", "Failures"],
+] as const;
+
+type PushAction = "enable" | "disable" | "test" | "preferences";
+
+function NotificationSettings() {
+  const [reason, setReason] = useState(pushUnavailableReason);
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [categories, setCategories] = useState<PushCategories>(defaultCategories);
   const [message, setMessage] = useState("");
-  const [categories, setCategories] =
-    useState<PushCategories>(defaultCategories);
+  const [unreachable, setUnreachable] = useState(false);
+  const [pending, setPending] = useState<PushAction | null>(null);
+  const busy = pending !== null;
+  const [retry, setRetry] = useState(0);
+  const reconnect = useRemoteReconnectEpoch();
+  const version = useRef(0);
+  const updating = useRef(false);
+
   useEffect(() => {
-    const capture = (e: Event) => {
-      e.preventDefault();
-      setPrompt(e as InstallPrompt);
-    };
-    const installed = () => {
-      setStandalone(true);
-      setPrompt(null);
-    };
-    let mounted = true;
-    const refresh = () => {
-      if (pushUnavailableReason()) {
-        setEnabled(false);
+    let frame: number | null = null;
+    function schedule() {
+      if (frame === null) frame = requestAnimationFrame(refresh);
+    }
+    function refresh() {
+      frame = null;
+      if (updating.current || document.visibilityState === "hidden") return;
+      const request = ++version.current;
+      const unavailable = pushUnavailableReason();
+      setReason(unavailable);
+      setMessage("");
+      if (unavailable) {
+        setEnabled(null);
+        setUnreachable(false);
         return;
       }
       void Promise.all([
         currentSubscription(),
         getPushStatus(),
-      ])
-        .then(([sub, value]) => {
-          if (!mounted) return;
-          setEnabled(
-            !!sub &&
-              !!value.categories &&
-              Notification.permission === "granted",
-          );
-          if (value.categories) setCategories(value.categories);
-        })
-        .catch(() => {
-          if (mounted) setEnabled(false);
-        });
-    };
-    refresh();
-    window.addEventListener("beforeinstallprompt", capture);
-    window.addEventListener("appinstalled", installed);
-    window.addEventListener("focus", refresh);
+      ]).then(([subscription, status]) => {
+        if (version.current !== request) return;
+        setUnreachable(false);
+        setEnabled(Boolean(subscription && status.categories && Notification.permission === "granted"));
+        if (status.categories) setCategories(status.categories);
+      }).catch(() => {
+        if (version.current !== request) return;
+        setEnabled(null);
+        setUnreachable(true);
+      });
+    }
+    schedule();
+    window.addEventListener("focus", schedule);
+    document.addEventListener("visibilitychange", schedule);
     return () => {
-      mounted = false;
-      window.removeEventListener("beforeinstallprompt", capture);
-      window.removeEventListener("appinstalled", installed);
-      window.removeEventListener("focus", refresh);
+      if (frame !== null) cancelAnimationFrame(frame);
+      version.current++;
+      window.removeEventListener("focus", schedule);
+      document.removeEventListener("visibilitychange", schedule);
     };
-  }, []);
-  if (compact && (dismissed || standalone)) return null;
-  const reason = pushUnavailableReason();
-  async function toggle() {
-    setBusy(true);
+  }, [retry, reconnect]);
+
+  async function update(kind: PushAction, action: () => Promise<void>) {
+    if (updating.current) return;
+    // A permission prompt can refocus the app before the host has saved
+    // the subscription. Ignore stale status reads until this write settles.
+    updating.current = true;
+    version.current++;
+    setPending(kind);
     setMessage("");
     try {
-      if (enabled) await disablePush();
-      else await enablePush(categories);
-      setEnabled(!enabled);
-      setMessage(
-        enabled
-          ? "Notifications turned off for this desktop."
-          : "Notifications enabled, including when this app is closed. Your desktop must remain running and online.",
-      );
+      await action();
     } catch (error) {
-      setMessage(String(error instanceof Error ? error.message : error));
+      const unavailable = pushUnavailableReason();
+      setReason(unavailable);
+      if (!unavailable) setMessage(error instanceof Error ? error.message : String(error));
     } finally {
-      setBusy(false);
+      updating.current = false;
+      setPending(null);
     }
   }
+
   return (
-    <section
-      className={
-        compact ? "mobile-install" : "mobile-install mobile-install-settings"
-      }
-    >
-      {!standalone && (
+    <section aria-busy={busy}>
+      <h3><Bell size={18} aria-hidden />Background notifications</h3>
+      {reason ? (
+        <p>{window.isSecureContext && isAppleMobile() && !isStandalone()
+          ? "On iOS and iPadOS 16.4 or later, open the Home Screen app to turn on alerts. Updates still appear in this tab while you use it."
+          : reason}</p>
+      ) : enabled === null ? (
+        unreachable ? (
+          <>
+            <p role="status">Couldn’t check your notification settings. Make sure your desktop is online.</p>
+            <button className="mobile-primary" onClick={() => {
+              setUnreachable(false);
+              setRetry((count) => count + 1);
+            }}>Try again</button>
+          </>
+        ) : <p role="status">Checking notification settings…</p>
+      ) : (
         <>
-          <div className="flex items-center gap-2">
-            <Download size={18} />
-            <strong className="flex-1">Add Codemux to your Home Screen</strong>
-            {compact && (
-              <button
-                aria-label="Dismiss installation tip"
-                onClick={() => {
-                  setDismissed(true);
-                  try {
-                    localStorage.setItem("codemux.install.dismissed", "true");
-                  } catch {
-                  }
-                }}
-              >
-                <X size={16} />
-              </button>
-            )}
-          </div>
           <p>
-            {isAppleMobile()
-              ? "Tap Share, then Add to Home Screen. If offered, turn on Open as Web App. Launch Codemux from its icon for full screen. Notifications need iOS 16.4 or later and only work from the Home Screen app."
-              : "Choose Install app or Add to Home screen in your browser menu, then launch Codemux from its icon."}
+            {enabled && "Notifications are on. "}
+            {alerts.some(([key]) => categories[key])
+              ? "Keep Codemux running on your desktop to get alerts when this app is closed."
+              : "Choose at least one type of alert to receive updates."}
           </p>
-          {prompt && (
-            <button
-              className="mobile-primary"
-              onClick={() => {
-                void prompt
-                  .prompt()
-                  .then(() => prompt.userChoice)
-                  .then(() => {
-                    clearInstallPrompt();
-                    setPrompt(null);
-                  })
-                  .catch(() =>
-                    setMessage("Use your browser menu to install Codemux."),
-                  );
-              }}
-            >
-              Install Codemux
-            </button>
-          )}
-        </>
-      )}
-      {!compact && (
-        <>
-          <h3 className="mt-6 font-semibold">Background notifications</h3>
-          <p>
-            Get notified when agents need you, finish work, or fail. These
-            preferences apply to this desktop.
-          </p>
-          {(Object.keys(categories) as (keyof PushCategories)[]).map((key) => (
-            <label key={key} className="flex min-h-11 items-center gap-3">
-              <Checkbox
-                checked={categories[key]}
-                disabled={busy}
-                onCheckedChange={async (checked) => {
-                  const next = { ...categories, [key]: (checked === true) };
-                  setBusy(true);
-                  try {
+          <div className="mobile-notification-options">
+            {alerts.map(([key, label]) => (
+              <label key={key}>
+                {label}
+                <Switch
+                  checked={categories[key]}
+                  disabled={busy}
+                  onCheckedChange={(checked) => void update("preferences", async () => {
+                    const next = { ...categories, [key]: checked };
                     if (enabled) await updatePushCategories(next);
                     setCategories(next);
-                  } catch (error) {
-                    setMessage(String(error));
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-              />
-              {
-                {
-                  attention: "Questions and approvals",
-                  complete: "Ready for review",
-                  failure: "Failures",
-                }[key]
-              }
-            </label>
-          ))}
-          {reason && <p>{reason}</p>}
-          <button
-            className="mobile-primary"
-            disabled={busy || !!reason}
-            onClick={() => void toggle()}
-          >
-            {busy
-              ? "Updating…"
-              : enabled
-                ? "Turn off notifications"
-                : "Enable notifications"}
-          </button>
-          {enabled && (
+                  })}
+                />
+              </label>
+            ))}
+          </div>
+          {enabled ? (
+            <>
+              <button
+                className="mobile-primary"
+                disabled={busy}
+                onClick={() => void update("test", async () => {
+                  await testPushNotification();
+                  setMessage("Test notification sent.");
+                })}
+              >
+                {pending === "test" ? "Sending…" : "Send test notification"}
+              </button>
+              <button
+                disabled={busy}
+                onClick={() => void update("disable", async () => {
+                  await disablePush();
+                  setEnabled(false);
+                  setMessage("Notifications turned off.");
+                })}
+              >
+                {pending === "disable" ? "Turning off…" : "Turn off notifications"}
+              </button>
+            </>
+          ) : (
             <button
+              className="mobile-primary"
               disabled={busy}
-              onClick={() => {
-                setBusy(true);
-                void testPushNotification()
-                  .then(() => setMessage("Test notification sent."))
-                  .catch((error) => setMessage(String(error)))
-                  .finally(() => setBusy(false));
-              }}
+              onClick={() => void update("enable", async () => {
+                await enablePush(categories);
+                setEnabled(true);
+              })}
             >
-              Send test notification
+              {pending === "enable" ? "Enabling…" : "Enable notifications"}
             </button>
           )}
-          <p role="status" aria-live="polite">
-            {message}
-          </p>
         </>
       )}
+      {message && <p role="status">{message}</p>}
     </section>
   );
 }

@@ -92,6 +92,13 @@ Use the smallest relevant check while iterating. Run affected frontend tests wit
 `cargo test -j 2 --manifest-path src-tauri/Cargo.toml <filter> -- --test-threads=2`.
 CI owns the full repository-wide suite.
 
+Run `npm run check:comments` to check new comments against the common ancestor
+with `origin/main`, including uncommitted changes. Pass a different base with
+`npm run check:comments -- <commit>` or list comment lines per source file
+with `npm run check:comments -- --inventory`. Use names, types and tests to
+express behavior. Keep Rust `SAFETY:` reasoning and verified `External:`
+constraints close to the code. Use a block comment for a multiline rationale.
+
 ### CLI
 
 ```bash

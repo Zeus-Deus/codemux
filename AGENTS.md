@@ -6,6 +6,13 @@ Codemux is a Tauri-based agentic development environment (ADE) with a React/Type
 
 Make Codemux performant, reliable, and easy to use. Do not preserve complexity just because it already exists. Treat these instructions as defaults; the user's explicit direction takes precedence.
 
+## Code clarity
+
+- Default to no comments. Verify claims against the implementation and tests. Put recurring corrections in types, APIs or executable checks.
+- Keep public contracts, CLI help, legal notices, existing tooling directives and Rust safety reasoning. Use `External:` only for a verified constraint imposed by a platform, dependency or protocol.
+- New directives are limited to interpreter lines, type references, Vitest environments, Vite import hints, pure annotations and Prettier ignores. Fix new lint and type errors at their source.
+- Skip implementation diaries and unsolicited documentation. Run `npm run check:comments` before submitting code.
+
 ## Verification
 
 - Use the smallest relevant check while iterating. Do not run repository-wide test suites unless requested; CI owns full verification.

@@ -279,6 +279,9 @@ interface UIStore {
    *  in-thread "Open tasks"/"Open orchestration" links — lands on a tab
    *  that's actually in the strip. */
   setRightPanelTab: (workspaceId: string, tab: RightPanelTab | null) => void;
+  /** Explicitly browse all tools, even when reopening a collapsed panel
+   *  would normally restore its last pane. */
+  openRightPanelPicker: (workspaceId: string) => void;
   /** Hide the panel. The one collapse path — every caller (titlebar cluster,
    *  the panel's own close button, the keybind, the legacy tab bar) routes
    *  here, and `setRightPanelTab(ws, null)` delegates to it, so the "a
@@ -478,6 +481,10 @@ export const useUIStore = create<UIStore>()(
 
       getRightPanelTab: (workspaceId) =>
         get().rightPanelTabs[workspaceId] ?? null,
+
+      openRightPanelPicker: (workspaceId) => set((s) => ({
+        rightPanelTabs: { ...s.rightPanelTabs, [workspaceId]: RIGHT_PANEL_EMPTY },
+      })),
 
       setRightPanelTab: (workspaceId, tab) => {
         // Collapsing is its own action (it has a backend consequence, see

@@ -11,6 +11,7 @@
  * right-panel deck's single row of chrome (`right-panel/pane-actions.tsx`).
  */
 import { memo, useState, useEffect, useCallback, useMemo, useRef, useId, type KeyboardEvent } from "react";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { ChevronRight, Folder } from "lucide-react";
 import { FileTypeIcon } from "@/components/icons/file-type-icon";
@@ -27,8 +28,9 @@ import { Spinner } from "@/components/ui/spinner";
 const ROW_PAD_LEFT = 8;
 const INDENT = 14;
 
-function indentOf(depth: number): string {
-  return `${ROW_PAD_LEFT + depth * INDENT}px`;
+function indentOf(depth: number, mobile: boolean): string {
+  const offset = `${ROW_PAD_LEFT + depth * INDENT}px`;
+  return mobile ? `min(${offset}, 40%)` : offset;
 }
 
 function itemId(treeId: string, path: string): string {
@@ -64,6 +66,7 @@ interface Props {
 const TreeNode = memo(function TreeNode({
   entry,
   depth,
+  mobile,
   expandedDirs,
   dirContents,
   loadingDirs,
@@ -76,6 +79,7 @@ const TreeNode = memo(function TreeNode({
 }: {
   entry: FileEntry;
   depth: number;
+  mobile: boolean;
   expandedDirs: Set<string>;
   dirContents: Map<string, FileEntry[]>;
   loadingDirs: Set<string>;
@@ -125,7 +129,7 @@ const TreeNode = memo(function TreeNode({
               : "text-foreground hover:bg-sel",
           activePath === entry.path && "group-focus-visible/files:ring-2 group-focus-visible/files:ring-inset group-focus-visible/files:ring-ring/60",
         )}
-        style={{ paddingLeft: indentOf(depth) }}
+        style={{ paddingLeft: indentOf(depth, mobile) }}
         onClick={activate}
       >
         {entry.is_dir ? (
@@ -157,6 +161,7 @@ const TreeNode = memo(function TreeNode({
               key={child.path}
               entry={child}
               depth={depth + 1}
+              mobile={mobile}
               expandedDirs={expandedDirs}
               dirContents={dirContents}
               loadingDirs={loadingDirs}
@@ -171,7 +176,7 @@ const TreeNode = memo(function TreeNode({
           {children?.length === 0 && (
             <p
               className="py-0.5 text-caption italic text-subtle-foreground"
-              style={{ paddingLeft: indentOf(depth + 1) }}
+              style={{ paddingLeft: indentOf(depth + 1, mobile) }}
             >
               empty
             </p>
@@ -188,6 +193,7 @@ export function FileTreePanel({
   refreshKey = 0,
   selectedPath = null,
 }: Props) {
+  const mobile = useMobileLayout();
   const cwd = workspace.worktree_path ?? workspace.cwd;
   const showHidden = useSyncedSettingsStore(selectShowHiddenFiles);
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set());
@@ -424,6 +430,7 @@ export function FileTreePanel({
               key={entry.path}
               entry={entry}
               depth={0}
+              mobile={mobile}
               expandedDirs={expandedDirs}
               dirContents={dirContents}
               loadingDirs={loadingDirs}

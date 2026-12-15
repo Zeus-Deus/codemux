@@ -8,6 +8,7 @@ vi.mock("@/components/remote/is-remote-client", () => ({
 import {
   enablePush,
   disablePush,
+  currentSubscription,
   defaultCategories,
   pushUnavailableReason,
   decodeApplicationKey,
@@ -15,12 +16,14 @@ import {
 const unsubscribe = vi.fn();
 const requestPermission = vi.fn();
 const subscribe = vi.fn();
+const getRegistration = vi.fn();
 const subscription = {
   toJSON: () => ({ endpoint: "https://web.push.apple.com/test" }),
   unsubscribe,
 };
 beforeEach(() => {
   vi.clearAllMocks();
+  setRemoteViewHost("test-host");
   vi.stubGlobal("isSecureContext", true);
   vi.stubGlobal("matchMedia", () => ({ matches: true }));
   vi.stubGlobal("PushManager", function () {});
@@ -32,7 +35,8 @@ beforeEach(() => {
         active: {},
         pushManager: { getSubscription: async () => null, subscribe },
       }),
-      getRegistration: vi.fn().mockResolvedValue({
+      getRegistration: getRegistration.mockResolvedValue({
+        scope: `${location.origin}/push/${btoa("test-host")}/`,
         pushManager: { getSubscription: async () => subscription },
       }),
     },
@@ -60,6 +64,23 @@ describe("push opt-in", () => {
     requestPermission.mockResolvedValue("denied");
     await expect(enablePush(defaultCategories)).rejects.toThrow("blocked");
     expect(invoke).not.toHaveBeenCalled();
+  });
+  it("gives recovery steps instead of asking for already blocked permission", async () => {
+    vi.stubGlobal("Notification", { permission: "denied", requestPermission });
+    expect(pushUnavailableReason()).toContain("settings");
+    await expect(enablePush(defaultCategories)).rejects.toThrow("blocked");
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+  it("only reads subscriptions scoped to the paired desktop", async () => {
+    expect(await currentSubscription()).toBe(subscription);
+    const read = vi.fn();
+    getRegistration.mockResolvedValue({ scope: location.origin + "/", pushManager: { getSubscription: read } });
+    expect(await currentSubscription()).toBeNull();
+    await disablePush();
+    expect(read).not.toHaveBeenCalled();
+    expect(unsubscribe).not.toHaveBeenCalled();
+    expect(invoke).toHaveBeenCalledWith("web_push_unsubscribe");
   });
   it("rolls back a new browser subscription if registration on the host fails", async () => {
     invoke

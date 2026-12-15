@@ -1,3 +1,4 @@
+import { isRemoteClient } from "@/components/remote/is-remote-client";
 import { useEffect, useState } from "react";
 import { disconnectHermes } from "@/tauri/hermes";
 import { ChevronRight, MoreHorizontal, RefreshCw } from "lucide-react";
@@ -121,7 +122,7 @@ export function HermesSetting() {
     >
       <div className="space-y-1">
         {profiles === null && <p className="text-body-sm text-subtle-foreground">Looking for profiles…</p>}
-        {profiles?.length === 0 && <p className="text-body-sm text-muted-foreground">No Hermes profiles found. Check where Hermes is installed under Advanced.</p>}
+        {profiles?.length === 0 && <p className="text-body-sm text-muted-foreground">No Hermes profiles found. {isRemoteClient() ? "Check the installation on your desktop." : "Check where Hermes is installed under Advanced."}</p>}
         {profiles?.map(p => {
           const key = hermesProfileKey(p);
           const ps = profileStatus(catalogs[key]);
@@ -146,7 +147,7 @@ export function HermesSetting() {
             </DropdownMenu>
           </DetailRow>;
         })}
-        <div className="flex items-center justify-between gap-4 pt-3">
+        <div data-default-profile className="flex items-center justify-between gap-4 pt-3">
           <div className="min-w-0">
             <div className="text-body-sm font-medium text-foreground">Default profile</div>
             <div className="text-label text-subtle-foreground">New Hermes chats start here. A project remembers the profile you last picked.</div>
@@ -156,7 +157,7 @@ export function HermesSetting() {
         <p role="status" className="text-label text-muted-foreground empty:hidden">{status}</p>
       </div>
     </DetailSection>
-    <DetailSection title="Advanced">
+    {!isRemoteClient() && <DetailSection title="Advanced">
       <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
         <CollapsibleTrigger className="-mt-1 flex items-center gap-1.5 text-body-sm text-muted-foreground transition-colors duration-100 hover:text-foreground">
           <ChevronRight className={cn("size-3.5 transition-transform duration-150", advancedOpen && "rotate-90")} />
@@ -174,7 +175,7 @@ export function HermesSetting() {
           })}>{busy === "save" ? spinner : <RefreshCw />}Save and refresh</Button>
         </CollapsibleContent>
       </Collapsible>
-    </DetailSection>
+    </DetailSection>}
     <AlertDialog open={disconnectOpen} onOpenChange={setDisconnectOpen}>
       <AlertDialogContent>
         <AlertDialogHeader>

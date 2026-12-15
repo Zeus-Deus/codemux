@@ -945,6 +945,91 @@ describe("BrowserPane start failures", () => {
   });
 });
 
+describe("BrowserPane touch input", () => {
+  async function renderStream() {
+    const drawImage = vi.fn();
+    let resize = () => {};
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private readonly callback: () => void) {}
+      observe(element: Element) {
+        if (element.hasAttribute("data-browser-stream")) resize = this.callback;
+      }
+      disconnect() {}
+      unobserve() {}
+    });
+    vi.stubGlobal("Image", class {
+      complete = true;
+      naturalWidth = 1280;
+      naturalHeight = 720;
+      onload?: () => void;
+      set src(_src: string) { this.onload?.(); }
+    });
+    mocks.isRemoteClient.mockReturnValue(true);
+    mocks.startBrowserStream.mockResolvedValue("ws://127.0.0.1:9999");
+    renderPane();
+    await act(async () => { await vi.waitFor(() => expect(FakeWebSocket.opened).toBe(1)); });
+    const canvas = screen.getByLabelText("Browser page");
+    Object.defineProperty(canvas, "getContext", { value: () => ({ drawImage, clearRect: vi.fn() }) });
+    const container = canvas.parentElement!;
+    let height = 400;
+    Object.defineProperty(container, "clientWidth", { value: 320 });
+    Object.defineProperty(container, "clientHeight", { get: () => height });
+    vi.spyOn(canvas, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, 0, 320, height));
+    resize();
+    act(emitFrame);
+    return { canvas, drawImage, resize: (next: number) => { height = next; resize(); } };
+  }
+
+  const touch = (y: number, id = 1) => ({
+    pointerType: "touch", pointerId: id, isPrimary: id === 1, button: 0, clientX: 160, clientY: y,
+  });
+
+  it("maps a lifted tap to a single press and release, and ignores the letterbox", async () => {
+    const { canvas } = await renderStream();
+    fireEvent.pointerDown(canvas, touch(20));
+    fireEvent.pointerUp(canvas, touch(20));
+    fireEvent.pointerDown(canvas, touch(200));
+    expect(FakeWebSocket.sent).toEqual([]);
+    fireEvent.pointerUp(canvas, touch(200));
+    expect(FakeWebSocket.sent).toEqual([
+      expect.objectContaining({ eventType: "mousePressed", x: 640, y: 360 }),
+      expect.objectContaining({ eventType: "mouseReleased", x: 640, y: 360 }),
+    ]);
+  });
+
+  it("scales a swipe to the stream with no click and cancels pinches and abandoned touches", async () => {
+    const { canvas } = await renderStream();
+    fireEvent.pointerDown(canvas, touch(200));
+    fireEvent.pointerMove(canvas, touch(196));
+    fireEvent.pointerMove(canvas, touch(176));
+    fireEvent.pointerUp(canvas, touch(176));
+    fireEvent.pointerDown(canvas, touch(200));
+    fireEvent.pointerDown(canvas, touch(210, 2));
+    fireEvent.pointerUp(canvas, touch(210, 2));
+    fireEvent.pointerUp(canvas, touch(200));
+    fireEvent.pointerDown(canvas, touch(200));
+    fireEvent.pointerCancel(canvas, touch(200));
+    fireEvent.pointerUp(canvas, touch(200));
+    expect(FakeWebSocket.sent).toEqual([
+      expect.objectContaining({ eventType: "mouseWheel", deltaY: 96, x: 640, y: 360 }),
+    ]);
+  });
+
+  it("repaints a static page and remaps taps after the keyboard shrinks the canvas", async () => {
+    const { canvas, resize, drawImage } = await renderStream();
+    expect(drawImage).toHaveBeenLastCalledWith(expect.anything(), 0, 110, 320, 180);
+    fireEvent.pointerDown(canvas, touch(200));
+    resize(90);
+    expect(drawImage).toHaveBeenLastCalledWith(expect.anything(), 80, 0, 160, 90);
+    fireEvent.pointerUp(canvas, touch(200));
+    expect(FakeWebSocket.sent).toEqual([]);
+    fireEvent.pointerDown(canvas, touch(45));
+    fireEvent.pointerUp(canvas, touch(45));
+    expect(FakeWebSocket.sent[0]).toMatchObject({ eventType: "mousePressed", x: 640, y: 360 });
+    expect(mocks.agentBrowserRun).not.toHaveBeenCalled();
+  });
+});
+
 describe("BrowserPane keyboard", () => {
   async function renderLive() {
     mocks.startBrowserStream.mockResolvedValue("ws://127.0.0.1:9999");

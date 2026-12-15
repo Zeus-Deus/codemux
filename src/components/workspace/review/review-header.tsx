@@ -9,6 +9,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 import { toast } from "@/lib/toast";
+import { copyToClipboard } from "@/lib/clipboard";
 import { normalizePrState, PrStatusIcon } from "@/components/github/pr-status-icon";
 import type { PullRequestInfo } from "@/tauri/types";
 import type { ProviderPresentation } from "@/lib/source-control";
@@ -74,11 +75,9 @@ export function ReviewHeader({
     openUrl(pr.url).catch((err) => toast.failure("Couldn't open the link", err));
   };
 
-  const copyUrl = () => {
-    navigator.clipboard
-      .writeText(pr.url)
-      .then(() => toast.success("Link copied"))
-      .catch(() => toast.error("Couldn't copy the link"));
+  const copyUrl = async () => {
+    if (await copyToClipboard(pr.url)) toast.success("Link copied");
+    else toast.error("Couldn't copy the link");
   };
 
   return (
@@ -99,7 +98,7 @@ export function ReviewHeader({
           {pr.number}
         </span>
         {repoSlug && (
-          <span className={cn("min-w-0 truncate text-subtle-foreground", tzMetaNum)}>{repoSlug}</span>
+          <span data-review-repo className={cn("min-w-0 truncate text-subtle-foreground", tzMetaNum)}>{repoSlug}</span>
         )}
         <span className="flex-1" />
         {checkedOutHere && (

@@ -1,0 +1,262 @@
+.mobile-workspace-dialog-heading {
+  display: none;
+}
+html[data-mobile] [data-mobile-workspace-dialog] {
+  padding: 0;
+  top: calc(var(--mobile-top, 0px) + 12px) !important;
+  translate: -50% 0 !important;
+  max-height: calc(var(--mobile-height, 100dvh) - 24px);
+  overflow-y: auto;
+}
+html[data-mobile] .mobile-workspace-dialog-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 4px 16px;
+  border-bottom: 1px solid var(--border);
+}
+html[data-mobile] [data-mobile-workspace-dialog] input {
+  min-height: 44px;
+}
+html[data-mobile]
+  [data-mobile-workspace-dialog]
+  input[placeholder="branch name"] {
+  width: 105px;
+}
+html[data-mobile] [data-mobile-workspace-controls] {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+html[data-mobile] [data-mobile-workspace-controls] > div:first-child {
+  flex-wrap: wrap;
+  width: 100%;
+}
+html[data-mobile] [data-mobile-workspace-controls] > div:last-child {
+  margin-left: auto;
+}
+html[data-mobile] [data-mobile-workspace-dialog] [class*="w-[320px]"] {
+  position: relative;
+  width: 100%;
+}
+
+html[data-mobile] [data-mobile-automations] :is(.grid-cols-2, .grid-cols-3) {
+  grid-template-columns: minmax(0, 1fr);
+}
+html[data-mobile] [data-mobile-automations] form {
+  min-width: 0;
+}
+html[data-mobile] [data-mobile-automations] .mobile-pane-picker {
+  max-width: none;
+  padding-left: 0;
+}
+html[data-mobile] [data-mobile-automations] :is(button:not([role="switch"]), label:has([role="switch"])) {
+  min-height: 44px;
+}
+html[data-mobile] [data-mobile-automations] :is(dd, h2) {
+  flex-wrap: wrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+html[data-mobile] [data-mobile-automations] dl > div {
+  padding-block: 4px;
+  align-items: baseline;
+}
+html[data-mobile] [aria-labelledby="automation-runs"] li {
+  min-height: 44px;
+  height: auto;
+  padding-block: 6px;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+@media (max-width: 540px) {
+  html[data-mobile] [aria-labelledby="automation-runs"] li > span:nth-child(2) {
+    order: 1;
+    flex-basis: 100%;
+  }
+  html[data-mobile] [aria-labelledby="automation-runs"] li > span:first-child {
+    flex: 1;
+  }
+}
+
+/* Keep names legible when a device has a long status or several actions. */
+html[data-mobile] [data-devices] {
+  padding-inline: 16px;
+}
+html[data-mobile] :is([data-devices] button, [data-device-project-header]) {
+  min-height: 44px;
+  height: auto;
+}
+html[data-mobile] [data-device-name] {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+html[data-mobile] [data-device-card-header] {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+html[data-mobile] [data-device-card-header] > button:first-child {
+  flex-basis: 260px;
+}
+html[data-mobile] [data-device-card-header] .truncate {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+html[data-mobile] [data-device-projects] {
+  padding-left: 0;
+}
+html[data-mobile] [data-device-sync-row] {
+  height: auto;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 10px 0 6px 16px;
+  border-top: 1px solid var(--border);
+}
+html[data-mobile] [data-device-sync-row] > span:first-child {
+  flex: 1 1 120px;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+html[data-mobile] [data-device-branch] {
+  flex-basis: 100%;
+  text-align: left;
+}
+html[data-mobile] [data-device-sync-row] > span:last-child {
+  flex-wrap: wrap;
+  max-width: 100%;
+  gap: 6px;
+  opacity: 1;
+}
+html[data-mobile] [data-device-sync-row] button {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding-inline: 12px;
+  font-size: 13px;
+}
+
+/* Settings and the utility pages (Automations, Devices, Pull requests)
+   reserve 28px for a desktop drag strip the phone doesn't have. Line their
+   header up with the shell's: same height, back arrow on the same axis. */
+html[data-mobile] [data-mobile-page-header] {
+  min-height: 53px;
+  height: auto;
+  margin-top: 0;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+/* A standalone utility has a full-height wrapper of its own. Inset the
+   actual page just once, including when Safari pans the visual viewport. */
+html[data-mobile] :is([data-settings-shell], [data-standalone-page]) {
+  position: fixed;
+  inset-inline: 0;
+  top: var(--mobile-top, 0px);
+  padding: var(--mobile-safe-top) var(--mobile-safe-right) var(--mobile-safe-bottom) var(--mobile-safe-left);
+  --text-body-sm: 0.875rem;
+  --text-body: 0.9375rem;
+  --text-label: 0.8125rem;
+}
+html[data-mobile] [data-mobile-page-header] > button {
+  min-width: 44px;
+  min-height: 44px;
+}
+html[data-mobile] [data-mobile-page-header] > button svg {
+  width: 20px;
+  height: 20px;
+}
+html[data-mobile] [data-mobile-page-header] > h1 {
+  font-size: 17px;
+}
+.mobile-settings-page {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  min-width: 0;
+  min-height: 44px;
+  flex: 1;
+}
+.mobile-settings-page .mobile-pane-picker {
+  padding: 0;
+  max-width: 100%;
+  min-height: 0;
+  line-height: 1.4;
+  color: var(--foreground);
+  background: transparent;
+}
+.mobile-settings-page [aria-live] > span {
+  font-size: min(0.8125rem, 14px);
+  gap: 4px;
+  line-height: 1.3;
+}
+/* A persistent warning gets the whole caption, even beside the keyboard button. */
+.mobile-settings-page span:has(+ [data-sync-issue]) {
+  display: none;
+}
+.mobile-settings-page [aria-live] svg {
+  flex-shrink: 0;
+  width: 15px;
+  height: 15px;
+}
+html[data-mobile] .mobile-settings-search {
+  height: min(660px, var(--mobile-height, 100dvh));
+}
+html[data-mobile] .mobile-settings-search :is(input, button, [role="option"]) {
+  min-height: 44px;
+}
+.mobile-settings-search kbd,
+html[data-mobile] [data-theme-settings] kbd {
+  display: none;
+}
+
+.mobile-usage-days {
+  color: var(--muted-foreground);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.mobile-usage-days :is(div, summary) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 28% 24% 16px;
+  text-align: right;
+  gap: 6px;
+  align-items: center;
+  min-height: 34px;
+  overflow-wrap: anywhere;
+}
+.mobile-usage-days span:first-child {
+  text-align: left;
+}
+.mobile-usage-days summary {
+  list-style: none;
+  min-height: 44px;
+  font-size: 14px;
+  border-top: 1px solid var(--border);
+}
+.mobile-usage-days summary::-webkit-details-marker {
+  display: none;
+}
+.mobile-usage-days details[open] {
+  padding-bottom: 8px;
+}
+.mobile-usage-days details[open] svg {
+  transform: rotate(90deg);
+}
+.mobile-usage-days details div {
+  padding-left: 8px;
+  border-left: 2px solid var(--border);
+}
+html[data-mobile] [data-usage-models] button {
+  min-height: 44px;
+}
+html[data-mobile] [data-usage-models] button.grid {
+  padding-inline: 16px;
+  column-gap: 8px;
+}
+html[data-mobile] [data-usage-models] button.grid > span:first-child {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+html[data-mobile] [data-usage-models] .truncate {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

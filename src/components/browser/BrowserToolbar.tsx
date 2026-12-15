@@ -10,6 +10,7 @@ import {
   X,
   Ellipsis,
   ExternalLink,
+  Keyboard,
 } from "lucide-react";
 import {
   DropdownMenu,
@@ -35,6 +36,9 @@ import {
 import { PanelHeader } from "@/components/ui/panel-header";
 import { isRemoteClient } from "@/components/remote/is-remote-client";
 import { Spinner } from "@/components/ui/spinner";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
+
+type SendPageKey = (key: string, text: string | undefined, keyCode: number) => void;
 
 interface Props {
   browserId: string;
@@ -46,6 +50,7 @@ interface Props {
   loading: boolean;
   inspectorActive: boolean;
   onInspectorToggle: () => void;
+  onPageKey?: SendPageKey;
   /** Lets the pane focus the address bar for Ctrl+L. */
   urlInputRef?: RefObject<HTMLInputElement | null>;
   viewportPreset?: BrowserViewportPresetId;
@@ -74,11 +79,15 @@ export function BrowserToolbar({
   loading,
   inspectorActive,
   onInspectorToggle,
+  onPageKey,
   urlInputRef,
   viewportPreset = "fit",
   onViewportPresetChange,
 }: Props) {
+  const mobile = useMobileLayout();
   const cmdId = sessionId ?? browserId;
+  const localAddressRef = useRef<HTMLInputElement>(null);
+  const addressRef = urlInputRef ?? localAddressRef;
   const [urlInput, setUrlInput] = useState(currentUrl);
   const [navigating, setNavigating] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -104,8 +113,9 @@ export function BrowserToolbar({
 
   // Sync URL bar when currentUrl prop changes (e.g., agent navigation).
   useEffect(() => {
+    if (mobile && addressRef.current === document.activeElement) return;
     setUrlInput(currentUrl);
-  }, [currentUrl]);
+  }, [addressRef, currentUrl, mobile]);
 
   const navigate = async (raw: string) => {
     if (!raw.trim()) return;
@@ -161,18 +171,19 @@ export function BrowserToolbar({
   // A remote viewer's system browser runs on another machine, where a
   // localhost URL points somewhere else entirely.
   const canOpenInSystemBrowser = !isRemoteClient();
-  const showOverflow = canOpenInSystemBrowser || !!onViewportPresetChange;
+  const showOverflow = mobile || canOpenInSystemBrowser || !!onViewportPresetChange;
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Enter") {
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Enter" && !e.nativeEvent.isComposing) {
       e.preventDefault();
+      if (mobile && urlInput.trim()) e.currentTarget.blur();
       navigate(urlInput);
     }
   };
 
   return (
     <>
-      <PanelHeader className="gap-0.5 px-2.5">
+      <PanelHeader data-browser-toolbar className="gap-0.5 px-2.5">
         <Button
           variant="ghost"
           size="icon-xs"
@@ -182,15 +193,17 @@ export function BrowserToolbar({
         >
           <ArrowLeft className="size-3.5" />
         </Button>
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          aria-label="Forward"
-          title="Forward (Alt+Right)"
-          onClick={() => runNav("forward")}
-        >
-          <ArrowRight className="size-3.5" />
-        </Button>
+        {!mobile && (
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label="Forward"
+            title="Forward (Alt+Right)"
+            onClick={() => runNav("forward")}
+          >
+            <ArrowRight className="size-3.5" />
+          </Button>
+        )}
         {navigating ? (
           <Button
             variant="ghost"
@@ -201,7 +214,7 @@ export function BrowserToolbar({
           >
             <X className="size-3.5" />
           </Button>
-        ) : (
+        ) : !mobile && (
           <Button
             variant="ghost"
             size="icon-xs"
@@ -217,18 +230,26 @@ export function BrowserToolbar({
             )}
           </Button>
         )}
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          aria-label="Element Inspector"
-          title="Element Inspector (Ctrl+Shift+I)"
-          className={inspectorActive ? "bg-sel text-foreground" : ""}
-          onClick={onInspectorToggle}
-        >
-          <Crosshair className="size-3.5" />
-        </Button>
+        {!mobile && (
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label="Element Inspector"
+            title="Element Inspector (Ctrl+Shift+I)"
+            className={inspectorActive ? "bg-sel text-foreground" : ""}
+            onClick={onInspectorToggle}
+          >
+            <Crosshair className="size-3.5" />
+          </Button>
+        )}
         <Input
-          ref={urlInputRef}
+          ref={addressRef}
+          inputMode="url"
+          enterKeyHint="go"
+          autoCapitalize="none"
+          autoComplete="off"
+          autoCorrect="off"
+          spellCheck={false}
           value={urlInput}
           onChange={(e) => {
             setUrlInput(e.target.value);
@@ -243,6 +264,19 @@ export function BrowserToolbar({
           list={portSuggestions.length > 0 ? portsListId : undefined}
           className="mx-1 h-7 flex-1 font-mono text-label aria-invalid:ring-1 [&::-webkit-calendar-picker-indicator]:hidden"
         />
+        {mobile && (
+          <button
+            type="button" data-address-cancel
+            onPointerDown={(event) => event.preventDefault()}
+            onClick={() => {
+              setUrlInput(currentUrl);
+              setError(null);
+              addressRef.current?.blur();
+            }}
+          >
+            Cancel
+          </button>
+        )}
         {portSuggestions.length > 0 && (
           <datalist id={portsListId}>
             {portSuggestions.map((url) => (
@@ -250,14 +284,29 @@ export function BrowserToolbar({
             ))}
           </datalist>
         )}
+        {mobile && onPageKey && <PageKeyboard onPageKey={onPageKey} />}
         {showOverflow && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon-xs" aria-label="More browser actions">
+              <Button variant="ghost" size="icon-xs" aria-label="More browser actions"
+                className={mobile && inspectorActive ? "bg-sel text-foreground" : ""}>
                 <Ellipsis className="size-3.5" />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-56">
+              {mobile && (
+                <>
+                  <DropdownMenuItem onSelect={() => runNav("forward")}>
+                    <ArrowRight /> Forward
+                  </DropdownMenuItem>
+                  <DropdownMenuItem disabled={loading || navigating} onSelect={() => runNav("reload")}>
+                    <RotateCw /> Refresh
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={onInspectorToggle}>
+                    <Crosshair /> {inspectorActive ? "Stop inspecting" : "Inspect element"}
+                  </DropdownMenuItem>
+                </>
+              )}
               {canOpenInSystemBrowser && (
                 <DropdownMenuItem
                   disabled={!canOpenExternally(currentUrl)}
@@ -306,5 +355,70 @@ export function BrowserToolbar({
         </p>
       )}
     </>
+  );
+}
+
+// A canvas cannot summon a software keyboard. Keep an empty native field
+// focused during typing and forward only committed text (including IME).
+// The invisible character lets Android signal Backspace via an input event
+// even on keyboards that report every key as "Unidentified".
+const START = "\u200b";
+const PAGE_KEYS = new Map([
+  ["Backspace", 8], ["Enter", 13], ["Delete", 46],
+  ["ArrowLeft", 37], ["ArrowUp", 38], ["ArrowRight", 39], ["ArrowDown", 40],
+]);
+
+function PageKeyboard({ onPageKey }: { onPageKey: SendPageKey }) {
+  const field = useRef<HTMLInputElement>(null);
+  const [active, setActive] = useState(false);
+  const reset = (input: HTMLInputElement) => {
+    input.value = START;
+    input.setSelectionRange(1, 1);
+  };
+  const commit = (input: HTMLInputElement) => {
+    if (input.value === "") onPageKey("Backspace", undefined, 8);
+    const text = input.value.startsWith(START) ? input.value.slice(1) : input.value;
+    if (text) onPageKey(text.length === 1 ? text : "Unidentified", text, 0);
+    reset(input);
+  };
+  return (
+    <div data-browser-keyboard>
+      <span>Typing on page</span>
+      <Button
+        variant="ghost" size="icon-xs" aria-label={active ? "Hide browser keyboard" : "Type on browser page"}
+        onPointerDown={(event) => event.preventDefault()}
+        onClick={() => {
+          if (field.current === document.activeElement) field.current?.blur();
+          else field.current?.focus({ preventScroll: true });
+        }}
+      >
+        <Keyboard />
+        <span>Done</span>
+      </Button>
+      <input
+        ref={field}
+        aria-label="Browser page keyboard"
+        defaultValue={START}
+        tabIndex={-1}
+        autoComplete="off"
+        autoCapitalize="none"
+        autoCorrect="off"
+        spellCheck={false}
+        onFocus={(event) => { setActive(true); reset(event.currentTarget); }}
+        onBlur={(event) => { setActive(false); reset(event.currentTarget); }}
+        onInput={(event) => {
+          if (!(event.nativeEvent as InputEvent).isComposing) commit(event.currentTarget);
+        }}
+        onCompositionEnd={(event) => commit(event.currentTarget)}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing) return;
+          const code = PAGE_KEYS.get(event.key);
+          if (code) {
+            event.preventDefault();
+            onPageKey(event.key, undefined, code);
+          }
+        }}
+      />
+    </div>
   );
 }

@@ -1,13 +1,33 @@
+import { MOBILE_LAYOUT_QUERY } from "@/hooks/use-mobile-layout";
+
 export interface InstallPrompt extends Event {
   prompt(): Promise<void>;
   userChoice: Promise<{ outcome: string }>;
 }
-let installPrompt: InstallPrompt | null = null;
-export function pendingInstallPrompt() {
-  return installPrompt;
+// The browser may offer installation before React loads. Each prompt is
+// single-use, shared between the home hint and the installation sheet.
+let installState: { prompt: InstallPrompt | null; installed: boolean } = {
+  prompt: null,
+  installed: false,
+};
+const installListeners = new Set<() => void>();
+export function getInstallState() {
+  return installState;
 }
-export function clearInstallPrompt() {
-  installPrompt = null;
+export function subscribeInstall(listener: () => void) {
+  installListeners.add(listener);
+  return () => { installListeners.delete(listener); };
+}
+function setInstallState(next: typeof installState) {
+  installState = next;
+  for (const listener of installListeners) listener();
+}
+export async function promptInstall() {
+  const { prompt } = installState;
+  if (!prompt) return;
+  setInstallState({ ...installState, prompt: null });
+  await prompt.prompt();
+  return (await prompt.userChoice).outcome;
 }
 
 /** Routes a notification tap that the service worker handed to this window. */
@@ -45,11 +65,11 @@ export function initializeBrowserApp() {
   if ("__TAURI_INTERNALS__" in window) return;
   window.addEventListener("beforeinstallprompt", (event) => {
     event.preventDefault();
-    installPrompt = event as InstallPrompt;
+    setInstallState({ prompt: event as InstallPrompt, installed: false });
   });
-  window.addEventListener("appinstalled", clearInstallPrompt);
+  window.addEventListener("appinstalled", () => setInstallState({ prompt: null, installed: true }));
   document.documentElement.dataset.browserClient = "true";
-  const media = matchMedia("(max-width: 1023px)");
+  const media = matchMedia(MOBILE_LAYOUT_QUERY);
   const update = () => {
     if (media.matches) document.documentElement.dataset.mobile = "true";
     else delete document.documentElement.dataset.mobile;

@@ -19,6 +19,9 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { Sheet, SheetTrigger } from "@/components/ui/sheet";
+import { MobilePickerContent } from "@/components/mobile/mobile-sheet";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { ProjectAvatar } from "@/components/ui/project-avatar";
 import { useProjectActions } from "@/hooks/use-project-actions";
 import { fuzzyFilter, fuzzyMatch } from "@/lib/fuzzy";
@@ -88,6 +91,7 @@ export function ProjectScopePopover({
   side = "top",
   align = "start",
 }: ProjectScopePopoverProps) {
+  const mobile = useMobileLayout();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [settledExpanded, setSettledExpanded] = useState(false);
@@ -278,6 +282,113 @@ export function ProjectScopePopover({
     );
   };
 
+  const picker = (
+    <Command
+      label="Search projects"
+      shouldFilter={false}
+      defaultValue={activeProjectPath ?? "home-directory"}
+      loop
+    >
+      <CommandInput
+        placeholder="Search projects…"
+        autoCorrect="off"
+        autoCapitalize="none"
+        spellCheck={false}
+        value={query}
+        onValueChange={setQuery}
+      />
+      <CommandList
+        className="max-h-70 min-h-0 flex-1 overflow-y-auto p-1.5 pb-0 thin-scrollbar"
+        onWheel={(e) => e.stopPropagation()}
+      >
+        {noMatches && (
+          <div className="px-2 py-3 text-center text-body-sm text-muted-foreground">
+            No projects match “{query.trim()}”
+          </div>
+        )}
+        {homeVisible && (
+          <CommandItem
+            value="home-directory"
+            onSelect={handleSelectHome}
+            className={cn(PICKER_ITEM, CHECKED_ACCENT)}
+            data-checked={isHome ? "true" : undefined}
+          >
+            <span className="flex size-5 shrink-0 items-center justify-center rounded-sm bg-sel text-muted-foreground">
+              <Home className="size-3" />
+            </span>
+            <span className="min-w-0 flex-1 truncate">
+              Home (~)
+            </span>
+          </CommandItem>
+        )}
+        {activeRows.length > 0 && (
+          <CommandGroup
+            heading={showSectionHeadings ? "Active" : undefined}
+          >
+            {activeRows.map(renderProjectItem)}
+          </CommandGroup>
+        )}
+        {visibleSettled.length > 0 && (
+          <CommandGroup
+            heading={
+              // Spells out the thing the section title alone implies but
+              // doesn't say: settling parks a workspace, it never closes
+              // it, so these are still perfectly valid places to run.
+              <span>
+                Settled{" "}
+                <span className="font-normal text-subtle-foreground">· still open</span>
+              </span>
+            }
+          >
+            {visibleSettled.map(renderProjectItem)}
+            {hiddenSettledCount > 0 && (
+              <CommandItem
+                value="show-all-settled-projects"
+                onSelect={() => setSettledExpanded(true)}
+                className="h-7.5 min-h-7.5 gap-2.5 rounded-sm px-2 py-0 text-body-sm text-muted-foreground"
+              >
+                <ChevronDown className="size-3.5 shrink-0" />
+                Show {hiddenSettledCount} more
+              </CommandItem>
+            )}
+          </CommandGroup>
+        )}
+      </CommandList>
+      {/* Outside the list, and never filtered: the escape hatch has
+          to stay reachable precisely when nothing matched — and it
+          must never scroll away behind a long project list. */}
+      <div className="p-1.5">
+        <button
+          type="button"
+          onClick={async () => {
+            handleOpenChange(false);
+            const result = await openProject();
+            if (result.success && result.path) {
+              handleSelectProject(result.path);
+              // The popover closed before the folder picker opened, so
+              // there is no close to hand focus over on.
+              requestAnimationFrame(() => focusComposer());
+            }
+          }}
+          className="flex h-7.5 w-full items-center gap-2.5 rounded-sm px-2 text-left text-body-sm text-muted-foreground transition-[color,background-color] duration-100 hover:bg-sel hover:text-foreground"
+        >
+          <FolderPlus className="size-3.5" />
+          Open another project…
+        </button>
+      </div>
+    </Command>
+  );
+  if (mobile) {
+    return (
+      <Sheet open={open} onOpenChange={handleOpenChange}>
+        <SheetTrigger ref={triggerRef} asChild>{trigger}</SheetTrigger>
+        <MobilePickerContent title="Choose project" onDismiss={() => handleOpenChange(false)}>
+          {picker}
+        </MobilePickerContent>
+      </Sheet>
+    );
+  }
+
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger ref={triggerRef} asChild>{trigger}</PopoverTrigger>
@@ -293,101 +404,7 @@ export function ProjectScopePopover({
         onOpenAutoFocus={focusCmdkOnOpen}
         onCloseAutoFocus={focusComposer}
       >
-        {/* `shouldFilter={false}`: cmdk's built-in scorer ranks by its
-            own rules; we filter each section with `fuzzyFilter` so
-            initials-style queries win and the Active/Settled split
-            survives a search. cmdk still owns highlight + Enter. */}
-        <Command
-          label="Search projects"
-          shouldFilter={false}
-          defaultValue={activeProjectPath ?? "home-directory"}
-          loop
-        >
-          <CommandInput
-            placeholder="Search projects…"
-            value={query}
-            onValueChange={setQuery}
-          />
-          <CommandList
-            className="max-h-70 min-h-0 flex-1 overflow-y-auto p-1.5 pb-0 thin-scrollbar"
-            onWheel={(e) => e.stopPropagation()}
-          >
-            {noMatches && (
-              <div className="px-2 py-3 text-center text-body-sm text-muted-foreground">
-                No projects match “{query.trim()}”
-              </div>
-            )}
-            {homeVisible && (
-              <CommandItem
-                value="home-directory"
-                onSelect={handleSelectHome}
-                className={cn(PICKER_ITEM, CHECKED_ACCENT)}
-                data-checked={isHome ? "true" : undefined}
-              >
-                <span className="flex size-5 shrink-0 items-center justify-center rounded-sm bg-sel text-muted-foreground">
-                  <Home className="size-3" />
-                </span>
-                <span className="min-w-0 flex-1 truncate">
-                  Home (~)
-                </span>
-              </CommandItem>
-            )}
-            {activeRows.length > 0 && (
-              <CommandGroup
-                heading={showSectionHeadings ? "Active" : undefined}
-              >
-                {activeRows.map(renderProjectItem)}
-              </CommandGroup>
-            )}
-            {visibleSettled.length > 0 && (
-              <CommandGroup
-                heading={
-                  // Spells out the thing the section title alone implies but
-                  // doesn't say: settling parks a workspace, it never closes
-                  // it, so these are still perfectly valid places to run.
-                  <span>
-                    Settled{" "}
-                    <span className="font-normal text-subtle-foreground">· still open</span>
-                  </span>
-                }
-              >
-                {visibleSettled.map(renderProjectItem)}
-                {hiddenSettledCount > 0 && (
-                  <CommandItem
-                    value="show-all-settled-projects"
-                    onSelect={() => setSettledExpanded(true)}
-                    className="h-7.5 min-h-7.5 gap-2.5 rounded-sm px-2 py-0 text-body-sm text-muted-foreground"
-                  >
-                    <ChevronDown className="size-3.5 shrink-0" />
-                    Show {hiddenSettledCount} more
-                  </CommandItem>
-                )}
-              </CommandGroup>
-            )}
-          </CommandList>
-          {/* Outside the list, and never filtered: the escape hatch has
-              to stay reachable precisely when nothing matched — and it
-              must never scroll away behind a long project list. */}
-          <div className="p-1.5">
-            <button
-              type="button"
-              onClick={async () => {
-                handleOpenChange(false);
-                const result = await openProject();
-                if (result.success && result.path) {
-                  handleSelectProject(result.path);
-                  // The popover closed before the folder picker opened, so
-                  // there is no close to hand focus over on.
-                  requestAnimationFrame(() => focusComposer());
-                }
-              }}
-              className="flex h-7.5 w-full items-center gap-2.5 rounded-sm px-2 text-left text-body-sm text-muted-foreground transition-[color,background-color] duration-100 hover:bg-sel hover:text-foreground"
-            >
-              <FolderPlus className="size-3.5" />
-              Open another project…
-            </button>
-          </div>
-        </Command>
+        {picker}
       </PopoverContent>
     </Popover>
   );

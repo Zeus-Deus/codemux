@@ -17,4 +17,5 @@ export function openRightPanelDoc(
   editor.initTab(tabId, { filePath });
   if (line != null) editor.requestReveal(tabId, line, column);
   useUIStore.getState().setRightPanelTab(workspaceId, docPaneId(filePath));
+  return tabId;
 }

@@ -13,12 +13,15 @@ import type { WorkspaceSnapshot } from "@/tauri/types";
 const mocks = vi.hoisted(() => ({
   activateTab: vi.fn(),
   activatePane: vi.fn(),
-  closeTab: vi.fn(),
+  createTab: vi.fn(),
+  launchAgentChatPane: vi.fn(),
+  requestCloseTab: vi.fn(),
   setRightPanelTab: vi.fn(),
   error: vi.fn(),
   onOpenChange: vi.fn(),
 }));
 vi.mock("@/tauri/commands", () => mocks);
+vi.mock("@/lib/close-guard", () => ({ requestCloseTab: mocks.requestCloseTab }));
 vi.mock("@/lib/toast", () => ({ toast: { error: mocks.error } }));
 vi.mock("@/stores/app-store", () => ({
   useAppStore: (selector: (state: unknown) => unknown) =>
@@ -34,8 +37,8 @@ vi.mock("@/stores/ui-store", () => ({
   },
 }));
 vi.mock("@/components/layout/PaneNode", () => ({ PaneNode: () => null }));
-vi.mock("@/components/layout/agent-launcher", () => ({
-  AgentLauncher: () => <button>Add session</button>,
+vi.mock("@/lib/agent-chat/launch-pane", () => ({
+  launchAgentChatPane: mocks.launchAgentChatPane,
 }));
 
 import { MobileSessionSheet } from "./mobile-session-sheet";
@@ -105,7 +108,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.activateTab.mockResolvedValue(undefined);
   mocks.activatePane.mockResolvedValue(undefined);
-  mocks.closeTab.mockResolvedValue(undefined);
+  mocks.createTab.mockResolvedValue("terminal-tab");
+  mocks.launchAgentChatPane.mockResolvedValue("chat-pane");
+  mocks.requestCloseTab.mockResolvedValue(undefined);
 });
 afterEach(cleanup);
 
@@ -127,6 +132,44 @@ function show(props: Partial<Parameters<typeof MobileSessionSheet>[0]> = {}) {
 }
 
 describe("MobileSessionSheet", () => {
+  it("offers direct session actions and waits for a new chat before returning to it", async () => {
+    let done!: (id: string) => void;
+    mocks.launchAgentChatPane.mockReturnValueOnce(new Promise((resolve) => { done = resolve; }));
+    show();
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+    expect(screen.queryByText("CLI agents")).not.toBeInTheDocument();
+    const newChat = screen.getByRole("button", { name: "New chat" });
+    fireEvent.click(newChat);
+    fireEvent.click(newChat);
+    expect(mocks.launchAgentChatPane).toHaveBeenCalledOnce();
+    expect(mocks.launchAgentChatPane).toHaveBeenCalledWith("ws", "claude", null, "new_tab");
+    expect(screen.getByRole("button", { name: "Terminal" })).toBeDisabled();
+    expect(mocks.onOpenChange).not.toHaveBeenCalled();
+    await act(async () => done("chat-pane"));
+    expect(mocks.setRightPanelTab).toHaveBeenCalledWith("ws", null);
+    expect(mocks.onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it("uses the browser tool without splitting the active pane", () => {
+    show();
+    fireEvent.click(screen.getByRole("button", { name: "Browser" }));
+    expect(mocks.setRightPanelTab).toHaveBeenCalledWith("ws", "browser");
+    expect(mocks.onOpenChange).toHaveBeenCalledWith(false);
+    expect(mocks.createTab).not.toHaveBeenCalled();
+  });
+
+  it("can retry a failed terminal launch without losing the sheet", async () => {
+    mocks.createTab.mockRejectedValueOnce(new Error("Disconnected"));
+    show();
+    const button = screen.getByRole("button", { name: "Terminal" });
+    fireEvent.click(button);
+    await waitFor(() => expect(button).toBeEnabled());
+    expect(mocks.onOpenChange).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    await waitFor(() => expect(mocks.onOpenChange).toHaveBeenCalledWith(false));
+    expect(mocks.createTab).toHaveBeenCalledWith("ws", "terminal");
+  });
+
   it("returns focus to the supplied title button when the sheet closes", async () => {
     const trigger = document.createElement("button");
     document.body.append(trigger);
@@ -217,8 +260,27 @@ describe("MobileSessionSheet", () => {
     expect(screen.getByRole("button", { name: "Open Preview" })).toBeEnabled();
   });
 
+  it("keeps a dirty editor open when discarding changes is declined", () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    try {
+      show();
+      fireEvent.click(screen.getByRole("button", { name: "Close app.ts" }));
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(mocks.requestCloseTab).not.toHaveBeenCalled();
+      expect(mocks.onOpenChange).not.toHaveBeenCalled();
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
+  it("checks a split session for running work before closing", async () => {
+    show();
+    fireEvent.click(screen.getByRole("button", { name: "Close Main" }));
+    await waitFor(() => expect(mocks.requestCloseTab).toHaveBeenCalledWith("ws", "split"));
+  });
+
   it("reports failed close without dismissing or activating another session", async () => {
-    mocks.closeTab.mockRejectedValueOnce(new Error("Close failed"));
+    mocks.requestCloseTab.mockRejectedValueOnce(new Error("Close failed"));
     show();
     fireEvent.click(screen.getByRole("button", { name: "Close Diff" }));
     await waitFor(() =>
@@ -226,7 +288,7 @@ describe("MobileSessionSheet", () => {
         description: "Error: Close failed",
       }),
     );
-    expect(mocks.closeTab).toHaveBeenCalledWith("ws", "diff");
+    expect(mocks.requestCloseTab).toHaveBeenCalledWith("ws", "diff");
     expect(mocks.activateTab).not.toHaveBeenCalled();
     expect(mocks.onOpenChange).not.toHaveBeenCalled();
   });
