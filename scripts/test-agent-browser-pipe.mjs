@@ -1,6 +1,7 @@
 // Native smoke gate for the managed Chromium debugging transport.
 // Every browser profile and daemon socket lives under one disposable directory.
 import assert from 'node:assert/strict';
+import { chromePath } from './chromium.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -55,26 +56,6 @@ async function waitFor(predicate, description, timeout = 10_000) {
     await new Promise((done) => setTimeout(done, 100));
   }
   throw new Error(`Timed out waiting for ${description}`);
-}
-
-function chromePath() {
-  if (process.env.CODEMUX_CHROMIUM_PATH) {
-    assert(existsSync(process.env.CODEMUX_CHROMIUM_PATH), 'CODEMUX_CHROMIUM_PATH is missing');
-    return process.env.CODEMUX_CHROMIUM_PATH;
-  }
-  const candidates = process.platform === 'win32'
-    ? [
-        'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-        'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-        'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-      ]
-    : process.platform === 'darwin'
-      ? ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-          '/Applications/Chromium.app/Contents/MacOS/Chromium']
-      : ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium'];
-  const found = candidates.find(existsSync);
-  assert(found, `No Chromium executable found; set CODEMUX_CHROMIUM_PATH`);
-  return found;
 }
 
 async function cli(session, args, options) {
